@@ -679,6 +679,36 @@ export class SqliteSessionStore {
         const decidedBy = String(node.payload["decidedBy"] ?? "unknown");
         const note = typeof node.payload["note"] === "string" ? ` ${node.payload["note"]}` : "";
         lines.push(`Decision: \`${action}\` by \`${decidedBy}\`${note}`);
+      } else if (node.kind === "handoff_checkpoint") {
+        const sourceProfile = String(node.payload["sourceProfileId"] ?? "unknown");
+        const targetProfile = String(node.payload["targetProfileId"] ?? "unknown");
+        const goal = typeof node.payload["goal"] === "string" ? node.payload["goal"] : "";
+        const changedFiles = Array.isArray(node.payload["changedFiles"])
+          ? (node.payload["changedFiles"] as string[])
+          : [];
+        const commandOutcomes = Array.isArray(node.payload["commandOutcomes"])
+          ? (node.payload["commandOutcomes"] as Array<{ command?: string; status?: string; summary?: string }>)
+          : [];
+        const gitDiff = typeof node.payload["gitDiff"] === "string" ? node.payload["gitDiff"] : "";
+        lines.push(`Handoff: \`${sourceProfile}\` -> \`${targetProfile}\``);
+        if (goal) {
+          lines.push(`Goal: ${goal}`);
+        }
+        if (changedFiles.length > 0) {
+          lines.push(`Changed files: ${changedFiles.map((file) => `\`${file}\``).join(", ")}`);
+        }
+        if (commandOutcomes.length > 0) {
+          lines.push("Commands:");
+          for (const outcome of commandOutcomes) {
+            lines.push(`- [${outcome.status ?? "pass"}] \`${outcome.command ?? "tool"}\``);
+          }
+        }
+        if (gitDiff.trim().length > 0) {
+          lines.push("");
+          lines.push("```diff");
+          lines.push(gitDiff.trimEnd());
+          lines.push("```");
+        }
       } else {
         const textValue = node.payload["text"];
         if (typeof textValue === "string") {

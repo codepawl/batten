@@ -9,9 +9,14 @@ import {
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
+  DEFAULT_CRITIC_OPTIONS,
+  forkThreadWithBridge,
   loadProviderProfiles,
+  runCrossVendorCritic,
+  runVerifyGate,
   SqliteSessionStore,
   TraceBus,
+  type CriticExecutionAdapter,
   type TraceKind,
 } from "@batten/core";
 import { GuardClient, startBattenDaemon } from "@batten/daemon";
@@ -68,6 +73,9 @@ Usage:
   batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
   batten threads [--db <path>]
   batten export <thread-id> [--format jsonl|md] [--db <path>] [--branch <branch-id>]
+  batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--db <path>] [--json]
+  batten verify [--cwd <dir>] [--json]
+  batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--json]
   batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--file <path>] [--json]
 `);
 }
@@ -650,6 +658,193 @@ async function main(): Promise<void> {
       }
     } finally {
       store.close();
+    }
+    return;
+  }
+
+  if (command === "fork") {
+    const threadId = args[1];
+    const targetProfileId = readFlagValue(args, "--to-profile");
+    if (!threadId || !targetProfileId) {
+      console.error(
+        "Usage: batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--db <path>] [--json]",
+      );
+      process.exitCode = 2;
+      return;
+    }
+    const databasePath =
+      readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
+    const explicitFromNodeId = readFlagValue(args, "--from-node");
+    const explicitLabel = readFlagValue(args, "--label");
+    const explicitGoal = readFlagValue(args, "--goal");
+    const asJson = args.includes("--json");
+
+    const store = new SqliteSessionStore(databasePath);
+    try {
+      const thread = store.getThread(threadId);
+      if (!thread) {
+        console.error(`Thread '${threadId}' not found.`);
+        process.exitCode = 1;
+        return;
+      }
+      const nodes = store.getBranchNodes(threadId, thread.activeBranchId);
+      const sourceNode = explicitFromNodeId
+        ? nodes.find((node) => node.id === explicitFromNodeId)
+        : nodes[nodes.length - 1];
+      if (!sourceNode) {
+        console.error(`No source node found on thread '${threadId}'.`);
+        process.exitCode = 1;
+        return;
+      }
+      const result = forkThreadWithBridge({
+        store,
+        threadId,
+        fromNodeId: sourceNode.id,
+        label: explicitLabel ?? `fork-${targetProfileId}`,
+        sourceBranchId: thread.activeBranchId,
+        sourceProfileId: sourceNode.profileId ?? "unknown",
+        targetProfileId,
+        workingDirectory: thread.workingDirectory,
+        goal: explicitGoal,
+        switchToNewBranch: true,
+      });
+      if (asJson) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(
+          `Forked ${threadId} -> branch=${result.branch.id} checkpoint=${result.checkpointNode.id} (${result.bridgePacket.changedFiles.length} changed files)`,
+        );
+      }
+    } finally {
+      store.checkpoint();
+      store.close();
+    }
+    return;
+  }
+
+  if (command === "verify") {
+    const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
+    const asJson = args.includes("--json");
+    const traceBus = new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+    const report = await runVerifyGate({ workingDirectory, traceBus });
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (!report.configFound) {
+      console.log(`No verify config found at ${report.configPath}.`);
+    } else {
+      for (const check of report.results) {
+        const marker = check.passed ? "PASS" : check.required ? "FAIL" : "WARN";
+        console.log(`  [${marker}] ${check.name} (${check.durationMs}ms)`);
+      }
+      console.log(`verify: ${report.passed ? "PASSED" : "FAILED"} (${report.totalDurationMs}ms)`);
+    }
+    if (!report.passed) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (command === "critic") {
+    const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
+    const profileId = readFlagValue(args, "--profile") ?? DEFAULT_CRITIC_OPTIONS.profileId;
+    const model = readFlagValue(args, "--model") ?? DEFAULT_CRITIC_OPTIONS.model;
+    const rawEffort = readFlagValue(args, "--effort");
+    const goal = readFlagValue(args, "--goal") ?? "Review uncommitted changes for real bugs.";
+    const asJson = args.includes("--json");
+
+    let effort: ReasoningEffort = DEFAULT_CRITIC_OPTIONS.effort;
+    if (rawEffort !== undefined) {
+      const parsedEffort = ReasoningEffortSchema.safeParse(rawEffort.trim().toLowerCase());
+      if (!parsedEffort.success) {
+        console.error(`Invalid --effort '${rawEffort}'.`);
+        process.exitCode = 2;
+        return;
+      }
+      effort = parsedEffort.data;
+    }
+
+    const providerDirectories = [
+      join(import.meta.dir, "../../../templates/providers"),
+      join(homedir(), ".batten", "providers"),
+    ];
+    const loaded = loadProviderProfiles(providerDirectories);
+    const profile = loaded.profiles.find((entry) => entry.id === profileId);
+    if (!profile) {
+      console.error(`Profile '${profileId}' not found.`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const traceBus = new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+    const guardClient = new GuardClient(defaultGuardBinaryPath(), { traceBus });
+    const approvalEngine = new AutoApprovalEngine({ guardEvaluator: guardClient });
+    const registry = new DriverRegistry();
+    registry.register(new AcpDriver({ approvalEngine }));
+    registry.register(new CodexRpcDriver({ approvalEngine }));
+
+    const criticAdapter: CriticExecutionAdapter = {
+      async runReview(prompt, criticOptions) {
+        const instance = await registry.createInstance(profile, {
+          workingDirectory: criticOptions.workingDirectory,
+        });
+        let textOutput = "";
+        try {
+          await instance.startTurn(
+            {
+              threadId: "cli-critic",
+              branchId: "review",
+              prompt,
+              model: criticOptions.model,
+              reasoningEffort: criticOptions.effort,
+              mode: "plan",
+              timeoutMs: criticOptions.timeoutMs,
+              workingDirectory: criticOptions.workingDirectory,
+            },
+            (event) => {
+              if (event.type === "text_delta") {
+                textOutput += event.delta;
+              } else if (event.type === "approval_requested") {
+                void instance.resolveApproval({
+                  approvalId: event.request.approvalId,
+                  action: "deny_and_continue",
+                  decidedBy: "guard",
+                  decidedAt: new Date().toISOString(),
+                });
+              }
+            },
+          );
+          return textOutput;
+        } finally {
+          await instance.dispose().catch(() => {});
+        }
+      },
+    };
+
+    try {
+      const review = await runCrossVendorCritic({
+        workingDirectory,
+        goal,
+        adapter: criticAdapter,
+        profileId,
+        model,
+        effort,
+        traceBus,
+      });
+      if (asJson) {
+        console.log(JSON.stringify(review, null, 2));
+      } else {
+        console.log(`[critic] verdict=${review.verdict} (${review.durationMs}ms): ${review.summary}`);
+        for (const finding of review.findings) {
+          console.log(
+            `  - [${finding.severity}] ${finding.file ?? "diff"}${finding.line ? `:${finding.line}` : ""}: ${finding.summary}`,
+          );
+        }
+      }
+      if (review.verdict === "error") {
+        process.exitCode = 1;
+      }
+    } finally {
+      await guardClient.dispose();
     }
     return;
   }

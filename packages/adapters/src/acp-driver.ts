@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { buildAllowTaskKey, type AutoApprovalEngine } from "@batten/core";
+import {
+  buildAllowTaskKey,
+  formatBridgePrompt,
+  type AutoApprovalEngine,
+} from "@batten/core";
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -460,9 +464,12 @@ export class AcpInstance implements RuntimeInstance {
     });
 
     const timeoutMs = input.timeoutMs ?? 180000;
+    const effectivePrompt = input.bridgePacket
+      ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
+      : input.prompt;
     const promptParams: Record<string, unknown> = {
       sessionId: this.vendorSessionId,
-      prompt: [{ type: "text", text: input.prompt }],
+      prompt: [{ type: "text", text: effectivePrompt }],
     };
     if (input.systemPromptAppend && input.systemPromptAppend.trim().length > 0) {
       promptParams["_meta"] = {

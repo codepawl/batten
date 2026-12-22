@@ -1,0 +1,76 @@
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TraceBus } from "./trace-bus";
+import { runVerifyGate } from "./verify-gate";
+
+describe("VerifyGate", () => {
+  test("skips cleanly when .batten/verify.toml is absent", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-verify-missing-"));
+    try {
+      const report = await runVerifyGate({ workingDirectory: tempDir });
+      expect(report.configFound).toBe(false);
+      expect(report.passed).toBe(true);
+      expect(report.results).toHaveLength(0);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("runs required/optional checks, handles timeout, and emits trace", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-verify-run-"));
+    const traceBus = new TraceBus();
+    try {
+      mkdirSync(join(tempDir, ".batten"), { recursive: true });
+      const bunBin = JSON.stringify(process.execPath);
+
+      writeFileSync(
+        join(tempDir, ".batten", "verify.toml"),
+        `
+[[checks]]
+name = "pass-check"
+command = [${bunBin}, "-e", "console.log('ok')"]
+required = true
+
+[[checks]]
+name = "optional-fail"
+command = [${bunBin}, "-e", "process.exit(1)"]
+required = false
+
+[critic]
+enabled = true
+model = "gemini-helium"
+effort = "low"
+`,
+        "utf8",
+      );
+
+      const passingReport = await runVerifyGate({ workingDirectory: tempDir, traceBus });
+      expect(passingReport.configFound).toBe(true);
+      expect(passingReport.passed).toBe(true);
+      expect(passingReport.results).toHaveLength(2);
+      expect(passingReport.criticConfig?.model).toBe("gemini-helium");
+      expect(passingReport.commandOutcomes.map((item) => item.status)).toEqual(["pass", "fail"]);
+
+      writeFileSync(
+        join(tempDir, ".batten", "verify.toml"),
+        `
+[[checks]]
+name = "timeout-check"
+command = [${bunBin}, "-e", "setTimeout(() => {}, 5000)"]
+timeoutMs = 80
+required = true
+`,
+        "utf8",
+      );
+
+      const timeoutReport = await runVerifyGate({ workingDirectory: tempDir, traceBus });
+      expect(timeoutReport.passed).toBe(false);
+      expect(timeoutReport.results[0]?.timedOut).toBe(true);
+      expect(traceBus.query({ kind: "verify_gate" }).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});

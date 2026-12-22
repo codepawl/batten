@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { buildAllowTaskKey, type AutoApprovalEngine } from "@batten/core";
+import {
+  buildAllowTaskKey,
+  formatBridgePrompt,
+  type AutoApprovalEngine,
+} from "@batten/core";
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -181,10 +185,13 @@ export class CodexRpcInstance implements RuntimeInstance {
       timestamp: new Date().toISOString(),
     });
 
+    const bridgedPrompt = input.bridgePacket
+      ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
+      : input.prompt;
     const effectivePrompt =
       input.systemPromptAppend && input.systemPromptAppend.trim().length > 0
-        ? `[System note]\n${input.systemPromptAppend.trim()}\n\n${input.prompt}`
-        : input.prompt;
+        ? `[System note]\n${input.systemPromptAppend.trim()}\n\n${bridgedPrompt}`
+        : bridgedPrompt;
     const timeoutMs = input.timeoutMs ?? 180000;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 

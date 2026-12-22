@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -8,22 +9,30 @@ import {
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
+  DEFAULT_CRITIC_OPTIONS,
+  forkThreadWithBridge,
   inspectProviderStatus,
   loadProviderCatalog,
   loadProviderProfiles,
+  runCrossVendorCritic,
+  runVerifyGate,
   SqliteSessionStore,
   TraceBus,
+  WorkspaceManager,
+  type CriticExecutionAdapter,
   type FallbackClassifier,
   type TraceKind,
 } from "@batten/core";
 import {
   ApprovalDecisionActionSchema,
+  ContextBridgePacketSchema,
   ExecutionModeSchema,
   NodeKindSchema,
   ReasoningEffortSchema,
   WorkspaceModeSchema,
   type ApprovalDecision,
   type ApprovalRequest,
+  type ContextBridgePacket,
   type RuntimeInstance,
   type ThreadEvent,
 } from "@batten/protocol";
@@ -69,6 +78,20 @@ const AppendNodeBodySchema = z.object({
 const ForkThreadBodySchema = z.object({
   fromNodeId: z.string().min(1),
   label: z.string().min(1),
+  targetProfileId: z.string().min(1).optional(),
+  sourceProfileId: z.string().min(1).optional(),
+  goal: z.string().min(1).optional(),
+  includeGitDiff: z.boolean().optional(),
+  switchToNewBranch: z.boolean().optional(),
+});
+
+const CriticBodySchema = z.object({
+  profileId: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
+  effort: ReasoningEffortSchema.optional(),
+  goal: z.string().min(1).optional(),
+  diffOverride: z.string().optional(),
+  timeoutMs: z.number().int().positive().max(300_000).optional(),
 });
 
 const SwitchBranchBodySchema = z.object({
@@ -123,6 +146,7 @@ export interface RunningDaemon {
   store: SqliteSessionStore;
   guardClient: GuardClient;
   traceBus: TraceBus;
+  workspaceManager: WorkspaceManager;
   approvalEngine: AutoApprovalEngine;
   driverRegistry: DriverRegistry;
   broadcast: (event: unknown) => void;
@@ -217,6 +241,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     new TraceBus({
       filePath: join(dataDirectory, "logs", "trace.jsonl"),
     });
+  const workspaceManager = new WorkspaceManager({ dataDirectory, traceBus });
   const guardClient = new GuardClient(guardBinaryPath, { traceBus });
   const approvalEngine = new AutoApprovalEngine({
     guardEvaluator: guardClient,
@@ -511,8 +536,32 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!bodyResult.ok) {
           return reply({ error: bodyResult.error }, 400);
         }
-        const thread = store.createThread(bodyResult.data);
-        return reply({ thread }, 201);
+        const threadId = `thread-${randomUUID()}`;
+        let lease;
+        try {
+          lease = workspaceManager.acquire({
+            threadId,
+            workingDirectory: bodyResult.data.workingDirectory,
+            requestedMode: bodyResult.data.workspaceMode,
+          });
+        } catch (workspaceError) {
+          return reply(
+            {
+              error:
+                workspaceError instanceof Error
+                  ? workspaceError.message
+                  : String(workspaceError),
+            },
+            400,
+          );
+        }
+        const thread = store.createThread({
+          id: threadId,
+          title: bodyResult.data.title,
+          workingDirectory: lease.effectiveDirectory,
+          workspaceMode: lease.mode,
+        });
+        return reply({ thread, workspace: lease }, 201);
       }
 
       if (pathname === "/api/search" && request.method === "GET") {
@@ -554,12 +603,155 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             }
           }
           clearPendingApprovalsForScope(threadId);
+          workspaceManager.release(threadId);
           const deleted = store.deleteThread(threadId);
           if (!deleted) {
             return reply({ error: "thread_not_found" }, 404);
           }
           return reply({ ok: true });
         }
+      }
+
+      const workspaceMatch = /^\/api\/threads\/([^/]+)\/workspace$/.exec(pathname);
+      if (workspaceMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(workspaceMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const lease = workspaceManager.getLease(threadId);
+        if (lease) {
+          return reply({ workspace: lease });
+        }
+        return reply({
+          workspace: {
+            threadId: thread.id,
+            mode: thread.workspaceMode,
+            originalDirectory: thread.workingDirectory,
+            effectiveDirectory: thread.workingDirectory,
+            repoRoot: null,
+            worktreePath: null,
+            branchName: null,
+            undoDir: null,
+            snapshotCount: 0,
+            createdAt: thread.createdAt,
+          },
+        });
+      }
+
+      const undoMatch = /^\/api\/threads\/([^/]+)\/undo$/.exec(pathname);
+      if (undoMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(undoMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        try {
+          const result = workspaceManager.undo(threadId);
+          return reply({ ok: true, ...result });
+        } catch (undoError) {
+          return reply(
+            {
+              error: undoError instanceof Error ? undoError.message : String(undoError),
+            },
+            400,
+          );
+        }
+      }
+
+      const verifyMatch = /^\/api\/threads\/([^/]+)\/verify$/.exec(pathname);
+      if (verifyMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(verifyMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        try {
+          const report = await runVerifyGate({
+            workingDirectory: thread.workingDirectory,
+            traceBus,
+            threadId,
+            branchId: thread.activeBranchId,
+          });
+          return reply({ report });
+        } catch (verifyError) {
+          return reply(
+            {
+              error: verifyError instanceof Error ? verifyError.message : String(verifyError),
+            },
+            400,
+          );
+        }
+      }
+
+      const criticMatch = /^\/api\/threads\/([^/]+)\/critic$/.exec(pathname);
+      if (criticMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(criticMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, CriticBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const criticAdapter: CriticExecutionAdapter = {
+          async runReview(prompt, criticOptions) {
+            const loadedProviders = loadProviderProfiles(providerDirectories);
+            const profile = loadedProviders.profiles.find(
+              (candidate) => candidate.id === criticOptions.profileId,
+            );
+            if (!profile) {
+              throw new Error(`Critic provider profile '${criticOptions.profileId}' not found`);
+            }
+            const instance = await driverRegistry.createInstance(profile, {
+              workingDirectory: criticOptions.workingDirectory,
+            });
+            let textOutput = "";
+            try {
+              await instance.startTurn(
+                {
+                  threadId: `critic-${threadId}`,
+                  branchId: "review",
+                  prompt,
+                  model: criticOptions.model,
+                  reasoningEffort: criticOptions.effort,
+                  mode: "plan",
+                  timeoutMs: criticOptions.timeoutMs,
+                  workingDirectory: criticOptions.workingDirectory,
+                },
+                (event) => {
+                  if (event.type === "text_delta") {
+                    textOutput += event.delta;
+                  } else if (event.type === "approval_requested") {
+                    void instance.resolveApproval({
+                      approvalId: event.request.approvalId,
+                      action: "deny_and_continue",
+                      decidedBy: "guard",
+                      decidedAt: new Date().toISOString(),
+                    });
+                  }
+                },
+              );
+              return textOutput;
+            } finally {
+              await instance.dispose().catch(() => {});
+            }
+          },
+        };
+        const review = await runCrossVendorCritic({
+          workingDirectory: thread.workingDirectory,
+          goal: bodyResult.data.goal ?? thread.title,
+          adapter: criticAdapter,
+          profileId: bodyResult.data.profileId ?? DEFAULT_CRITIC_OPTIONS.profileId,
+          model: bodyResult.data.model ?? DEFAULT_CRITIC_OPTIONS.model,
+          effort: bodyResult.data.effort ?? DEFAULT_CRITIC_OPTIONS.effort,
+          diffOverride: bodyResult.data.diffOverride,
+          timeoutMs: bodyResult.data.timeoutMs ?? DEFAULT_CRITIC_OPTIONS.timeoutMs,
+          traceBus,
+          threadId,
+          branchId: thread.activeBranchId,
+        });
+        return reply({ review });
       }
 
       const branchesMatch = /^\/api\/threads\/([^/]+)\/branches$/.exec(pathname);
@@ -658,7 +850,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const forkMatch = /^\/api\/threads\/([^/]+)\/fork$/.exec(pathname);
       if (forkMatch && request.method === "POST") {
         const threadId = decodeURIComponent(forkMatch[1] ?? "");
-        if (!store.getThread(threadId)) {
+        const thread = store.getThread(threadId);
+        if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
         const bodyResult = await parseJsonBody(request, ForkThreadBodySchema);
@@ -666,9 +859,31 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: bodyResult.error }, 400);
         }
         try {
+          if (bodyResult.data.targetProfileId) {
+            const sourceNodes = store.getBranchNodes(threadId, thread.activeBranchId);
+            const sourceNode =
+              sourceNodes.find((node) => node.id === bodyResult.data.fromNodeId) ??
+              sourceNodes[sourceNodes.length - 1];
+            const bridged = forkThreadWithBridge({
+              store,
+              threadId,
+              fromNodeId: bodyResult.data.fromNodeId,
+              label: bodyResult.data.label,
+              sourceBranchId: thread.activeBranchId,
+              sourceProfileId:
+                bodyResult.data.sourceProfileId ?? sourceNode?.profileId ?? "unknown",
+              targetProfileId: bodyResult.data.targetProfileId,
+              workingDirectory: thread.workingDirectory,
+              goal: bodyResult.data.goal,
+              includeGitDiff: bodyResult.data.includeGitDiff,
+              switchToNewBranch: bodyResult.data.switchToNewBranch,
+            });
+            return reply(bridged, 201);
+          }
           const branch = store.forkBranch({
             threadId,
-            ...bodyResult.data,
+            fromNodeId: bodyResult.data.fromNodeId,
+            label: bodyResult.data.label,
           });
           return reply({ branch }, 201);
         } catch (forkError) {
@@ -721,6 +936,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           );
         }
 
+        const existingBranchNodes = store.getBranchNodes(threadId, branchId);
+        const latestExistingNode = existingBranchNodes[existingBranchNodes.length - 1];
+        let pendingBridgePacket: ContextBridgePacket | undefined;
+        if (latestExistingNode?.kind === "handoff_checkpoint") {
+          const parsedPacket = ContextBridgePacketSchema.safeParse(latestExistingNode.payload);
+          if (parsedPacket.success) {
+            pendingBridgePacket = parsedPacket.data;
+          }
+        }
+
         let userNode;
         try {
           userNode = store.appendNode({
@@ -769,6 +994,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               timeoutMs: bodyResult.data.timeoutMs,
               vendorOptions: bodyResult.data.vendorOptions,
               workingDirectory: thread.workingDirectory,
+              bridgePacket: pendingBridgePacket,
             },
             (event) => {
               collectedEvents.push(event);
@@ -1013,6 +1239,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     store,
     guardClient,
     traceBus,
+    workspaceManager,
     approvalEngine,
     driverRegistry,
     broadcast,

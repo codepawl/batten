@@ -488,4 +488,224 @@ for await (const chunk of process.stdin) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("supports auto-worktree, undo-snapshot, bridged fork injection, verify, and critic routes", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-m3b-"));
+    const repoDirectory = join(tempDirectory, "repo");
+    const nonGitDirectory = join(tempDirectory, "plain");
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(repoDirectory, { recursive: true });
+    mkdirSync(nonGitDirectory, { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const runGit = (args: string[]) => {
+      const result = Bun.spawnSync(["git", "-C", repoDirectory, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(" ")} failed`);
+      }
+    };
+    runGit(["init"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    runGit(["config", "user.name", "Test User"]);
+    writeFileSync(join(repoDirectory, "file.ts"), "export const value = 1;\n", "utf8");
+    runGit(["add", "file.ts"]);
+    runGit(["commit", "-m", "init"]);
+
+    const mockBridgeScript = join(tempDirectory, "mock-bridge-acp.mjs");
+    writeFileSync(
+      mockBridgeScript,
+      `
+const decoder = new TextDecoder();
+let remainder = "";
+function send(payload) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...payload }) + "\\n");
+}
+for await (const chunk of process.stdin) {
+  remainder += decoder.decode(chunk, { stream: true });
+  let newlineIndex = remainder.indexOf("\\n");
+  while (newlineIndex >= 0) {
+    const line = remainder.slice(0, newlineIndex).trim();
+    remainder = remainder.slice(newlineIndex + 1);
+    if (line) {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({ id: message.id, result: { protocolVersion: 1 } });
+      } else if (message.method === "session/new") {
+        send({ id: message.id, result: { sessionId: "bridge-1", models: { availableModels: [] } } });
+      } else if (message.method === "session/prompt") {
+        const promptText = message.params?.prompt?.[0]?.text ?? "";
+        const isCritic = promptText.includes("Static code review ONLY");
+        const reply = isCritic
+          ? JSON.stringify({ verdict: "bug", summary: "Found bad return.", findings: [{ file: "file.ts", line: 1, severity: "high", summary: "Bad value" }] })
+          : promptText.includes("[Batten Context Bridge]") ? "BRIDGED_OK" : "NO_BRIDGE";
+        send({ method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: reply } } } });
+        send({ id: message.id, result: { stopReason: "end_turn" } });
+      } else if (message.id !== undefined) {
+        send({ id: message.id, result: {} });
+      }
+    }
+    newlineIndex = remainder.indexOf("\\n");
+  }
+}
+`,
+      "utf8",
+    );
+
+    const escapedExec = JSON.stringify(process.execPath);
+    const escapedScript = JSON.stringify(mockBridgeScript);
+    writeFileSync(
+      join(providersDirectory, "bridge-acp.toml"),
+      `id = "bridge-acp"\nlabel = "Bridge ACP"\ndriver = "acp"\ncommand = [${escapedExec}, "run", ${escapedScript}]\ndefaultModel = ""\nenabled = true\n`,
+      "utf8",
+    );
+
+    mkdirSync(join(repoDirectory, ".batten"), { recursive: true });
+    writeFileSync(
+      join(repoDirectory, ".batten", "verify.toml"),
+      `[[checks]]\nname = "smoke"\ncommand = [${escapedExec}, "-e", "console.log('ok')"]\nrequired = true\n`,
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const firstGitThread = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Git 1", workingDirectory: repoDirectory }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string }; workspace: { mode: string } };
+      expect(firstGitThread.workspace.mode).toBe("direct");
+
+      const secondGitThread = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Git 2", workingDirectory: repoDirectory }),
+        })
+      ).json()) as { thread: { id: string }; workspace: { mode: string; worktreePath: string | null } };
+      expect(secondGitThread.workspace.mode).toBe("auto-worktree");
+      expect(secondGitThread.workspace.worktreePath).not.toBeNull();
+
+      const plainThread = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Plain", workingDirectory: nonGitDirectory }),
+        })
+      ).json()) as { thread: { id: string }; workspace: { mode: string } };
+      expect(plainThread.workspace.mode).toBe("undo-snapshot");
+
+      const plainFile = join(nonGitDirectory, "doc.txt");
+      writeFileSync(plainFile, "before", "utf8");
+      daemon.workspaceManager.captureFileSnapshot(plainThread.thread.id, plainFile);
+      writeFileSync(plainFile, "after", "utf8");
+
+      const undoJson = (await (
+        await fetch(`${daemon.url}/api/threads/${plainThread.thread.id}/undo`, {
+          method: "POST",
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { ok: boolean; restored: string[] };
+      expect(undoJson.ok).toBe(true);
+      expect(undoJson.restored).toEqual(["doc.txt"]);
+
+      const wsJson = (await (
+        await fetch(`${daemon.url}/api/threads/${secondGitThread.thread.id}/workspace`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { workspace: { mode: string } };
+      expect(wsJson.workspace.mode).toBe("auto-worktree");
+
+      // Edit file in first Git repo thread, append node, fork with bridge, and verify next turn receives bridge.
+      writeFileSync(join(repoDirectory, "file.ts"), "export const value = 999;\n", "utf8");
+      const nodeRes = (await (
+        await fetch(`${daemon.url}/api/threads/${firstGitThread.thread.id}/nodes`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            branchId: firstGitThread.thread.activeBranchId,
+            kind: "user_message",
+            profileId: "codex-personal",
+            payload: { text: "Change value to 999" },
+          }),
+        })
+      ).json()) as { node: { id: string } };
+
+      const forkRes = await fetch(`${daemon.url}/api/threads/${firstGitThread.thread.id}/fork`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          fromNodeId: nodeRes.node.id,
+          label: "to-bridge",
+          targetProfileId: "bridge-acp",
+          switchToNewBranch: true,
+        }),
+      });
+      expect(forkRes.status).toBe(201);
+      const forkJson = (await forkRes.json()) as {
+        branch: { id: string };
+        checkpointNode: { kind: string };
+        bridgePacket: { changedFiles: string[] };
+      };
+      expect(forkJson.checkpointNode.kind).toBe("handoff_checkpoint");
+      expect(forkJson.bridgePacket.changedFiles).toContain("file.ts");
+
+      const bridgedTurnJson = (await (
+        await fetch(`${daemon.url}/api/threads/${firstGitThread.thread.id}/turns?wait=true`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            profileId: "bridge-acp",
+            branchId: forkJson.branch.id,
+            prompt: "continue please",
+          }),
+        })
+      ).json()) as { ok: boolean; assistantText: string };
+      expect(bridgedTurnJson.ok).toBe(true);
+      expect(bridgedTurnJson.assistantText).toBe("BRIDGED_OK");
+
+      const verifyJson = (await (
+        await fetch(`${daemon.url}/api/threads/${firstGitThread.thread.id}/verify`, {
+          method: "POST",
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { report: { passed: boolean; configFound: boolean } };
+      expect(verifyJson.report.configFound).toBe(true);
+      expect(verifyJson.report.passed).toBe(true);
+
+      const criticJson = (await (
+        await fetch(`${daemon.url}/api/threads/${firstGitThread.thread.id}/critic`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ profileId: "bridge-acp", model: "mock", effort: "low" }),
+        })
+      ).json()) as { review: { verdict: string; findings: Array<{ severity: string }> } };
+      expect(criticJson.review.verdict).toBe("bug");
+      expect(criticJson.review.findings[0]?.severity).toBe("high");
+
+      await fetch(`${daemon.url}/api/threads/${secondGitThread.thread.id}`, {
+        method: "DELETE",
+        headers: { Cookie: cookie },
+      });
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

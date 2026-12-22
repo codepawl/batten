@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TraceBus } from "./trace-bus";
+import { WorkspaceManager } from "./workspace-manager";
+
+function initTempGitRepo(): string {
+  const repoDir = mkdtempSync(join(tmpdir(), "batten-ws-git-"));
+  const runGit = (args: string[]) => {
+    const result = Bun.spawnSync(["git", "-C", repoDir, ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(`git ${args.join(" ")} failed: ${new TextDecoder().decode(result.stderr)}`);
+    }
+  };
+  runGit(["init"]);
+  runGit(["config", "user.email", "test@example.com"]);
+  runGit(["config", "user.name", "Test User"]);
+  writeFileSync(join(repoDir, "README.md"), "# demo\n", "utf8");
+  runGit(["add", "README.md"]);
+  runGit(["commit", "-m", "init"]);
+  return repoDir;
+}
+
+describe("WorkspaceManager", () => {
+  test("uses direct for first Git thread and auto-worktree for concurrent second thread", () => {
+    const repoDir = initTempGitRepo();
+    const dataDir = mkdtempSync(join(tmpdir(), "batten-ws-data-"));
+    const traceBus = new TraceBus();
+    const manager = new WorkspaceManager({ dataDirectory: dataDir, traceBus });
+    try {
+      const firstLease = manager.acquire({ threadId: "thread-one", workingDirectory: repoDir });
+      expect(firstLease.mode).toBe("direct");
+      expect(firstLease.worktreePath).toBeNull();
+
+      const secondLease = manager.acquire({ threadId: "thread-two", workingDirectory: repoDir });
+      expect(secondLease.mode).toBe("auto-worktree");
+      expect(secondLease.worktreePath).not.toBeNull();
+      expect(existsSync(secondLease.effectiveDirectory)).toBe(true);
+
+      // Dirty worktree must be preserved on non-force release.
+      writeFileSync(join(secondLease.effectiveDirectory, "dirty.txt"), "keep me", "utf8");
+      const dirtyRelease = manager.release("thread-two");
+      expect(dirtyRelease.dirtySkipped).toBe(true);
+      expect(existsSync(secondLease.effectiveDirectory)).toBe(true);
+
+      // Clean up via git worktree remove --force directly.
+      Bun.spawnSync(["git", "-C", repoDir, "worktree", "remove", "--force", secondLease.worktreePath!]);
+
+      // With thread-one still active, a new thread gets auto-worktree again.
+      const thirdLease = manager.acquire({ threadId: "thread-three", workingDirectory: repoDir });
+      expect(thirdLease.mode).toBe("auto-worktree");
+      const forcedRelease = manager.release("thread-three", { force: true });
+      expect(forcedRelease.removedWorktree).toBe(true);
+      expect(existsSync(thirdLease.worktreePath!)).toBe(false);
+      manager.release("thread-one");
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("handles non-Git undo-snapshot mode, double-capture preservation, undo, and traversal guard", () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "batten-ws-nongit-"));
+    const dataDir = mkdtempSync(join(tmpdir(), "batten-ws-data-"));
+    const manager = new WorkspaceManager({ dataDirectory: dataDir });
+    try {
+      const existingFile = join(projectDir, "notes.txt");
+      const newFile = join(projectDir, "sub", "created.txt");
+      writeFileSync(existingFile, "original-v1", "utf8");
+
+      const lease = manager.acquire({ threadId: "non-git-1", workingDirectory: projectDir });
+      expect(lease.mode).toBe("undo-snapshot");
+
+      expect(() =>
+        manager.captureFileSnapshot("non-git-1", join(projectDir, "..", "escape.txt")),
+      ).toThrow("escapes workspace root");
+
+      const firstCapture = manager.captureFileSnapshot("non-git-1", existingFile);
+      expect(firstCapture.captured).toBe(true);
+      expect(firstCapture.existed).toBe(true);
+
+      // Edit file twice and recapture -> original-v1 must stay preserved.
+      writeFileSync(existingFile, "edited-v2", "utf8");
+      const duplicateCapture = manager.captureFileSnapshot("non-git-1", existingFile);
+      expect(duplicateCapture.captured).toBe(false);
+
+      const newCapture = manager.captureFileSnapshot("non-git-1", newFile);
+      expect(newCapture.captured).toBe(true);
+      expect(newCapture.existed).toBe(false);
+      mkdirSync(join(projectDir, "sub"), { recursive: true });
+      writeFileSync(newFile, "brand-new", "utf8");
+
+      const undone = manager.undo("non-git-1");
+      expect(undone.restored).toEqual(["notes.txt"]);
+      expect(undone.deleted).toEqual(["sub/created.txt"]);
+      expect(readFileSync(existingFile, "utf8")).toBe("original-v1");
+      expect(existsSync(newFile)).toBe(false);
+      expect(manager.getLease("non-git-1")?.snapshotCount).toBe(0);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
