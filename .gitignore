@@ -1,0 +1,14 @@
+node_modules/
+dist/
+target/
+*.log
+*.err
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.batten/
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

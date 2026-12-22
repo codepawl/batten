@@ -1,0 +1,15 @@
+{
+  "name": "@batten/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "batten": "./src/main.ts"
+  },
+  "dependencies": {
+    "@batten/adapters": "workspace:*",
+    "@batten/core": "workspace:*",
+    "@batten/daemon": "workspace:*",
+    "@batten/protocol": "workspace:*"
+  }
+}

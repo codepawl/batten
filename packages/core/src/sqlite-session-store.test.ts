@@ -1,0 +1,231 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  inspectProviderStatus,
+  loadProviderCatalog,
+  loadProviderProfiles,
+  SqliteSessionStore,
+} from "./index";
+
+describe("SqliteSessionStore", () => {
+  test("applies strict WAL, busy_timeout, and memory PRAGMAs", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-store-"));
+    const databasePath = join(tempDirectory, "sessions.sqlite");
+    const store = new SqliteSessionStore(databasePath);
+
+    try {
+      expect(String(store.getPragmaValue("journal_mode")).toLowerCase()).toBe("wal");
+      expect(Number(store.getPragmaValue("synchronous"))).toBe(1);
+      expect(Number(store.getPragmaValue("temp_store"))).toBe(2);
+      expect(Number(store.getPragmaValue("cache_size"))).toBe(-8000);
+      expect(Number(store.getPragmaValue("mmap_size"))).toBe(67108864);
+      expect(Number(store.getPragmaValue("busy_timeout"))).toBe(5000);
+      expect(Number(store.getPragmaValue("foreign_keys"))).toBe(1);
+      store.checkpoint();
+    } finally {
+      store.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("round-trips compressed payloads over 4096 bytes with zstd", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const thread = store.createThread({
+        title: "Compression test",
+        workingDirectory: "C:/repo",
+      });
+      const smallNode = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        kind: "user_message",
+        payload: { text: "short prompt" },
+      });
+      const largeContent = "batten-zstd-payload-".repeat(400);
+      const largeNode = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        kind: "assistant_message",
+        payload: { text: largeContent },
+      });
+
+      expect(store.getNodePayloadCodec(smallNode.id)).toBe("json");
+      expect(store.getNodePayloadCodec(largeNode.id)).toBe("zstd");
+      expect(store.getNode(largeNode.id)?.payload["text"]).toBe(largeContent);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("supports DAG fork, branch switch, title update, delete with FTS cleanup, and rich markdown export", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const thread = store.createThread({
+        title: "Forking workflow",
+        workingDirectory: "C:/workspace/batten",
+      });
+      const rootNode = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        kind: "user_message",
+        profileId: "codex-personal",
+        model: "gpt-6.3-astra",
+        payload: { text: "Design the SQLite storage layer with zstd" },
+      });
+      const secondNode = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "codex-personal",
+        model: "gpt-6.3-astra",
+        payload: { text: "Created WAL schema and FTS5 index" },
+      });
+
+      const forkedBranch = store.forkBranch({
+        threadId: thread.id,
+        fromNodeId: rootNode.id,
+        label: "agy-alternative",
+      });
+      store.appendNode({
+        threadId: thread.id,
+        branchId: forkedBranch.id,
+        kind: "tool_call",
+        payload: { toolName: "read_file", arguments: { Path: "README.md" } },
+      });
+      store.appendNode({
+        threadId: thread.id,
+        branchId: forkedBranch.id,
+        kind: "tool_result",
+        payload: { status: "ok", exitCode: 0, summary: "README.md" },
+      });
+      store.appendNode({
+        threadId: thread.id,
+        branchId: forkedBranch.id,
+        kind: "file_diff",
+        payload: { filePath: "README.md", patch: "+hello" },
+      });
+      store.appendNode({
+        threadId: thread.id,
+        branchId: forkedBranch.id,
+        kind: "approval",
+        payload: { action: "allow_once", decidedBy: "user" },
+      });
+      const forkedReply = store.appendNode({
+        threadId: thread.id,
+        branchId: forkedBranch.id,
+        kind: "assistant_message",
+        profileId: "agy-main",
+        model: "gemini-helium",
+        payload: {
+          text: "Alternative fork using recursive CTE lineage",
+          reasoning: "Checked SQLite page size constraints",
+          usage: { inputTokens: 120, outputTokens: 30, cachedTokens: 60 },
+        },
+      });
+
+      const mainBranchId = store
+        .listBranches(thread.id)
+        .find((branch) => branch.label === "main")?.id;
+      expect(mainBranchId).toBeDefined();
+
+      const updated = store.updateThreadTitle(thread.id, "Renamed workflow");
+      expect(updated?.title).toBe("Renamed workflow");
+
+      const switched = store.switchBranch(thread.id, mainBranchId as string);
+      expect(switched.activeBranchId).toBe(mainBranchId as string);
+
+      const mainPath = store.getBranchNodes(thread.id, mainBranchId);
+      const forkPath = store.getBranchNodes(thread.id, forkedBranch.id);
+
+      expect(mainPath.map((node) => node.id)).toEqual([rootNode.id, secondNode.id]);
+      expect(forkPath).toHaveLength(6);
+
+      const searchHits = store.searchText("recursive lineage");
+      expect(searchHits).toHaveLength(1);
+      expect(searchHits[0]?.nodeId).toBe(forkedReply.id);
+
+      const jsonlLines = store.exportJsonl(thread.id, forkedBranch.id).split("\n");
+      expect(jsonlLines).toHaveLength(6);
+      expect(JSON.parse(jsonlLines[5] ?? "{}").id).toBe(forkedReply.id);
+
+      const markdown = store.exportMarkdown(thread.id, forkedBranch.id);
+      expect(markdown).toContain("# Renamed workflow");
+      expect(markdown).toContain("Tool: `read_file`");
+      expect(markdown).toContain("Status: `ok` (exit 0) README.md");
+      expect(markdown).toContain("```diff");
+      expect(markdown).toContain("Decision: `allow_once` by `user`");
+      expect(markdown).toContain("<details><summary>Thinking</summary>");
+      expect(markdown).toContain("_Tokens: 120in/30out (60 cached)_");
+
+      expect(store.deleteThread(thread.id)).toBe(true);
+      expect(store.getThread(thread.id)).toBeNull();
+      expect(store.searchText("recursive lineage")).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("loadProviderProfiles and catalog", () => {
+  test("loads all 7 starter TOML templates and inspects env readiness without leaking secrets", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-providers-"));
+    try {
+      const templatesDirectory = join(import.meta.dir, "../../../templates/providers");
+      writeFileSync(join(tempDirectory, "broken.toml"), 'id = "broken"\ndriver = "acp"\n');
+
+      const result = loadProviderProfiles([templatesDirectory, tempDirectory]);
+      expect(result.profiles.length).toBe(7);
+      expect(result.profiles.map((profile) => profile.id).sort()).toEqual([
+        "agy-main",
+        "anthropic-api",
+        "claude-cli",
+        "codex-personal",
+        "local-llamacpp",
+        "local-ollama",
+        "openai-api",
+      ]);
+      expect(result.errors).toHaveLength(1);
+
+      const catalog = loadProviderCatalog(templatesDirectory, tempDirectory);
+      expect(catalog.templates).toHaveLength(7);
+      const openaiStatus = catalog.statuses.find(
+        (entry) => entry.profile.id === "openai-api",
+      );
+      expect(openaiStatus).toBeDefined();
+      expect(openaiStatus?.ready).toBe(false);
+
+      const syntheticStatus = inspectProviderStatus(
+        {
+          id: "custom-api",
+          label: "Custom API",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:9999/v1",
+          apiKeyEnv: "BATTEN_NONEXISTENT_TEST_KEY_99",
+          envKeys: [],
+          defaultModel: "m1",
+          models: [],
+          supportedEfforts: [],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: false,
+            hooks: false,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        "user",
+      );
+      expect(syntheticStatus.missingEnvKey).toBe("BATTEN_NONEXISTENT_TEST_KEY_99");
+      expect(syntheticStatus.ready).toBe(false);
+    } finally {
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+});

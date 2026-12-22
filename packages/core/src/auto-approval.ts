@@ -1,0 +1,657 @@
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import type { ApprovalRisk, ExecutionMode } from "@batten/protocol";
+
+export interface GuardEvaluation {
+  available: boolean;
+  action: "allow" | "deny" | "ask";
+  rule: string | null;
+  reason: string | null;
+}
+
+export interface GuardEvaluator {
+  check(input: {
+    tool: string;
+    command?: string;
+    paths?: string[];
+    disabledRules?: string[];
+  }): Promise<GuardEvaluation>;
+}
+
+export interface AutoApprovalInput {
+  threadId: string;
+  branchId: string;
+  toolName: string;
+  toolKind?: string;
+  mcpToolName?: string;
+  command?: string;
+  targetPaths?: string[];
+  workingDirectory: string;
+  mode?: ExecutionMode;
+  additionalDirectories?: string[];
+}
+
+export interface AutoApprovalOutcome {
+  layer: 1 | 2 | 3;
+  outcome: "allow" | "deny_and_continue" | "ask_user";
+  risk: ApprovalRisk;
+  rule: string | null;
+  reason: string;
+  decidedBy: "guard" | "classifier";
+}
+
+export type FallbackClassifier = (
+  input: AutoApprovalInput,
+) => Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string }>;
+
+const READ_ONLY_TOOLS = new Set([
+  "read",
+  "read_file",
+  "grep",
+  "glob",
+  "list",
+  "list_dir",
+  "search",
+  "find",
+  "view_file",
+]);
+
+const READ_ONLY_TOOL_KINDS = new Set([
+  "read",
+  "search",
+]);
+
+const READ_ONLY_MCP_TOOLS = new Set([
+  "ws_glob",
+  "ws_search",
+  "ws_lint",
+  "gh_list_prs",
+  "gh_list_issues",
+  "gh_batch_prs",
+  "gh_batch_issues",
+  "gemini_search_docs",
+  "gemini_get_doc",
+  "search_documents",
+  "get_documents",
+  "answer_query",
+]);
+
+const WRITE_TOOLS = new Set([
+  "write",
+  "write_file",
+  "edit",
+  "edit_file",
+  "apply_patch",
+  "file_change",
+  "delete",
+  "delete_file",
+  "remove",
+]);
+
+const SAFE_SHELL_PREFIXES = [
+  "git status",
+  "git diff",
+  "git log",
+  "git show",
+  "git rev-parse",
+  "git remote -v",
+  "bun test",
+  "bun --version",
+  "node --version",
+  "cargo test",
+  "cargo check",
+  "cargo build",
+  "cargo --version",
+  "rustc --version",
+  "tsc",
+  "rg",
+  "findstr",
+  "cat",
+  "type",
+  "head",
+  "tail",
+  "wc",
+  "tree",
+  "get-content",
+  "get-childitem",
+  "select-string",
+  "which",
+  "where",
+  "where.exe",
+  "ls",
+  "dir",
+  "echo",
+  "pwd",
+  "whoami",
+  "get-location",
+];
+
+const ONE_WAY_COMMAND_PATTERNS: Array<{ rule: string; pattern: RegExp; reason: string }> = [
+  {
+    rule: "one_way_publish",
+    pattern: /\bgit\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+push\b/i,
+    reason: "Pushing commits externally requires explicit approval.",
+  },
+  {
+    rule: "one_way_publish",
+    pattern: /\b(?:npm|bun)\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+publish\b/i,
+    reason: "Publishing a package requires explicit approval.",
+  },
+  {
+    rule: "one_way_publish",
+    pattern: /\b(?:wrangler|cf)\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+deploy\b/i,
+    reason: "Deploying infrastructure requires explicit approval.",
+  },
+  {
+    rule: "one_way_publish",
+    pattern: /\bgh\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+(?:pr\s+merge|release\s+create)\b/i,
+    reason: "Merging PRs or publishing releases requires explicit approval.",
+  },
+  {
+    rule: "one_way_external",
+    pattern: /\b(?:gmail\s+send|sendmail|x_publish)\b/i,
+    reason: "Sending external messages or posts requires explicit approval.",
+  },
+];
+
+const SENSITIVE_PATH_MARKERS = [
+  ".ssh/",
+  ".ssh\\",
+  "id_rsa",
+  "id_ed25519",
+  "credentials.json",
+  ".aws/credentials",
+  ".aws\\credentials",
+  ".npmrc",
+];
+
+const FALLBACK_DESTRUCTIVE_PATTERN = /\b(?:rm\s+-rf|rmdir\s+\/s|rd\s+\/s|remove-item\b.*-recurse|format\s+[a-z]:)\b/i;
+
+function normalizePlatformPath(rawPath: string, baseDirectory?: string): string {
+  // Strip ACP/URI-style leading slash on Windows drive paths ("/C:/repo/file.ts" -> "C:/repo/file.ts").
+  let cleaned = rawPath.replace(/^\/([a-zA-Z]:[\\/])/, "$1");
+  // Resolve drive-less Windows rooted path ("\repo\file.ts") against the workspace drive when available.
+  if (baseDirectory && /^[\\/]/.test(cleaned) && !/^[a-zA-Z]:/.test(cleaned)) {
+    const driveMatch = /^([a-zA-Z]:)/.exec(baseDirectory);
+    if (driveMatch && driveMatch[1]) {
+      cleaned = `${driveMatch[1]}${cleaned}`;
+    }
+  }
+  return cleaned;
+}
+
+function resolveRealPathOrAncestor(targetPath: string): string {
+  let current = normalize(resolve(targetPath));
+  const trailingSegments: string[] = [];
+
+  for (let depth = 0; depth < 64; depth += 1) {
+    if (existsSync(current)) {
+      try {
+        const realBase = realpathSync(current);
+        return trailingSegments.length > 0
+          ? join(realBase, ...trailingSegments.reverse())
+          : realBase;
+      } catch {
+        return trailingSegments.length > 0
+          ? join(current, ...trailingSegments.reverse())
+          : current;
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      break;
+    }
+    const baseSegment = current.slice(parent.length).replace(/^[\\/]+/, "");
+    if (baseSegment.length > 0) {
+      trailingSegments.push(baseSegment);
+    }
+    current = parent;
+  }
+
+  return normalize(resolve(targetPath));
+}
+
+function isInsideSingleRoot(targetPath: string, rootDirectory: string): boolean {
+  const cleanedRoot = normalizePlatformPath(rootDirectory);
+  const cleanedTarget = normalizePlatformPath(targetPath, cleanedRoot);
+  const resolvedRoot = resolveRealPathOrAncestor(cleanedRoot);
+  const absoluteTarget = isAbsolute(cleanedTarget)
+    ? cleanedTarget
+    : resolve(resolvedRoot, cleanedTarget);
+  const resolvedTarget = resolveRealPathOrAncestor(absoluteTarget);
+
+  const compareRoot =
+    process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
+  const compareTarget =
+    process.platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+
+  const relativePath = relative(compareRoot, compareTarget);
+  if (relativePath === "") {
+    return true;
+  }
+  if (isAbsolute(relativePath)) {
+    return false;
+  }
+  return (
+    relativePath !== ".." &&
+    !relativePath.startsWith(`..${sep}`) &&
+    !relativePath.startsWith("../") &&
+    !relativePath.startsWith("..\\")
+  );
+}
+
+function isInsideWorkspace(
+  targetPath: string,
+  workingDirectory: string,
+  additionalDirectories: string[] = [],
+): boolean {
+  const roots = [workingDirectory, ...additionalDirectories].filter(
+    (entry) => entry.length > 0,
+  );
+  return roots.some((rootDirectory) => isInsideSingleRoot(targetPath, rootDirectory));
+}
+
+function touchesSensitivePath(command: string, targetPaths: string[]): string | null {
+  const candidates = [command, ...targetPaths].filter((entry) => entry.length > 0);
+  for (const candidate of candidates) {
+    const lowered = candidate.toLowerCase();
+    for (const marker of SENSITIVE_PATH_MARKERS) {
+      if (lowered.includes(marker)) {
+        return `Touches sensitive path matching '${marker}'.`;
+      }
+    }
+    const tokens = lowered.split(/[\s"'=,;|&><]+/);
+    for (const token of tokens) {
+      const baseName = token.split(/[/\\]/).pop() ?? token;
+      if (baseName === ".env" || (baseName.startsWith(".env.") && baseName !== ".env.example")) {
+        return "Touches a .env secret file. Require explicit approval.";
+      }
+    }
+  }
+  return null;
+}
+
+function isSafeShellCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (trimmed.includes(">") || trimmed.includes("$(") || trimmed.includes("`")) {
+    return false;
+  }
+  const segments = trimmed.split(/[;&|\n]+/).map((segment) => segment.trim()).filter(Boolean);
+  if (segments.length === 0) {
+    return false;
+  }
+  return segments.every((segment) => {
+    const lowered = segment.toLowerCase();
+    return SAFE_SHELL_PREFIXES.some(
+      (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
+    );
+  });
+}
+
+export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null): string {
+  const normalizedCommand = input.command?.trim().toLowerCase() ?? "";
+  const normalizedPaths = (input.targetPaths ?? [])
+    .map((entry) => normalizePlatformPath(entry, input.workingDirectory).toLowerCase())
+    .sort()
+    .join(",");
+
+  if (rule) {
+    if (normalizedCommand.length > 0) {
+      return `rule:${rule}:cmd:${normalizedCommand}`;
+    }
+    if (normalizedPaths.length > 0) {
+      return `rule:${rule}:paths:${normalizedPaths}`;
+    }
+    return `rule:${rule}:tool:${input.toolName.toLowerCase()}`;
+  }
+  if (normalizedCommand.length > 0) {
+    return `cmd:${normalizedCommand}`;
+  }
+  if (normalizedPaths.length > 0) {
+    return `tool:${input.toolName.toLowerCase()}:paths:${normalizedPaths}`;
+  }
+  return `tool:${input.toolName.toLowerCase()}`;
+}
+
+export class AutoApprovalEngine {
+  private readonly guardEvaluator: GuardEvaluator | null;
+  private readonly maxConsecutiveDenials: number;
+  private readonly disabledGuardRules: string[];
+  private readonly classifier: FallbackClassifier | null;
+  private readonly consecutiveDenials = new Map<string, number>();
+  private readonly allowedTaskKeys = new Map<string, Set<string>>();
+
+  constructor(options?: {
+    guardEvaluator?: GuardEvaluator | null;
+    maxConsecutiveDenials?: number;
+    disabledGuardRules?: string[];
+    classifier?: FallbackClassifier | null;
+  }) {
+    this.guardEvaluator = options?.guardEvaluator ?? null;
+    this.maxConsecutiveDenials = options?.maxConsecutiveDenials ?? 3;
+    this.disabledGuardRules = options?.disabledGuardRules ?? [];
+    this.classifier = options?.classifier ?? null;
+  }
+
+  private branchKey(threadId: string, branchId: string): string {
+    return `${threadId}:${branchId}`;
+  }
+
+  allowTaskRule(threadId: string, branchId: string, key: string): void {
+    const scopeKey = this.branchKey(threadId, branchId);
+    let keys = this.allowedTaskKeys.get(scopeKey);
+    if (!keys) {
+      keys = new Set<string>();
+      this.allowedTaskKeys.set(scopeKey, keys);
+    }
+    keys.add(key);
+  }
+
+  resetBranch(threadId: string, branchId: string): void {
+    const scopeKey = this.branchKey(threadId, branchId);
+    this.consecutiveDenials.delete(scopeKey);
+    this.allowedTaskKeys.delete(scopeKey);
+  }
+
+  private isAllowedForTask(input: AutoApprovalInput, rule: string | null): boolean {
+    const keys = this.allowedTaskKeys.get(this.branchKey(input.threadId, input.branchId));
+    if (!keys) {
+      return false;
+    }
+    return keys.has(buildAllowTaskKey(input, rule));
+  }
+
+  async evaluate(input: AutoApprovalInput): Promise<AutoApprovalOutcome> {
+    const scopeKey = this.branchKey(input.threadId, input.branchId);
+    const command = input.command?.trim() ?? "";
+    const targetPaths = input.targetPaths ?? [];
+    const normalizedTool = input.toolName.trim().toLowerCase();
+    const executionMode: ExecutionMode = input.mode ?? "auto";
+    const additionalDirectories = input.additionalDirectories ?? [];
+
+    // Step 1: Rust Plane A guards run before any Layer 1 allowlist (fail closed on error/timeout).
+    if (this.guardEvaluator) {
+      let guardResult: GuardEvaluation;
+      try {
+        guardResult = await this.guardEvaluator.check({
+          tool: normalizedTool,
+          command,
+          paths: targetPaths,
+          disabledRules: this.disabledGuardRules,
+        });
+      } catch (guardError) {
+        const message =
+          guardError instanceof Error ? guardError.message : String(guardError);
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
+          rule: "guard_error",
+          reason: `Security guard check failed (${message}). Require explicit approval.`,
+          decidedBy: "guard",
+        };
+      }
+
+      if (guardResult.available && guardResult.action === "deny") {
+        const nextCount = (this.consecutiveDenials.get(scopeKey) ?? 0) + 1;
+        this.consecutiveDenials.set(scopeKey, nextCount);
+        const reasonText =
+          guardResult.reason ?? `Blocked by Rust guard '${guardResult.rule ?? "unknown"}'.`;
+
+        if (nextCount >= this.maxConsecutiveDenials) {
+          return {
+            layer: 3,
+            outcome: "ask_user",
+            risk: "one_way",
+            rule: guardResult.rule,
+            reason: `Escalated after ${nextCount} consecutive denials: ${reasonText}`,
+            decidedBy: "guard",
+          };
+        }
+
+        return {
+          layer: 2,
+          outcome: "deny_and_continue",
+          risk: "guarded",
+          rule: guardResult.rule,
+          reason: reasonText,
+          decidedBy: "guard",
+        };
+      }
+
+      if (guardResult.available && guardResult.action === "ask") {
+        if (this.isAllowedForTask(input, guardResult.rule)) {
+          this.consecutiveDenials.delete(scopeKey);
+          return {
+            layer: 1,
+            outcome: "allow",
+            risk: "reversible",
+            rule: guardResult.rule,
+            reason: "Previously approved for this task branch.",
+            decidedBy: "guard",
+          };
+        }
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
+          rule: guardResult.rule,
+          reason:
+            guardResult.reason ?? `Guard '${guardResult.rule ?? "unknown"}' requires approval.`,
+          decidedBy: "guard",
+        };
+      }
+    }
+
+    // Step 2: TypeScript Layer 3 fallback (sensitive paths, one-way commands, out-of-workspace writes).
+    const sensitiveReason = touchesSensitivePath(command, targetPaths);
+    if (sensitiveReason) {
+      if (this.isAllowedForTask(input, "sensitive_path")) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: "sensitive_path",
+          reason: "Sensitive path access approved for this task branch.",
+          decidedBy: "guard",
+        };
+      }
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "sensitive_path",
+        reason: sensitiveReason,
+        decidedBy: "guard",
+      };
+    }
+
+    for (const candidate of ONE_WAY_COMMAND_PATTERNS) {
+      if (candidate.pattern.test(command)) {
+        if (this.isAllowedForTask(input, candidate.rule)) {
+          this.consecutiveDenials.delete(scopeKey);
+          return {
+            layer: 1,
+            outcome: "allow",
+            risk: "reversible",
+            rule: candidate.rule,
+            reason: "Action approved for this task branch.",
+            decidedBy: "guard",
+          };
+        }
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
+          rule: candidate.rule,
+          reason: candidate.reason,
+          decidedBy: "guard",
+        };
+      }
+    }
+
+    if (WRITE_TOOLS.has(normalizedTool) && targetPaths.length > 0) {
+      const outsidePath = targetPaths.find(
+        (targetPath) =>
+          !isInsideWorkspace(targetPath, input.workingDirectory, additionalDirectories),
+      );
+      if (outsidePath) {
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
+          rule: "outside_workspace",
+          reason: `Write or delete outside workspace root: ${outsidePath}`,
+          decidedBy: "guard",
+        };
+      }
+    }
+
+    // Step 3: Layer 1 silent allow for read-only tools (does NOT reset consecutiveDenials).
+    const normalizedMcpTool = input.mcpToolName?.trim().toLowerCase() ?? "";
+    const normalizedToolKind = input.toolKind?.trim().toLowerCase() ?? "";
+    const isReadOnlyMcpCall =
+      normalizedTool === "call_mcp_tool" &&
+      normalizedMcpTool.length > 0 &&
+      READ_ONLY_MCP_TOOLS.has(normalizedMcpTool);
+    const isReadOnlyKind =
+      normalizedTool !== "call_mcp_tool" &&
+      command.length === 0 &&
+      normalizedToolKind.length > 0 &&
+      READ_ONLY_TOOL_KINDS.has(normalizedToolKind);
+
+    if (READ_ONLY_TOOLS.has(normalizedTool) || isReadOnlyMcpCall || isReadOnlyKind) {
+      return {
+        layer: 1,
+        outcome: "allow",
+        risk: "reversible",
+        rule: null,
+        reason: "Read-only tool allowed silently.",
+        decidedBy: "guard",
+      };
+    }
+
+    if (executionMode === "plan") {
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "plan_mode",
+        reason: "Plan mode blocks mutations and shell execution without explicit approval.",
+        decidedBy: "guard",
+      };
+    }
+
+    if (executionMode === "ask") {
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "ask_mode",
+        reason: `Ask mode requires explicit approval for '${normalizedTool}'.`,
+        decidedBy: "guard",
+      };
+    }
+
+    if (WRITE_TOOLS.has(normalizedTool)) {
+      const allInside =
+        targetPaths.length > 0 &&
+        targetPaths.every((targetPath) =>
+          isInsideWorkspace(targetPath, input.workingDirectory, additionalDirectories),
+        );
+      if (allInside) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: null,
+          reason: "Workspace-contained edit allowed silently.",
+          decidedBy: "guard",
+        };
+      }
+    }
+
+    if (isSafeShellCommand(command)) {
+      this.consecutiveDenials.delete(scopeKey);
+      return {
+        layer: 1,
+        outcome: "allow",
+        risk: "reversible",
+        rule: null,
+        reason: "Reversible shell command allowed silently.",
+        decidedBy: "guard",
+      };
+    }
+
+    // Step 4: Unclassified action -> optional classifier, else cautious default.
+    if (this.classifier) {
+      const classified = await this.classifier(input);
+      if (classified.outcome === "allow") {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 2,
+          outcome: "allow",
+          risk: "guarded",
+          rule: "classifier",
+          reason: classified.reason,
+          decidedBy: "classifier",
+        };
+      }
+      if (classified.outcome === "deny_and_continue") {
+        const nextCount = (this.consecutiveDenials.get(scopeKey) ?? 0) + 1;
+        this.consecutiveDenials.set(scopeKey, nextCount);
+        if (nextCount >= this.maxConsecutiveDenials) {
+          return {
+            layer: 3,
+            outcome: "ask_user",
+            risk: "one_way",
+            rule: "classifier",
+            reason: `Escalated after ${nextCount} consecutive denials: ${classified.reason}`,
+            decidedBy: "classifier",
+          };
+        }
+        return {
+          layer: 2,
+          outcome: "deny_and_continue",
+          risk: "guarded",
+          rule: "classifier",
+          reason: classified.reason,
+          decidedBy: "classifier",
+        };
+      }
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "classifier",
+        reason: classified.reason,
+        decidedBy: "classifier",
+      };
+    }
+
+    if (FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "destructive_command",
+        reason: "Unclassified destructive shell command requires approval.",
+        decidedBy: "classifier",
+      };
+    }
+
+    return {
+      layer: 3,
+      outcome: "ask_user",
+      risk: "one_way",
+      rule: "unclassified",
+      reason: `Unclassified action '${normalizedTool}' requires explicit approval.`,
+      decidedBy: "classifier",
+    };
+  }
+}

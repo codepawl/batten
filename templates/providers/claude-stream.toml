@@ -1,0 +1,17 @@
+id = "claude-cli"
+label = "Claude CLI (stream-json)"
+driver = "stream-cli"
+command = ["claude", "-p", "--output-format", "stream-json"]
+envKeys = []
+defaultModel = ""
+defaultMode = "auto"
+enabled = true
+
+[capabilities]
+streaming = true
+fork = false
+hooks = true
+mcpHttp = false
+images = true
+reasoningEffort = false
+resume = true

@@ -1,0 +1,19 @@
+id = "agy-main"
+label = "Antigravity (ACP)"
+driver = "acp"
+command = ["agy", "acp", "--stdio"]
+envKeys = []
+defaultModel = "gemini-helium"
+supportedEfforts = ["low", "medium", "high", "xhigh"]
+defaultEffort = "low"
+defaultMode = "auto"
+enabled = true
+
+[capabilities]
+streaming = true
+fork = true
+hooks = false
+mcpHttp = true
+images = true
+reasoningEffort = true
+resume = true

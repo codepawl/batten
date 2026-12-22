@@ -1,0 +1,17 @@
+{
+  "name": "@batten/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@batten/adapters": "workspace:*",
+    "@batten/core": "workspace:*",
+    "@batten/protocol": "workspace:*",
+    "zod": "^3.25.0"
+  }
+}

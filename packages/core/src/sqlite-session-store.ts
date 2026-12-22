@@ -1,0 +1,705 @@
+import { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type {
+  NodeKind,
+  SessionNode,
+  WorkspaceMode,
+} from "@batten/protocol";
+
+const ZSTD_THRESHOLD_BYTES = 4096;
+
+export interface ThreadRecord {
+  id: string;
+  title: string;
+  workingDirectory: string;
+  workspaceMode: WorkspaceMode;
+  activeBranchId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BranchRecord {
+  id: string;
+  threadId: string;
+  label: string;
+  headNodeId: string | null;
+  forkFromNodeId: string | null;
+  createdAt: string;
+}
+
+export interface CreateThreadInput {
+  id?: string;
+  title: string;
+  workingDirectory: string;
+  workspaceMode?: WorkspaceMode;
+  initialBranchId?: string;
+}
+
+export interface AppendNodeInput {
+  id?: string;
+  threadId: string;
+  branchId: string;
+  parentId?: string | null;
+  kind: NodeKind;
+  profileId?: string | null;
+  model?: string | null;
+  searchText?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface ForkBranchInput {
+  id?: string;
+  threadId: string;
+  fromNodeId: string;
+  label: string;
+}
+
+export interface SearchHit {
+  nodeId: string;
+  threadId: string;
+  branchId: string;
+  kind: NodeKind;
+  createdAt: string;
+  snippet: string;
+}
+
+interface StoredThreadRow {
+  id: string;
+  title: string;
+  working_directory: string;
+  workspace_mode: string;
+  active_branch_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface StoredBranchRow {
+  id: string;
+  thread_id: string;
+  label: string;
+  head_node_id: string | null;
+  fork_from_node_id: string | null;
+  created_at: string;
+}
+
+interface StoredNodeRow {
+  id: string;
+  thread_id: string;
+  branch_id: string;
+  parent_id: string | null;
+  kind: string;
+  profile_id: string | null;
+  model: string | null;
+  created_at: string;
+  search_text: string;
+  payload_codec: string;
+  payload_data: Uint8Array;
+}
+
+interface StoredSearchRow {
+  node_id: string;
+  thread_id: string;
+  branch_id: string;
+  kind: string;
+  created_at: string;
+  snippet: string;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function encodePayload(payload: Record<string, unknown>): {
+  codec: "json" | "zstd";
+  bytes: Uint8Array;
+} {
+  const serialized = JSON.stringify(payload);
+  const rawBytes = textEncoder.encode(serialized);
+  if (rawBytes.byteLength > ZSTD_THRESHOLD_BYTES) {
+    return {
+      codec: "zstd",
+      bytes: Bun.zstdCompressSync(rawBytes),
+    };
+  }
+  return {
+    codec: "json",
+    bytes: rawBytes,
+  };
+}
+
+function decodePayload(codec: string, data: Uint8Array): Record<string, unknown> {
+  const rawBytes = codec === "zstd" ? Bun.zstdDecompressSync(data) : data;
+  return JSON.parse(textDecoder.decode(rawBytes)) as Record<string, unknown>;
+}
+
+function deriveSearchText(
+  explicitText: string | undefined,
+  payload: Record<string, unknown>,
+): string {
+  if (explicitText !== undefined) {
+    return explicitText;
+  }
+  const candidates = ["text", "delta", "command", "goal", "summary", "reason"];
+  for (const fieldName of candidates) {
+    const fieldValue = payload[fieldName];
+    if (typeof fieldValue === "string" && fieldValue.length > 0) {
+      return fieldValue;
+    }
+  }
+  return "";
+}
+
+function mapThreadRow(row: StoredThreadRow): ThreadRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    workingDirectory: row.working_directory,
+    workspaceMode: row.workspace_mode as WorkspaceMode,
+    activeBranchId: row.active_branch_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapBranchRow(row: StoredBranchRow): BranchRecord {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    label: row.label,
+    headNodeId: row.head_node_id,
+    forkFromNodeId: row.fork_from_node_id,
+    createdAt: row.created_at,
+  };
+}
+
+function mapNodeRow(row: StoredNodeRow): SessionNode {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    branchId: row.branch_id,
+    parentId: row.parent_id,
+    kind: row.kind as NodeKind,
+    profileId: row.profile_id,
+    model: row.model,
+    createdAt: row.created_at,
+    searchText: row.search_text,
+    payload: decodePayload(row.payload_codec, row.payload_data),
+  };
+}
+
+function escapeFtsQuery(rawQuery: string): string {
+  const tokens = rawQuery
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
+    .map((token) => `"${token.replaceAll('"', '""')}"`);
+  return tokens.join(" ");
+}
+
+export class SqliteSessionStore {
+  private readonly database: Database;
+
+  constructor(databasePath: string) {
+    if (databasePath !== ":memory:") {
+      mkdirSync(dirname(databasePath), { recursive: true });
+    }
+    this.database = new Database(databasePath, { create: true });
+    this.configurePragmas();
+    this.initializeSchema();
+  }
+
+  private configurePragmas(): void {
+    this.database.exec("PRAGMA journal_mode = WAL;");
+    this.database.exec("PRAGMA synchronous = NORMAL;");
+    this.database.exec("PRAGMA temp_store = MEMORY;");
+    this.database.exec("PRAGMA cache_size = -8000;");
+    this.database.exec("PRAGMA mmap_size = 67108864;");
+    this.database.exec("PRAGMA busy_timeout = 5000;");
+    this.database.exec("PRAGMA foreign_keys = ON;");
+  }
+
+  private initializeSchema(): void {
+    this.database.exec(`
+      CREATE TABLE IF NOT EXISTS threads (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        working_directory TEXT NOT NULL,
+        workspace_mode TEXT NOT NULL,
+        active_branch_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS branches (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        head_node_id TEXT,
+        fork_from_node_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS nodes (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+        parent_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL,
+        profile_id TEXT,
+        model TEXT,
+        created_at TEXT NOT NULL,
+        search_text TEXT NOT NULL,
+        payload_codec TEXT NOT NULL,
+        payload_data BLOB NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_nodes_thread_branch
+        ON nodes(thread_id, branch_id, created_at);
+
+      CREATE INDEX IF NOT EXISTS index_nodes_parent
+        ON nodes(parent_id);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+        node_id UNINDEXED,
+        thread_id UNINDEXED,
+        branch_id UNINDEXED,
+        search_text
+      );
+    `);
+  }
+
+  getPragmaValue(pragmaName: string): unknown {
+    const allowed = new Set([
+      "journal_mode",
+      "synchronous",
+      "temp_store",
+      "cache_size",
+      "mmap_size",
+      "busy_timeout",
+      "foreign_keys",
+    ]);
+    if (!allowed.has(pragmaName)) {
+      throw new Error(`Unsupported pragma lookup: ${pragmaName}`);
+    }
+    const row = this.database.query(`PRAGMA ${pragmaName};`).get() as Record<
+      string,
+      unknown
+    > | null;
+    if (!row) {
+      return null;
+    }
+    return row[pragmaName] ?? Object.values(row)[0] ?? null;
+  }
+
+  getNodePayloadCodec(nodeId: string): string | null {
+    const row = this.database
+      .query("SELECT payload_codec FROM nodes WHERE id = ?")
+      .get(nodeId) as { payload_codec: string } | null;
+    return row ? row.payload_codec : null;
+  }
+
+  createThread(input: CreateThreadInput): ThreadRecord {
+    const threadId = input.id ?? `thread-${randomUUID()}`;
+    const branchId = input.initialBranchId ?? `branch-${randomUUID()}`;
+    const workspaceMode: WorkspaceMode = input.workspaceMode ?? "direct";
+    const now = new Date().toISOString();
+
+    const transaction = this.database.transaction(() => {
+      this.database
+        .query(
+          `INSERT INTO threads (id, title, working_directory, workspace_mode, active_branch_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          threadId,
+          input.title,
+          input.workingDirectory,
+          workspaceMode,
+          branchId,
+          now,
+          now,
+        );
+
+      this.database
+        .query(
+          `INSERT INTO branches (id, thread_id, label, head_node_id, fork_from_node_id, created_at)
+           VALUES (?, ?, ?, NULL, NULL, ?)`,
+        )
+        .run(branchId, threadId, "main", now);
+    });
+
+    transaction();
+
+    return {
+      id: threadId,
+      title: input.title,
+      workingDirectory: input.workingDirectory,
+      workspaceMode,
+      activeBranchId: branchId,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  listThreads(): ThreadRecord[] {
+    const rows = this.database
+      .query("SELECT * FROM threads ORDER BY updated_at DESC")
+      .all() as StoredThreadRow[];
+    return rows.map(mapThreadRow);
+  }
+
+  getThread(threadId: string): ThreadRecord | null {
+    const row = this.database
+      .query("SELECT * FROM threads WHERE id = ?")
+      .get(threadId) as StoredThreadRow | null;
+    return row ? mapThreadRow(row) : null;
+  }
+
+  listBranches(threadId: string): BranchRecord[] {
+    const rows = this.database
+      .query("SELECT * FROM branches WHERE thread_id = ? ORDER BY created_at ASC")
+      .all(threadId) as StoredBranchRow[];
+    return rows.map(mapBranchRow);
+  }
+
+  updateThreadTitle(threadId: string, title: string): ThreadRecord | null {
+    const existing = this.getThread(threadId);
+    if (!existing) {
+      return null;
+    }
+    const now = new Date().toISOString();
+    this.database
+      .query("UPDATE threads SET title = ?, updated_at = ? WHERE id = ?")
+      .run(title, now, threadId);
+    return {
+      ...existing,
+      title,
+      updatedAt: now,
+    };
+  }
+
+  switchBranch(threadId: string, branchId: string): ThreadRecord {
+    const existing = this.getThread(threadId);
+    if (!existing) {
+      throw new Error(`Thread not found: ${threadId}`);
+    }
+    const branchRow = this.database
+      .query("SELECT id FROM branches WHERE id = ? AND thread_id = ?")
+      .get(branchId, threadId) as { id: string } | null;
+    if (!branchRow) {
+      throw new Error(`Branch ${branchId} does not exist in thread ${threadId}`);
+    }
+    const now = new Date().toISOString();
+    this.database
+      .query("UPDATE threads SET active_branch_id = ?, updated_at = ? WHERE id = ?")
+      .run(branchId, now, threadId);
+    return {
+      ...existing,
+      activeBranchId: branchId,
+      updatedAt: now,
+    };
+  }
+
+  deleteThread(threadId: string): boolean {
+    let deleted = false;
+    const transaction = this.database.transaction(() => {
+      this.database
+        .query("DELETE FROM nodes_fts WHERE thread_id = ?")
+        .run(threadId);
+      const outcome = this.database
+        .query("DELETE FROM threads WHERE id = ?")
+        .run(threadId);
+      deleted = outcome.changes > 0;
+    });
+    transaction();
+    return deleted;
+  }
+
+  appendNode(input: AppendNodeInput): SessionNode {
+    const nodeId = input.id ?? `node-${randomUUID()}`;
+    const now = new Date().toISOString();
+    const searchText = deriveSearchText(input.searchText, input.payload);
+    const encoded = encodePayload(input.payload);
+
+    let resolvedParentId: string | null = input.parentId ?? null;
+
+    const transaction = this.database.transaction(() => {
+      if (input.parentId === undefined) {
+        const branchRow = this.database
+          .query("SELECT head_node_id FROM branches WHERE id = ? AND thread_id = ?")
+          .get(input.branchId, input.threadId) as { head_node_id: string | null } | null;
+        if (!branchRow) {
+          throw new Error(
+            `Branch ${input.branchId} does not exist in thread ${input.threadId}`,
+          );
+        }
+        resolvedParentId = branchRow.head_node_id;
+      }
+
+      this.database
+        .query(
+          `INSERT INTO nodes (
+             id, thread_id, branch_id, parent_id, kind, profile_id, model,
+             created_at, search_text, payload_codec, payload_data
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          nodeId,
+          input.threadId,
+          input.branchId,
+          resolvedParentId,
+          input.kind,
+          input.profileId ?? null,
+          input.model ?? null,
+          now,
+          searchText,
+          encoded.codec,
+          encoded.bytes,
+        );
+
+      if (searchText.length > 0) {
+        this.database
+          .query(
+            `INSERT INTO nodes_fts (node_id, thread_id, branch_id, search_text)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .run(nodeId, input.threadId, input.branchId, searchText);
+      }
+
+      this.database
+        .query("UPDATE branches SET head_node_id = ? WHERE id = ? AND thread_id = ?")
+        .run(nodeId, input.branchId, input.threadId);
+
+      this.database
+        .query("UPDATE threads SET updated_at = ? WHERE id = ?")
+        .run(now, input.threadId);
+    });
+
+    transaction();
+
+    return {
+      id: nodeId,
+      threadId: input.threadId,
+      branchId: input.branchId,
+      parentId: resolvedParentId,
+      kind: input.kind,
+      profileId: input.profileId ?? null,
+      model: input.model ?? null,
+      createdAt: now,
+      searchText,
+      payload: input.payload,
+    };
+  }
+
+  getNode(nodeId: string): SessionNode | null {
+    const row = this.database
+      .query("SELECT * FROM nodes WHERE id = ?")
+      .get(nodeId) as StoredNodeRow | null;
+    return row ? mapNodeRow(row) : null;
+  }
+
+  getBranchPath(nodeId: string): SessionNode[] {
+    const rows = this.database
+      .query(
+        `WITH RECURSIVE lineage AS (
+           SELECT *, 0 AS depth FROM nodes WHERE id = ?
+           UNION ALL
+           SELECT nodes.*, lineage.depth + 1
+           FROM nodes
+           INNER JOIN lineage ON nodes.id = lineage.parent_id
+         )
+         SELECT id, thread_id, branch_id, parent_id, kind, profile_id, model,
+                created_at, search_text, payload_codec, payload_data
+         FROM lineage
+         ORDER BY depth DESC`,
+      )
+      .all(nodeId) as StoredNodeRow[];
+    return rows.map(mapNodeRow);
+  }
+
+  getBranchNodes(threadId: string, branchId?: string): SessionNode[] {
+    const targetBranchId = branchId ?? this.getThread(threadId)?.activeBranchId;
+    if (!targetBranchId) {
+      return [];
+    }
+    const branchRow = this.database
+      .query("SELECT head_node_id FROM branches WHERE id = ? AND thread_id = ?")
+      .get(targetBranchId, threadId) as { head_node_id: string | null } | null;
+    if (!branchRow || !branchRow.head_node_id) {
+      return [];
+    }
+    return this.getBranchPath(branchRow.head_node_id);
+  }
+
+  forkBranch(input: ForkBranchInput): BranchRecord {
+    const sourceNode = this.getNode(input.fromNodeId);
+    if (!sourceNode || sourceNode.threadId !== input.threadId) {
+      throw new Error(
+        `Source node ${input.fromNodeId} not found in thread ${input.threadId}`,
+      );
+    }
+
+    const branchId = input.id ?? `branch-${randomUUID()}`;
+    const now = new Date().toISOString();
+
+    const transaction = this.database.transaction(() => {
+      this.database
+        .query(
+          `INSERT INTO branches (id, thread_id, label, head_node_id, fork_from_node_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(branchId, input.threadId, input.label, input.fromNodeId, input.fromNodeId, now);
+
+      this.database
+        .query("UPDATE threads SET active_branch_id = ?, updated_at = ? WHERE id = ?")
+        .run(branchId, now, input.threadId);
+    });
+
+    transaction();
+
+    return {
+      id: branchId,
+      threadId: input.threadId,
+      label: input.label,
+      headNodeId: input.fromNodeId,
+      forkFromNodeId: input.fromNodeId,
+      createdAt: now,
+    };
+  }
+
+  searchText(query: string, limit = 20): SearchHit[] {
+    const ftsQuery = escapeFtsQuery(query);
+    if (!ftsQuery) {
+      return [];
+    }
+    const rows = this.database
+      .query(
+        `SELECT nodes_fts.node_id,
+                nodes_fts.thread_id,
+                nodes_fts.branch_id,
+                nodes.kind,
+                nodes.created_at,
+                snippet(nodes_fts, 3, '[', ']', '...', 12) AS snippet
+         FROM nodes_fts
+         INNER JOIN nodes ON nodes.id = nodes_fts.node_id
+         WHERE nodes_fts MATCH ?
+         LIMIT ?`,
+      )
+      .all(ftsQuery, limit) as StoredSearchRow[];
+
+    return rows.map((row) => ({
+      nodeId: row.node_id,
+      threadId: row.thread_id,
+      branchId: row.branch_id,
+      kind: row.kind as NodeKind,
+      createdAt: row.created_at,
+      snippet: row.snippet,
+    }));
+  }
+
+  exportJsonl(threadId: string, branchId?: string): string {
+    const nodes = this.getBranchNodes(threadId, branchId);
+    return nodes.map((node) => JSON.stringify(node)).join("\n");
+  }
+
+  exportMarkdown(threadId: string, branchId?: string): string {
+    const thread = this.getThread(threadId);
+    if (!thread) {
+      throw new Error(`Thread not found: ${threadId}`);
+    }
+    const targetBranchId = branchId ?? thread.activeBranchId;
+    const nodes = this.getBranchNodes(threadId, targetBranchId);
+    const lines: string[] = [
+      `# ${thread.title}`,
+      "",
+      `- Thread: \`${thread.id}\``,
+      `- Branch: \`${targetBranchId}\``,
+      `- Workspace: \`${thread.workingDirectory}\` (${thread.workspaceMode})`,
+      "",
+    ];
+
+    for (const node of nodes) {
+      const actor = node.profileId ? ` (${node.profileId}${node.model ? ` / ${node.model}` : ""})` : "";
+      lines.push(`## ${node.kind}${actor}`);
+      lines.push("");
+
+      if (node.kind === "assistant_message") {
+        const reasoningText = node.payload["reasoning"];
+        if (typeof reasoningText === "string" && reasoningText.trim().length > 0) {
+          lines.push("<details><summary>Thinking</summary>");
+          lines.push("");
+          lines.push(reasoningText.trim());
+          lines.push("");
+          lines.push("</details>");
+          lines.push("");
+        }
+        const textValue = node.payload["text"];
+        if (typeof textValue === "string") {
+          lines.push(textValue);
+        }
+        const usage = node.payload["usage"] as
+          | { inputTokens?: number; outputTokens?: number; cachedTokens?: number }
+          | undefined;
+        if (usage && typeof usage.inputTokens === "number") {
+          const cached = typeof usage.cachedTokens === "number" && usage.cachedTokens > 0
+            ? ` (${usage.cachedTokens} cached)`
+            : "";
+          lines.push("");
+          lines.push(`_Tokens: ${usage.inputTokens}in/${usage.outputTokens ?? 0}out${cached}_`);
+        }
+      } else if (node.kind === "tool_call") {
+        const toolName = String(node.payload["toolName"] ?? "tool");
+        const args = node.payload["arguments"];
+        lines.push(`Tool: \`${toolName}\``);
+        if (args && typeof args === "object") {
+          lines.push("");
+          lines.push("```json");
+          lines.push(JSON.stringify(args, null, 2));
+          lines.push("```");
+        }
+      } else if (node.kind === "tool_result") {
+        const status = String(node.payload["status"] ?? "ok");
+        const summary = typeof node.payload["summary"] === "string" ? node.payload["summary"] : "";
+        const exitCode =
+          typeof node.payload["exitCode"] === "number" ? ` (exit ${node.payload["exitCode"]})` : "";
+        lines.push(`Status: \`${status}\`${exitCode}${summary ? ` ${summary}` : ""}`);
+      } else if (node.kind === "file_diff") {
+        const filePath = String(node.payload["filePath"] ?? "unknown");
+        const patch = typeof node.payload["patch"] === "string" ? node.payload["patch"] : "";
+        lines.push(`File: \`${filePath}\``);
+        if (patch.length > 0) {
+          lines.push("");
+          lines.push("```diff");
+          lines.push(patch);
+          lines.push("```");
+        }
+      } else if (node.kind === "approval") {
+        const action = String(node.payload["action"] ?? "unknown");
+        const decidedBy = String(node.payload["decidedBy"] ?? "unknown");
+        const note = typeof node.payload["note"] === "string" ? ` ${node.payload["note"]}` : "";
+        lines.push(`Decision: \`${action}\` by \`${decidedBy}\`${note}`);
+      } else {
+        const textValue = node.payload["text"];
+        if (typeof textValue === "string") {
+          lines.push(textValue);
+        } else {
+          lines.push("```json");
+          lines.push(JSON.stringify(node.payload, null, 2));
+          lines.push("```");
+        }
+      }
+      lines.push("");
+    }
+
+    return lines.join("\n");
+  }
+
+  checkpoint(): void {
+    this.database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  }
+
+  close(): void {
+    this.database.close();
+  }
+}

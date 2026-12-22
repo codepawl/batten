@@ -1,0 +1,19 @@
+id = "local-ollama"
+label = "Ollama (Local OpenAI-compatible)"
+driver = "native-llm"
+apiFormat = "openai"
+baseUrl = "http://127.0.0.1:11434/v1"
+envKeys = []
+defaultModel = "qwen3-coder:latest"
+models = ["qwen3-coder:latest"]
+defaultMode = "auto"
+enabled = true
+
+[capabilities]
+streaming = true
+fork = true
+hooks = true
+mcpHttp = false
+images = false
+reasoningEffort = false
+resume = true

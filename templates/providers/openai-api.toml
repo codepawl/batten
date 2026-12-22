@@ -1,0 +1,22 @@
+id = "openai-api"
+label = "OpenAI API"
+driver = "native-llm"
+apiFormat = "openai"
+baseUrl = "https://api.openai.com/v1"
+apiKeyEnv = "OPENAI_API_KEY"
+envKeys = ["OPENAI_API_KEY"]
+defaultModel = "gpt-5.4"
+models = ["gpt-5.4", "gpt-5.4-mini"]
+supportedEfforts = ["low", "medium", "high"]
+defaultEffort = "medium"
+defaultMode = "auto"
+enabled = false
+
+[capabilities]
+streaming = true
+fork = true
+hooks = true
+mcpHttp = false
+images = true
+reasoningEffort = true
+resume = true

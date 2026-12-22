@@ -1,0 +1,634 @@
+#!/usr/bin/env bun
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import {
+  AcpDriver,
+  CodexRpcDriver,
+  DriverRegistry,
+} from "@batten/adapters";
+import {
+  AutoApprovalEngine,
+  loadProviderProfiles,
+  SqliteSessionStore,
+} from "@batten/core";
+import { GuardClient, startBattenDaemon } from "@batten/daemon";
+import {
+  ExecutionModeSchema,
+  ReasoningEffortSchema,
+  type ExecutionMode,
+  type ReasoningEffort,
+} from "@batten/protocol";
+import { runDoctor } from "./doctor";
+import {
+  formatDuration,
+  formatThinkingChunk,
+  formatToolDisplay,
+  formatUsageSummary,
+  parseApprovalChoice,
+} from "./run-formatter";
+
+function readFlagValue(args: string[], flagName: string): string | undefined {
+  const flagIndex = args.indexOf(flagName);
+  if (flagIndex < 0) {
+    return undefined;
+  }
+  return args[flagIndex + 1];
+}
+
+function readRepeatedFlagValues(args: string[], flagName: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === flagName && args[index + 1]) {
+      values.push(args[index + 1] as string);
+      index += 1;
+    }
+  }
+  return values;
+}
+
+function defaultGuardBinaryPath(): string {
+  const executableName =
+    process.platform === "win32" ? "batten-exec.exe" : "batten-exec";
+  return join(
+    import.meta.dir,
+    "../../../native/batten-exec/target/release",
+    executableName,
+  );
+}
+
+function printHelp(): void {
+  console.log(`batten CLI
+
+Usage:
+  batten doctor [--json]
+  batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
+  batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
+  batten threads [--db <path>]
+  batten export <thread-id> [--format jsonl|md] [--db <path>] [--branch <branch-id>]
+`);
+}
+
+function extractPromptArg(args: string[]): string {
+  const valueFlags = new Set([
+    "--profile",
+    "--cwd",
+    "--model",
+    "--effort",
+    "--mode",
+    "--system-append",
+    "--add-dir",
+    "--timeout",
+    "--db",
+  ]);
+  const positional: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index] ?? "";
+    if (valueFlags.has(token)) {
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("--")) {
+      continue;
+    }
+    positional.push(token);
+  }
+  return positional.join(" ").trim();
+}
+
+async function promptForApproval(reason: string): Promise<string> {
+  const readlineInterface = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  try {
+    return await readlineInterface.question(
+      `[approval] ${reason}\n  [y] allow once / [a] allow for task / [n] deny & continue / [s] stop > `,
+    );
+  } finally {
+    readlineInterface.close();
+  }
+}
+
+async function runPromptCommand(args: string[]): Promise<void> {
+  const profileId = readFlagValue(args, "--profile");
+  const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
+  const requestedModel = readFlagValue(args, "--model");
+  const rawEffort = readFlagValue(args, "--effort");
+  const rawMode = readFlagValue(args, "--mode");
+  const systemPromptAppend = readFlagValue(args, "--system-append");
+  const additionalDirectories = readRepeatedFlagValues(args, "--add-dir").map(
+    (entry) => resolve(entry),
+  );
+  const rawTimeout = readFlagValue(args, "--timeout");
+  const databasePath =
+    readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
+  const disablePersistence = args.includes("--no-save");
+  const showThinking = args.includes("--thinking");
+  const showEvents = args.includes("--events");
+  const nonInteractive = args.includes("--non-interactive");
+  const prompt = extractPromptArg(args);
+
+  if (!profileId || prompt.length === 0) {
+    console.error(
+      'Usage: batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <level>] [--mode <mode>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"',
+    );
+    process.exitCode = 2;
+    return;
+  }
+
+  let reasoningEffort: ReasoningEffort | undefined;
+  if (rawEffort !== undefined) {
+    const parsedEffort = ReasoningEffortSchema.safeParse(rawEffort.trim().toLowerCase());
+    if (!parsedEffort.success) {
+      console.error(
+        `Invalid --effort '${rawEffort}'. Allowed values: low, medium, high, xhigh, max, ultra, persistent.`,
+      );
+      process.exitCode = 2;
+      return;
+    }
+    reasoningEffort = parsedEffort.data;
+  }
+
+  let executionMode: ExecutionMode | undefined;
+  if (rawMode !== undefined) {
+    const parsedMode = ExecutionModeSchema.safeParse(rawMode.trim().toLowerCase());
+    if (!parsedMode.success) {
+      console.error(
+        `Invalid --mode '${rawMode}'. Allowed values: auto, plan, ask, accept-edits.`,
+      );
+      process.exitCode = 2;
+      return;
+    }
+    executionMode = parsedMode.data;
+  }
+
+  let timeoutMs: number | undefined;
+  if (rawTimeout !== undefined) {
+    const seconds = Number(rawTimeout);
+    if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 3600) {
+      console.error(`Invalid --timeout '${rawTimeout}'. Expected seconds in (0, 3600].`);
+      process.exitCode = 2;
+      return;
+    }
+    timeoutMs = Math.round(seconds * 1000);
+  }
+
+  const providerDirectories = [
+    join(import.meta.dir, "../../../templates/providers"),
+    join(homedir(), ".batten", "providers"),
+  ];
+  const loaded = loadProviderProfiles(providerDirectories);
+  const profile = loaded.profiles.find((entry) => entry.id === profileId);
+  if (!profile) {
+    console.error(
+      `Profile '${profileId}' not found. Available: ${loaded.profiles.map((entry) => entry.id).join(", ")}`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const guardClient = new GuardClient(defaultGuardBinaryPath());
+  const approvalEngine = new AutoApprovalEngine({ guardEvaluator: guardClient });
+  const registry = new DriverRegistry();
+  registry.register(new AcpDriver({ approvalEngine }));
+  registry.register(new CodexRpcDriver({ approvalEngine }));
+
+  const store = disablePersistence ? null : new SqliteSessionStore(databasePath);
+  const threadRecord = store
+    ? store.createThread({
+        title: prompt.slice(0, 72),
+        workingDirectory,
+      })
+    : null;
+  const activeThreadId = threadRecord?.id ?? "cli-thread";
+  const activeBranchId = threadRecord?.activeBranchId ?? "main";
+  if (store && threadRecord) {
+    store.appendNode({
+      threadId: activeThreadId,
+      branchId: activeBranchId,
+      kind: "user_message",
+      profileId: profile.id,
+      model: requestedModel ?? profile.defaultModel,
+      payload: { text: prompt },
+    });
+  }
+
+  const turnStartedAt = performance.now();
+  const activeTools = new Map<
+    string,
+    { startedAt: number; name: string; target: string }
+  >();
+  let wroteTextWithoutTrailingNewline = false;
+  let inThinkingBlock = false;
+  let thinkingAtLineStart = true;
+  let assistantText = "";
+  let reasoningText = "";
+  let activeModel = requestedModel ?? profile.defaultModel;
+  const useStderrAnsi = Boolean(process.stderr.isTTY);
+  const allowInteractivePrompt =
+    !nonInteractive &&
+    (Boolean(process.stdin.isTTY) || process.env["BATTEN_INTERACTIVE_APPROVAL"] === "1");
+
+  const closeThinkingBlock = (): void => {
+    if (!inThinkingBlock) {
+      return;
+    }
+    process.stderr.write(`${thinkingAtLineStart ? "" : "\n"}[/thinking]\n`);
+    inThinkingBlock = false;
+    thinkingAtLineStart = true;
+  };
+
+  const ensureStderrBreak = (): void => {
+    if (wroteTextWithoutTrailingNewline) {
+      process.stdout.write("\n");
+      wroteTextWithoutTrailingNewline = false;
+    }
+  };
+
+  const instance = await registry.createInstance(profile, { workingDirectory });
+  const sessionShortId = instance.vendorSessionId
+    ? instance.vendorSessionId.slice(0, 8)
+    : "none";
+
+  try {
+    await instance.startTurn(
+      {
+        threadId: activeThreadId,
+        branchId: activeBranchId,
+        prompt,
+        model: requestedModel,
+        reasoningEffort,
+        mode: executionMode,
+        systemPromptAppend,
+        additionalDirectories:
+          additionalDirectories.length > 0 ? additionalDirectories : undefined,
+        timeoutMs,
+        workingDirectory,
+      },
+      (event) => {
+        if (showEvents) {
+          closeThinkingBlock();
+          ensureStderrBreak();
+          console.error(`[event] ${JSON.stringify(event)}`);
+        }
+
+        if (event.type === "turn_started") {
+          if (event.model.length > 0) {
+            activeModel = event.model;
+          }
+          return;
+        }
+
+        if (event.type === "reasoning_delta") {
+          reasoningText += event.delta;
+          if (showThinking) {
+            ensureStderrBreak();
+            if (!inThinkingBlock) {
+              process.stderr.write("[thinking]\n");
+              inThinkingBlock = true;
+              thinkingAtLineStart = true;
+            }
+            const formatted = formatThinkingChunk(
+              event.delta,
+              thinkingAtLineStart,
+              useStderrAnsi,
+            );
+            process.stderr.write(formatted.text);
+            thinkingAtLineStart = formatted.endsAtLineStart;
+          }
+          return;
+        }
+
+        if (event.type === "text_delta") {
+          closeThinkingBlock();
+          assistantText += event.delta;
+          process.stdout.write(event.delta);
+          wroteTextWithoutTrailingNewline = !event.delta.endsWith("\n");
+          return;
+        }
+
+        if (event.type === "tool_started") {
+          const display = formatToolDisplay(
+            event.toolName,
+            event.arguments,
+            workingDirectory,
+          );
+          activeTools.set(event.callId, {
+            startedAt: performance.now(),
+            name: display.name,
+            target: display.target,
+          });
+          if (store) {
+            store.appendNode({
+              threadId: activeThreadId,
+              branchId: activeBranchId,
+              kind: "tool_call",
+              profileId: profile.id,
+              model: activeModel || null,
+              searchText: event.toolName,
+              payload: {
+                turnId: event.turnId,
+                callId: event.callId,
+                toolName: event.toolName,
+                arguments: event.arguments,
+              },
+            });
+          }
+          return;
+        }
+
+        if (event.type === "tool_finished") {
+          closeThinkingBlock();
+          ensureStderrBreak();
+          const tracked = activeTools.get(event.callId);
+          activeTools.delete(event.callId);
+          const durationText = tracked
+            ? formatDuration(performance.now() - tracked.startedAt)
+            : "";
+          const nameLabel = tracked?.name ?? "tool";
+          const targetLabel = tracked?.target ? ` ${tracked.target}` : "";
+          const timingSuffix = durationText ? `, ${durationText}` : "";
+
+          if (store) {
+            store.appendNode({
+              threadId: activeThreadId,
+              branchId: activeBranchId,
+              kind: "tool_result",
+              profileId: profile.id,
+              model: activeModel || null,
+              searchText: event.summary,
+              payload: {
+                turnId: event.turnId,
+                callId: event.callId,
+                status: event.status,
+                exitCode: event.exitCode,
+                summary: event.summary,
+              },
+            });
+          }
+
+          if (event.status === "blocked") {
+            console.error(
+              `[blocked] ${nameLabel}${targetLabel}: ${event.summary || "policy guard"}`,
+            );
+          } else {
+            console.error(
+              `[tool] ${nameLabel}${targetLabel} -> ${event.status}${timingSuffix}`,
+            );
+          }
+          return;
+        }
+
+        if (event.type === "file_diff") {
+          if (store) {
+            store.appendNode({
+              threadId: activeThreadId,
+              branchId: activeBranchId,
+              kind: "file_diff",
+              profileId: profile.id,
+              model: activeModel || null,
+              searchText: event.filePath,
+              payload: {
+                turnId: event.turnId,
+                filePath: event.filePath,
+                patch: event.patch,
+                additions: event.additions,
+                deletions: event.deletions,
+              },
+            });
+          }
+          return;
+        }
+
+        if (event.type === "approval_resolved") {
+          if (store) {
+            store.appendNode({
+              threadId: activeThreadId,
+              branchId: activeBranchId,
+              kind: "approval",
+              profileId: profile.id,
+              model: activeModel || null,
+              searchText: event.decision.action,
+              payload: {
+                approvalId: event.decision.approvalId,
+                action: event.decision.action,
+                decidedBy: event.decision.decidedBy,
+                note: event.decision.note,
+              },
+            });
+          }
+          return;
+        }
+
+        if (event.type === "approval_requested") {
+          closeThinkingBlock();
+          ensureStderrBreak();
+          if (allowInteractivePrompt) {
+            void promptForApproval(event.request.reason)
+              .then((answer) => {
+                const action = parseApprovalChoice(answer);
+                return instance.resolveApproval({
+                  approvalId: event.request.approvalId,
+                  action,
+                  decidedBy: "user",
+                  decidedAt: new Date().toISOString(),
+                });
+              })
+              .catch(() => {
+                return instance.resolveApproval({
+                  approvalId: event.request.approvalId,
+                  action: "deny_stop",
+                  decidedBy: "user",
+                  decidedAt: new Date().toISOString(),
+                });
+              });
+          } else {
+            const isPlanModeBlock =
+              executionMode === "plan" ||
+              event.request.reason.toLowerCase().includes("plan mode");
+            const fallbackAction = isPlanModeBlock ? "deny_and_continue" : "deny_stop";
+            console.error(
+              `[approval required] ${event.request.reason} (${isPlanModeBlock ? "plan mode deny & continue" : "non-interactive stop"})`,
+            );
+            void instance.resolveApproval({
+              approvalId: event.request.approvalId,
+              action: fallbackAction,
+              decidedBy: "guard",
+              decidedAt: new Date().toISOString(),
+            });
+          }
+          return;
+        }
+
+        if (event.type === "turn_completed") {
+          closeThinkingBlock();
+          ensureStderrBreak();
+          if (store && (assistantText.length > 0 || reasoningText.length > 0 || event.errorMessage)) {
+            const payload: Record<string, unknown> = {
+              text: assistantText,
+              status: event.status,
+            };
+            if (reasoningText.length > 0) {
+              payload["reasoning"] = reasoningText;
+            }
+            if (event.usage) {
+              payload["usage"] = event.usage;
+            }
+            if (event.errorMessage) {
+              payload["errorMessage"] = event.errorMessage;
+            }
+            store.appendNode({
+              threadId: activeThreadId,
+              branchId: activeBranchId,
+              kind: "assistant_message",
+              profileId: profile.id,
+              model: activeModel || null,
+              searchText: assistantText,
+              payload,
+            });
+          }
+          const elapsedText = formatDuration(performance.now() - turnStartedAt);
+          const summaryParts = [
+            `status=${event.status}`,
+            activeModel ? `model=${activeModel}` : "",
+            reasoningEffort ? `effort=${reasoningEffort}` : "",
+            executionMode && executionMode !== "auto" ? `mode=${executionMode}` : "",
+            `time=${elapsedText}`,
+            `session=${sessionShortId}`,
+            store ? `thread=${activeThreadId}` : "",
+            event.usage ? `tokens=${formatUsageSummary(event.usage)}` : "",
+            event.errorMessage ? `error=${event.errorMessage}` : "",
+          ].filter((part) => part.length > 0);
+          console.error(`[done] ${summaryParts.join(" ")}`);
+          if (event.status === "failed") {
+            process.exitCode = 1;
+          }
+        }
+      },
+    );
+  } finally {
+    closeThinkingBlock();
+    await instance.dispose();
+    await guardClient.dispose();
+    if (store) {
+      store.checkpoint();
+      store.close();
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const command = args[0];
+
+  if (!command || command === "--help" || command === "-h") {
+    printHelp();
+    return;
+  }
+
+  if (command === "doctor") {
+    const asJson = args.includes("--json");
+    const report = await runDoctor();
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(`batten doctor (${report.platform})`);
+      for (const probe of report.probes) {
+        const marker = probe.ok ? "OK" : probe.optional ? "SKIP" : "FAIL";
+        console.log(`  [${marker}] ${probe.name}: ${probe.detail}`);
+      }
+    }
+    const hasRequiredFailure = report.probes.some(
+      (probe) => !probe.ok && !probe.optional,
+    );
+    if (hasRequiredFailure) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (command === "run") {
+    await runPromptCommand(args.slice(1));
+    return;
+  }
+
+  if (command === "threads") {
+    const databasePath =
+      readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
+    const store = new SqliteSessionStore(databasePath);
+    try {
+      const threads = store.listThreads();
+      if (threads.length === 0) {
+        console.log("No saved threads.");
+      } else {
+        for (const thread of threads) {
+          console.log(
+            `${thread.id}  ${thread.updatedAt.slice(0, 19)}  ${thread.title}`,
+          );
+        }
+      }
+    } finally {
+      store.close();
+    }
+    return;
+  }
+
+  if (command === "daemon" && args[1] === "start") {
+    const portText = readFlagValue(args, "--port");
+    const port = portText ? Number(portText) : 4710;
+    const hostname = readFlagValue(args, "--bind") ?? "127.0.0.1";
+    const dataDirectory =
+      readFlagValue(args, "--data-dir") ?? join(homedir(), ".batten");
+
+    const daemon = startBattenDaemon({
+      port,
+      hostname,
+      dataDirectory,
+    });
+    console.log(`batten daemon listening on ${daemon.url}`);
+    console.log(`token file: ${join(dataDirectory, "daemon.token")}`);
+
+    const shutdown = async (): Promise<void> => {
+      await daemon.close();
+      process.exit(0);
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    return;
+  }
+
+  if (command === "export") {
+    const threadId = args[1];
+    if (!threadId) {
+      console.error("Missing <thread-id>.");
+      process.exitCode = 2;
+      return;
+    }
+    const format = (readFlagValue(args, "--format") ?? "jsonl").toLowerCase();
+    const databasePath =
+      readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
+    const branchId = readFlagValue(args, "--branch");
+
+    const store = new SqliteSessionStore(databasePath);
+    try {
+      if (format === "md" || format === "markdown") {
+        console.log(store.exportMarkdown(threadId, branchId));
+      } else if (format === "jsonl") {
+        console.log(store.exportJsonl(threadId, branchId));
+      } else {
+        console.error(`Unsupported export format: ${format}. Use jsonl or md.`);
+        process.exitCode = 2;
+      }
+    } finally {
+      store.close();
+    }
+    return;
+  }
+
+  console.error(`Unknown command: ${args.join(" ")}`);
+  printHelp();
+  process.exitCode = 2;
+}
+
+await main();

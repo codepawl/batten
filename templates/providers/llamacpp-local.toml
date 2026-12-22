@@ -1,0 +1,19 @@
+id = "local-llamacpp"
+label = "llama.cpp Server (Local)"
+driver = "native-llm"
+apiFormat = "openai"
+baseUrl = "http://127.0.0.1:8080/v1"
+envKeys = []
+defaultModel = "local-model"
+models = ["local-model"]
+defaultMode = "auto"
+enabled = true
+
+[capabilities]
+streaming = true
+fork = true
+hooks = true
+mcpHttp = false
+images = false
+reasoningEffort = false
+resume = true

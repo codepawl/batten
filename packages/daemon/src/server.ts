@@ -1,0 +1,917 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+  AcpDriver,
+  CodexRpcDriver,
+  DriverRegistry,
+} from "@batten/adapters";
+import {
+  AutoApprovalEngine,
+  inspectProviderStatus,
+  loadProviderCatalog,
+  loadProviderProfiles,
+  SqliteSessionStore,
+} from "@batten/core";
+import {
+  ApprovalDecisionActionSchema,
+  ExecutionModeSchema,
+  NodeKindSchema,
+  ReasoningEffortSchema,
+  WorkspaceModeSchema,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type RuntimeInstance,
+  type ThreadEvent,
+} from "@batten/protocol";
+import {
+  DaemonAuthManager,
+  isAllowedOrigin,
+  loadOrCreateDaemonToken,
+} from "./auth";
+import { GuardClient } from "./guard-client";
+
+const CreateThreadBodySchema = z.object({
+  title: z.string().min(1),
+  workingDirectory: z.string().min(1),
+  workspaceMode: WorkspaceModeSchema.optional(),
+});
+
+const AppendNodeBodySchema = z.object({
+  branchId: z.string().min(1),
+  parentId: z.string().min(1).nullable().optional(),
+  kind: NodeKindSchema,
+  profileId: z.string().min(1).nullable().optional(),
+  model: z.string().nullable().optional(),
+  searchText: z.string().optional(),
+  payload: z.record(z.unknown()),
+});
+
+const ForkThreadBodySchema = z.object({
+  fromNodeId: z.string().min(1),
+  label: z.string().min(1),
+});
+
+const SwitchBranchBodySchema = z.object({
+  branchId: z.string().min(1),
+});
+
+const GuardCheckBodySchema = z.object({
+  tool: z.string().min(1),
+  command: z.string().optional(),
+  paths: z.array(z.string()).optional(),
+  disabledRules: z.array(z.string()).optional(),
+});
+
+const StartTurnBodySchema = z.object({
+  profileId: z.string().min(1),
+  prompt: z.string().min(1),
+  model: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  mode: ExecutionModeSchema.optional(),
+  systemPromptAppend: z.string().optional(),
+  additionalDirectories: z.array(z.string().min(1)).optional(),
+  timeoutMs: z.number().int().positive().max(3_600_000).optional(),
+  vendorOptions: z.record(z.unknown()).optional(),
+  branchId: z.string().min(1).optional(),
+});
+
+const ResolveApprovalBodySchema = z.object({
+  action: ApprovalDecisionActionSchema,
+  note: z.string().optional(),
+});
+
+export interface DaemonOptions {
+  port?: number;
+  hostname?: string;
+  dataDirectory?: string;
+  providerDirectories?: string[];
+  guardBinaryPath?: string;
+  allowedOrigins?: string[];
+  token?: string;
+  databasePath?: string;
+  disabledGuardRules?: string[];
+}
+
+export interface RunningDaemon {
+  server: Bun.Server<WsConnectionData>;
+  port: number;
+  url: string;
+  token: string;
+  store: SqliteSessionStore;
+  guardClient: GuardClient;
+  approvalEngine: AutoApprovalEngine;
+  driverRegistry: DriverRegistry;
+  broadcast: (event: unknown) => void;
+  close: () => Promise<void>;
+}
+
+interface WsConnectionData {
+  connectedAt: string;
+}
+
+interface PendingApprovalEntry {
+  request: ApprovalRequest;
+  instance: RuntimeInstance;
+}
+
+function defaultGuardBinaryPath(): string {
+  const executableName =
+    process.platform === "win32" ? "batten-exec.exe" : "batten-exec";
+  return join(
+    import.meta.dir,
+    "../../../native/batten-exec/target/release",
+    executableName,
+  );
+}
+
+function applyCorsHeaders(
+  headers: Headers,
+  originHeader: string | null,
+): void {
+  if (!originHeader) {
+    return;
+  }
+  headers.set("access-control-allow-origin", originHeader);
+  headers.set("access-control-allow-credentials", "true");
+  headers.set("access-control-allow-headers", "content-type, authorization");
+  headers.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+  headers.set("vary", "Origin");
+}
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers?: Record<string, string>,
+  originHeader: string | null = null,
+): Response {
+  const responseHeaders = new Headers(headers);
+  responseHeaders.set("content-type", "application/json; charset=utf-8");
+  applyCorsHeaders(responseHeaders, originHeader);
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: responseHeaders,
+  });
+}
+
+async function parseJsonBody<T>(
+  request: Request,
+  schema: z.ZodType<T>,
+): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+  try {
+    const rawBody = await request.json();
+    return { ok: true, data: schema.parse(rawBody) };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
+  const dataDirectory = options.dataDirectory ?? join(homedir(), ".batten");
+  const hostname = options.hostname ?? "127.0.0.1";
+  const requestedPort = options.port ?? 4710;
+  const token =
+    options.token ?? loadOrCreateDaemonToken(join(dataDirectory, "daemon.token"));
+  const databasePath =
+    options.databasePath ?? join(dataDirectory, "sessions.sqlite");
+  const templateDirectory = join(import.meta.dir, "../../../templates/providers");
+  const userProvidersDirectory = join(dataDirectory, "providers");
+  const providerDirectories = options.providerDirectories ?? [
+    templateDirectory,
+    userProvidersDirectory,
+  ];
+  const guardBinaryPath = options.guardBinaryPath ?? defaultGuardBinaryPath();
+  const explicitAllowedOrigins = options.allowedOrigins ?? [];
+
+  const auth = new DaemonAuthManager(token);
+  const store = new SqliteSessionStore(databasePath);
+  const guardClient = new GuardClient(guardBinaryPath);
+  const approvalEngine = new AutoApprovalEngine({
+    guardEvaluator: guardClient,
+    disabledGuardRules: options.disabledGuardRules,
+  });
+  const driverRegistry = new DriverRegistry();
+  driverRegistry.register(new AcpDriver({ approvalEngine }));
+  driverRegistry.register(new CodexRpcDriver({ approvalEngine }));
+
+  const activeInstances = new Map<string, RuntimeInstance>();
+  const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
+  const activeTurns = new Set<string>();
+  const pendingApprovals = new Map<string, PendingApprovalEntry>();
+  const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
+
+  let activePort = requestedPort;
+
+  const broadcast = (event: unknown): void => {
+    const serialized = JSON.stringify(event);
+    for (const socket of connectedSockets) {
+      socket.send(serialized);
+    }
+  };
+
+  const clearPendingApprovalsForScope = (threadId: string, branchId?: string): void => {
+    for (const [approvalId, entry] of pendingApprovals) {
+      const sameThread = entry.request.threadId === threadId;
+      const sameBranch = branchId === undefined || entry.request.branchId === branchId;
+      if (sameThread && sameBranch) {
+        pendingApprovals.delete(approvalId);
+      }
+    }
+  };
+
+  const loadProviderSnapshot = () => {
+    if (providerDirectories.length === 2) {
+      return loadProviderCatalog(
+        providerDirectories[0] as string,
+        providerDirectories[1] as string,
+      );
+    }
+    const loaded = loadProviderProfiles(providerDirectories);
+    return {
+      templates: [],
+      profiles: loaded.profiles,
+      statuses: loaded.profiles.map((profile) =>
+        inspectProviderStatus(profile, "user"),
+      ),
+      errors: loaded.errors,
+    };
+  };
+
+  const getOrCreateInstance = async (
+    threadId: string,
+    branchId: string,
+    profileId: string,
+    workingDirectory: string,
+  ): Promise<RuntimeInstance> => {
+    const instanceKey = `${threadId}:${branchId}:${profileId}`;
+    const existing = activeInstances.get(instanceKey);
+    if (existing) {
+      return existing;
+    }
+    const inflight = inflightInstances.get(instanceKey);
+    if (inflight) {
+      return inflight;
+    }
+    const loadedProviders = loadProviderProfiles(providerDirectories);
+    const profile = loadedProviders.profiles.find(
+      (candidate) => candidate.id === profileId,
+    );
+    if (!profile) {
+      throw new Error(`Provider profile '${profileId}' not found`);
+    }
+    const creationPromise = driverRegistry
+      .createInstance(profile, { workingDirectory })
+      .then((instance) => {
+        activeInstances.set(instanceKey, instance);
+        return instance;
+      })
+      .finally(() => {
+        inflightInstances.delete(instanceKey);
+      });
+    inflightInstances.set(instanceKey, creationPromise);
+    return creationPromise;
+  };
+
+  const server = Bun.serve<WsConnectionData>({
+    hostname,
+    port: requestedPort,
+    async fetch(request, bunServer) {
+      const requestUrl = new URL(request.url);
+      const pathname = requestUrl.pathname;
+      const originHeader = request.headers.get("origin");
+
+      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort)) {
+        return jsonResponse({ error: "origin_not_allowed" }, 403);
+      }
+
+      if (request.method === "OPTIONS") {
+        const preflightHeaders = new Headers();
+        applyCorsHeaders(preflightHeaders, originHeader);
+        return new Response(null, { status: 204, headers: preflightHeaders });
+      }
+
+      const reply = (
+        body: unknown,
+        status = 200,
+        headers?: Record<string, string>,
+      ): Response => jsonResponse(body, status, headers, originHeader);
+
+      if (pathname === "/api/health" && request.method === "GET") {
+        const loadedProviders = loadProviderProfiles(providerDirectories);
+        return reply({
+          ok: true,
+          version: "0.1.0",
+          guardAvailable: guardClient.isAvailable(),
+          providersCount: loadedProviders.profiles.length,
+          drivers: driverRegistry.listKinds(),
+        });
+      }
+
+      if (pathname === "/api/auth/session" && request.method === "POST") {
+        const authorization = request.headers.get("authorization");
+        let candidateToken: string | null = null;
+        if (authorization && authorization.toLowerCase().startsWith("bearer ")) {
+          candidateToken = authorization.slice(7).trim();
+        } else {
+          try {
+            const parsedBody = (await request.json()) as { token?: string };
+            candidateToken =
+              typeof parsedBody?.token === "string" ? parsedBody.token : null;
+          } catch {
+            candidateToken = null;
+          }
+        }
+        if (!auth.verifyMasterToken(candidateToken)) {
+          return reply({ error: "invalid_token" }, 401);
+        }
+        const session = auth.createSession();
+        return reply(
+          { ok: true },
+          200,
+          { "set-cookie": session.cookieHeader },
+        );
+      }
+
+      if (pathname === "/ws" && request.method === "GET") {
+        const ticket = requestUrl.searchParams.get("ticket");
+        if (!auth.consumeWsTicket(ticket)) {
+          return reply({ error: "invalid_ws_ticket" }, 401);
+        }
+        const upgraded = bunServer.upgrade(request, {
+          data: { connectedAt: new Date().toISOString() },
+        });
+        if (upgraded) {
+          return undefined;
+        }
+        return reply({ error: "websocket_upgrade_failed" }, 400);
+      }
+
+      if (!auth.hasValidSession(request)) {
+        return reply({ error: "unauthorized" }, 401);
+      }
+
+      if (pathname === "/api/auth/ws-ticket" && request.method === "POST") {
+        return reply(auth.issueWsTicket());
+      }
+
+      if (pathname === "/api/providers" && request.method === "GET") {
+        return reply(loadProviderSnapshot());
+      }
+
+      if (pathname === "/api/guard/check" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, GuardCheckBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const checkResult = await guardClient.check(bodyResult.data);
+          return reply(checkResult);
+        } catch (guardError) {
+          return reply(
+            {
+              error:
+                guardError instanceof Error
+                  ? guardError.message
+                  : String(guardError),
+            },
+            500,
+          );
+        }
+      }
+
+      if (pathname === "/api/approvals" && request.method === "GET") {
+        const approvals = Array.from(pendingApprovals.values()).map(
+          (entry) => entry.request,
+        );
+        return reply({ approvals });
+      }
+
+      const resolveApprovalMatch = /^\/api\/approvals\/([^/]+)\/resolve$/.exec(
+        pathname,
+      );
+      if (resolveApprovalMatch && request.method === "POST") {
+        const approvalId = decodeURIComponent(resolveApprovalMatch[1] ?? "");
+        const entry = pendingApprovals.get(approvalId);
+        if (!entry) {
+          return reply({ error: "approval_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(
+          request,
+          ResolveApprovalBodySchema,
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        pendingApprovals.delete(approvalId);
+        const decision: ApprovalDecision = {
+          approvalId,
+          action: bodyResult.data.action,
+          note: bodyResult.data.note,
+          decidedBy: "user",
+          decidedAt: new Date().toISOString(),
+        };
+        try {
+          await entry.instance.resolveApproval(decision);
+        } catch (resolveError) {
+          return reply(
+            {
+              error:
+                resolveError instanceof Error
+                  ? resolveError.message
+                  : String(resolveError),
+            },
+            409,
+          );
+        }
+        return reply({ ok: true, decision });
+      }
+
+      if (pathname === "/api/threads" && request.method === "GET") {
+        return reply({ threads: store.listThreads() });
+      }
+
+      if (pathname === "/api/threads" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, CreateThreadBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const thread = store.createThread(bodyResult.data);
+        return reply({ thread }, 201);
+      }
+
+      if (pathname === "/api/search" && request.method === "GET") {
+        const queryText = requestUrl.searchParams.get("q") ?? "";
+        return reply({ hits: store.searchText(queryText) });
+      }
+
+      const threadDetailMatch = /^\/api\/threads\/([^/]+)$/.exec(pathname);
+      if (threadDetailMatch) {
+        const threadId = decodeURIComponent(threadDetailMatch[1] ?? "");
+        if (request.method === "GET") {
+          const thread = store.getThread(threadId);
+          if (!thread) {
+            return reply({ error: "thread_not_found" }, 404);
+          }
+          return reply({ thread, branches: store.listBranches(threadId) });
+        }
+        if (request.method === "DELETE") {
+          const branches = store.listBranches(threadId);
+          for (const branch of branches) {
+            approvalEngine.resetBranch(threadId, branch.id);
+            activeTurns.delete(`${threadId}:${branch.id}`);
+          }
+          for (const [key, instance] of activeInstances) {
+            if (key.startsWith(`${threadId}:`)) {
+              activeInstances.delete(key);
+              await instance.dispose().catch(() => {});
+            }
+          }
+          clearPendingApprovalsForScope(threadId);
+          const deleted = store.deleteThread(threadId);
+          if (!deleted) {
+            return reply({ error: "thread_not_found" }, 404);
+          }
+          return reply({ ok: true });
+        }
+      }
+
+      const branchesMatch = /^\/api\/threads\/([^/]+)\/branches$/.exec(pathname);
+      if (branchesMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(branchesMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        return reply({ branches: store.listBranches(threadId) });
+      }
+
+      const switchBranchMatch = /^\/api\/threads\/([^/]+)\/branches\/switch$/.exec(
+        pathname,
+      );
+      if (switchBranchMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(switchBranchMatch[1] ?? "");
+        const bodyResult = await parseJsonBody(request, SwitchBranchBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const thread = store.switchBranch(threadId, bodyResult.data.branchId);
+          return reply({ thread });
+        } catch (error) {
+          return reply(
+            { error: error instanceof Error ? error.message : String(error) },
+            404,
+          );
+        }
+      }
+
+      const exportMatch = /^\/api\/threads\/([^/]+)\/export$/.exec(pathname);
+      if (exportMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(exportMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const format = (requestUrl.searchParams.get("format") ?? "md").toLowerCase();
+        const branchId = requestUrl.searchParams.get("branchId") ?? undefined;
+        const responseHeaders = new Headers();
+        applyCorsHeaders(responseHeaders, originHeader);
+        if (format === "jsonl") {
+          responseHeaders.set(
+            "content-type",
+            "application/x-ndjson; charset=utf-8",
+          );
+          return new Response(store.exportJsonl(threadId, branchId), {
+            status: 200,
+            headers: responseHeaders,
+          });
+        }
+        responseHeaders.set("content-type", "text/markdown; charset=utf-8");
+        return new Response(store.exportMarkdown(threadId, branchId), {
+          status: 200,
+          headers: responseHeaders,
+        });
+      }
+
+      const nodesMatch = /^\/api\/threads\/([^/]+)\/nodes$/.exec(pathname);
+      if (nodesMatch) {
+        const threadId = decodeURIComponent(nodesMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        if (request.method === "GET") {
+          const branchId = requestUrl.searchParams.get("branchId") ?? undefined;
+          return reply({
+            nodes: store.getBranchNodes(threadId, branchId),
+          });
+        }
+        if (request.method === "POST") {
+          const bodyResult = await parseJsonBody(request, AppendNodeBodySchema);
+          if (!bodyResult.ok) {
+            return reply({ error: bodyResult.error }, 400);
+          }
+          try {
+            const node = store.appendNode({
+              threadId,
+              ...bodyResult.data,
+            });
+            return reply({ node }, 201);
+          } catch (appendError) {
+            return reply(
+              {
+                error:
+                  appendError instanceof Error
+                    ? appendError.message
+                    : String(appendError),
+              },
+              400,
+            );
+          }
+        }
+      }
+
+      const forkMatch = /^\/api\/threads\/([^/]+)\/fork$/.exec(pathname);
+      if (forkMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(forkMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, ForkThreadBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const branch = store.forkBranch({
+            threadId,
+            ...bodyResult.data,
+          });
+          return reply({ branch }, 201);
+        } catch (forkError) {
+          return reply(
+            {
+              error:
+                forkError instanceof Error
+                  ? forkError.message
+                  : String(forkError),
+            },
+            400,
+          );
+        }
+      }
+
+      const turnsMatch = /^\/api\/threads\/([^/]+)\/turns$/.exec(pathname);
+      if (turnsMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(turnsMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, StartTurnBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+
+        const branchId = bodyResult.data.branchId ?? thread.activeBranchId;
+        const turnScopeKey = `${threadId}:${branchId}`;
+        if (activeTurns.has(turnScopeKey)) {
+          return reply({ error: "turn_already_running" }, 409);
+        }
+        activeTurns.add(turnScopeKey);
+
+        let instance: RuntimeInstance;
+        try {
+          instance = await getOrCreateInstance(
+            threadId,
+            branchId,
+            bodyResult.data.profileId,
+            thread.workingDirectory,
+          );
+        } catch (error) {
+          activeTurns.delete(turnScopeKey);
+          return reply(
+            {
+              error: error instanceof Error ? error.message : String(error),
+            },
+            400,
+          );
+        }
+
+        let userNode;
+        try {
+          userNode = store.appendNode({
+            threadId,
+            branchId,
+            kind: "user_message",
+            profileId: bodyResult.data.profileId,
+            model: bodyResult.data.model ?? null,
+            payload: { text: bodyResult.data.prompt },
+          });
+        } catch (appendError) {
+          activeTurns.delete(turnScopeKey);
+          return reply(
+            {
+              error:
+                appendError instanceof Error
+                  ? appendError.message
+                  : String(appendError),
+            },
+            400,
+          );
+        }
+
+        const waitForCompletion = requestUrl.searchParams.get("wait") === "true";
+        const collectedEvents: ThreadEvent[] = [];
+        let assistantText = "";
+        let reasoningText = "";
+        let finalStatus: "completed" | "cancelled" | "failed" = "completed";
+        let finalUsage:
+          | { inputTokens: number; outputTokens: number; cachedTokens: number }
+          | undefined;
+        let finalErrorMessage: string | undefined;
+
+        const turnPromise = instance
+          .startTurn(
+            {
+              threadId,
+              branchId,
+              prompt: bodyResult.data.prompt,
+              model: bodyResult.data.model,
+              reasoningEffort: bodyResult.data.reasoningEffort,
+              mode: bodyResult.data.mode,
+              systemPromptAppend: bodyResult.data.systemPromptAppend,
+              additionalDirectories: bodyResult.data.additionalDirectories,
+              timeoutMs: bodyResult.data.timeoutMs,
+              vendorOptions: bodyResult.data.vendorOptions,
+              workingDirectory: thread.workingDirectory,
+            },
+            (event) => {
+              collectedEvents.push(event);
+              if (event.type === "text_delta") {
+                assistantText += event.delta;
+              } else if (event.type === "reasoning_delta") {
+                reasoningText += event.delta;
+              } else if (event.type === "tool_started") {
+                store.appendNode({
+                  threadId,
+                  branchId,
+                  kind: "tool_call",
+                  profileId: bodyResult.data.profileId,
+                  model: bodyResult.data.model ?? null,
+                  searchText: event.toolName,
+                  payload: {
+                    turnId: event.turnId,
+                    callId: event.callId,
+                    toolName: event.toolName,
+                    arguments: event.arguments,
+                  },
+                });
+              } else if (event.type === "tool_finished") {
+                store.appendNode({
+                  threadId,
+                  branchId,
+                  kind: "tool_result",
+                  profileId: bodyResult.data.profileId,
+                  model: bodyResult.data.model ?? null,
+                  searchText: event.summary,
+                  payload: {
+                    turnId: event.turnId,
+                    callId: event.callId,
+                    status: event.status,
+                    exitCode: event.exitCode,
+                    summary: event.summary,
+                  },
+                });
+              } else if (event.type === "file_diff") {
+                store.appendNode({
+                  threadId,
+                  branchId,
+                  kind: "file_diff",
+                  profileId: bodyResult.data.profileId,
+                  model: bodyResult.data.model ?? null,
+                  searchText: event.filePath,
+                  payload: {
+                    turnId: event.turnId,
+                    filePath: event.filePath,
+                    patch: event.patch,
+                    additions: event.additions,
+                    deletions: event.deletions,
+                  },
+                });
+              } else if (event.type === "approval_requested") {
+                pendingApprovals.set(event.request.approvalId, {
+                  request: event.request,
+                  instance,
+                });
+              } else if (event.type === "approval_resolved") {
+                pendingApprovals.delete(event.decision.approvalId);
+                store.appendNode({
+                  threadId,
+                  branchId,
+                  kind: "approval",
+                  profileId: bodyResult.data.profileId,
+                  model: bodyResult.data.model ?? null,
+                  searchText: event.decision.action,
+                  payload: {
+                    approvalId: event.decision.approvalId,
+                    action: event.decision.action,
+                    decidedBy: event.decision.decidedBy,
+                    note: event.decision.note,
+                  },
+                });
+              } else if (event.type === "turn_completed") {
+                finalStatus = event.status;
+                finalUsage = event.usage;
+                finalErrorMessage = event.errorMessage;
+              }
+              broadcast(event);
+            },
+          )
+          .then(() => {
+            if (assistantText.length > 0 || reasoningText.length > 0 || finalErrorMessage) {
+              const payload: Record<string, unknown> = {
+                text: assistantText,
+                status: finalStatus,
+              };
+              if (reasoningText.length > 0) {
+                payload["reasoning"] = reasoningText;
+              }
+              if (finalUsage) {
+                payload["usage"] = finalUsage;
+              }
+              if (finalErrorMessage) {
+                payload["errorMessage"] = finalErrorMessage;
+              }
+              store.appendNode({
+                threadId,
+                branchId,
+                kind: "assistant_message",
+                profileId: bodyResult.data.profileId,
+                model: bodyResult.data.model ?? null,
+                searchText: assistantText,
+                payload,
+              });
+            }
+          })
+          .finally(() => {
+            activeTurns.delete(turnScopeKey);
+            clearPendingApprovalsForScope(threadId, branchId);
+          });
+
+        if (waitForCompletion) {
+          try {
+            await turnPromise;
+            return reply({
+              ok: true,
+              userNodeId: userNode.id,
+              assistantText,
+              status: finalStatus,
+              usage: finalUsage,
+              eventsCount: collectedEvents.length,
+            });
+          } catch (turnError) {
+            return reply(
+              {
+                error:
+                  turnError instanceof Error
+                    ? turnError.message
+                    : String(turnError),
+              },
+              500,
+            );
+          }
+        }
+
+        void turnPromise.catch((turnError) => {
+          broadcast({
+            type: "daemon_error",
+            threadId,
+            message:
+              turnError instanceof Error ? turnError.message : String(turnError),
+          });
+        });
+
+        return reply(
+          {
+            ok: true,
+            status: "started",
+            userNodeId: userNode.id,
+          },
+          202,
+        );
+      }
+
+      const cancelMatch = /^\/api\/threads\/([^/]+)\/cancel$/.exec(pathname);
+      if (cancelMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(cancelMatch[1] ?? "");
+        let cancelledCount = 0;
+        for (const [key, instance] of activeInstances) {
+          if (key.startsWith(`${threadId}:`)) {
+            await instance.cancel();
+            cancelledCount += 1;
+          }
+        }
+        clearPendingApprovalsForScope(threadId);
+        return reply({ ok: true, cancelledCount });
+      }
+
+      return reply({ error: "not_found" }, 404);
+    },
+    websocket: {
+      open(socket) {
+        connectedSockets.add(socket);
+        socket.send(
+          JSON.stringify({
+            type: "daemon_hello",
+            connectedAt: socket.data.connectedAt,
+          }),
+        );
+      },
+      message(socket, rawMessage) {
+        const text =
+          typeof rawMessage === "string"
+            ? rawMessage
+            : new TextDecoder().decode(rawMessage);
+        if (text === "ping") {
+          socket.send(JSON.stringify({ type: "pong" }));
+        }
+      },
+      close(socket) {
+        connectedSockets.delete(socket);
+      },
+    },
+  });
+
+  activePort = server.port ?? requestedPort;
+
+  const close = async (): Promise<void> => {
+    for (const [, instance] of activeInstances) {
+      await instance.dispose().catch(() => {});
+    }
+    activeInstances.clear();
+    inflightInstances.clear();
+    activeTurns.clear();
+    pendingApprovals.clear();
+    for (const socket of connectedSockets) {
+      socket.close();
+    }
+    connectedSockets.clear();
+    server.stop(true);
+    await guardClient.dispose();
+    store.checkpoint();
+    store.close();
+  };
+
+  return {
+    server,
+    port: activePort,
+    url: `http://${hostname}:${activePort}`,
+    token,
+    store,
+    guardClient,
+    approvalEngine,
+    driverRegistry,
+    broadcast,
+    close,
+  };
+}

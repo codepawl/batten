@@ -1,0 +1,166 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ContextBridgePacketSchema,
+  DriverKindSchema,
+  ExecutionModeSchema,
+  RuntimeProfileSchema,
+  SessionNodeSchema,
+  ThreadEventSchema,
+  TurnOptionsSchema,
+} from "./index";
+
+describe("@batten/protocol schemas", () => {
+  test("accepts all 4 driver kinds", () => {
+    expect(DriverKindSchema.parse("acp")).toBe("acp");
+    expect(DriverKindSchema.parse("codex-rpc")).toBe("codex-rpc");
+    expect(DriverKindSchema.parse("stream-cli")).toBe("stream-cli");
+    expect(DriverKindSchema.parse("native-llm")).toBe("native-llm");
+  });
+
+  test("validates command vs baseUrl requirements on RuntimeProfile", () => {
+    const acpProfile = RuntimeProfileSchema.parse({
+      id: "agy-main",
+      label: "Antigravity",
+      driver: "acp",
+      command: ["agy", "acp", "--stdio"],
+    });
+    expect(acpProfile.capabilities.streaming).toBe(true);
+
+    expect(() =>
+      RuntimeProfileSchema.parse({
+        id: "broken-acp",
+        label: "Broken ACP",
+        driver: "acp",
+      }),
+    ).toThrow();
+
+    expect(() =>
+      RuntimeProfileSchema.parse({
+        id: "broken-ollama",
+        label: "Broken Ollama",
+        driver: "native-llm",
+      }),
+    ).toThrow();
+
+    const ollamaProfile = RuntimeProfileSchema.parse({
+      id: "local-ollama",
+      label: "Local Ollama",
+      driver: "native-llm",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    });
+    expect(ollamaProfile.baseUrl).toBe("http://127.0.0.1:11434/v1");
+  });
+
+  test("validates all 10 ThreadEvent variants", () => {
+    const now = new Date().toISOString();
+    const common = { threadId: "thread-1", branchId: "main", timestamp: now };
+    const samples = [
+      { ...common, type: "turn_started", turnId: "turn-1", profileId: "agy-main" },
+      { ...common, type: "text_delta", turnId: "turn-1", delta: "hello" },
+      { ...common, type: "reasoning_delta", turnId: "turn-1", delta: "thinking" },
+      {
+        ...common,
+        type: "tool_started",
+        turnId: "turn-1",
+        callId: "call-1",
+        toolName: "bash",
+        arguments: { command: "bun test" },
+      },
+      { ...common, type: "tool_output", turnId: "turn-1", callId: "call-1", chunk: "ok\n" },
+      { ...common, type: "tool_finished", turnId: "turn-1", callId: "call-1", status: "ok", exitCode: 0 },
+      {
+        ...common,
+        type: "approval_requested",
+        request: {
+          approvalId: "approval-1",
+          threadId: "thread-1",
+          branchId: "main",
+          toolName: "bash",
+          risk: "one_way",
+          reason: "git push",
+          requestedAt: now,
+        },
+      },
+      {
+        ...common,
+        type: "approval_resolved",
+        decision: {
+          approvalId: "approval-1",
+          action: "allow_once",
+          decidedBy: "user",
+          decidedAt: now,
+        },
+      },
+      {
+        ...common,
+        type: "file_diff",
+        turnId: "turn-1",
+        filePath: "src/index.ts",
+        patch: "+const value = 1;",
+        additions: 1,
+        deletions: 0,
+      },
+      {
+        ...common,
+        type: "turn_completed",
+        turnId: "turn-1",
+        status: "completed",
+        usage: { inputTokens: 100, outputTokens: 25, cachedTokens: 50 },
+      },
+    ];
+
+    expect(samples).toHaveLength(10);
+    for (const sample of samples) {
+      expect(ThreadEventSchema.parse(sample).type as string).toBe(sample.type);
+    }
+  });
+
+  test("validates SessionNode and ContextBridgePacket", () => {
+    const now = new Date().toISOString();
+    const node = SessionNodeSchema.parse({
+      id: "node-1",
+      threadId: "thread-1",
+      branchId: "main",
+      parentId: null,
+      kind: "user_message",
+      createdAt: now,
+      searchText: "Build milestone 1",
+      payload: { text: "Build milestone 1" },
+    });
+    expect(node.parentId).toBeNull();
+
+    const packet = ContextBridgePacketSchema.parse({
+      sourceThreadId: "thread-1",
+      sourceBranchId: "main",
+      sourceNodeId: "node-1",
+      sourceProfileId: "codex-personal",
+      targetProfileId: "agy-main",
+      goal: "Finish SQLite store",
+      changedFiles: ["packages/core/src/sqlite-session-store.ts"],
+      commandOutcomes: [{ command: "bun test", status: "pass", summary: "4 passed" }],
+      createdAt: now,
+    });
+    expect(packet.targetProfileId).toBe("agy-main");
+  });
+
+  test("validates ExecutionMode and unified TurnOptions", () => {
+    expect(ExecutionModeSchema.parse("auto")).toBe("auto");
+    expect(ExecutionModeSchema.parse("plan")).toBe("plan");
+    expect(ExecutionModeSchema.parse("ask")).toBe("ask");
+    expect(ExecutionModeSchema.parse("accept-edits")).toBe("accept-edits");
+
+    const parsed = TurnOptionsSchema.parse({
+      model: "gemini-helium",
+      reasoningEffort: "low",
+      mode: "plan",
+      systemPromptAppend: "Keep answers short.",
+      additionalDirectories: ["C:/workspace/other-repo"],
+      timeoutMs: 60000,
+      vendorOptions: { serviceTier: "priority" },
+    });
+    expect(parsed.model).toBe("gemini-helium");
+    expect(parsed.mode).toBe("plan");
+    expect(parsed.additionalDirectories).toHaveLength(1);
+    expect(() => TurnOptionsSchema.parse({ timeoutMs: -5 })).toThrow();
+  });
+});

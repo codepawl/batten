@@ -1,0 +1,331 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  AutoApprovalEngine,
+  buildAllowTaskKey,
+  type GuardEvaluator,
+} from "./auto-approval";
+
+function createFakeGuard(
+  handler: (command: string, paths: string[]) => {
+    action: "allow" | "deny" | "ask";
+    rule: string | null;
+    reason: string | null;
+  },
+): GuardEvaluator {
+  return {
+    async check(input) {
+      const outcome = handler(input.command ?? "", input.paths ?? []);
+      return { available: true, ...outcome };
+    },
+  };
+}
+
+describe("AutoApprovalEngine", () => {
+  test("silently allows Layer 1 read, in-workspace edit, and safe shell commands", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+    });
+
+    const tempWorkspace = mkdtempSync(join(tmpdir(), "batten-aa-ok-"));
+    try {
+      const readResult = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "read_file",
+        targetPaths: [join(tempWorkspace, "src", "index.ts")],
+        workingDirectory: tempWorkspace,
+      });
+      expect(readResult.layer).toBe(1);
+      expect(readResult.outcome).toBe("allow");
+
+      const editResult = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "edit_file",
+        targetPaths: [join(tempWorkspace, "src", "app.ts")],
+        workingDirectory: tempWorkspace,
+      });
+      expect(editResult.layer).toBe(1);
+      expect(editResult.outcome).toBe("allow");
+
+      const dotdotName = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "edit_file",
+        targetPaths: [join(tempWorkspace, "..notes.md")],
+        workingDirectory: tempWorkspace,
+      });
+      expect(dotdotName.layer).toBe(1);
+      expect(dotdotName.outcome).toBe("allow");
+
+      if (process.platform === "win32") {
+        const leadingSlashPath = `/${join(tempWorkspace, "README.md").replaceAll("\\", "/")}`;
+        const slashOutcome = await engine.evaluate({
+          threadId: "thread-1",
+          branchId: "main",
+          toolName: "edit_file",
+          targetPaths: [leadingSlashPath],
+          workingDirectory: tempWorkspace,
+        });
+        expect(slashOutcome.layer).toBe(1);
+        expect(slashOutcome.outcome).toBe("allow");
+      }
+
+      const testResult = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun test",
+        workingDirectory: tempWorkspace,
+      });
+      expect(testResult.layer).toBe(1);
+      expect(testResult.outcome).toBe("allow");
+    } finally {
+      rmSync(tempWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  test("blocks symlink escape outside workspace", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "batten-aa-ws-"));
+    const outside = mkdtempSync(join(tmpdir(), "batten-aa-out-"));
+    const linkPath = join(workspace, "escape-link");
+    writeFileSync(join(outside, "target.txt"), "secret", "utf8");
+
+    let createdSymlink = false;
+    try {
+      symlinkSync(outside, linkPath, process.platform === "win32" ? "junction" : "dir");
+      createdSymlink = true;
+    } catch {
+      createdSymlink = false;
+    }
+
+    try {
+      if (createdSymlink) {
+        const engine = new AutoApprovalEngine();
+        const escapeWrite = await engine.evaluate({
+          threadId: "thread-sym",
+          branchId: "main",
+          toolName: "write_file",
+          targetPaths: [join(linkPath, "target.txt")],
+          workingDirectory: workspace,
+        });
+        expect(escapeWrite.layer).toBe(3);
+        expect(escapeWrite.rule).toBe("outside_workspace");
+      }
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("denies on Layer 2 guard hit, ignores interleaved reads, and escalates on 3rd denial", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard((command) => {
+        if (command.startsWith("python ")) {
+          return {
+            action: "deny",
+            rule: "bare_python",
+            reason: "Use uv run --no-project python",
+          };
+        }
+        return { action: "allow", rule: null, reason: null };
+      }),
+    });
+
+    const first = await engine.evaluate({
+      threadId: "thread-2",
+      branchId: "main",
+      toolName: "bash",
+      command: "python test.py",
+      workingDirectory: tmpdir(),
+    });
+    expect(first.layer).toBe(2);
+    expect(first.outcome).toBe("deny_and_continue");
+
+    // Interleaved read-only call must NOT reset consecutiveDenials.
+    await engine.evaluate({
+      threadId: "thread-2",
+      branchId: "main",
+      toolName: "read_file",
+      targetPaths: [join(tmpdir(), "README.md")],
+      workingDirectory: tmpdir(),
+    });
+
+    const second = await engine.evaluate({
+      threadId: "thread-2",
+      branchId: "main",
+      toolName: "bash",
+      command: "python test.py",
+      workingDirectory: tmpdir(),
+    });
+    expect(second.layer).toBe(2);
+
+    const third = await engine.evaluate({
+      threadId: "thread-2",
+      branchId: "main",
+      toolName: "bash",
+      command: "python test.py",
+      workingDirectory: tmpdir(),
+    });
+    expect(third.layer).toBe(3);
+    expect(third.outcome).toBe("ask_user");
+  });
+
+  test("fails closed when guard evaluator throws", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: {
+        async check() {
+          throw new Error("guard-server crashed");
+        },
+      },
+    });
+    const decision = await engine.evaluate({
+      threadId: "thread-err",
+      branchId: "main",
+      toolName: "bash",
+      command: "bun test",
+      workingDirectory: tmpdir(),
+    });
+    expect(decision.layer).toBe(3);
+    expect(decision.rule).toBe("guard_error");
+  });
+
+  test("scopes allow_task keys narrowly and blocks flagged one-way commands", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+    });
+
+    const pushInput = {
+      threadId: "thread-3",
+      branchId: "main",
+      toolName: "bash",
+      command: "git -C . push origin main",
+      workingDirectory: tmpdir(),
+    };
+    const pushDecision = await engine.evaluate(pushInput);
+    expect(pushDecision.layer).toBe(3);
+    expect(pushDecision.rule).toBe("one_way_publish");
+
+    // Approving that exact git push command must NOT approve npm publish.
+    engine.allowTaskRule("thread-3", "main", buildAllowTaskKey(pushInput, "one_way_publish"));
+    expect((await engine.evaluate(pushInput)).outcome).toBe("allow");
+
+    const npmPublish = await engine.evaluate({
+      threadId: "thread-3",
+      branchId: "main",
+      toolName: "bash",
+      command: "npm publish",
+      workingDirectory: tmpdir(),
+    });
+    expect(npmPublish.layer).toBe(3);
+    expect(npmPublish.outcome).toBe("ask_user");
+
+    // Approving .env.local must NOT approve ~/.ssh/id_ed25519.
+    const envInput = {
+      threadId: "thread-3",
+      branchId: "main",
+      toolName: "read_file",
+      targetPaths: [join(tmpdir(), ".env.local")],
+      workingDirectory: tmpdir(),
+    };
+    engine.allowTaskRule("thread-3", "main", buildAllowTaskKey(envInput, "sensitive_path"));
+    expect((await engine.evaluate(envInput)).outcome).toBe("allow");
+
+    const sshInput = {
+      threadId: "thread-3",
+      branchId: "main",
+      toolName: "read_file",
+      targetPaths: [join(tmpdir(), ".ssh", "id_ed25519")],
+      workingDirectory: tmpdir(),
+    };
+    expect((await engine.evaluate(sshInput)).layer).toBe(3);
+  });
+
+  test("enforces read-only MCP allowlist, modes, and strict shell prefix safety", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+    });
+
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "thread-4",
+          branchId: "main",
+          toolName: "call_mcp_tool",
+          mcpToolName: "ws_glob",
+          workingDirectory: tmpdir(),
+        })
+      ).outcome,
+    ).toBe("allow");
+
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "thread-4",
+          branchId: "main",
+          toolName: "call_mcp_tool",
+          toolKind: "read",
+          mcpToolName: "x_publish",
+          workingDirectory: tmpdir(),
+        })
+      ).layer,
+    ).toBe(3);
+
+    // Arbitrary execution and destructive branch delete must NOT auto-allow in Layer 1.
+    for (const command of [
+      "bun run evil.ts",
+      "uv run --no-project python -c 'print(1)'",
+      "git branch -D main",
+      "echo secret > .env.local",
+    ]) {
+      const outcome = await engine.evaluate({
+        threadId: "thread-4",
+        branchId: "main",
+        toolName: "bash",
+        command,
+        workingDirectory: tmpdir(),
+      });
+      expect(outcome.layer).toBe(3);
+    }
+
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "thread-4",
+          branchId: "main",
+          toolName: "bash",
+          command: "rg TODO packages",
+          workingDirectory: tmpdir(),
+        })
+      ).outcome,
+    ).toBe("allow");
+
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "thread-4",
+          branchId: "main",
+          toolName: "edit_file",
+          targetPaths: [join(tmpdir(), "a.ts")],
+          workingDirectory: tmpdir(),
+          mode: "plan",
+        })
+      ).rule,
+    ).toBe("plan_mode");
+  });
+});
