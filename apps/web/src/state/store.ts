@@ -425,6 +425,7 @@ function createBattenStore() {
   };
 
   const openSettings = (tab: SettingsTab = state.settingsTab): void => {
+    const wasInSettings = state.view === "settings";
     setState("view", "settings");
     setState("settingsTab", tab);
     setState("inspectorOpen", false);
@@ -435,7 +436,18 @@ function createBattenStore() {
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setState("sidebarOpen", false);
     }
-    pushHistory({ view: "settings", threadId: state.activeThreadId, settingsTab: tab });
+    if (wasInSettings) {
+      setState(
+        produce((draft) => {
+          const currentEntry = draft.navHistory[draft.navIndex];
+          if (currentEntry && currentEntry.view === "settings") {
+            currentEntry.settingsTab = tab;
+          }
+        }),
+      );
+    } else {
+      pushHistory({ view: "settings", threadId: state.activeThreadId, settingsTab: tab });
+    }
     void refreshProviders();
     void refreshMcp();
     void refreshTraces(state.activeThreadId ?? undefined);

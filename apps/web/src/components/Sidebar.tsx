@@ -4,7 +4,6 @@ import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
-  ArrowLeftIcon,
   BellIcon,
   ChatIcon,
   CheckIcon,
@@ -295,22 +294,7 @@ export function Sidebar() {
             </div>
           }
         >
-          <div class="flex-1 flex flex-col justify-start gap-6 overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => {
-                if (battenStore.state.activeThreadId) {
-                  void battenStore.openThread(battenStore.state.activeThreadId);
-                } else {
-                  battenStore.openNewThread();
-                }
-              }}
-              class="w-full h-9 px-2.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-[13px] font-medium text-fg transition-colors"
-            >
-              <ArrowLeftIcon class="w-4 h-4 text-muted shrink-0" />
-              <span>Back to chats</span>
-            </button>
-
+          <div class="flex-1 flex flex-col justify-start gap-6 pt-1.5 overflow-y-auto">
             <div class="flex flex-col gap-0.5">
               <div class="text-[12px] text-subtle font-normal px-2.5 pb-1">AI &amp; Tools</div>
               {settingsItem("providers", "Providers", () => <CpuIcon class="w-4 h-4 shrink-0" />)}
