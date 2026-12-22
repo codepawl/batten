@@ -80,3 +80,16 @@ export {
   type WorkspaceLease,
   type WorkspaceManagerOptions,
 } from "./workspace-manager";
+export {
+  checkMcpDrift,
+  loadMcpConfigFile,
+  McpServerConfigSchema,
+  syncMcpTargets,
+  type McpDriftReport,
+  type McpServerConfig,
+  type McpServerDriftEntry,
+  type McpServerDriftStatus,
+  type McpTargetDriftReport,
+  type McpTargetSpec,
+  type McpTargetSyncResult,
+} from "./mcp-hub";

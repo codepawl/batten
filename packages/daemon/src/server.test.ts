@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutoApprovalEngine, TraceBus } from "@batten/core";
@@ -704,6 +704,184 @@ for await (const chunk of process.stdin) {
         headers: { Cookie: cookie },
       });
     } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("M3 Exit Gate: forks diff to native-llm, extends file via edit tool, and syncs MCP drift", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-m3-exit-"));
+    const repoDirectory = join(tempDirectory, "repo");
+    const providersDirectory = join(tempDirectory, "providers");
+    const canonicalMcp = join(tempDirectory, "mcp.json");
+    const targetMcp = join(tempDirectory, "target-mcp.json");
+    mkdirSync(repoDirectory, { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const runGit = (args: string[]) => {
+      const result = Bun.spawnSync(["git", "-C", repoDirectory, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(" ")} failed`);
+      }
+    };
+    runGit(["init"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    runGit(["config", "user.name", "Test User"]);
+    writeFileSync(join(repoDirectory, "index.ts"), "export const step = 1;\n", "utf8");
+    runGit(["add", "index.ts"]);
+    runGit(["commit", "-m", "init"]);
+
+    let capturedBridge = false;
+    let sseCall = 0;
+    const mockLlmServer = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as { messages?: Array<{ content?: string }> };
+        if (JSON.stringify(body.messages ?? []).includes("[Batten Context Bridge]")) {
+          capturedBridge = true;
+        }
+        sseCall += 1;
+        const payload =
+          sseCall === 1
+            ? [
+                `data: ${JSON.stringify({
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "edit-1",
+                            function: {
+                              name: "edit",
+                              arguments: '{"path":"index.ts","target":"step = 2","replacement":"step = 3"}',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                })}`,
+                "",
+                "data: [DONE]",
+              ].join("\n") + "\n\n"
+            : [
+                `data: ${JSON.stringify({ choices: [{ delta: { content: "NATIVE_EXTENDED" } }] })}`,
+                "",
+                "data: [DONE]",
+              ].join("\n") + "\n\n";
+        return new Response(payload, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    writeFileSync(
+      join(providersDirectory, "local-native.toml"),
+      `id = "local-native"\nlabel = "Local Native"\ndriver = "native-llm"\napiFormat = "openai"\nbaseUrl = "http://127.0.0.1:${mockLlmServer.port}/v1"\ndefaultModel = "mock-local"\nenabled = true\n`,
+      "utf8",
+    );
+    writeFileSync(
+      canonicalMcp,
+      JSON.stringify({ mcpServers: { alpha: { command: "bun", args: ["a.ts"] } } }),
+      "utf8",
+    );
+    writeFileSync(targetMcp, JSON.stringify({ mcpServers: {} }), "utf8");
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      mcpCanonicalPath: canonicalMcp,
+      mcpTargets: [{ id: "demo", filePath: targetMcp }],
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Advance step", workingDirectory: repoDirectory }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+
+      const nodeJson = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/nodes`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            branchId: created.thread.activeBranchId,
+            kind: "user_message",
+            profileId: "codex-personal",
+            payload: { text: "Move step from 1 to 2 then 3." },
+          }),
+        })
+      ).json()) as { node: { id: string } };
+
+      // Simulate uncommitted diff left by previous profile.
+      writeFileSync(join(repoDirectory, "index.ts"), "export const step = 2;\n", "utf8");
+
+      const forkJson = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/fork`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            fromNodeId: nodeJson.node.id,
+            label: "to-native",
+            targetProfileId: "local-native",
+            switchToNewBranch: true,
+          }),
+        })
+      ).json()) as { branch: { id: string } };
+
+      const turnJson = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/turns?wait=true`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            profileId: "local-native",
+            branchId: forkJson.branch.id,
+            prompt: "Now change step from 2 to 3.",
+          }),
+        })
+      ).json()) as { ok: boolean; assistantText: string };
+
+      expect(turnJson.ok).toBe(true);
+      expect(turnJson.assistantText).toBe("NATIVE_EXTENDED");
+      expect(capturedBridge).toBe(true);
+      expect(readFileSync(join(repoDirectory, "index.ts"), "utf8")).toBe("export const step = 3;\n");
+
+      const driftBefore = (await (
+        await fetch(`${daemon.url}/api/mcp/drift`, { headers: { Cookie: cookie } })
+      ).json()) as { report: { allInSync: boolean } };
+      expect(driftBefore.report.allInSync).toBe(false);
+
+      const syncJson = (await (
+        await fetch(`${daemon.url}/api/mcp/sync`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ dryRun: false }),
+        })
+      ).json()) as { results: Array<{ applied: boolean }> };
+      expect(syncJson.results[0]?.applied).toBe(true);
+
+      const driftAfter = (await (
+        await fetch(`${daemon.url}/api/mcp/drift`, { headers: { Cookie: cookie } })
+      ).json()) as { report: { allInSync: boolean } };
+      expect(driftAfter.report.allInSync).toBe(true);
+    } finally {
+      mockLlmServer.stop(true);
       await daemon.close();
       rmSync(tempDirectory, { recursive: true, force: true });
     }

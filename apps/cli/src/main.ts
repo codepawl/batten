@@ -6,17 +6,22 @@ import {
   AcpDriver,
   CodexRpcDriver,
   DriverRegistry,
+  NativeLlmDriver,
+  StreamCliDriver,
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
+  checkMcpDrift,
   DEFAULT_CRITIC_OPTIONS,
   forkThreadWithBridge,
   loadProviderProfiles,
   runCrossVendorCritic,
   runVerifyGate,
   SqliteSessionStore,
+  syncMcpTargets,
   TraceBus,
   type CriticExecutionAdapter,
+  type McpTargetSpec,
   type TraceKind,
 } from "@batten/core";
 import { GuardClient, startBattenDaemon } from "@batten/daemon";
@@ -76,6 +81,7 @@ Usage:
   batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--db <path>] [--json]
   batten verify [--cwd <dir>] [--json]
   batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--json]
+  batten mcp <drift|sync> [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
   batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--file <path>] [--json]
 `);
 }
@@ -220,6 +226,13 @@ async function runPromptCommand(args: string[]): Promise<void> {
   const registry = new DriverRegistry();
   registry.register(new AcpDriver({ approvalEngine }));
   registry.register(new CodexRpcDriver({ approvalEngine }));
+  registry.register(new StreamCliDriver({ guardBinaryPath: defaultGuardBinaryPath() }));
+  registry.register(
+    new NativeLlmDriver({
+      approvalEngine,
+      guardBinaryPath: defaultGuardBinaryPath(),
+    }),
+  );
 
   const store = disablePersistence ? null : new SqliteSessionStore(databasePath);
   const threadRecord = store
@@ -781,6 +794,13 @@ async function main(): Promise<void> {
     const registry = new DriverRegistry();
     registry.register(new AcpDriver({ approvalEngine }));
     registry.register(new CodexRpcDriver({ approvalEngine }));
+    registry.register(new StreamCliDriver({ guardBinaryPath: defaultGuardBinaryPath() }));
+    registry.register(
+      new NativeLlmDriver({
+        approvalEngine,
+        guardBinaryPath: defaultGuardBinaryPath(),
+      }),
+    );
 
     const criticAdapter: CriticExecutionAdapter = {
       async runReview(prompt, criticOptions) {
@@ -845,6 +865,72 @@ async function main(): Promise<void> {
       }
     } finally {
       await guardClient.dispose();
+    }
+    return;
+  }
+
+  if (command === "mcp") {
+    const subcommand = args[1];
+    if (subcommand !== "drift" && subcommand !== "sync") {
+      console.error(
+        "Usage: batten mcp <drift|sync> [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]",
+      );
+      process.exitCode = 2;
+      return;
+    }
+    const canonicalPath = resolve(
+      readFlagValue(args, "--canonical") ?? join(homedir(), ".batten", "mcp.json"),
+    );
+    const rawTargets = readRepeatedFlagValues(args, "--target");
+    const targets: McpTargetSpec[] = [];
+    for (const rawEntry of rawTargets) {
+      const separator = rawEntry.indexOf("=");
+      if (separator <= 0 || separator === rawEntry.length - 1) {
+        console.error(`Invalid --target '${rawEntry}'. Expected <id>=<path>.`);
+        process.exitCode = 2;
+        return;
+      }
+      targets.push({
+        id: rawEntry.slice(0, separator).trim(),
+        filePath: resolve(rawEntry.slice(separator + 1).trim()),
+      });
+    }
+    const asJson = args.includes("--json");
+    const apply = args.includes("--apply");
+    const pruneExtra = args.includes("--prune");
+    const traceBus = new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+
+    if (subcommand === "drift") {
+      const report = checkMcpDrift({ canonicalPath, targets, traceBus });
+      if (asJson) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(`mcp drift: ${report.allInSync ? "IN_SYNC" : "DRIFT"} (canonical=${report.canonicalCount})`);
+        for (const target of report.targets) {
+          console.log(`  - ${target.id} (${target.filePath}): ${target.inSync ? "in_sync" : "drift"}`);
+        }
+      }
+      if (!report.allInSync) {
+        process.exitCode = 1;
+      }
+      return;
+    }
+
+    const results = syncMcpTargets({
+      canonicalPath,
+      targets,
+      dryRun: !apply,
+      pruneExtra,
+      traceBus,
+    });
+    if (asJson) {
+      console.log(JSON.stringify({ dryRun: !apply, results }, null, 2));
+    } else {
+      for (const result of results) {
+        console.log(
+          `  [${result.applied ? "APPLIED" : "DRY-RUN"}] ${result.id}: +${result.added.length} ~${result.updated.length} -${result.pruned.length}`,
+        );
+      }
     }
     return;
   }

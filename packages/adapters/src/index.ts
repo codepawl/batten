@@ -17,3 +17,20 @@ export {
   type JsonRpcNotification,
   type JsonRpcServerRequest,
 } from "./json-rpc-stdio";
+export {
+  HttpSseNativeLlmTransport,
+  NativeLlmDriver,
+  NativeLlmInstance,
+  type NativeLlmDriverOptions,
+  type NativeLlmTransport,
+  type NativeMessage,
+  type NativeToolCall,
+  type NativeToolDefinition,
+  type NativeTransportRequest,
+  type NativeTransportResponse,
+} from "./native-llm-driver";
+export {
+  StreamCliDriver,
+  StreamCliInstance,
+  type StreamCliDriverOptions,
+} from "./stream-cli-driver";

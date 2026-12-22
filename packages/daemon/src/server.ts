@@ -6,9 +6,12 @@ import {
   AcpDriver,
   CodexRpcDriver,
   DriverRegistry,
+  NativeLlmDriver,
+  StreamCliDriver,
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
+  checkMcpDrift,
   DEFAULT_CRITIC_OPTIONS,
   forkThreadWithBridge,
   inspectProviderStatus,
@@ -17,10 +20,12 @@ import {
   runCrossVendorCritic,
   runVerifyGate,
   SqliteSessionStore,
+  syncMcpTargets,
   TraceBus,
   WorkspaceManager,
   type CriticExecutionAdapter,
   type FallbackClassifier,
+  type McpTargetSpec,
   type TraceKind,
 } from "@batten/core";
 import {
@@ -94,6 +99,11 @@ const CriticBodySchema = z.object({
   timeoutMs: z.number().int().positive().max(300_000).optional(),
 });
 
+const McpSyncBodySchema = z.object({
+  dryRun: z.boolean().optional(),
+  pruneExtra: z.boolean().optional(),
+});
+
 const SwitchBranchBodySchema = z.object({
   branchId: z.string().min(1),
 });
@@ -136,6 +146,8 @@ export interface DaemonOptions {
   traceBus?: TraceBus;
   classifier?: FallbackClassifier | null;
   classifierTimeoutMs?: number;
+  mcpCanonicalPath?: string;
+  mcpTargets?: McpTargetSpec[];
 }
 
 export interface RunningDaemon {
@@ -260,9 +272,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       });
     },
   });
+  const mcpCanonicalPath = options.mcpCanonicalPath ?? join(dataDirectory, "mcp.json");
+  const mcpTargets = options.mcpTargets ?? [];
   const driverRegistry = new DriverRegistry();
   driverRegistry.register(new AcpDriver({ approvalEngine }));
   driverRegistry.register(new CodexRpcDriver({ approvalEngine }));
+  driverRegistry.register(new StreamCliDriver({ guardBinaryPath }));
+  driverRegistry.register(
+    new NativeLlmDriver({
+      approvalEngine,
+      guardBinaryPath,
+      onBeforeFileMutate: (threadId, filePath) => {
+        workspaceManager.captureFileSnapshot(threadId, filePath);
+      },
+    }),
+  );
 
   const activeInstances = new Map<string, RuntimeInstance>();
   const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
@@ -457,6 +481,48 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/providers" && request.method === "GET") {
         return reply(loadProviderSnapshot());
+      }
+
+      if (pathname === "/api/mcp/drift" && request.method === "GET") {
+        try {
+          const report = checkMcpDrift({
+            canonicalPath: mcpCanonicalPath,
+            targets: mcpTargets,
+            traceBus,
+          });
+          return reply({ report });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname === "/api/mcp/sync" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, McpSyncBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const results = syncMcpTargets({
+            canonicalPath: mcpCanonicalPath,
+            targets: mcpTargets,
+            dryRun: bodyResult.data.dryRun ?? true,
+            pruneExtra: bodyResult.data.pruneExtra ?? false,
+            traceBus,
+          });
+          return reply({ results });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
       }
 
       if (pathname === "/api/guard/check" && request.method === "POST") {
