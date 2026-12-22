@@ -1,5 +1,6 @@
 import {
   createHash,
+  createHmac,
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
@@ -12,7 +13,7 @@ import {
 import { dirname } from "node:path";
 
 export const SESSION_COOKIE_NAME = "batten_session";
-const SESSION_TTL_MILLISECONDS = 24 * 60 * 60 * 1000;
+const SESSION_TTL_MILLISECONDS = 30 * 24 * 60 * 60 * 1000;
 const WS_TICKET_TTL_MILLISECONDS = 30 * 1000;
 
 function digestValue(value: string): Buffer {
@@ -98,11 +99,14 @@ export function isAllowedOrigin(
 
 export class DaemonAuthManager {
   private readonly masterToken: string;
-  private readonly sessions = new Map<string, number>();
+  private readonly sessionSigningKey: Buffer;
   private readonly wsTickets = new Map<string, number>();
 
   constructor(masterToken: string) {
     this.masterToken = masterToken;
+    this.sessionSigningKey = createHash("sha256")
+      .update(`batten-session-v1:${masterToken}`, "utf8")
+      .digest();
   }
 
   verifyMasterToken(candidate: string | null): boolean {
@@ -114,8 +118,13 @@ export class DaemonAuthManager {
 
   createSession(): { sessionId: string; cookieHeader: string } {
     this.pruneExpired();
-    const sessionId = randomBytes(24).toString("hex");
-    this.sessions.set(sessionId, Date.now() + SESSION_TTL_MILLISECONDS);
+    const expiresAt = Date.now() + SESSION_TTL_MILLISECONDS;
+    const nonce = randomBytes(16).toString("hex");
+    const payload = `v1.${expiresAt}.${nonce}`;
+    const signature = createHmac("sha256", this.sessionSigningKey)
+      .update(payload, "utf8")
+      .digest("hex");
+    const sessionId = `${payload}.${signature}`;
     const maxAgeSeconds = Math.floor(SESSION_TTL_MILLISECONDS / 1000);
     return {
       sessionId,
@@ -137,12 +146,30 @@ export class DaemonAuthManager {
     if (!sessionId) {
       return false;
     }
-    const expiresAt = this.sessions.get(sessionId);
-    if (!expiresAt || expiresAt <= Date.now()) {
-      this.sessions.delete(sessionId);
+    return this.verifySignedSession(sessionId);
+  }
+
+  private verifySignedSession(sessionId: string): boolean {
+    const parts = sessionId.split(".");
+    if (parts.length !== 4) {
       return false;
     }
-    return true;
+    const version = parts[0] ?? "";
+    const rawExpiry = parts[1] ?? "";
+    const nonce = parts[2] ?? "";
+    const signature = parts[3] ?? "";
+    if (version !== "v1" || nonce.length === 0 || signature.length === 0) {
+      return false;
+    }
+    const expiresAt = Number(rawExpiry);
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      return false;
+    }
+    const payload = `${version}.${rawExpiry}.${nonce}`;
+    const expectedSignature = createHmac("sha256", this.sessionSigningKey)
+      .update(payload, "utf8")
+      .digest("hex");
+    return constantTimeEqual(signature, expectedSignature);
   }
 
   issueWsTicket(): { ticket: string; expiresInMs: number } {
@@ -167,11 +194,6 @@ export class DaemonAuthManager {
 
   private pruneExpired(): void {
     const now = Date.now();
-    for (const [sessionId, expiresAt] of this.sessions) {
-      if (expiresAt <= now) {
-        this.sessions.delete(sessionId);
-      }
-    }
     for (const [ticket, expiresAt] of this.wsTickets) {
       if (expiresAt <= now) {
         this.wsTickets.delete(ticket);

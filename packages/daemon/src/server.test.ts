@@ -1351,4 +1351,65 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("persists signed session cookie across daemon restart and rejects tampering", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-auth-restart-"));
+    const otherDirectory = mkdtempSync(join(tmpdir(), "batten-auth-other-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+
+    let cookie = "";
+    const daemonOne = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+    try {
+      const sessionResponse = await fetch(`${daemonOne.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemonOne.token}`, Origin: daemonOne.url },
+      });
+      expect(sessionResponse.status).toBe(200);
+      cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      expect(cookie.startsWith("batten_session=v1.")).toBe(true);
+    } finally {
+      await daemonOne.close();
+    }
+
+    const daemonTwo = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+    const daemonThree = startBattenDaemon({
+      port: 0,
+      dataDirectory: otherDirectory,
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(otherDirectory, "missing-guard"),
+    });
+    try {
+      const persistedResponse = await fetch(`${daemonTwo.url}/api/threads`, {
+        headers: { Cookie: cookie },
+      });
+      expect(persistedResponse.status).toBe(200);
+
+      const tamperedCookie = `${cookie.slice(0, -1)}${cookie.endsWith("a") ? "b" : "a"}`;
+      const tamperedResponse = await fetch(`${daemonTwo.url}/api/threads`, {
+        headers: { Cookie: tamperedCookie },
+      });
+      expect(tamperedResponse.status).toBe(401);
+
+      const wrongDaemonResponse = await fetch(`${daemonThree.url}/api/threads`, {
+        headers: { Cookie: cookie },
+      });
+      expect(wrongDaemonResponse.status).toBe(401);
+    } finally {
+      await daemonTwo.close();
+      await daemonThree.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+      rmSync(otherDirectory, { recursive: true, force: true });
+    }
+  });
 });
