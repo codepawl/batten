@@ -9,7 +9,9 @@
   ],
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.base.json --noEmit",
+    "typecheck": "tsc -p tsconfig.base.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",
+    "web:dev": "bun run --cwd apps/web dev",
+    "web:build": "bun run --cwd apps/web build",
     "doctor": "bun run apps/cli/src/main.ts doctor",
     "daemon": "bun run apps/cli/src/main.ts daemon start"
   },

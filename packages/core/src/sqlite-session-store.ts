@@ -16,8 +16,17 @@ export interface ThreadRecord {
   workingDirectory: string;
   workspaceMode: WorkspaceMode;
   activeBranchId: string;
+  pinned: boolean;
+  archived: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UpdateThreadPatch {
+  title?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  workingDirectory?: string;
 }
 
 export interface BranchRecord {
@@ -71,6 +80,8 @@ interface StoredThreadRow {
   working_directory: string;
   workspace_mode: string;
   active_branch_id: string;
+  pinned: number;
+  archived: number;
   created_at: string;
   updated_at: string;
 }
@@ -157,6 +168,8 @@ function mapThreadRow(row: StoredThreadRow): ThreadRecord {
     workingDirectory: row.working_directory,
     workspaceMode: row.workspace_mode as WorkspaceMode,
     activeBranchId: row.active_branch_id,
+    pinned: Boolean(row.pinned),
+    archived: Boolean(row.archived),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -227,6 +240,8 @@ export class SqliteSessionStore {
         working_directory TEXT NOT NULL,
         workspace_mode TEXT NOT NULL,
         active_branch_id TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -267,6 +282,17 @@ export class SqliteSessionStore {
         search_text
       );
     `);
+
+    const threadColumns = this.database
+      .query("PRAGMA table_info(threads)")
+      .all() as Array<{ name: string }>;
+    const existingColumns = new Set(threadColumns.map((column) => column.name));
+    if (!existingColumns.has("pinned")) {
+      this.database.exec("ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;");
+    }
+    if (!existingColumns.has("archived")) {
+      this.database.exec("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;");
+    }
   }
 
   getPragmaValue(pragmaName: string): unknown {
@@ -337,6 +363,8 @@ export class SqliteSessionStore {
       workingDirectory: input.workingDirectory,
       workspaceMode,
       activeBranchId: branchId,
+      pinned: false,
+      archived: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -344,7 +372,7 @@ export class SqliteSessionStore {
 
   listThreads(): ThreadRecord[] {
     const rows = this.database
-      .query("SELECT * FROM threads ORDER BY updated_at DESC")
+      .query("SELECT * FROM threads ORDER BY pinned DESC, updated_at DESC")
       .all() as StoredThreadRow[];
     return rows.map(mapThreadRow);
   }
@@ -363,20 +391,40 @@ export class SqliteSessionStore {
     return rows.map(mapBranchRow);
   }
 
-  updateThreadTitle(threadId: string, title: string): ThreadRecord | null {
+  updateThreadMetadata(threadId: string, patch: UpdateThreadPatch): ThreadRecord | null {
     const existing = this.getThread(threadId);
     if (!existing) {
       return null;
     }
+    const nextTitle = patch.title ?? existing.title;
+    const nextPinned = patch.pinned ?? existing.pinned;
+    const nextArchived = patch.archived ?? existing.archived;
+    const nextWorkingDirectory = patch.workingDirectory ?? existing.workingDirectory;
     const now = new Date().toISOString();
     this.database
-      .query("UPDATE threads SET title = ?, updated_at = ? WHERE id = ?")
-      .run(title, now, threadId);
+      .query(
+        "UPDATE threads SET title = ?, pinned = ?, archived = ?, working_directory = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(
+        nextTitle,
+        nextPinned ? 1 : 0,
+        nextArchived ? 1 : 0,
+        nextWorkingDirectory,
+        now,
+        threadId,
+      );
     return {
       ...existing,
-      title,
+      title: nextTitle,
+      pinned: nextPinned,
+      archived: nextArchived,
+      workingDirectory: nextWorkingDirectory,
       updatedAt: now,
     };
+  }
+
+  updateThreadTitle(threadId: string, title: string): ThreadRecord | null {
+    return this.updateThreadMetadata(threadId, { title });
   }
 
   switchBranch(threadId: string, branchId: string): ThreadRecord {

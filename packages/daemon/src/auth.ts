@@ -61,11 +61,15 @@ export function isAllowedOrigin(
   originHeader: string | null,
   explicitAllowedOrigins: string[],
   boundPort: number,
+  requestOrigin?: string | null,
 ): boolean {
   if (!originHeader) {
     return true;
   }
   if (explicitAllowedOrigins.includes(originHeader)) {
+    return true;
+  }
+  if (requestOrigin && originHeader === requestOrigin) {
     return true;
   }
   try {

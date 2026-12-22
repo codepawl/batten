@@ -18,5 +18,8 @@
     "packages/*/src/**/*.ts",
     "apps/*/src/**/*.ts",
     "benchmarks/**/*.ts"
+  ],
+  "exclude": [
+    "apps/web/**"
   ]
 }

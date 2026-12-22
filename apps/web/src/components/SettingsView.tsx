@@ -1,0 +1,605 @@
+import { formatModelDisplayName, formatProviderDisplayName } from "@batten/protocol";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { syncMcp, testProvider } from "../lib/api";
+import type { RuntimeProfile, ThemePreference } from "../lib/types";
+import { battenStore } from "../state/store";
+import {
+  CheckIcon,
+  CpuIcon,
+  EditIcon,
+  PlusIcon,
+  SparkleIcon,
+  TerminalIcon,
+  TrashIcon,
+} from "./Icons";
+
+type TemplateChoice = "antigravity" | "codex" | "claude" | "local";
+
+const TEMPLATE_PRESETS: Record<
+  TemplateChoice,
+  {
+    label: string;
+    defaultId: string;
+    defaultName: string;
+    defaultDriver: RuntimeProfile["driver"];
+    defaultTarget: string;
+    defaultModel: string;
+  }
+> = {
+  antigravity: {
+    label: "Antigravity",
+    defaultId: "agy-custom",
+    defaultName: "Antigravity",
+    defaultDriver: "acp",
+    defaultTarget: "agy acp --stdio",
+    defaultModel: "gemini-helium",
+  },
+  codex: {
+    label: "Codex",
+    defaultId: "codex-custom",
+    defaultName: "Codex",
+    defaultDriver: "codex-rpc",
+    defaultTarget: "codex app-server --listen stdio://",
+    defaultModel: "gpt-6.3-astra",
+  },
+  claude: {
+    label: "Claude Code",
+    defaultId: "claude-custom",
+    defaultName: "Claude Code",
+    defaultDriver: "stream-cli",
+    defaultTarget: "claude -p --output-format stream-json",
+    defaultModel: "claude-sonnet-5-5",
+  },
+  local: {
+    label: "Ollama / OpenAI",
+    defaultId: "local-custom",
+    defaultName: "Ollama (Local)",
+    defaultDriver: "native-llm",
+    defaultTarget: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen3",
+  },
+};
+
+function SwitchPill(props: {
+  checked: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.checked}
+      aria-label={props.label}
+      onClick={props.onToggle}
+      class={`w-10 h-6 rounded-pill p-0.5 flex items-center transition-colors shrink-0 ${
+        props.checked ? "bg-action justify-end" : "bg-line justify-start"
+      }`}
+    >
+      <span class="w-5 h-5 rounded-pill bg-surface shadow-viewport" />
+    </button>
+  );
+}
+
+export function SettingsView() {
+  const [templateChoice, setTemplateChoice] = createSignal<TemplateChoice>("antigravity");
+  const [formId, setFormId] = createSignal(TEMPLATE_PRESETS.antigravity.defaultId);
+  const [formName, setFormName] = createSignal(TEMPLATE_PRESETS.antigravity.defaultName);
+  const [formModel, setFormModel] = createSignal(TEMPLATE_PRESETS.antigravity.defaultModel);
+  const [formTarget, setFormTarget] = createSignal(TEMPLATE_PRESETS.antigravity.defaultTarget);
+  const [testResult, setTestResult] = createSignal<{ ok: boolean; message: string } | null>(null);
+  const [testing, setTesting] = createSignal(false);
+
+  const selectTemplate = (choice: TemplateChoice) => {
+    const preset = TEMPLATE_PRESETS[choice];
+    setTemplateChoice(choice);
+    setFormId(preset.defaultId);
+    setFormName(preset.defaultName);
+    setFormModel(preset.defaultModel);
+    setFormTarget(preset.defaultTarget);
+    setTestResult(null);
+  };
+
+  const buildProfilePayload = () => {
+    const preset = TEMPLATE_PRESETS[templateChoice()];
+    const cleanId = formId().trim().toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || preset.defaultId;
+    if (preset.defaultDriver === "native-llm") {
+      return {
+        id: cleanId,
+        label: formName().trim() || preset.defaultName,
+        displayName: formName().trim() || preset.defaultName,
+        driver: preset.defaultDriver,
+        baseUrl: formTarget().trim(),
+        apiFormat: "openai" as const,
+        defaultModel: formModel().trim(),
+      };
+    }
+    return {
+      id: cleanId,
+      label: formName().trim() || preset.defaultName,
+      displayName: formName().trim() || preset.defaultName,
+      driver: preset.defaultDriver,
+      command: formTarget().trim().split(/\s+/).filter(Boolean),
+      defaultModel: formModel().trim(),
+    };
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const response = await testProvider(buildProfilePayload());
+      setTestResult({ ok: response.ok, message: response.message });
+    } catch (error) {
+      setTestResult({
+        ok: false,
+        message: error instanceof Error ? error.message : "Test failed",
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSave = async () => {
+    const saved = await battenStore.handleSaveProvider(buildProfilePayload());
+    if (saved) {
+      setTestResult(null);
+    }
+  };
+
+  const editExistingProvider = (profile: RuntimeProfile) => {
+    setFormId(profile.id);
+    setFormName(formatProviderDisplayName(profile));
+    setFormModel(profile.defaultModel);
+    if (profile.driver === "native-llm") {
+      setTemplateChoice("local");
+      setFormTarget(profile.baseUrl ?? "http://127.0.0.1:11434/v1");
+    } else if (profile.driver === "codex-rpc") {
+      setTemplateChoice("codex");
+      setFormTarget((profile.command ?? []).join(" "));
+    } else if (profile.driver === "stream-cli") {
+      setTemplateChoice("claude");
+      setFormTarget((profile.command ?? []).join(" "));
+    } else {
+      setTemplateChoice("antigravity");
+      setFormTarget((profile.command ?? []).join(" "));
+    }
+  };
+
+  const statuses = createMemo(() => battenStore.state.providers?.statuses ?? []);
+  let scrollContainerRef: HTMLElement | undefined;
+
+  createEffect(() => {
+    void battenStore.state.settingsTab;
+    if (scrollContainerRef) {
+      scrollContainerRef.scrollTop = 0;
+    }
+  });
+
+  return (
+    <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport">
+      <div class="max-w-[680px] mx-auto px-8 py-6 flex flex-col gap-6">
+        <Show when={battenStore.state.settingsTab === "providers"}>
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <h1 class="text-[22px] font-medium tracking-tight text-fg">Providers</h1>
+              <p class="text-[13px] text-muted">
+                Connect AI coding assistants and choose default models for new threads.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => selectTemplate("local")}
+              class="rounded-pill bg-action text-action-fg px-4 py-2 text-[13px] font-medium flex items-center gap-1.5 hover:opacity-90 transition-opacity shrink-0"
+            >
+              <PlusIcon class="w-3.5 h-3.5" />
+              <span>Add provider</span>
+            </button>
+          </div>
+
+          <section class="flex flex-col gap-2">
+            <h2 class="text-[13px] font-medium text-muted">Connected</h2>
+            <div class="flex flex-col gap-1">
+              <For each={statuses()}>
+                {(entry) => (
+                  <div class="py-3 px-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <div class="w-5 h-5 flex items-center justify-center text-muted shrink-0">
+                        <Show
+                          when={entry.profile.driver === "native-llm"}
+                          fallback={
+                            <Show
+                              when={entry.profile.driver === "codex-rpc"}
+                              fallback={<SparkleIcon class="w-4 h-4" />}
+                            >
+                              <TerminalIcon class="w-4 h-4" />
+                            </Show>
+                          }
+                        >
+                          <CpuIcon class="w-4 h-4" />
+                        </Show>
+                      </div>
+                      <div class="flex flex-col gap-0.5 min-w-0">
+                        <span class="text-[13.5px] font-medium text-fg truncate">
+                          {formatProviderDisplayName(entry.profile)}
+                        </span>
+                        <span class="text-[12.5px] text-muted truncate">
+                          Default: {formatModelDisplayName(entry.profile.defaultModel)}
+                        </span>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2.5 shrink-0">
+                      <Show
+                        when={entry.ready}
+                        fallback={
+                          <span class="text-[12px] text-subtle">
+                            {entry.missingEnvKey ? `Needs ${entry.missingEnvKey}` : "Not installed"}
+                          </span>
+                        }
+                      >
+                        <span class="flex items-center gap-1.5 text-[12px] font-medium text-ok">
+                          <CheckIcon class="w-3.5 h-3.5" />
+                          <span>Ready</span>
+                        </span>
+                      </Show>
+                      <button
+                        type="button"
+                        aria-label={`Edit ${entry.profile.label}`}
+                        onClick={() => editExistingProvider(entry.profile)}
+                        class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                      >
+                        <EditIcon class="w-3.5 h-3.5" />
+                      </button>
+                      <Show when={entry.source === "user"}>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${entry.profile.label}`}
+                          onClick={() => void battenStore.handleDeleteProvider(entry.profile.id)}
+                          class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
+                        >
+                          <TrashIcon class="w-3.5 h-3.5" />
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </section>
+
+          <section class="rounded-card border border-line bg-surface p-4 flex flex-col gap-3.5">
+            <h2 class="text-[14px] font-medium text-fg">Quick add provider</h2>
+
+            <div class="flex flex-wrap items-center gap-2">
+              {(["antigravity", "codex", "claude", "local"] as TemplateChoice[]).map((choice) => (
+                <button
+                  type="button"
+                  onClick={() => selectTemplate(choice)}
+                  class={`rounded-pill px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                    templateChoice() === choice
+                      ? "bg-action text-action-fg"
+                      : "bg-surface-2 hover:bg-surface-hover text-fg"
+                  }`}
+                >
+                  {TEMPLATE_PRESETS[choice].label}
+                </button>
+              ))}
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div class="flex flex-col gap-1.5">
+                <label class="text-[12px] font-medium text-muted">Name</label>
+                <input
+                  type="text"
+                  value={formName()}
+                  onInput={(event) => setFormName(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <label class="text-[12px] font-medium text-muted">Default model</label>
+                <input
+                  type="text"
+                  value={formModel()}
+                  onInput={(event) => setFormModel(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                />
+              </div>
+              <div class="col-span-2 flex flex-col gap-1.5">
+                <label class="text-[12px] font-medium text-muted">Command or URL</label>
+                <input
+                  type="text"
+                  value={formTarget()}
+                  onInput={(event) => setFormTarget(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                />
+              </div>
+            </div>
+
+            <Show when={testResult()}>
+              {(result) => (
+                <div class={`text-[12.5px] ${result().ok ? "text-ok" : "text-bad"}`}>
+                  {result().message}
+                </div>
+              )}
+            </Show>
+
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={testing()}
+                onClick={() => void handleTest()}
+                class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-4 py-1.5 text-[13px] font-medium transition-colors"
+              >
+                {testing() ? "Testing..." : "Test connection"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[13px] font-medium hover:opacity-90 transition-opacity"
+              >
+                Save
+              </button>
+            </div>
+          </section>
+
+          <section class="flex flex-col gap-2">
+            <h2 class="text-[13px] font-medium text-muted">Automation defaults</h2>
+            <div class="py-3.5 px-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-4">
+              <div class="flex flex-col gap-0.5">
+                <span class="text-[13.5px] font-medium text-fg">Auto-run checks</span>
+                <span class="text-[12.5px] text-muted">
+                  Run workspace tests automatically after each edit
+                </span>
+              </div>
+              <SwitchPill
+                checked={battenStore.state.settings.autoVerifyAfterEdit}
+                label="Auto-run checks"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
+                  })
+                }
+              />
+            </div>
+          </section>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "mcp"}>
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <h1 class="text-[22px] font-medium tracking-tight text-fg">MCP &amp; Tools</h1>
+              <p class="text-[13px] text-muted">
+                Keep tool configs aligned across connected AI clients.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void syncMcp(false).then(() => {
+                  battenStore.showToast("MCP targets synced");
+                  void battenStore.refreshMcp();
+                });
+              }}
+              class="rounded-pill bg-action text-action-fg px-4 py-2 text-[13px] font-medium hover:opacity-90 transition-opacity"
+            >
+              Sync all
+            </button>
+          </div>
+          <Show
+            when={battenStore.state.mcpDrift}
+            fallback={
+              <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
+                No MCP config found yet.
+              </div>
+            }
+          >
+            {(report) => (
+              <div class="flex flex-col gap-2">
+                <div class="text-[12.5px] text-muted font-mono">{report().canonicalPath}</div>
+                <For each={report().targets}>
+                  {(target) => (
+                    <div class="p-3 rounded-card bg-surface-2/50 flex items-center justify-between text-[13px]">
+                      <span class="font-medium text-fg">{target.id}</span>
+                      <span class={target.inSync ? "text-ok" : "text-warn"}>
+                        {target.inSync ? "In sync" : "Drift detected"}
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            )}
+          </Show>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "appearance"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Appearance</h1>
+            <p class="text-[13px] text-muted">Follow your system theme or pin Light or Dark.</p>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            {(["system", "light", "dark"] as ThemePreference[]).map((theme) => (
+              <button
+                type="button"
+                onClick={() => void battenStore.updateSettings({ theme })}
+                class={`rounded-card py-3 px-4 text-[13px] font-medium border transition-colors ${
+                  battenStore.state.settings.theme === theme
+                    ? "bg-action text-action-fg border-transparent"
+                    : "bg-surface border-line text-fg hover:bg-surface-2"
+                }`}
+              >
+                {theme === "system" ? "System" : theme === "light" ? "Light" : "Dark"}
+              </button>
+            ))}
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "checks"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Checks</h1>
+            <p class="text-[13px] text-muted">
+              Automated tests read from <span class="font-mono text-fg">.batten/verify.toml</span> in each workspace.
+            </p>
+          </div>
+          <div class="py-3.5 px-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-0.5">
+              <span class="text-[13.5px] font-medium text-fg">Auto-run checks after edit</span>
+              <span class="text-[12.5px] text-muted">Runs automatically when a turn modifies files</span>
+            </div>
+            <SwitchPill
+              checked={battenStore.state.settings.autoVerifyAfterEdit}
+              label="Auto-run checks after edit"
+              onToggle={() =>
+                void battenStore.updateSettings({
+                  autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
+                })
+              }
+            />
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "approvals"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Approvals</h1>
+            <p class="text-[13px] text-muted">Choose the default permission level for new threads.</p>
+          </div>
+          <div class="flex flex-col gap-2">
+            {[
+              { id: "plan", label: "Plan (read-only)", desc: "Inspect files without making edits" },
+              { id: "ask", label: "Ask for approval", desc: "Pause before edits and shell commands" },
+              { id: "auto", label: "Approve for me", desc: "Run safe reversible actions automatically" },
+              { id: "accept-edits", label: "Full access", desc: "Accept edits automatically with safety guards" },
+            ].map((option) => (
+              <button
+                type="button"
+                onClick={() =>
+                  void battenStore.updateSettings({
+                    defaultMode: option.id as typeof battenStore.state.settings.defaultMode,
+                  })
+                }
+                class={`p-3 rounded-card text-left flex items-center justify-between transition-colors ${
+                  battenStore.state.settings.defaultMode === option.id
+                    ? "bg-surface-hover"
+                    : "bg-surface-2/40 hover:bg-surface-2"
+                }`}
+              >
+                <div class="flex flex-col gap-0.5">
+                  <span class="text-[13.5px] font-medium text-fg">{option.label}</span>
+                  <span class="text-[12.5px] text-muted">{option.desc}</span>
+                </div>
+                <Show when={battenStore.state.settings.defaultMode === option.id}>
+                  <CheckIcon class="w-4 h-4 text-fg shrink-0" />
+                </Show>
+              </button>
+            ))}
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "general"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">General</h1>
+            <p class="text-[13px] text-muted">Default workspace and model preferences.</p>
+          </div>
+          <div class="flex flex-col gap-3">
+            <label class="text-[12px] font-medium text-muted">Default workspace folder</label>
+            <input
+              type="text"
+              value={battenStore.state.newThreadDirectory}
+              onInput={(event) => battenStore.setState("newThreadDirectory", event.currentTarget.value)}
+              placeholder="Path to default project"
+              class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+            />
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "notifications"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Notifications</h1>
+            <p class="text-[13px] text-muted">Alerts when a turn needs approval or finishes.</p>
+          </div>
+          <div class="py-3.5 px-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-4">
+            <span class="text-[13.5px] font-medium text-fg">Enable notifications</span>
+            <SwitchPill
+              checked={battenStore.state.settings.notifications}
+              label="Enable notifications"
+              onToggle={() =>
+                void battenStore.updateSettings({
+                  notifications: !battenStore.state.settings.notifications,
+                })
+              }
+            />
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "shortcuts"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Keyboard shortcuts</h1>
+            <p class="text-[13px] text-muted">Quick navigation across batten.</p>
+          </div>
+          <div class="flex flex-col gap-1">
+            {[
+              ["Command palette", "Cmd+K"],
+              ["New thread", "Cmd+N"],
+              ["Open Settings", "Ctrl+,"],
+              ["Toggle sidebar", "Cmd+B"],
+              ["Toggle inspector", "Cmd+Shift+I"],
+              ["Toggle terminal", "Cmd+`"],
+              ["Fork thread", "Cmd+Shift+F"],
+            ].map(([label, shortcut]) => (
+              <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between text-[13px]">
+                <span class="text-fg">{label}</span>
+                <span class="font-mono text-[11.5px] text-subtle">{shortcut}</span>
+              </div>
+            ))}
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "connections"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Connections</h1>
+            <p class="text-[13px] text-muted">Live status for the connected daemon.</p>
+          </div>
+          <div class="flex flex-col gap-1.5 text-[13px]">
+            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between">
+              <span class="text-muted">Version</span>
+              <span class="font-mono text-fg">{battenStore.state.health?.version ?? "unknown"}</span>
+            </div>
+            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between">
+              <span class="text-muted">Safety guard</span>
+              <span class="font-mono text-fg">
+                {battenStore.state.health?.guardAvailable ? "Active" : "Unavailable"}
+              </span>
+            </div>
+            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between">
+              <span class="text-muted">Guard latency (p50 / p95)</span>
+              <span class="font-mono text-fg">
+                {battenStore.state.metrics
+                  ? `${battenStore.state.metrics.guard.p50Ms}ms / ${battenStore.state.metrics.guard.p95Ms}ms`
+                  : "0ms / 0ms"}
+              </span>
+            </div>
+            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between">
+              <span class="text-muted">Active / Hibernated sessions</span>
+              <span class="font-mono text-fg">
+                {battenStore.state.metrics?.activeInstances ?? 0} / {battenStore.state.metrics?.hibernatedSessions ?? 0}
+              </span>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "storage"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Storage &amp; Export</h1>
+            <p class="text-[13px] text-muted">
+              Threads are stored locally in SQLite WAL with zstd compression for large payloads.
+            </p>
+          </div>
+          <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between text-[13px]">
+            <span class="text-muted">Threads</span>
+            <span class="font-mono text-fg">{battenStore.state.threads.length}</span>
+          </div>
+        </Show>
+      </div>
+    </main>
+  );
+}

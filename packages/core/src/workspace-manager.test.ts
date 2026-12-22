@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceBus } from "./trace-bus";
-import { WorkspaceManager } from "./workspace-manager";
+import { collectLiveDiff, WorkspaceManager } from "./workspace-manager";
 
 function initTempGitRepo(): string {
   const repoDir = mkdtempSync(join(tmpdir(), "batten-ws-git-"));
@@ -102,6 +102,64 @@ describe("WorkspaceManager", () => {
       expect(manager.getLease("non-git-1")?.snapshotCount).toBe(0);
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("collects live git diffs and supports single-file undo across snapshot and git modes", () => {
+    const repoDir = initTempGitRepo();
+    const dataDir = mkdtempSync(join(tmpdir(), "batten-ws-diff-"));
+    const manager = new WorkspaceManager({ dataDirectory: dataDir });
+    try {
+      const lease = manager.acquire({ threadId: "git-diff-1", workingDirectory: repoDir });
+      expect(lease.mode).toBe("direct");
+
+      writeFileSync(join(repoDir, "README.md"), "# demo\nline-two\n", "utf8");
+      writeFileSync(join(repoDir, "extra.txt"), "hello\nworld\n", "utf8");
+
+      const report = collectLiveDiff(repoDir);
+      expect(report.isGitRepo).toBe(true);
+      expect(report.files.length).toBe(2);
+      expect(report.totalAdditions).toBeGreaterThanOrEqual(3);
+
+      const reverted = manager.undoFile("git-diff-1", "README.md");
+      expect(reverted.action).toBe("git_checkout");
+      expect(readFileSync(join(repoDir, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe("# demo\n");
+
+      manager.release("git-diff-1");
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("merges clean committed worktree and discards dirty worktree", () => {
+    const repoDir = initTempGitRepo();
+    const dataDir = mkdtempSync(join(tmpdir(), "batten-ws-merge-"));
+    const manager = new WorkspaceManager({ dataDirectory: dataDir });
+    try {
+      const firstLease = manager.acquire({ threadId: "t1", workingDirectory: repoDir });
+      const worktreeLease = manager.acquire({ threadId: "t2", workingDirectory: repoDir });
+      expect(firstLease.mode).toBe("direct");
+      expect(worktreeLease.mode).toBe("auto-worktree");
+
+      writeFileSync(join(worktreeLease.effectiveDirectory, "feature.txt"), "shipped\n", "utf8");
+      Bun.spawnSync(["git", "-C", worktreeLease.effectiveDirectory, "add", "feature.txt"]);
+      Bun.spawnSync(["git", "-C", worktreeLease.effectiveDirectory, "commit", "-m", "feat"]);
+
+      const merged = manager.mergeWorktree("t2");
+      expect(merged.merged).toBe(true);
+      expect(existsSync(join(repoDir, "feature.txt"))).toBe(true);
+
+      const discardLease = manager.acquire({ threadId: "t3", workingDirectory: repoDir });
+      writeFileSync(join(discardLease.effectiveDirectory, "scratch.txt"), "drop me\n", "utf8");
+      const discarded = manager.discardWorktree("t3");
+      expect(discarded.removedWorktree).toBe(true);
+      expect(existsSync(join(repoDir, "scratch.txt"))).toBe(false);
+
+      manager.release("t1");
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
       rmSync(dataDir, { recursive: true, force: true });
     }
   });

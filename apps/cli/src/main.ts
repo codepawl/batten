@@ -74,6 +74,7 @@ function printHelp(): void {
 
 Usage:
   batten doctor [--json]
+  batten up [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten] [--no-open]
   batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
   batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
   batten threads [--db <path>]
@@ -621,6 +622,52 @@ async function main(): Promise<void> {
       store.close();
     }
     return;
+  }
+
+  if (command === "up") {
+    const port = Number(readFlagValue(args, "--port") ?? "4710");
+    const bindHost = readFlagValue(args, "--bind") ?? "127.0.0.1";
+    const dataDirectory = readFlagValue(args, "--data-dir") ?? join(homedir(), ".batten");
+    const noOpen = args.includes("--no-open");
+    const webDistDir = join(import.meta.dir, "../../web/dist");
+    const daemon = startBattenDaemon({
+      port: Number.isFinite(port) && port > 0 ? port : 4710,
+      hostname: bindHost,
+      dataDirectory,
+      staticDir: webDistDir,
+    });
+    const displayHost = bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost;
+    const bootstrapUrl = `http://${displayHost}:${daemon.port}/#token=${daemon.token}`;
+    console.log(`batten web UI: ${bootstrapUrl}`);
+    console.log(`batten daemon: ${daemon.url}`);
+    if (!noOpen) {
+      if (process.platform === "win32") {
+        Bun.spawn(["cmd.exe", "/c", "start", "", bootstrapUrl], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }).unref();
+      } else if (process.platform === "darwin") {
+        Bun.spawn(["open", bootstrapUrl], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }).unref();
+      } else {
+        Bun.spawn(["xdg-open", bootstrapUrl], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }).unref();
+      }
+    }
+    const shutdown = async () => {
+      await daemon.close();
+      process.exit(0);
+    };
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
+    await new Promise(() => {});
   }
 
   if (command === "daemon" && args[1] === "start") {

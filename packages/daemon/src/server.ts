@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
   AcpDriver,
@@ -11,7 +19,9 @@ import {
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
+  buildContextBridgePacket,
   checkMcpDrift,
+  collectLiveDiff,
   DEFAULT_CRITIC_OPTIONS,
   deleteUserProviderProfile,
   forkThreadWithBridge,
@@ -25,6 +35,7 @@ import {
   syncMcpTargets,
   TraceBus,
   WorkspaceManager,
+  type BranchRecord,
   type CriticExecutionAdapter,
   type FallbackClassifier,
   type McpTargetSpec,
@@ -32,14 +43,17 @@ import {
 } from "@batten/core";
 import {
   ApprovalDecisionActionSchema,
+  AppSettingsSchema,
   ContextBridgePacketSchema,
   ExecutionModeSchema,
   NodeKindSchema,
   ReasoningEffortSchema,
   RuntimeProfileSchema,
+  ThemePreferenceSchema,
   WorkspaceModeSchema,
   type ApprovalDecision,
   type ApprovalRequest,
+  type AppSettings,
   type ContextBridgePacket,
   type RuntimeInstance,
   type ThreadEvent,
@@ -57,8 +71,39 @@ const CreateThreadBodySchema = z.object({
   workspaceMode: WorkspaceModeSchema.optional(),
 });
 
-const RenameThreadBodySchema = z.object({
-  title: z.string().min(1).max(200),
+const PatchThreadBodySchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+  workingDirectory: z.string().min(1).optional(),
+});
+
+const PatchSettingsBodySchema = z.object({
+  autoVerifyAfterEdit: z.boolean().optional(),
+  defaultMode: ExecutionModeSchema.optional(),
+  defaultProfileId: z.string().min(1).nullable().optional(),
+  defaultModel: z.string().min(1).nullable().optional(),
+  defaultEffort: ReasoningEffortSchema.optional(),
+  theme: ThemePreferenceSchema.optional(),
+  notifications: z.boolean().optional(),
+  disabledMcpServers: z.array(z.string().min(1)).optional(),
+});
+
+const UndoBodySchema = z.object({
+  filePath: z.string().min(1).optional(),
+});
+
+const TerminalExecBodySchema = z.object({
+  command: z.string().min(1).max(4000),
+  cwd: z.string().min(1).optional(),
+});
+
+const TerminalKillBodySchema = z.object({
+  execId: z.string().min(1),
+});
+
+const OpenExternalBodySchema = z.object({
+  target: z.enum(["folder", "terminal"]),
 });
 
 const VALID_TRACE_KINDS = new Set<TraceKind>([
@@ -153,6 +198,7 @@ export interface DaemonOptions {
   mcpTargets?: McpTargetSpec[];
   wsBatchMs?: number;
   instanceIdleTimeoutMs?: number;
+  staticDir?: string;
 }
 
 export interface RunningDaemon {
@@ -178,6 +224,192 @@ interface WsConnectionData {
 interface PendingApprovalEntry {
   request: ApprovalRequest;
   instance: RuntimeInstance;
+}
+
+interface ActiveTerminalProcess {
+  execId: string;
+  threadId: string;
+  subprocess: Bun.Subprocess<"ignore", "pipe", "pipe">;
+}
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+const SKIPPED_FILE_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "target",
+  "dist",
+  ".worktrees",
+  ".next",
+]);
+
+function isLoopbackAddress(hostname: string): boolean {
+  return (
+    hostname === "127.0.0.1" ||
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
+  );
+}
+
+function loadAppSettings(settingsPath: string): AppSettings {
+  if (!existsSync(settingsPath)) {
+    return AppSettingsSchema.parse({});
+  }
+  try {
+    const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
+    return AppSettingsSchema.parse(raw);
+  } catch {
+    return AppSettingsSchema.parse({});
+  }
+}
+
+function saveAppSettings(settingsPath: string, settings: AppSettings): void {
+  mkdirSync(resolve(settingsPath, ".."), { recursive: true });
+  writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
+}
+
+function listWorkspaceFiles(
+  rootDirectory: string,
+  query: string,
+  maxResults = 80,
+): string[] {
+  const canonicalRoot = resolve(rootDirectory);
+  if (!existsSync(canonicalRoot)) {
+    return [];
+  }
+  const normalizedQuery = query.trim().toLowerCase();
+  const matches: string[] = [];
+  const stack: string[] = [canonicalRoot];
+  let visited = 0;
+
+  while (stack.length > 0 && matches.length < maxResults && visited < 4000) {
+    const currentDir = stack.pop() as string;
+    let entries;
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (visited >= 4000 || matches.length >= maxResults) {
+        break;
+      }
+      if (entry.isDirectory()) {
+        if (!SKIPPED_FILE_DIRS.has(entry.name)) {
+          stack.push(join(currentDir, entry.name));
+        }
+        continue;
+      }
+      if (!entry.isFile()) {
+        continue;
+      }
+      const relativePath = relative(canonicalRoot, join(currentDir, entry.name)).replaceAll(
+        "\\",
+        "/",
+      );
+      if (!normalizedQuery || relativePath.toLowerCase().includes(normalizedQuery)) {
+        matches.push(relativePath);
+      }
+    }
+  }
+  return matches.sort();
+}
+
+function isFileMutationTool(toolName: string): boolean {
+  const lowered = toolName.toLowerCase();
+  return (
+    lowered === "edit" ||
+    lowered === "write" ||
+    lowered === "patch" ||
+    lowered === "apply_patch" ||
+    lowered === "edit_file" ||
+    lowered === "write_file" ||
+    lowered.includes("file_change")
+  );
+}
+
+function buildShellArgs(command: string): string[] {
+  if (process.platform === "win32") {
+    return ["powershell.exe", "-NoProfile", "-Command", command];
+  }
+  return ["sh", "-lc", command];
+}
+
+function spawnDetachedExternal(target: "folder" | "terminal", directory: string): void {
+  if (process.platform === "win32") {
+    if (target === "folder") {
+      Bun.spawn(["explorer.exe", directory], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }).unref();
+    } else {
+      Bun.spawn(
+        ["cmd.exe", "/c", "start", "", "powershell.exe", "-NoExit", "-WorkingDirectory", directory],
+        {
+          cwd: directory,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        },
+      ).unref();
+    }
+    return;
+  }
+  if (process.platform === "darwin") {
+    const args = target === "folder" ? ["open", directory] : ["open", "-a", "Terminal", directory];
+    Bun.spawn(args, { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).unref();
+    return;
+  }
+  const args = target === "folder" ? ["xdg-open", directory] : ["x-terminal-emulator"];
+  Bun.spawn(args, {
+    cwd: directory,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  }).unref();
+}
+
+function serveStaticAsset(staticDir: string, pathname: string): Response | null {
+  if (!existsSync(staticDir)) {
+    return null;
+  }
+  const resolvedRoot = resolve(staticDir);
+  const safeRelative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const candidate = resolve(resolvedRoot, safeRelative);
+  const rel = relative(resolvedRoot, candidate);
+  if (rel.startsWith("..") || rel.includes(":")) {
+    return null;
+  }
+  let targetFile = candidate;
+  if (!existsSync(targetFile) || statSync(targetFile).isDirectory()) {
+    const indexFallback = join(resolvedRoot, "index.html");
+    if (!existsSync(indexFallback) || pathname.startsWith("/api/")) {
+      return null;
+    }
+    targetFile = indexFallback;
+  }
+  const contentType =
+    MIME_BY_EXTENSION[extname(targetFile).toLowerCase()] ?? "application/octet-stream";
+  return new Response(Bun.file(targetFile), {
+    status: 200,
+    headers: { "content-type": contentType },
+  });
 }
 
 function defaultGuardBinaryPath(): string {
@@ -250,6 +482,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   ];
   const guardBinaryPath = options.guardBinaryPath ?? defaultGuardBinaryPath();
   const explicitAllowedOrigins = options.allowedOrigins ?? [];
+  const defaultStaticDir = join(import.meta.dir, "../../../apps/web/dist");
+  const staticDir =
+    options.staticDir ?? (existsSync(join(defaultStaticDir, "index.html")) ? defaultStaticDir : "");
+  const settingsPath = join(dataDirectory, "settings.json");
+  let currentSettings: AppSettings = loadAppSettings(settingsPath);
 
   const startedAtMs = Date.now();
   const auth = new DaemonAuthManager(token);
@@ -300,6 +537,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
   const activeTurns = new Set<string>();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
+  const activeTerminals = new Map<string, ActiveTerminalProcess>();
   const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
 
   const wsBatchMs = Math.max(0, options.wsBatchMs ?? 16);
@@ -475,8 +713,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const requestUrl = new URL(request.url);
       const pathname = requestUrl.pathname;
       const originHeader = request.headers.get("origin");
+      const requestOrigin = requestUrl.origin;
 
-      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort)) {
+      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort, requestOrigin)) {
         return jsonResponse({ error: "origin_not_allowed" }, 403);
       }
 
@@ -491,6 +730,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         status = 200,
         headers?: Record<string, string>,
       ): Response => jsonResponse(body, status, headers, originHeader);
+
+      if (
+        staticDir &&
+        request.method === "GET" &&
+        !pathname.startsWith("/api/") &&
+        pathname !== "/ws"
+      ) {
+        const staticResponse = serveStaticAsset(staticDir, pathname);
+        if (staticResponse) {
+          return staticResponse;
+        }
+      }
 
       if (pathname === "/api/health" && request.method === "GET") {
         const loadedProviders = loadProviderProfiles(providerDirectories);
@@ -582,8 +833,88 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         });
       }
 
+      if (pathname === "/api/settings" && request.method === "GET") {
+        return reply({ settings: currentSettings });
+      }
+
+      if (pathname === "/api/settings" && request.method === "PATCH") {
+        const bodyResult = await parseJsonBody(request, PatchSettingsBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        currentSettings = AppSettingsSchema.parse({
+          ...currentSettings,
+          ...bodyResult.data,
+        });
+        saveAppSettings(settingsPath, currentSettings);
+        broadcast({ type: "settings_updated", settings: currentSettings });
+        return reply({ settings: currentSettings });
+      }
+
       if (pathname === "/api/providers" && request.method === "GET") {
         return reply(loadProviderSnapshot());
+      }
+
+      if (pathname === "/api/providers/test" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, RuntimeProfileSchema);
+        if (!bodyResult.ok) {
+          return reply({ ok: false, ready: false, message: bodyResult.error }, 400);
+        }
+        const profile = RuntimeProfileSchema.parse(bodyResult.data);
+        const status = inspectProviderStatus(profile, "user");
+        if (profile.driver !== "native-llm") {
+          const message = status.binaryFound
+            ? `Found executable for ${profile.label}.`
+            : `Executable '${profile.command?.[0] ?? ""}' was not found on PATH.`;
+          return reply({
+            ok: Boolean(status.binaryFound),
+            ready: status.ready,
+            message,
+            missingEnvKey: status.missingEnvKey,
+            binaryFound: status.binaryFound,
+          });
+        }
+        if (status.missingEnvKey) {
+          return reply({
+            ok: false,
+            ready: false,
+            message: `Missing environment variable ${status.missingEnvKey}.`,
+            missingEnvKey: status.missingEnvKey,
+            binaryFound: null,
+          });
+        }
+        try {
+          const abortController = new AbortController();
+          const timeoutHandle = setTimeout(() => abortController.abort(), 3000);
+          try {
+            const probeUrl = profile.baseUrl as string;
+            const probeResponse = await fetch(probeUrl, {
+              method: "GET",
+              signal: abortController.signal,
+            });
+            const reachable = probeResponse.status < 500;
+            return reply({
+              ok: reachable,
+              ready: reachable && status.ready,
+              message: reachable
+                ? `Endpoint responded with HTTP ${probeResponse.status}.`
+                : `Endpoint returned HTTP ${probeResponse.status}.`,
+              missingEnvKey: null,
+              binaryFound: null,
+            });
+          } finally {
+            clearTimeout(timeoutHandle);
+          }
+        } catch (probeError) {
+          return reply({
+            ok: false,
+            ready: false,
+            message:
+              probeError instanceof Error ? probeError.message : String(probeError),
+            missingEnvKey: null,
+            binaryFound: null,
+          });
+        }
       }
 
       if (pathname === "/api/providers" && request.method === "POST") {
@@ -740,7 +1071,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/threads" && request.method === "GET") {
-        return reply({ threads: store.listThreads() });
+        const threads = store.listThreads();
+        const branchesByThread: Record<string, BranchRecord[]> = {};
+        for (const thread of threads) {
+          branchesByThread[thread.id] = store.listBranches(thread.id);
+        }
+        return reply({ threads, branchesByThread });
       }
 
       if (pathname === "/api/threads" && request.method === "POST") {
@@ -792,14 +1128,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ thread, branches: store.listBranches(threadId) });
         }
         if (request.method === "PATCH") {
-          const bodyResult = await parseJsonBody(request, RenameThreadBodySchema);
+          const bodyResult = await parseJsonBody(request, PatchThreadBodySchema);
           if (!bodyResult.ok) {
             return reply({ error: bodyResult.error }, 400);
           }
-          const updated = store.updateThreadTitle(threadId, bodyResult.data.title);
+          const updated = store.updateThreadMetadata(threadId, bodyResult.data);
           if (!updated) {
             return reply({ error: "thread_not_found" }, 404);
           }
+          broadcast({ type: "thread_updated", thread: updated });
           return reply({ thread: updated });
         }
         if (request.method === "DELETE") {
@@ -854,10 +1191,34 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const undoMatch = /^\/api\/threads\/([^/]+)\/undo$/.exec(pathname);
       if (undoMatch && request.method === "POST") {
         const threadId = decodeURIComponent(undoMatch[1] ?? "");
-        if (!store.getThread(threadId)) {
+        const thread = store.getThread(threadId);
+        if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
+        let filePath: string | undefined;
         try {
+          const rawText = await request.text();
+          if (rawText.trim().length > 0) {
+            const parsed = UndoBodySchema.parse(JSON.parse(rawText));
+            filePath = parsed.filePath;
+          }
+        } catch (parseError) {
+          return reply(
+            {
+              error: parseError instanceof Error ? parseError.message : String(parseError),
+            },
+            400,
+          );
+        }
+        try {
+          if (filePath) {
+            const result = workspaceManager.undoFile(
+              threadId,
+              filePath,
+              thread.workingDirectory,
+            );
+            return reply({ ok: true, filePath, ...result });
+          }
           const result = workspaceManager.undo(threadId);
           return reply({ ok: true, ...result });
         } catch (undoError) {
@@ -866,6 +1227,205 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               error: undoError instanceof Error ? undoError.message : String(undoError),
             },
             400,
+          );
+        }
+      }
+
+      const diffMatch = /^\/api\/threads\/([^/]+)\/diff$/.exec(pathname);
+      if (diffMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(diffMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const liveDiff = collectLiveDiff(thread.workingDirectory);
+        let files = liveDiff.files;
+        let totalAdditions = liveDiff.totalAdditions;
+        let totalDeletions = liveDiff.totalDeletions;
+        if (!liveDiff.isGitRepo && files.length === 0) {
+          const nodes = store.getBranchNodes(threadId, thread.activeBranchId);
+          const byFile = new Map<string, typeof files[number]>();
+          for (const node of nodes) {
+            if (node.kind !== "file_diff") {
+              continue;
+            }
+            const filePath = String(node.payload["filePath"] ?? "unknown");
+            const patch = String(node.payload["patch"] ?? "");
+            const additions = Number(node.payload["additions"] ?? 0);
+            const deletions = Number(node.payload["deletions"] ?? 0);
+            byFile.set(filePath, {
+              filePath,
+              status: "modified",
+              additions: Number.isFinite(additions) ? additions : 0,
+              deletions: Number.isFinite(deletions) ? deletions : 0,
+              patch,
+              truncated: false,
+            });
+          }
+          files = Array.from(byFile.values());
+          totalAdditions = files.reduce((sum, entry) => sum + entry.additions, 0);
+          totalDeletions = files.reduce((sum, entry) => sum + entry.deletions, 0);
+        }
+        return reply({
+          isGitRepo: liveDiff.isGitRepo,
+          repoRoot: liveDiff.repoRoot,
+          files,
+          totalAdditions,
+          totalDeletions,
+          workspace: workspaceManager.getLease(threadId) ?? null,
+        });
+      }
+
+      const mergeWorkspaceMatch = /^\/api\/threads\/([^/]+)\/workspace\/merge$/.exec(pathname);
+      if (mergeWorkspaceMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(mergeWorkspaceMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        try {
+          const result = workspaceManager.mergeWorktree(threadId);
+          broadcast({ type: "workspace_updated", threadId, action: "merged", result });
+          return reply({ ok: true, ...result });
+        } catch (mergeError) {
+          return reply(
+            { error: mergeError instanceof Error ? mergeError.message : String(mergeError) },
+            400,
+          );
+        }
+      }
+
+      const discardWorkspaceMatch = /^\/api\/threads\/([^/]+)\/workspace\/discard$/.exec(pathname);
+      if (discardWorkspaceMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(discardWorkspaceMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        try {
+          const result = workspaceManager.discardWorktree(threadId);
+          broadcast({ type: "workspace_updated", threadId, action: "discarded", result });
+          return reply({ ok: true, ...result });
+        } catch (discardError) {
+          return reply(
+            { error: discardError instanceof Error ? discardError.message : String(discardError) },
+            400,
+          );
+        }
+      }
+
+      const filesMatch = /^\/api\/threads\/([^/]+)\/files$/.exec(pathname);
+      if (filesMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(filesMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const query = requestUrl.searchParams.get("q") ?? "";
+        return reply({ files: listWorkspaceFiles(thread.workingDirectory, query) });
+      }
+
+      const terminalExecMatch = /^\/api\/threads\/([^/]+)\/terminal\/exec$/.exec(pathname);
+      if (terminalExecMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(terminalExecMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, TerminalExecBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const execId = `term-${randomUUID().slice(0, 8)}`;
+        const cwd = bodyResult.data.cwd ? resolve(thread.workingDirectory, bodyResult.data.cwd) : thread.workingDirectory;
+        const shellArgs = buildShellArgs(bodyResult.data.command);
+        const spawnArgs = guardClient.isAvailable()
+          ? [guardBinaryPath, "run", "--parent-pid", String(process.pid), "--", ...shellArgs]
+          : shellArgs;
+        const subprocess = Bun.spawn(spawnArgs, {
+          cwd,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        activeTerminals.set(execId, { execId, threadId, subprocess });
+        const pumpStream = async (
+          readable: ReadableStream<Uint8Array>,
+          stream: "stdout" | "stderr",
+        ) => {
+          const reader = readable.getReader();
+          const streamDecoder = new TextDecoder();
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) {
+                break;
+              }
+              const chunk = streamDecoder.decode(value, { stream: true });
+              if (chunk.length > 0) {
+                broadcast({ type: "terminal_output", threadId, execId, stream, chunk });
+              }
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        };
+        void Promise.all([
+          pumpStream(subprocess.stdout, "stdout"),
+          pumpStream(subprocess.stderr, "stderr"),
+          subprocess.exited,
+        ])
+          .then(([, , exitCode]) => {
+            broadcast({ type: "terminal_exit", threadId, execId, exitCode });
+          })
+          .finally(() => {
+            activeTerminals.delete(execId);
+          });
+        return reply({ ok: true, execId }, 202);
+      }
+
+      const terminalKillMatch = /^\/api\/threads\/([^/]+)\/terminal\/kill$/.exec(pathname);
+      if (terminalKillMatch && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, TerminalKillBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const entry = activeTerminals.get(bodyResult.data.execId);
+        if (!entry) {
+          return reply({ error: "terminal_not_found" }, 404);
+        }
+        try {
+          entry.subprocess.kill();
+        } catch {
+          // Process already exited.
+        }
+        activeTerminals.delete(bodyResult.data.execId);
+        return reply({ ok: true });
+      }
+
+      const openExternalMatch = /^\/api\/threads\/([^/]+)\/open-external$/.exec(pathname);
+      if (openExternalMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(openExternalMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, OpenExternalBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        if (!isLoopbackAddress(requestUrl.hostname)) {
+          return reply(
+            { error: "local_host_only", directory: thread.workingDirectory },
+            403,
+          );
+        }
+        try {
+          spawnDetachedExternal(bodyResult.data.target, thread.workingDirectory);
+          return reply({ ok: true, directory: thread.workingDirectory });
+        } catch (openError) {
+          return reply(
+            { error: openError instanceof Error ? openError.message : String(openError) },
+            500,
           );
         }
       }
@@ -883,6 +1443,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             traceBus,
             threadId,
             branchId: thread.activeBranchId,
+          });
+          broadcast({
+            type: "verify_completed",
+            threadId,
+            branchId: thread.activeBranchId,
+            report,
           });
           return reply({ report });
         } catch (verifyError) {
@@ -962,6 +1528,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           traceBus,
           threadId,
           branchId: thread.activeBranchId,
+        });
+        broadcast({
+          type: "critic_completed",
+          threadId,
+          branchId: thread.activeBranchId,
+          review,
         });
         return reply({ review });
       }
@@ -1174,6 +1746,44 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           if (parsedPacket.success) {
             pendingBridgePacket = parsedPacket.data;
           }
+        } else if (existingBranchNodes.length > 0) {
+          const lastProfileNode = [...existingBranchNodes]
+            .reverse()
+            .find((node) => typeof node.profileId === "string" && node.profileId.length > 0);
+          if (
+            lastProfileNode &&
+            lastProfileNode.profileId &&
+            lastProfileNode.profileId !== bodyResult.data.profileId
+          ) {
+            const bridgePacket = buildContextBridgePacket({
+              store,
+              threadId,
+              sourceBranchId: branchId,
+              sourceNodeId: lastProfileNode.id,
+              sourceProfileId: lastProfileNode.profileId,
+              targetProfileId: bodyResult.data.profileId,
+              workingDirectory: thread.workingDirectory,
+              includeGitDiff: true,
+            });
+            const handoffNode = store.appendNode({
+              threadId,
+              branchId,
+              kind: "handoff_checkpoint",
+              profileId: bodyResult.data.profileId,
+              searchText: bridgePacket.goal,
+              payload: {
+                ...(bridgePacket as unknown as Record<string, unknown>),
+                automaticSwitch: true,
+              },
+            });
+            pendingBridgePacket = bridgePacket;
+            broadcast({
+              type: "handoff_created",
+              threadId,
+              branchId,
+              node: handoffNode,
+            });
+          }
         }
 
         let userNode;
@@ -1208,6 +1818,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           | { inputTokens: number; outputTokens: number; cachedTokens: number }
           | undefined;
         let finalErrorMessage: string | undefined;
+        let mutatedFilesInTurn = false;
 
         const turnStartedAt = performance.now();
         const turnPromise = instance
@@ -1233,6 +1844,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               } else if (event.type === "reasoning_delta") {
                 reasoningText += event.delta;
               } else if (event.type === "tool_started") {
+                if (isFileMutationTool(event.toolName)) {
+                  mutatedFilesInTurn = true;
+                }
                 store.appendNode({
                   threadId,
                   branchId,
@@ -1264,6 +1878,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   },
                 });
               } else if (event.type === "file_diff") {
+                mutatedFilesInTurn = true;
                 store.appendNode({
                   threadId,
                   branchId,
@@ -1308,7 +1923,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               broadcast(event);
             },
           )
-          .then(() => {
+          .then(async () => {
             traceBus.emit({
               kind: "driver_turn",
               threadId,
@@ -1341,6 +1956,48 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 searchText: assistantText,
                 payload,
               });
+            }
+            if (
+              finalStatus === "completed" &&
+              mutatedFilesInTurn &&
+              currentSettings.autoVerifyAfterEdit
+            ) {
+              try {
+                const verifyReport = await runVerifyGate({
+                  workingDirectory: thread.workingDirectory,
+                  traceBus,
+                  threadId,
+                  branchId,
+                });
+                if (verifyReport.configFound) {
+                  store.appendNode({
+                    threadId,
+                    branchId,
+                    kind: "system_note",
+                    profileId: null,
+                    model: null,
+                    searchText: verifyReport.passed ? "checks passed" : "checks failed",
+                    payload: {
+                      subtype: "verify_report",
+                      report: verifyReport,
+                    },
+                  });
+                  broadcast({
+                    type: "verify_completed",
+                    threadId,
+                    branchId,
+                    report: verifyReport,
+                  });
+                }
+              } catch (verifyError) {
+                traceBus.emit({
+                  kind: "daemon_error",
+                  threadId,
+                  branchId,
+                  outcome: "error",
+                  error: verifyError instanceof Error ? verifyError.message : String(verifyError),
+                });
+              }
             }
           })
           .finally(() => {
@@ -1461,6 +2118,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     inflightInstances.clear();
     activeTurns.clear();
     pendingApprovals.clear();
+    for (const [, terminalEntry] of activeTerminals) {
+      try {
+        terminalEntry.subprocess.kill();
+      } catch {
+        // Ignore exited process.
+      }
+    }
+    activeTerminals.clear();
     for (const socket of connectedSockets) {
       socket.close();
     }

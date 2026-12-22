@@ -1062,4 +1062,196 @@ for await (const chunk of process.stdin) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("supports settings persistence, auto-verify after edit, silent auto-bridge on provider switch, diff, files, and terminal exec", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-m4a-"));
+    const repoDirectory = join(tempDirectory, "project");
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(join(repoDirectory, ".batten"), { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const runGit = (args: string[]) => {
+      Bun.spawnSync(["git", "-C", repoDirectory, ...args], { stdout: "pipe", stderr: "pipe" });
+    };
+    runGit(["init"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    runGit(["config", "user.name", "Test User"]);
+    writeFileSync(join(repoDirectory, "hello.ts"), "export const answer = 1;\n", "utf8");
+    writeFileSync(
+      join(repoDirectory, ".batten", "verify.toml"),
+      [
+        "[[checks]]",
+        'name = "smoke"',
+        `command = [${JSON.stringify(process.execPath)}, "-e", "console.log('verify-ok')"]`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    runGit(["add", "hello.ts", ".batten/verify.toml"]);
+    runGit(["commit", "-m", "init"]);
+
+    const mockMutateScript = join(tempDirectory, "mock-mutate.mjs");
+    writeFileSync(
+      mockMutateScript,
+      `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const chunks = [];
+for await (const chunk of process.stdin) {
+  chunks.push(Buffer.from(chunk));
+}
+const prompt = Buffer.concat(chunks).toString("utf8");
+const targetFile = join(process.cwd(), "hello.ts");
+writeFileSync(targetFile, "export const answer = 42;\\n", "utf8");
+const hasBridge = prompt.includes("[Batten Context Bridge]");
+const events = [
+  { type: "system", subtype: "init", session_id: "sess-mut-1", model: "mock-m" },
+  { type: "assistant", message: { content: [
+    { type: "tool_use", id: "c1", name: "edit", input: { file_path: "hello.ts" } },
+    { type: "text", text: hasBridge ? "switched-with-bridge" : "edited-initial" }
+  ] } },
+  { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "c1", is_error: false, content: "ok" }] } },
+  { type: "result", subtype: "success", result: hasBridge ? "switched-with-bridge" : "edited-initial", session_id: "sess-mut-1" }
+];
+for (const entry of events) {
+  process.stdout.write(JSON.stringify(entry) + "\\n");
+}
+`,
+      "utf8",
+    );
+
+    for (const providerId of ["mock-alpha", "mock-beta"]) {
+      writeFileSync(
+        join(providersDirectory, `${providerId}.toml`),
+        [
+          `id = "${providerId}"`,
+          `label = "Mock ${providerId}"`,
+          'driver = "stream-cli"',
+          `command = [${JSON.stringify(process.execPath)}, "run", ${JSON.stringify(mockMutateScript)}]`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+    }
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [
+        join(import.meta.dir, "../../../templates/providers"),
+        providersDirectory,
+      ],
+    });
+
+    try {
+      const authRes = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (authRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const getSettings = (await (
+        await fetch(`${daemon.url}/api/settings`, { headers: { Cookie: cookie } })
+      ).json()) as { settings: { autoVerifyAfterEdit: boolean; theme: string } };
+      expect(getSettings.settings.autoVerifyAfterEdit).toBe(true);
+
+      const patchedSettings = (await (
+        await fetch(`${daemon.url}/api/settings`, {
+          method: "PATCH",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ theme: "dark" }),
+        })
+      ).json()) as { settings: { theme: string; autoVerifyAfterEdit: boolean } };
+      expect(patchedSettings.settings.theme).toBe("dark");
+      expect(patchedSettings.settings.autoVerifyAfterEdit).toBe(true);
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "M4A live", workingDirectory: repoDirectory }),
+        })
+      ).json()) as { thread: { id: string } };
+
+      const listRes = (await (
+        await fetch(`${daemon.url}/api/threads`, { headers: { Cookie: cookie } })
+      ).json()) as { threads: unknown[]; branchesByThread: Record<string, unknown[]> };
+      expect(listRes.branchesByThread[created.thread.id]?.length).toBe(1);
+
+      const filesRes = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/files?q=hello`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { files: string[] };
+      expect(filesRes.files).toEqual(["hello.ts"]);
+
+      const ticket = (await (
+        await fetch(`${daemon.url}/api/auth/ws-ticket`, {
+          method: "POST",
+          headers: { Cookie: cookie, Origin: daemon.url },
+        })
+      ).json()) as { ticket: string };
+      const wsEvents: Array<Record<string, unknown>> = [];
+      const socket = new WebSocket(`${daemon.url.replace("http://", "ws://")}/ws?ticket=${ticket.ticket}`);
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        socket.onopen = () => resolveOpen();
+        socket.onerror = () => rejectOpen(new Error("ws failed"));
+      });
+      socket.onmessage = (event) => {
+        wsEvents.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+      };
+
+      const turn1 = await fetch(`${daemon.url}/api/threads/${created.thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ profileId: "mock-alpha", prompt: "update answer" }),
+      });
+      expect(turn1.status).toBe(200);
+      await Bun.sleep(40);
+      expect(wsEvents.some((entry) => entry["type"] === "verify_completed")).toBe(true);
+
+      const diffRes = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/diff`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { files: Array<{ filePath: string; additions: number }> };
+      expect(diffRes.files.some((file) => file.filePath === "hello.ts")).toBe(true);
+
+      const turn2 = await fetch(`${daemon.url}/api/threads/${created.thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ profileId: "mock-beta", prompt: "double check" }),
+      });
+      expect(turn2.status).toBe(200);
+      const turn2Json = (await turn2.json()) as { assistantText: string };
+      expect(turn2Json.assistantText).toContain("switched-with-bridge");
+      expect(wsEvents.some((entry) => entry["type"] === "handoff_created")).toBe(true);
+
+      const termRes = await fetch(`${daemon.url}/api/threads/${created.thread.id}/terminal/exec`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ command: "echo batten-term-ok" }),
+      });
+      expect(termRes.status).toBe(202);
+      await Bun.sleep(400);
+      const termText = wsEvents
+        .filter((entry) => entry["type"] === "terminal_output")
+        .map((entry) => String(entry["chunk"] ?? ""))
+        .join("");
+      expect(termText).toContain("batten-term-ok");
+
+      const patchRes = await fetch(`${daemon.url}/api/threads/${created.thread.id}`, {
+        method: "PATCH",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ pinned: true, archived: false }),
+      });
+      expect(patchRes.status).toBe(200);
+
+      socket.close();
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

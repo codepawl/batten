@@ -1,0 +1,211 @@
+@import "tailwindcss";
+@import "@codepawlhq/theme/tokens.css";
+
+:root {
+  color-scheme: light dark;
+  --batten-shell: color-mix(in srgb, var(--fg) 4%, var(--bg));
+  --batten-radius-viewport: 14px;
+  --batten-radius-composer: 18px;
+  --batten-shadow-viewport: 0 1px 2px color-mix(in srgb, var(--ink) 4%, transparent);
+  --shiki-foreground: var(--fg);
+  --shiki-background: var(--code-bg);
+  --shiki-token-constant: var(--syn-number);
+  --shiki-token-string: var(--syn-string);
+  --shiki-token-comment: var(--syn-comment);
+  --shiki-token-keyword: var(--syn-keyword);
+  --shiki-token-parameter: var(--fg);
+  --shiki-token-function: var(--syn-fn);
+  --shiki-token-string-expression: var(--syn-string);
+  --shiki-token-punctuation: var(--syn-punct);
+  --shiki-token-link: var(--info);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --batten-shell: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --batten-shell: var(--bg);
+  }
+}
+
+@theme inline {
+  --color-shell: var(--batten-shell);
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-hover: var(--surface-hover);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-line: var(--line);
+  --color-action: var(--action);
+  --color-action-fg: var(--action-fg);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-info: var(--info);
+  --color-code-bg: var(--code-bg);
+  --color-glass-bg: var(--glass-bg);
+  --color-glass-border: var(--glass-border);
+  --color-glass-ring: var(--glass-ring);
+  --color-dark-surface: var(--invert-bg);
+  --color-dark-fg: var(--invert-text);
+  --color-dark-muted: var(--invert-muted);
+  --color-dark-line: var(--invert-border);
+  --color-dark-ok: var(--ok);
+
+  --font-sans: var(--font-text);
+  --font-wordmark: var(--font-wordmark);
+  --font-mono: var(--font-mono);
+
+  --radius-plate: var(--radius-plate);
+  --radius-card: var(--radius-card);
+  --radius-control: var(--radius-control);
+  --radius-chip: var(--radius-chip);
+  --radius-pill: var(--radius-pill);
+  --radius-viewport: var(--batten-radius-viewport);
+  --radius-composer: var(--batten-radius-composer);
+
+  --shadow-viewport: var(--batten-shadow-viewport);
+  --shadow-glass: var(--glass-shadow);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 14%, transparent) transparent;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--fg) 20%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.batten-scroll-contain {
+  contain: layout style paint;
+}
+
+.batten-prose {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--fg);
+}
+
+.batten-prose p {
+  margin: 0.45em 0;
+}
+
+.batten-prose p:first-child {
+  margin-top: 0;
+}
+
+.batten-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.batten-prose h1,
+.batten-prose h2,
+.batten-prose h3,
+.batten-prose h4 {
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  margin: 0.75em 0 0.35em;
+}
+
+.batten-prose h1 { font-size: 18px; }
+.batten-prose h2 { font-size: 15.5px; }
+.batten-prose h3 { font-size: 14px; }
+
+.batten-prose ul,
+.batten-prose ol {
+  padding-left: 1.35em;
+  margin: 0.4em 0;
+}
+
+.batten-prose ul { list-style: disc; }
+.batten-prose ol { list-style: decimal; }
+
+.batten-prose li {
+  margin: 0.15em 0;
+}
+
+.batten-prose code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--code-bg);
+  border-radius: var(--radius-chip);
+  padding: 0.12em 0.35em;
+}
+
+.batten-prose pre {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  padding: 10px 12px;
+  overflow-x: auto;
+  margin: 0.55em 0;
+}
+
+.batten-prose pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.batten-prose a {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.batten-prose blockquote {
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--muted);
+  margin: 0.5em 0;
+}
+
+.batten-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.5em 0;
+  font-size: 12.5px;
+}
+
+.batten-prose th,
+.batten-prose td {
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.batten-prose th {
+  background: var(--surface-2);
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin {
+    animation: none;
+  }
+}

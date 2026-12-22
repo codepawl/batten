@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  AppSettingsSchema,
   ContextBridgePacketSchema,
   DriverKindSchema,
   ExecutionModeSchema,
+  formatModelDisplayName,
+  formatProviderDisplayName,
   RuntimeProfileSchema,
   SessionNodeSchema,
+  ThemePreferenceSchema,
   ThreadEventSchema,
   TurnOptionsSchema,
 } from "./index";
@@ -162,5 +166,38 @@ describe("@batten/protocol schemas", () => {
     expect(parsed.mode).toBe("plan");
     expect(parsed.additionalDirectories).toHaveLength(1);
     expect(() => TurnOptionsSchema.parse({ timeoutMs: -5 })).toThrow();
+  });
+
+  test("validates AppSettings defaults and display formatting helpers", () => {
+    const defaults = AppSettingsSchema.parse({});
+    expect(defaults.autoVerifyAfterEdit).toBe(true);
+    expect(defaults.theme).toBe("system");
+    expect(defaults.disabledMcpServers).toEqual([]);
+    expect(ThemePreferenceSchema.parse("dark")).toBe("dark");
+
+    expect(
+      formatProviderDisplayName({
+        id: "agy-main",
+        label: "Antigravity (ACP)",
+      }),
+    ).toBe("Antigravity");
+    expect(
+      formatProviderDisplayName({
+        id: "codex-personal",
+        label: "Codex (App Server RPC)",
+        displayName: "Codex Studio",
+      }),
+    ).toBe("Codex Studio");
+    expect(
+      formatProviderDisplayName({
+        id: "local-ollama",
+        label: "Ollama (Local)",
+      }),
+    ).toBe("Ollama (Local)");
+
+    expect(formatModelDisplayName("gemini-helium")).toBe("Gemini Helium");
+    expect(formatModelDisplayName("gpt-6.3-astra")).toBe("GPT-6.3 Astra");
+    expect(formatModelDisplayName("qwen3-coder")).toBe("Qwen 3 Coder");
+    expect(formatModelDisplayName("custom-alpha-2")).toBe("Custom Alpha 2");
   });
 });

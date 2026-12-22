@@ -54,6 +54,7 @@ export const RuntimeProfileSchema = z
   .object({
     id: z.string().min(1).regex(/^[a-z0-9][a-z0-9-_]*$/i),
     label: z.string().min(1),
+    displayName: z.string().min(1).optional(),
     driver: DriverKindSchema,
     command: z.array(z.string().min(1)).optional(),
     baseUrl: z.string().url().optional(),
@@ -281,6 +282,85 @@ export const WorkspaceModeSchema = z.enum([
 ]);
 
 export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
+
+export const ThemePreferenceSchema = z.enum([
+  "system",
+  "light",
+  "dark",
+]);
+
+export type ThemePreference = z.infer<typeof ThemePreferenceSchema>;
+
+export const AppSettingsSchema = z.object({
+  autoVerifyAfterEdit: z.boolean().default(true),
+  defaultMode: ExecutionModeSchema.default("auto"),
+  defaultProfileId: z.string().min(1).nullable().default(null),
+  defaultModel: z.string().min(1).nullable().default(null),
+  defaultEffort: ReasoningEffortSchema.default("medium"),
+  theme: ThemePreferenceSchema.default("system"),
+  notifications: z.boolean().default(true),
+  disabledMcpServers: z.array(z.string().min(1)).default([]),
+});
+
+export type AppSettings = z.infer<typeof AppSettingsSchema>;
+
+const KNOWN_MODEL_LABELS: Record<string, string> = {
+  "gemini-helium": "Gemini Helium",
+  "gemini-4-neon": "Gemini 4 Neon",
+  "gemini-3.1-pro": "Gemini 3.1 Pro",
+  "gemini-2.5-pro": "Gemini 2.5 Pro",
+  "gemini-2.5-flash": "Gemini 2.5 Flash",
+  "gpt-6.3-astra": "GPT-6.3 Astra",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-5.3-codex": "GPT-5.3 Codex",
+  "gpt-4.1": "GPT-4.1",
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-haiku-5-5": "Claude Haiku 5.5",
+  "qwen3": "Qwen 3",
+  "qwen3-coder": "Qwen 3 Coder",
+};
+
+const PROTOCOL_SUFFIX_PATTERN =
+  /\s*\((?:acp|app server rpc|stream cli|native llm|rpc|stdio|api)\)\s*$/i;
+
+export function formatProviderDisplayName(
+  profile: Pick<RuntimeProfile, "id" | "label" | "displayName">,
+): string {
+  if (profile.displayName && profile.displayName.trim().length > 0) {
+    return profile.displayName.trim();
+  }
+  const stripped = profile.label.replace(PROTOCOL_SUFFIX_PATTERN, "").trim();
+  if (stripped.length > 0) {
+    return stripped;
+  }
+  return profile.id;
+}
+
+export function formatModelDisplayName(modelId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.length === 0) {
+    return "Default model";
+  }
+  const lowered = trimmed.toLowerCase();
+  const known = KNOWN_MODEL_LABELS[lowered];
+  if (known) {
+    return known;
+  }
+  return trimmed
+    .split(/[-_/]+/)
+    .filter((segment) => segment.length > 0)
+    .map((segment) => {
+      if (segment.toLowerCase() === "gpt") {
+        return "GPT";
+      }
+      if (/^v?\d+(\.\d+)*$/i.test(segment)) {
+        return segment;
+      }
+      return segment.charAt(0).toUpperCase() + segment.slice(1);
+    })
+    .join(" ");
+}
 
 export const TurnOptionsSchema = z.object({
   model: z.string().min(1).optional(),

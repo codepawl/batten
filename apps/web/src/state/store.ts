@@ -1,0 +1,1130 @@
+import { createRoot } from "solid-js";
+import { createStore, produce } from "solid-js/store";
+import {
+  ApiError,
+  cancelTurn,
+  connectDaemonSocket,
+  createAuthSession,
+  createThread,
+  deleteProvider,
+  deleteThread,
+  discardWorktree,
+  execTerminalCommand,
+  extractAndExchangeHashToken,
+  fetchApprovals,
+  fetchHealth,
+  fetchLiveDiff,
+  fetchMcpDrift,
+  fetchMetrics,
+  fetchProviders,
+  fetchSettings,
+  fetchThreadNodes,
+  fetchThreads,
+  fetchTraces,
+  forkThread,
+  killTerminalCommand,
+  mergeWorktree,
+  openExternal,
+  patchSettings,
+  patchThread,
+  resolveApproval,
+  runCritic,
+  runVerify,
+  saveProvider,
+  startTurn,
+  switchBranch,
+  undoChanges,
+} from "../lib/api";
+import type {
+  ActiveView,
+  AppSettings,
+  ApprovalDecisionAction,
+  ApprovalRequest,
+  BranchRecord,
+  ConnectionState,
+  ContextMenuState,
+  CriticReviewResult,
+  DaemonMetrics,
+  ExecutionMode,
+  ForkModalState,
+  HealthResponse,
+  InspectorTab,
+  LiveDiffResponse,
+  McpDriftResponse,
+  ProviderCatalogResponse,
+  ReasoningEffort,
+  RuntimeProfile,
+  SessionNode,
+  SettingsTab,
+  StreamingTurnState,
+  TerminalLine,
+  ThemePreference,
+  ThreadRecord,
+  TraceEvent,
+  VerifyGateReport,
+  WorkspaceMode,
+} from "../lib/types";
+
+const MAX_TERMINAL_LINES = 2000;
+
+interface NavEntry {
+  view: ActiveView;
+  threadId: string | null;
+  settingsTab: SettingsTab;
+}
+
+export interface BattenState {
+  booting: boolean;
+  authRequired: boolean;
+  authError: string | null;
+  connectionState: ConnectionState;
+  reconnectSeconds: number;
+  view: ActiveView;
+  settingsTab: SettingsTab;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  inspectorTab: InspectorTab;
+  terminalOpen: boolean;
+  navHistory: NavEntry[];
+  navIndex: number;
+  threads: ThreadRecord[];
+  branchesByThread: Record<string, BranchRecord[]>;
+  activeThreadId: string | null;
+  activeBranchId: string | null;
+  nodes: SessionNode[];
+  streamingTurn: StreamingTurnState | null;
+  queuedPrompts: string[];
+  pendingApprovals: ApprovalRequest[];
+  liveDiff: LiveDiffResponse | null;
+  latestVerify: VerifyGateReport | null;
+  latestCritic: CriticReviewResult | null;
+  verifyRunning: boolean;
+  criticRunning: boolean;
+  traces: TraceEvent[];
+  metrics: DaemonMetrics | null;
+  health: HealthResponse | null;
+  providers: ProviderCatalogResponse | null;
+  mcpDrift: McpDriftResponse["report"] | null;
+  settings: AppSettings;
+  terminalLines: TerminalLine[];
+  activeTerminalExecId: string | null;
+  composerDraft: string;
+  selectedProfileId: string;
+  selectedModel: string;
+  selectedEffort: ReasoningEffort;
+  selectedMode: ExecutionMode;
+  newThreadDirectory: string;
+  newThreadWorkspaceMode: WorkspaceMode;
+  cmdkOpen: boolean;
+  modelPopoverOpen: boolean;
+  quickAddOpen: boolean;
+  moreMenuOpen: boolean;
+  forkModal: ForkModalState | null;
+  contextMenu: ContextMenuState | null;
+  toast: string | null;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  autoVerifyAfterEdit: true,
+  defaultMode: "auto",
+  defaultProfileId: null,
+  defaultModel: null,
+  defaultEffort: "medium",
+  theme: "system",
+  notifications: true,
+  disabledMcpServers: [],
+};
+
+export function applyThemePreference(theme: ThemePreference): void {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (theme === "system") {
+    try {
+      localStorage.removeItem("batten-theme");
+    } catch {
+      // Ignore storage errors.
+    }
+    delete document.documentElement.dataset.theme;
+    if (meta) {
+      meta.setAttribute("content", "light dark");
+    }
+    return;
+  }
+  try {
+    localStorage.setItem("batten-theme", theme);
+  } catch {
+    // Ignore storage errors.
+  }
+  document.documentElement.dataset.theme = theme;
+  if (meta) {
+    meta.setAttribute("content", theme);
+  }
+}
+
+export function basenameOfPath(rawPath: string): string {
+  const cleaned = rawPath.replace(/[\\/]+$/, "");
+  const segments = cleaned.split(/[\\/]/);
+  return segments[segments.length - 1] || rawPath || "project";
+}
+
+function createBattenStore() {
+  const [state, setState] = createStore<BattenState>({
+    booting: true,
+    authRequired: false,
+    authError: null,
+    connectionState: "connected",
+    reconnectSeconds: 0,
+    view: "new-thread",
+    settingsTab: "providers",
+    sidebarOpen: (() => {
+      try {
+        return localStorage.getItem("batten-sidebar") !== "closed";
+      } catch {
+        return true;
+      }
+    })(),
+    inspectorOpen: false,
+    inspectorTab: "diff",
+    terminalOpen: false,
+    navHistory: [{ view: "new-thread", threadId: null, settingsTab: "providers" }],
+    navIndex: 0,
+    threads: [],
+    branchesByThread: {},
+    activeThreadId: null,
+    activeBranchId: null,
+    nodes: [],
+    streamingTurn: null,
+    queuedPrompts: [],
+    pendingApprovals: [],
+    liveDiff: null,
+    latestVerify: null,
+    latestCritic: null,
+    verifyRunning: false,
+    criticRunning: false,
+    traces: [],
+    metrics: null,
+    health: null,
+    providers: null,
+    mcpDrift: null,
+    settings: DEFAULT_SETTINGS,
+    terminalLines: [],
+    activeTerminalExecId: null,
+    composerDraft: "",
+    selectedProfileId: "",
+    selectedModel: "",
+    selectedEffort: "medium",
+    selectedMode: "auto",
+    newThreadDirectory: "",
+    newThreadWorkspaceMode: "direct",
+    cmdkOpen: false,
+    modelPopoverOpen: false,
+    quickAddOpen: false,
+    moreMenuOpen: false,
+    forkModal: null,
+    contextMenu: null,
+    toast: null,
+  });
+
+  let socketHandle: { close: () => void } | null = null;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectTickTimer: ReturnType<typeof setInterval> | null = null;
+  let nextTerminalLineId = 1;
+
+  const showToast = (message: string): void => {
+    setState("toast", message);
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+    }
+    toastTimer = setTimeout(() => {
+      setState("toast", null);
+    }, 3200);
+  };
+
+  const appendTerminalLine = (
+    execId: string,
+    stream: TerminalLine["stream"],
+    text: string,
+  ): void => {
+    const id = nextTerminalLineId;
+    nextTerminalLineId += 1;
+    setState(
+      produce((draft) => {
+        draft.terminalLines.push({ id, execId, stream, text });
+        if (draft.terminalLines.length > MAX_TERMINAL_LINES) {
+          draft.terminalLines.splice(0, draft.terminalLines.length - MAX_TERMINAL_LINES);
+        }
+      }),
+    );
+  };
+
+  const pushHistory = (entry: NavEntry): void => {
+    setState(
+      produce((draft) => {
+        const sliced = draft.navHistory.slice(0, draft.navIndex + 1);
+        const last = sliced[sliced.length - 1];
+        if (
+          last &&
+          last.view === entry.view &&
+          last.threadId === entry.threadId &&
+          last.settingsTab === entry.settingsTab
+        ) {
+          return;
+        }
+        sliced.push(entry);
+        draft.navHistory = sliced;
+        draft.navIndex = sliced.length - 1;
+      }),
+    );
+  };
+
+  const pickDefaultProvider = (catalog: ProviderCatalogResponse, settings: AppSettings): void => {
+    const ready = catalog.statuses.filter((entry) => entry.ready);
+    const chosen =
+      ready.find((entry) => entry.profile.id === settings.defaultProfileId)?.profile ??
+      ready[0]?.profile ??
+      catalog.profiles[0] ??
+      null;
+    if (!chosen) {
+      return;
+    }
+    if (!state.selectedProfileId || !catalog.profiles.some((profile) => profile.id === state.selectedProfileId)) {
+      setState("selectedProfileId", chosen.id);
+      setState("selectedModel", settings.defaultModel ?? chosen.defaultModel ?? "");
+      setState("selectedEffort", settings.defaultEffort ?? chosen.defaultEffort ?? "medium");
+      setState("selectedMode", settings.defaultMode ?? chosen.defaultMode ?? "auto");
+    }
+  };
+
+  const refreshDiff = async (threadId: string): Promise<void> => {
+    try {
+      const diff = await fetchLiveDiff(threadId);
+      if (state.activeThreadId === threadId) {
+        setState("liveDiff", diff);
+      }
+    } catch {
+      // Ignore transient diff errors.
+    }
+  };
+
+  const refreshTraces = async (threadId?: string): Promise<void> => {
+    try {
+      const [{ traces }, metrics] = await Promise.all([
+        fetchTraces(threadId, 100),
+        fetchMetrics(),
+      ]);
+      setState("traces", traces);
+      setState("metrics", metrics);
+    } catch {
+      // Ignore transient debug errors.
+    }
+  };
+
+  const refreshProviders = async (): Promise<void> => {
+    const catalog = await fetchProviders();
+    setState("providers", catalog);
+    pickDefaultProvider(catalog, state.settings);
+  };
+
+  const refreshMcp = async (): Promise<void> => {
+    try {
+      const drift = await fetchMcpDrift();
+      setState("mcpDrift", drift.report);
+    } catch {
+      setState("mcpDrift", null);
+    }
+  };
+
+  const refreshThreads = async (): Promise<void> => {
+    const data = await fetchThreads();
+    setState("threads", data.threads);
+    setState("branchesByThread", data.branchesByThread);
+    if (!state.newThreadDirectory && data.threads.length > 0) {
+      setState("newThreadDirectory", data.threads[0]?.workingDirectory ?? "");
+    }
+  };
+
+  const extractLatestReports = (nodes: SessionNode[]): void => {
+    const lastVerifyNode = [...nodes]
+      .reverse()
+      .find(
+        (node) =>
+          node.kind === "system_note" && node.payload["subtype"] === "verify_report",
+      );
+    setState(
+      "latestVerify",
+      lastVerifyNode ? (lastVerifyNode.payload["report"] as VerifyGateReport) : null,
+    );
+  };
+
+  const openThread = async (
+    threadId: string,
+    options: { skipHistory?: boolean; branchId?: string } = {},
+  ): Promise<void> => {
+    const targetThread = state.threads.find((entry) => entry.id === threadId);
+    const branchId = options.branchId ?? targetThread?.activeBranchId;
+    setState("view", "thread");
+    setState("activeThreadId", threadId);
+    setState("activeBranchId", branchId ?? null);
+    setState("inspectorOpen", true);
+    setState("modelPopoverOpen", false);
+    setState("quickAddOpen", false);
+    setState("moreMenuOpen", false);
+    setState("contextMenu", null);
+    if (!options.skipHistory) {
+      pushHistory({ view: "thread", threadId, settingsTab: state.settingsTab });
+    }
+    try {
+      const [nodeRes, approvalsRes] = await Promise.all([
+        fetchThreadNodes(threadId, branchId),
+        fetchApprovals(),
+      ]);
+      setState("nodes", nodeRes.nodes);
+      extractLatestReports(nodeRes.nodes);
+      setState("pendingApprovals", approvalsRes.approvals);
+      void refreshDiff(threadId);
+      void refreshTraces(threadId);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to load thread");
+    }
+  };
+
+  const openNewThread = (directory?: string): void => {
+    setState("view", "new-thread");
+    setState("activeThreadId", null);
+    setState("activeBranchId", null);
+    setState("nodes", []);
+    setState("liveDiff", null);
+    setState("inspectorOpen", false);
+    setState("contextMenu", null);
+    setState("modelPopoverOpen", false);
+    setState("quickAddOpen", false);
+    setState("moreMenuOpen", false);
+    if (directory) {
+      setState("newThreadDirectory", directory);
+    }
+    pushHistory({ view: "new-thread", threadId: null, settingsTab: state.settingsTab });
+  };
+
+  const openSettings = (tab: SettingsTab = state.settingsTab): void => {
+    setState("view", "settings");
+    setState("settingsTab", tab);
+    setState("inspectorOpen", false);
+    setState("contextMenu", null);
+    setState("modelPopoverOpen", false);
+    setState("quickAddOpen", false);
+    setState("moreMenuOpen", false);
+    pushHistory({ view: "settings", threadId: state.activeThreadId, settingsTab: tab });
+    void refreshProviders();
+    void refreshMcp();
+    void refreshTraces(state.activeThreadId ?? undefined);
+  };
+
+  const navigateHistory = (delta: number): void => {
+    const nextIndex = state.navIndex + delta;
+    const entry = state.navHistory[nextIndex];
+    if (!entry) {
+      return;
+    }
+    setState("navIndex", nextIndex);
+    if (entry.view === "settings") {
+      setState("view", "settings");
+      setState("settingsTab", entry.settingsTab);
+      setState("inspectorOpen", false);
+      return;
+    }
+    if (entry.view === "thread" && entry.threadId) {
+      void openThread(entry.threadId, { skipHistory: true });
+      return;
+    }
+    setState("view", "new-thread");
+    setState("inspectorOpen", false);
+  };
+
+  const handleWsEvent = (event: Record<string, unknown>): void => {
+    const eventType = String(event["type"] ?? "");
+    const eventThreadId = typeof event["threadId"] === "string" ? event["threadId"] : null;
+
+    if (eventType === "settings_updated" && event["settings"]) {
+      const updated = event["settings"] as AppSettings;
+      setState("settings", updated);
+      applyThemePreference(updated.theme);
+      return;
+    }
+
+    if (eventType === "thread_updated" && event["thread"]) {
+      const updated = event["thread"] as ThreadRecord;
+      setState(
+        produce((draft) => {
+          const index = draft.threads.findIndex((entry) => entry.id === updated.id);
+          if (index >= 0) {
+            draft.threads[index] = updated;
+          }
+          draft.threads.sort((left, right) => {
+            if (left.pinned !== right.pinned) {
+              return left.pinned ? -1 : 1;
+            }
+            return right.updatedAt.localeCompare(left.updatedAt);
+          });
+        }),
+      );
+      return;
+    }
+
+    if (eventType === "handoff_created" && eventThreadId === state.activeThreadId && event["node"]) {
+      setState("nodes", (previous) => [...previous, event["node"] as SessionNode]);
+      return;
+    }
+
+    if (eventType === "verify_completed" && eventThreadId && eventThreadId === state.activeThreadId && event["report"]) {
+      setState("latestVerify", event["report"] as VerifyGateReport);
+      setState("verifyRunning", false);
+      void refreshTraces(eventThreadId);
+      return;
+    }
+
+    if (eventType === "critic_completed" && eventThreadId && eventThreadId === state.activeThreadId && event["review"]) {
+      setState("latestCritic", event["review"] as CriticReviewResult);
+      setState("criticRunning", false);
+      void refreshTraces(eventThreadId);
+      return;
+    }
+
+    if (eventType === "workspace_updated" && eventThreadId && eventThreadId === state.activeThreadId) {
+      void refreshDiff(eventThreadId);
+      void refreshThreads();
+      return;
+    }
+
+    if (eventType === "terminal_output" && eventThreadId === state.activeThreadId) {
+      const stream = event["stream"] === "stderr" ? "stderr" : "stdout";
+      appendTerminalLine(
+        String(event["execId"] ?? "term"),
+        stream,
+        String(event["chunk"] ?? ""),
+      );
+      return;
+    }
+
+    if (eventType === "terminal_exit" && eventThreadId === state.activeThreadId) {
+      const exitCode = event["exitCode"];
+      appendTerminalLine(
+        String(event["execId"] ?? "term"),
+        "system",
+        `Exited with code ${String(exitCode ?? "unknown")}`,
+      );
+      setState("activeTerminalExecId", null);
+      return;
+    }
+
+    if (eventType === "approval_requested" && event["request"]) {
+      const request = event["request"] as ApprovalRequest;
+      setState(
+        produce((draft) => {
+          if (!draft.pendingApprovals.some((entry) => entry.approvalId === request.approvalId)) {
+            draft.pendingApprovals.push(request);
+          }
+        }),
+      );
+      return;
+    }
+
+    if (eventType === "approval_resolved" && event["decision"]) {
+      const decision = event["decision"] as { approvalId: string };
+      setState("pendingApprovals", (previous) =>
+        previous.filter((entry) => entry.approvalId !== decision.approvalId),
+      );
+      return;
+    }
+
+    if (eventThreadId !== state.activeThreadId) {
+      return;
+    }
+
+    if (eventType === "turn_started") {
+      setState("streamingTurn", {
+        threadId: eventThreadId as string,
+        branchId: String(event["branchId"] ?? ""),
+        turnId: String(event["turnId"] ?? ""),
+        profileId: String(event["profileId"] ?? ""),
+        model: String(event["model"] ?? ""),
+        startedAtMs: Date.now(),
+        text: "",
+        reasoning: "",
+        tools: [],
+      });
+      return;
+    }
+
+    if (eventType === "text_delta" && state.streamingTurn) {
+      const delta = String(event["delta"] ?? "");
+      setState("streamingTurn", "text", (previous) => previous + delta);
+      return;
+    }
+
+    if (eventType === "reasoning_delta" && state.streamingTurn) {
+      const delta = String(event["delta"] ?? "");
+      setState("streamingTurn", "reasoning", (previous) => previous + delta);
+      return;
+    }
+
+    if (eventType === "tool_started" && state.streamingTurn) {
+      const callId = String(event["callId"] ?? "");
+      setState(
+        produce((draft) => {
+          if (!draft.streamingTurn) {
+            return;
+          }
+          draft.streamingTurn.tools.push({
+            callId,
+            toolName: String(event["toolName"] ?? "tool"),
+            arguments: (event["arguments"] as Record<string, unknown>) ?? {},
+            status: "running",
+            summary: "",
+            outputTail: "",
+          });
+        }),
+      );
+      return;
+    }
+
+    if (eventType === "tool_output" && state.streamingTurn) {
+      const callId = String(event["callId"] ?? "");
+      const chunk = String(event["chunk"] ?? "");
+      setState(
+        produce((draft) => {
+          const tool = draft.streamingTurn?.tools.find((entry) => entry.callId === callId);
+          if (tool) {
+            tool.outputTail = (tool.outputTail + chunk).slice(-1200);
+          }
+        }),
+      );
+      return;
+    }
+
+    if (eventType === "tool_finished" && state.streamingTurn) {
+      const callId = String(event["callId"] ?? "");
+      setState(
+        produce((draft) => {
+          const tool = draft.streamingTurn?.tools.find((entry) => entry.callId === callId);
+          if (tool) {
+            tool.status = (event["status"] as "ok" | "error" | "blocked") ?? "ok";
+            tool.summary = String(event["summary"] ?? "");
+          }
+        }),
+      );
+      return;
+    }
+
+    if (eventType === "file_diff" && eventThreadId) {
+      void refreshDiff(eventThreadId);
+      return;
+    }
+
+    if (eventType === "turn_completed" && eventThreadId) {
+      setState("streamingTurn", null);
+      void (async () => {
+        const nodeResponse = await fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined);
+        setState("nodes", nodeResponse.nodes);
+        extractLatestReports(nodeResponse.nodes);
+        await Promise.all([refreshDiff(eventThreadId), refreshTraces(eventThreadId), refreshThreads()]);
+        const nextPrompt = state.queuedPrompts[0];
+        if (nextPrompt) {
+          setState("queuedPrompts", (previous) => previous.slice(1));
+          await submitPrompt(nextPrompt);
+        }
+      })();
+      return;
+    }
+
+    if (eventType === "daemon_error") {
+      setState("streamingTurn", null);
+      showToast(String(event["message"] ?? "Daemon error"));
+    }
+  };
+
+  const startSocket = (): void => {
+    socketHandle?.close();
+    socketHandle = connectDaemonSocket({
+      onOpen: () => {
+        setState("connectionState", "connected");
+        setState("reconnectSeconds", 0);
+        if (reconnectTickTimer) {
+          clearInterval(reconnectTickTimer);
+          reconnectTickTimer = null;
+        }
+      },
+      onEvent: handleWsEvent,
+      onClose: () => {
+        setState("connectionState", "reconnecting");
+        setState("reconnectSeconds", 2);
+        if (!reconnectTickTimer) {
+          reconnectTickTimer = setInterval(() => {
+            setState("reconnectSeconds", (previous) => (previous > 1 ? previous - 1 : 2));
+          }, 1000);
+        }
+      },
+    });
+  };
+
+  const bootstrap = async (): Promise<void> => {
+    setState("booting", true);
+    await extractAndExchangeHashToken();
+    try {
+      const [health, settingsRes, providersRes, threadsRes, approvalsRes] = await Promise.all([
+        fetchHealth(),
+        fetchSettings(),
+        fetchProviders(),
+        fetchThreads(),
+        fetchApprovals(),
+      ]);
+      setState("authRequired", false);
+      setState("authError", null);
+      setState("health", health);
+      setState("settings", settingsRes.settings);
+      applyThemePreference(settingsRes.settings.theme);
+      setState("providers", providersRes);
+      pickDefaultProvider(providersRes, settingsRes.settings);
+      setState("threads", threadsRes.threads);
+      setState("branchesByThread", threadsRes.branchesByThread);
+      setState("pendingApprovals", approvalsRes.approvals);
+      if (threadsRes.threads.length > 0 && !state.newThreadDirectory) {
+        setState("newThreadDirectory", threadsRes.threads[0]?.workingDirectory ?? "");
+      }
+      void refreshMcp();
+      void refreshMetrics();
+      startSocket();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setState("authRequired", true);
+      } else {
+        setState("authError", error instanceof Error ? error.message : "Failed to connect to daemon");
+      }
+    } finally {
+      setState("booting", false);
+    }
+  };
+
+  const refreshMetrics = async (): Promise<void> => {
+    try {
+      const metrics = await fetchMetrics();
+      setState("metrics", metrics);
+    } catch {
+      // Ignore transient error.
+    }
+  };
+
+  const unlockWithToken = async (token: string): Promise<void> => {
+    setState("authError", null);
+    try {
+      await createAuthSession(token.trim());
+      await bootstrap();
+    } catch (error) {
+      setState("authError", error instanceof Error ? error.message : "Invalid daemon token");
+    }
+  };
+
+  const submitPrompt = async (explicitText?: string): Promise<void> => {
+    const promptText = (explicitText ?? state.composerDraft).trim();
+    if (!promptText) {
+      return;
+    }
+    if (promptText === "/checks") {
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        setState("inspectorOpen", true);
+        setState("inspectorTab", "checks");
+        await triggerVerify(state.activeThreadId);
+      }
+      return;
+    }
+    if (promptText === "/review") {
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        setState("inspectorOpen", true);
+        setState("inspectorTab", "checks");
+        await triggerCritic(state.activeThreadId);
+      }
+      return;
+    }
+    if (promptText === "/fork") {
+      setState("composerDraft", "");
+      const lastNode = state.nodes[state.nodes.length - 1];
+      if (state.activeThreadId && lastNode) {
+        setState("forkModal", {
+          threadId: state.activeThreadId,
+          fromNodeId: lastNode.id,
+          defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+        });
+      }
+      return;
+    }
+
+    if (!state.selectedProfileId) {
+      showToast("Connect an AI provider in Settings first");
+      return;
+    }
+
+    if (state.streamingTurn && state.view === "thread") {
+      setState("queuedPrompts", (previous) => [...previous, promptText]);
+      setState("composerDraft", "");
+      return;
+    }
+
+    setState("composerDraft", "");
+
+    if (state.view === "new-thread" || !state.activeThreadId) {
+      const targetDir = state.newThreadDirectory.trim();
+      if (!targetDir) {
+        showToast("Choose a workspace folder first");
+        setState("composerDraft", promptText);
+        return;
+      }
+      try {
+        const title = promptText.slice(0, 64);
+        const created = await createThread({
+          title,
+          workingDirectory: targetDir,
+          workspaceMode: state.newThreadWorkspaceMode,
+        });
+        await refreshThreads();
+        await openThread(created.thread.id);
+        await startTurn(created.thread.id, {
+          profileId: state.selectedProfileId,
+          prompt: promptText,
+          model: state.selectedModel || undefined,
+          reasoningEffort: state.selectedEffort,
+          mode: state.selectedMode,
+          branchId: created.thread.activeBranchId,
+        });
+      } catch (error) {
+        setState("composerDraft", promptText);
+        showToast(error instanceof Error ? error.message : "Failed to start thread");
+      }
+      return;
+    }
+
+    const threadId = state.activeThreadId;
+    try {
+      await startTurn(threadId, {
+        profileId: state.selectedProfileId,
+        prompt: promptText,
+        model: state.selectedModel || undefined,
+        reasoningEffort: state.selectedEffort,
+        mode: state.selectedMode,
+        branchId: state.activeBranchId ?? undefined,
+      });
+      const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
+      setState("nodes", nodeResponse.nodes);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setState("queuedPrompts", (previous) => [...previous, promptText]);
+        return;
+      }
+      showToast(error instanceof Error ? error.message : "Failed to send prompt");
+    }
+  };
+
+  const stopActiveTurn = async (): Promise<void> => {
+    if (!state.activeThreadId) {
+      return;
+    }
+    try {
+      await cancelTurn(state.activeThreadId);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to cancel");
+    }
+  };
+
+  const decideApproval = async (
+    approvalId: string,
+    action: ApprovalDecisionAction,
+  ): Promise<void> => {
+    try {
+      await resolveApproval(approvalId, action);
+      setState("pendingApprovals", (previous) =>
+        previous.filter((entry) => entry.approvalId !== approvalId),
+      );
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to resolve approval");
+    }
+  };
+
+  const triggerVerify = async (threadId: string): Promise<void> => {
+    setState("verifyRunning", true);
+    try {
+      const verifyResponse = await runVerify(threadId);
+      setState("latestVerify", verifyResponse.report);
+      showToast(verifyResponse.report.passed ? "Checks passed" : "Checks failed");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Verify failed");
+    } finally {
+      setState("verifyRunning", false);
+    }
+  };
+
+  const triggerCritic = async (threadId: string): Promise<void> => {
+    setState("criticRunning", true);
+    try {
+      const criticResponse = await runCritic(threadId);
+      setState("latestCritic", criticResponse.review);
+      showToast(`Review: ${criticResponse.review.status}`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Code review failed");
+    } finally {
+      setState("criticRunning", false);
+    }
+  };
+
+  const undoThreadOrFile = async (threadId: string, filePath?: string): Promise<void> => {
+    try {
+      await undoChanges(threadId, filePath);
+      await refreshDiff(threadId);
+      showToast(filePath ? `Reverted ${basenameOfPath(filePath)}` : "Restored snapshot");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Undo failed");
+    }
+  };
+
+  const handleMergeWorktree = async (threadId: string): Promise<void> => {
+    try {
+      const mergeResponse = await mergeWorktree(threadId);
+      showToast(mergeResponse.message);
+      await refreshDiff(threadId);
+      await refreshThreads();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Merge failed");
+    }
+  };
+
+  const handleDiscardWorktree = async (threadId: string): Promise<void> => {
+    try {
+      await discardWorktree(threadId);
+      showToast("Worktree discarded");
+      await refreshDiff(threadId);
+      await refreshThreads();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Discard failed");
+    }
+  };
+
+  const updateSettings = async (patch: Partial<AppSettings>): Promise<void> => {
+    try {
+      const settingsResponse = await patchSettings(patch);
+      setState("settings", settingsResponse.settings);
+      if (patch.theme) {
+        applyThemePreference(settingsResponse.settings.theme);
+      }
+      if (patch.defaultMode) {
+        setState("selectedMode", settingsResponse.settings.defaultMode);
+      }
+      if (patch.defaultEffort) {
+        setState("selectedEffort", settingsResponse.settings.defaultEffort);
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to save settings");
+    }
+  };
+
+  const toggleMcpServer = async (serverName: string): Promise<void> => {
+    const current = state.settings.disabledMcpServers;
+    const next = current.includes(serverName)
+      ? current.filter((entry) => entry !== serverName)
+      : [...current, serverName];
+    await updateSettings({ disabledMcpServers: next });
+  };
+
+  const runTerminal = async (command: string): Promise<void> => {
+    const threadId = state.activeThreadId;
+    if (!threadId || !command.trim()) {
+      return;
+    }
+    appendTerminalLine("local", "cmd", `$ ${command}`);
+    try {
+      const execResponse = await execTerminalCommand(threadId, command);
+      setState("activeTerminalExecId", execResponse.execId);
+    } catch (error) {
+      appendTerminalLine(
+        "local",
+        "stderr",
+        error instanceof Error ? error.message : "Command failed",
+      );
+    }
+  };
+
+  const killTerminal = async (): Promise<void> => {
+    if (!state.activeThreadId || !state.activeTerminalExecId) {
+      return;
+    }
+    await killTerminalCommand(state.activeThreadId, state.activeTerminalExecId);
+    setState("activeTerminalExecId", null);
+  };
+
+  const triggerOpenExternal = async (
+    target: "folder" | "terminal",
+    explicitThreadId?: string,
+  ): Promise<void> => {
+    const threadId = explicitThreadId ?? state.activeThreadId;
+    if (!threadId) {
+      if (target === "terminal") {
+        setState("terminalOpen", true);
+      }
+      return;
+    }
+    try {
+      await openExternal(threadId, target);
+      showToast(target === "folder" ? "Opened folder" : "Opened external terminal");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        const dir = state.threads.find((entry) => entry.id === threadId)?.workingDirectory ?? "";
+        if (dir) {
+          await navigator.clipboard?.writeText(dir).catch(() => {});
+        }
+        showToast("Remote session: copied folder path");
+        return;
+      }
+      showToast(error instanceof Error ? error.message : "Failed to open");
+    }
+  };
+
+  const handleToggleSidebar = (): void => {
+    const next = !state.sidebarOpen;
+    setState("sidebarOpen", next);
+    try {
+      localStorage.setItem("batten-sidebar", next ? "open" : "closed");
+    } catch {
+      // Ignore storage error.
+    }
+  };
+
+  const handleForkConfirm = async (input: {
+    label: string;
+    targetProfileId?: string;
+    goal?: string;
+    includeGitDiff: boolean;
+  }): Promise<void> => {
+    const modal = state.forkModal;
+    if (!modal) {
+      return;
+    }
+    try {
+      const forkResponse = await forkThread(modal.threadId, {
+        fromNodeId: modal.fromNodeId,
+        label: input.label || modal.defaultLabel,
+        targetProfileId: input.targetProfileId,
+        goal: input.goal,
+        includeGitDiff: input.includeGitDiff,
+        switchToNewBranch: true,
+      });
+      if (input.targetProfileId) {
+        setState("selectedProfileId", input.targetProfileId);
+      }
+      setState("forkModal", null);
+      await refreshThreads();
+      await openThread(modal.threadId, { branchId: forkResponse.branch.id });
+      showToast(`Forked to ${forkResponse.branch.label}`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Fork failed");
+    }
+  };
+
+  const handleSwitchBranch = async (threadId: string, branchId: string): Promise<void> => {
+    try {
+      await switchBranch(threadId, branchId);
+      await refreshThreads();
+      await openThread(threadId, { branchId });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Branch switch failed");
+    }
+  };
+
+  const handleThreadPatch = async (
+    threadId: string,
+    patch: { title?: string; pinned?: boolean; archived?: boolean; workingDirectory?: string },
+  ): Promise<void> => {
+    try {
+      await patchThread(threadId, patch);
+      await refreshThreads();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Update failed");
+    }
+  };
+
+  const handleThreadDelete = async (threadId: string): Promise<void> => {
+    try {
+      await deleteThread(threadId);
+      await refreshThreads();
+      if (state.activeThreadId === threadId) {
+        openNewThread();
+      }
+      showToast("Thread deleted");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Delete failed");
+    }
+  };
+
+  const handleSaveProvider = async (
+    profile: Partial<RuntimeProfile> & {
+      id: string;
+      label: string;
+      driver: RuntimeProfile["driver"];
+    },
+  ): Promise<boolean> => {
+    try {
+      await saveProvider(profile);
+      await refreshProviders();
+      showToast(`Saved ${profile.label}`);
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to save provider");
+      return false;
+    }
+  };
+
+  const handleDeleteProvider = async (providerId: string): Promise<void> => {
+    try {
+      await deleteProvider(providerId);
+      await refreshProviders();
+      showToast("Provider removed");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to delete provider");
+    }
+  };
+
+  return {
+    state,
+    setState,
+    showToast,
+    bootstrap,
+    unlockWithToken,
+    refreshProviders,
+    refreshMcp,
+    refreshThreads,
+    refreshDiff,
+    refreshTraces,
+    openThread,
+    openNewThread,
+    openSettings,
+    navigateHistory,
+    submitPrompt,
+    stopActiveTurn,
+    decideApproval,
+    triggerVerify,
+    triggerCritic,
+    undoThreadOrFile,
+    handleMergeWorktree,
+    handleDiscardWorktree,
+    updateSettings,
+    toggleMcpServer,
+    runTerminal,
+    killTerminal,
+    triggerOpenExternal,
+    handleToggleSidebar,
+    handleForkConfirm,
+    handleSwitchBranch,
+    handleThreadPatch,
+    handleThreadDelete,
+    handleSaveProvider,
+    handleDeleteProvider,
+  };
+}
+
+export const battenStore = createRoot(() => createBattenStore());

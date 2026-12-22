@@ -1,0 +1,189 @@
+import { Marked } from "marked";
+import { createCssVariablesTheme, createHighlighterCore, type HighlighterCore } from "shiki/core";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+
+interface WorkerRequest {
+  id: number;
+  markdown: string;
+}
+
+interface WorkerResponse {
+  id: number;
+  html: string;
+}
+
+const cssVarTheme = createCssVariablesTheme({
+  name: "batten-css-vars",
+  variablePrefix: "--shiki-",
+  variableDefaults: {},
+  fontStyle: true,
+});
+
+const SUPPORTED_LANGS = new Set([
+  "ts",
+  "typescript",
+  "tsx",
+  "js",
+  "javascript",
+  "jsx",
+  "json",
+  "bash",
+  "sh",
+  "shell",
+  "diff",
+  "rust",
+  "rs",
+  "toml",
+  "md",
+  "markdown",
+  "css",
+  "html",
+  "python",
+  "py",
+]);
+
+function normalizeLang(rawLang: string | undefined): string {
+  const cleaned = (rawLang ?? "").trim().toLowerCase().split(/\s+/)[0] ?? "";
+  if (cleaned === "ts") return "typescript";
+  if (cleaned === "js") return "javascript";
+  if (cleaned === "sh" || cleaned === "shell") return "bash";
+  if (cleaned === "rs") return "rust";
+  if (cleaned === "py") return "python";
+  if (cleaned === "md") return "markdown";
+  return SUPPORTED_LANGS.has(cleaned) ? cleaned : "text";
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+let highlighterPromise: Promise<HighlighterCore> | null = null;
+const blockCache = new Map<string, string>();
+const MAX_CACHE_ENTRIES = 500;
+
+function getHighlighter(): Promise<HighlighterCore> {
+  if (!highlighterPromise) {
+    highlighterPromise = createHighlighterCore({
+      themes: [cssVarTheme],
+      langs: [
+        import("shiki/langs/typescript.mjs"),
+        import("shiki/langs/javascript.mjs"),
+        import("shiki/langs/tsx.mjs"),
+        import("shiki/langs/json.mjs"),
+        import("shiki/langs/bash.mjs"),
+        import("shiki/langs/diff.mjs"),
+        import("shiki/langs/rust.mjs"),
+        import("shiki/langs/toml.mjs"),
+        import("shiki/langs/markdown.mjs"),
+        import("shiki/langs/css.mjs"),
+        import("shiki/langs/html.mjs"),
+        import("shiki/langs/python.mjs"),
+      ],
+      engine: createJavaScriptRegexEngine(),
+    });
+  }
+  return highlighterPromise;
+}
+
+const markedInstance = new Marked({ gfm: true, breaks: false });
+
+async function renderBlock(
+  blockMarkdown: string,
+  highlighter: HighlighterCore | null,
+): Promise<string> {
+  const tokens = markedInstance.lexer(blockMarkdown);
+  const parts: string[] = [];
+
+  for (const token of tokens) {
+    if (token.type === "code") {
+      const lang = normalizeLang(token.lang);
+      if (highlighter && lang !== "text") {
+        try {
+          const highlighted = highlighter.codeToHtml(token.text, {
+            lang,
+            theme: "batten-css-vars",
+          });
+          parts.push(highlighted);
+          continue;
+        } catch {
+          // Fallback to plain pre/code below.
+        }
+      }
+      parts.push(`<pre><code>${escapeHtml(token.text)}</code></pre>`);
+      continue;
+    }
+    const rendered = markedInstance.parser([token]);
+    parts.push(rendered);
+  }
+  return parts.join("\n");
+}
+
+function splitStableBlocks(markdown: string): { frozen: string[]; tail: string } {
+  const segments = markdown.split(/\n{2,}/);
+  if (segments.length <= 1) {
+    return { frozen: [], tail: markdown };
+  }
+  // Keep fenced code blocks together when splitting.
+  const merged: string[] = [];
+  let inFence = false;
+  let buffer: string[] = [];
+  for (const segment of segments) {
+    const fenceMatches = segment.match(/```/g);
+    if (fenceMatches && fenceMatches.length % 2 === 1) {
+      inFence = !inFence;
+    }
+    buffer.push(segment);
+    if (!inFence) {
+      merged.push(buffer.join("\n\n"));
+      buffer = [];
+    }
+  }
+  if (buffer.length > 0) {
+    merged.push(buffer.join("\n\n"));
+  }
+  if (merged.length <= 1) {
+    return { frozen: [], tail: merged[0] ?? markdown };
+  }
+  return {
+    frozen: merged.slice(0, -1),
+    tail: merged[merged.length - 1] ?? "",
+  };
+}
+
+self.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
+  const { id, markdown } = event.data;
+  void (async () => {
+    let highlighter: HighlighterCore | null = null;
+    try {
+      highlighter = await getHighlighter();
+    } catch {
+      highlighter = null;
+    }
+
+    const { frozen, tail } = splitStableBlocks(markdown);
+    const renderedParts: string[] = [];
+    for (const block of frozen) {
+      let cached = blockCache.get(block);
+      if (cached === undefined) {
+        cached = await renderBlock(block, highlighter);
+        if (blockCache.size >= MAX_CACHE_ENTRIES) {
+          const oldestKey = blockCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            blockCache.delete(oldestKey);
+          }
+        }
+        blockCache.set(block, cached);
+      }
+      renderedParts.push(cached);
+    }
+    if (tail.trim().length > 0) {
+      renderedParts.push(await renderBlock(tail, highlighter));
+    }
+    const response: WorkerResponse = { id, html: renderedParts.join("\n") };
+    self.postMessage(response);
+  })();
+});

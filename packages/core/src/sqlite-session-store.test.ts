@@ -135,6 +135,20 @@ describe("SqliteSessionStore", () => {
       const updated = store.updateThreadTitle(thread.id, "Renamed workflow");
       expect(updated?.title).toBe("Renamed workflow");
 
+      const pinned = store.updateThreadMetadata(thread.id, { pinned: true });
+      expect(pinned?.pinned).toBe(true);
+      expect(pinned?.archived).toBe(false);
+
+      const secondThread = store.createThread({
+        title: "Newer unpinned",
+        workingDirectory: "C:/workspace/batten",
+      });
+      const listed = store.listThreads();
+      expect(listed[0]?.id).toBe(thread.id);
+      expect(listed[1]?.id).toBe(secondThread.id);
+      const archived = store.updateThreadMetadata(secondThread.id, { archived: true });
+      expect(archived?.archived).toBe(true);
+
       const switched = store.switchBranch(thread.id, mainBranchId as string);
       expect(switched.activeBranchId).toBe(mainBranchId as string);
 

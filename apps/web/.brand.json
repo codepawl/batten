@@ -1,0 +1,7 @@
+{
+  "files": [
+    ["CodePawl/codepawl-favicon.svg", "public/favicon.svg"],
+    ["CodePawl/codepawl-favicon.ico", "public/favicon.ico"],
+    ["CodePawl/codepawl-mark.svg", "public/brand/codepawl-mark.svg"]
+  ]
+}

@@ -74,11 +74,16 @@ export {
   type VerifyGateReport,
 } from "./verify-gate";
 export {
+  collectLiveDiff,
   detectGitRepoRoot,
   WorkspaceManager,
   type AcquireWorkspaceInput,
+  type LiveDiffFile,
+  type LiveDiffReport,
+  type MergeWorktreeResult,
   type ReleaseResult,
   type SnapshotCaptureResult,
+  type UndoFileResult,
   type UndoResult,
   type WorkspaceLease,
   type WorkspaceManagerOptions,

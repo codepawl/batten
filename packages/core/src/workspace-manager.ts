@@ -55,6 +55,174 @@ export interface ReleaseResult {
   dirtySkipped: boolean;
 }
 
+export interface LiveDiffFile {
+  filePath: string;
+  status: "modified" | "added" | "deleted" | "untracked" | "renamed";
+  additions: number;
+  deletions: number;
+  patch: string;
+  truncated: boolean;
+}
+
+export interface LiveDiffReport {
+  isGitRepo: boolean;
+  repoRoot: string | null;
+  files: LiveDiffFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export interface UndoFileResult {
+  restored: boolean;
+  action: "snapshot" | "git_checkout" | "deleted";
+}
+
+export interface MergeWorktreeResult {
+  merged: boolean;
+  targetBranch: string | null;
+  message: string;
+}
+
+const MAX_DIFF_FILE_BYTES = 65_536;
+
+function countPatchLines(patch: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of patch.split(/\r?\n/)) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      additions += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      deletions += 1;
+    }
+  }
+  return { additions, deletions };
+}
+
+function truncatePatch(rawPatch: string): { patch: string; truncated: boolean } {
+  const encoded = new TextEncoder().encode(rawPatch);
+  if (encoded.byteLength <= MAX_DIFF_FILE_BYTES) {
+    return { patch: rawPatch, truncated: false };
+  }
+  const sliced = decoder.decode(encoded.slice(0, MAX_DIFF_FILE_BYTES));
+  return { patch: `${sliced}\n... [truncated]`, truncated: true };
+}
+
+function parseGitUnifiedDiffByFile(rawDiff: string): Map<string, string> {
+  const patches = new Map<string, string>();
+  const sections = rawDiff.split(/^diff --git /m);
+  for (const section of sections) {
+    if (!section.trim()) {
+      continue;
+    }
+    const firstNewline = section.indexOf("\n");
+    const headerLine = firstNewline >= 0 ? section.slice(0, firstNewline) : section;
+    const match = /^a\/(.+?)\s+b\/(.+)$/.exec(headerLine.trim());
+    const filePath = match?.[2]?.trim();
+    if (filePath) {
+      patches.set(filePath, `diff --git ${section}`.trimEnd());
+    }
+  }
+  return patches;
+}
+
+function mapPorcelainStatus(code: string): LiveDiffFile["status"] {
+  if (code === "??") {
+    return "untracked";
+  }
+  if (code.includes("A")) {
+    return "added";
+  }
+  if (code.includes("D")) {
+    return "deleted";
+  }
+  if (code.includes("R")) {
+    return "renamed";
+  }
+  return "modified";
+}
+
+export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
+  const repoRoot = detectGitRepoRoot(workingDirectory);
+  if (!repoRoot) {
+    return {
+      isGitRepo: false,
+      repoRoot: null,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+    };
+  }
+
+  const statusResult = Bun.spawnSync(["git", "-C", repoRoot, "status", "--porcelain"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  let diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "HEAD"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (diffResult.exitCode !== 0) {
+    diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  }
+  const diffMap = parseGitUnifiedDiffByFile(decoder.decode(diffResult.stdout));
+  const files: LiveDiffFile[] = [];
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+
+  for (const rawLine of decoder.decode(statusResult.stdout).split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (line.length < 4) {
+      continue;
+    }
+    const statusCode = line.slice(0, 2);
+    const rawPath = line.slice(3).trim();
+    const renamedParts = rawPath.split(" -> ");
+    const filePath = (renamedParts[renamedParts.length - 1] ?? rawPath).replaceAll("\\", "/");
+    const status = mapPorcelainStatus(statusCode);
+    let rawPatch = diffMap.get(filePath) ?? "";
+
+    if (status === "untracked" && !rawPatch) {
+      const fullPath = resolve(repoRoot, filePath);
+      if (existsSync(fullPath)) {
+        try {
+          const content = readFileSync(fullPath, "utf8");
+          const synthetic = content
+            .split(/\r?\n/)
+            .map((entry) => `+${entry}`)
+            .join("\n");
+          rawPatch = `diff --git a/${filePath} b/${filePath}\nnew file\n--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${content.split(/\r?\n/).length} @@\n${synthetic}`;
+        } catch {
+          rawPatch = `@@ untracked binary or unreadable file: ${filePath} @@`;
+        }
+      }
+    }
+
+    const { patch, truncated } = truncatePatch(rawPatch);
+    const counts = countPatchLines(patch);
+    totalAdditions += counts.additions;
+    totalDeletions += counts.deletions;
+    files.push({
+      filePath,
+      status,
+      additions: counts.additions,
+      deletions: counts.deletions,
+      patch,
+      truncated,
+    });
+  }
+
+  return {
+    isGitRepo: true,
+    repoRoot,
+    files,
+    totalAdditions,
+    totalDeletions,
+  };
+}
+
 interface SnapshotManifestEntry {
   relativePath: string;
   existed: boolean;
@@ -391,6 +559,113 @@ export class WorkspaceManager {
       Number((performance.now() - startedAt).toFixed(3)),
     );
     return { restored, deleted };
+  }
+
+  undoFile(threadId: string, filePath: string, fallbackWorkingDirectory?: string): UndoFileResult {
+    const startedAt = performance.now();
+    const lease = this.leases.get(threadId);
+    const rootDirectory = lease?.effectiveDirectory ?? fallbackWorkingDirectory;
+    if (!rootDirectory) {
+      throw new Error(`Thread '${threadId}' has no active workspace directory.`);
+    }
+
+    if (lease && lease.mode === "undo-snapshot" && lease.undoDir) {
+      const { relativePath } = resolveContainedRelativePath(rootDirectory, filePath);
+      const manifestPath = join(lease.undoDir, "manifest.json");
+      const manifest = readManifest(manifestPath);
+      const entry = manifest.entries[relativePath];
+      if (entry) {
+        const destinationPath = resolve(rootDirectory, entry.relativePath);
+        let action: UndoFileResult["action"] = "snapshot";
+        if (entry.existed && entry.backupFile && existsSync(entry.backupFile)) {
+          mkdirSync(dirname(destinationPath), { recursive: true });
+          copyFileSync(entry.backupFile, destinationPath);
+        } else if (!entry.existed && existsSync(destinationPath)) {
+          unlinkSync(destinationPath);
+          action = "deleted";
+        }
+        delete manifest.entries[relativePath];
+        writeManifest(manifestPath, manifest);
+        lease.snapshotCount = Object.keys(manifest.entries).length;
+        this.emitWorkspaceTrace(
+          threadId,
+          "ok",
+          `undo-file:${action}:${relativePath}`,
+          Number((performance.now() - startedAt).toFixed(3)),
+        );
+        return { restored: true, action };
+      }
+    }
+
+    const repoRoot = lease?.repoRoot ?? detectGitRepoRoot(rootDirectory);
+    if (!repoRoot) {
+      throw new Error(`No snapshot or Git history found to undo '${filePath}'.`);
+    }
+    const { relativePath } = resolveContainedRelativePath(repoRoot, filePath);
+    const checkoutResult = Bun.spawnSync(
+      ["git", "-C", repoRoot, "checkout", "--", relativePath],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (checkoutResult.exitCode !== 0) {
+      const stderrText = decoder.decode(checkoutResult.stderr).trim();
+      throw new Error(stderrText || `Failed to revert '${relativePath}'.`);
+    }
+    this.emitWorkspaceTrace(
+      threadId,
+      "ok",
+      `undo-file:git_checkout:${relativePath}`,
+      Number((performance.now() - startedAt).toFixed(3)),
+    );
+    return { restored: true, action: "git_checkout" };
+  }
+
+  mergeWorktree(threadId: string): MergeWorktreeResult {
+    const startedAt = performance.now();
+    const lease = this.leases.get(threadId);
+    if (!lease || lease.mode !== "auto-worktree" || !lease.repoRoot || !lease.worktreePath || !lease.branchName) {
+      throw new Error(`Thread '${threadId}' does not have an active worktree to merge.`);
+    }
+
+    const statusResult = Bun.spawnSync(
+      ["git", "-C", lease.worktreePath, "status", "--porcelain"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (decoder.decode(statusResult.stdout).trim().length > 0) {
+      throw new Error("Worktree has uncommitted changes. Commit or discard them before merging.");
+    }
+
+    const targetBranchResult = Bun.spawnSync(
+      ["git", "-C", lease.repoRoot, "rev-parse", "--abbrev-ref", "HEAD"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const targetBranch = decoder.decode(targetBranchResult.stdout).trim() || null;
+
+    const mergeResult = Bun.spawnSync(
+      ["git", "-C", lease.repoRoot, "merge", "--no-edit", lease.branchName],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (mergeResult.exitCode !== 0) {
+      const stderrText = decoder.decode(mergeResult.stderr).trim();
+      throw new Error(stderrText || `Failed to merge branch '${lease.branchName}'.`);
+    }
+
+    const mergeMessage = decoder.decode(mergeResult.stdout).trim() || `Merged ${lease.branchName}`;
+    this.release(threadId, { force: true });
+    this.emitWorkspaceTrace(
+      threadId,
+      "ok",
+      `merge-worktree:${targetBranch ?? "HEAD"}`,
+      Number((performance.now() - startedAt).toFixed(3)),
+    );
+    return { merged: true, targetBranch, message: mergeMessage };
+  }
+
+  discardWorktree(threadId: string): ReleaseResult {
+    const lease = this.leases.get(threadId);
+    if (!lease || lease.mode !== "auto-worktree") {
+      throw new Error(`Thread '${threadId}' does not have an active worktree to discard.`);
+    }
+    return this.release(threadId, { force: true });
   }
 
   getLease(threadId: string): WorkspaceLease | undefined {
