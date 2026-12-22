@@ -1,4 +1,11 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
 import {
@@ -195,4 +202,84 @@ export function loadProviderCatalog(
     statuses,
     errors: [...templateResult.errors, ...userResult.errors],
   };
+}
+
+const SAFE_PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9-_]*$/i;
+
+function formatTomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function formatTomlStringArray(values: string[]): string {
+  return `[${values.map((entry) => formatTomlString(entry)).join(", ")}]`;
+}
+
+export function serializeProviderProfileToml(profile: RuntimeProfile): string {
+  const validated = RuntimeProfileSchema.parse(profile);
+  const lines: string[] = [
+    `id = ${formatTomlString(validated.id)}`,
+    `label = ${formatTomlString(validated.label)}`,
+    `driver = ${formatTomlString(validated.driver)}`,
+  ];
+  if (validated.command && validated.command.length > 0) {
+    lines.push(`command = ${formatTomlStringArray(validated.command)}`);
+  }
+  if (validated.apiFormat) {
+    lines.push(`apiFormat = ${formatTomlString(validated.apiFormat)}`);
+  }
+  if (validated.baseUrl) {
+    lines.push(`baseUrl = ${formatTomlString(validated.baseUrl)}`);
+  }
+  if (validated.apiKeyEnv) {
+    lines.push(`apiKeyEnv = ${formatTomlString(validated.apiKeyEnv)}`);
+  }
+  lines.push(`envKeys = ${formatTomlStringArray(validated.envKeys)}`);
+  lines.push(`defaultModel = ${formatTomlString(validated.defaultModel)}`);
+  if (validated.models.length > 0) {
+    lines.push(`models = ${formatTomlStringArray(validated.models)}`);
+  }
+  if (validated.supportedEfforts.length > 0) {
+    lines.push(`supportedEfforts = ${formatTomlStringArray(validated.supportedEfforts)}`);
+  }
+  if (validated.defaultEffort) {
+    lines.push(`defaultEffort = ${formatTomlString(validated.defaultEffort)}`);
+  }
+  lines.push(`defaultMode = ${formatTomlString(validated.defaultMode)}`);
+  lines.push(`enabled = ${validated.enabled ? "true" : "false"}`);
+  lines.push("");
+  lines.push("[capabilities]");
+  lines.push(`streaming = ${validated.capabilities.streaming ? "true" : "false"}`);
+  lines.push(`fork = ${validated.capabilities.fork ? "true" : "false"}`);
+  lines.push(`hooks = ${validated.capabilities.hooks ? "true" : "false"}`);
+  lines.push(`mcpHttp = ${validated.capabilities.mcpHttp ? "true" : "false"}`);
+  lines.push(`images = ${validated.capabilities.images ? "true" : "false"}`);
+  lines.push(`reasoningEffort = ${validated.capabilities.reasoningEffort ? "true" : "false"}`);
+  lines.push(`resume = ${validated.capabilities.resume ? "true" : "false"}`);
+  return `${lines.join("\n")}\n`;
+}
+
+export function saveUserProviderProfile(
+  userProvidersDirectory: string,
+  rawProfile: unknown,
+): { profile: RuntimeProfile; filePath: string } {
+  const profile = RuntimeProfileSchema.parse(rawProfile);
+  mkdirSync(userProvidersDirectory, { recursive: true });
+  const filePath = join(userProvidersDirectory, `${profile.id}.toml`);
+  writeFileSync(filePath, serializeProviderProfileToml(profile), "utf8");
+  return { profile, filePath };
+}
+
+export function deleteUserProviderProfile(
+  userProvidersDirectory: string,
+  profileId: string,
+): boolean {
+  if (!SAFE_PROFILE_ID_PATTERN.test(profileId)) {
+    throw new Error(`Invalid provider id: ${profileId}`);
+  }
+  const filePath = join(userProvidersDirectory, `${profileId}.toml`);
+  if (!existsSync(filePath)) {
+    return false;
+  }
+  unlinkSync(filePath);
+  return true;
 }

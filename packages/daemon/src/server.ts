@@ -13,12 +13,14 @@ import {
   AutoApprovalEngine,
   checkMcpDrift,
   DEFAULT_CRITIC_OPTIONS,
+  deleteUserProviderProfile,
   forkThreadWithBridge,
   inspectProviderStatus,
   loadProviderCatalog,
   loadProviderProfiles,
   runCrossVendorCritic,
   runVerifyGate,
+  saveUserProviderProfile,
   SqliteSessionStore,
   syncMcpTargets,
   TraceBus,
@@ -34,6 +36,7 @@ import {
   ExecutionModeSchema,
   NodeKindSchema,
   ReasoningEffortSchema,
+  RuntimeProfileSchema,
   WorkspaceModeSchema,
   type ApprovalDecision,
   type ApprovalRequest,
@@ -148,6 +151,8 @@ export interface DaemonOptions {
   classifierTimeoutMs?: number;
   mcpCanonicalPath?: string;
   mcpTargets?: McpTargetSpec[];
+  wsBatchMs?: number;
+  instanceIdleTimeoutMs?: number;
 }
 
 export interface RunningDaemon {
@@ -162,6 +167,7 @@ export interface RunningDaemon {
   approvalEngine: AutoApprovalEngine;
   driverRegistry: DriverRegistry;
   broadcast: (event: unknown) => void;
+  hibernateIdleInstances: (nowMs?: number) => Promise<number>;
   close: () => Promise<void>;
 }
 
@@ -289,19 +295,108 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   );
 
   const activeInstances = new Map<string, RuntimeInstance>();
+  const instanceLastActiveAt = new Map<string, number>();
+  const hibernatedSessionIds = new Map<string, string>();
   const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
   const activeTurns = new Set<string>();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
   const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
 
+  const wsBatchMs = Math.max(0, options.wsBatchMs ?? 16);
+  const instanceIdleTimeoutMs = Math.max(
+    0,
+    options.instanceIdleTimeoutMs ?? 10 * 60 * 1000,
+  );
+  const BATCHABLE_EVENT_TYPES = new Set([
+    "text_delta",
+    "reasoning_delta",
+    "tool_output",
+  ]);
+  let pendingDeltaEvents: unknown[] = [];
+  let batchTimer: ReturnType<typeof setTimeout> | null = null;
   let activePort = requestedPort;
 
-  const broadcast = (event: unknown): void => {
-    const serialized = JSON.stringify(event);
+  const sendRaw = (payload: unknown): void => {
+    const serialized = JSON.stringify(payload);
     for (const socket of connectedSockets) {
       socket.send(serialized);
     }
   };
+
+  const flushDeltaBatch = (): void => {
+    if (batchTimer) {
+      clearTimeout(batchTimer);
+      batchTimer = null;
+    }
+    if (pendingDeltaEvents.length === 0) {
+      return;
+    }
+    const batch = pendingDeltaEvents;
+    pendingDeltaEvents = [];
+    if (batch.length === 1) {
+      sendRaw(batch[0]);
+    } else {
+      sendRaw({ type: "event_batch", events: batch });
+    }
+  };
+
+  const broadcast = (event: unknown): void => {
+    const eventType =
+      event && typeof event === "object"
+        ? String((event as { type?: unknown }).type ?? "")
+        : "";
+    if (wsBatchMs > 0 && BATCHABLE_EVENT_TYPES.has(eventType)) {
+      pendingDeltaEvents.push(event);
+      if (!batchTimer) {
+        batchTimer = setTimeout(flushDeltaBatch, wsBatchMs);
+      }
+      return;
+    }
+    flushDeltaBatch();
+    sendRaw(event);
+  };
+
+  const hibernateIdleInstances = async (nowMs = Date.now()): Promise<number> => {
+    if (instanceIdleTimeoutMs <= 0) {
+      return 0;
+    }
+    const toHibernate: Array<{ key: string; instance: RuntimeInstance }> = [];
+    for (const [key, instance] of activeInstances) {
+      const separatorIndex = key.lastIndexOf(":");
+      const turnScopeKey = separatorIndex > 0 ? key.slice(0, separatorIndex) : key;
+      if (activeTurns.has(turnScopeKey)) {
+        continue;
+      }
+      const lastActive = instanceLastActiveAt.get(key) ?? nowMs;
+      if (nowMs - lastActive >= instanceIdleTimeoutMs) {
+        toHibernate.push({ key, instance });
+      }
+    }
+    for (const entry of toHibernate) {
+      activeInstances.delete(entry.key);
+      instanceLastActiveAt.delete(entry.key);
+      if (entry.instance.vendorSessionId) {
+        hibernatedSessionIds.set(entry.key, entry.instance.vendorSessionId);
+      }
+      await entry.instance.dispose().catch(() => {});
+      const parts = entry.key.split(":");
+      traceBus.emit({
+        kind: "driver_turn",
+        threadId: parts[0],
+        branchId: parts[1],
+        outcome: "hibernated",
+        detail: parts.slice(2).join(":"),
+      });
+    }
+    return toHibernate.length;
+  };
+
+  const hibernationInterval =
+    instanceIdleTimeoutMs > 0
+      ? setInterval(() => {
+          void hibernateIdleInstances();
+        }, Math.min(60_000, Math.max(50, Math.floor(instanceIdleTimeoutMs / 2))))
+      : null;
 
   const clearPendingApprovalsForScope = (threadId: string, branchId?: string): void => {
     for (const [approvalId, entry] of pendingApprovals) {
@@ -340,6 +435,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     const instanceKey = `${threadId}:${branchId}:${profileId}`;
     const existing = activeInstances.get(instanceKey);
     if (existing) {
+      instanceLastActiveAt.set(instanceKey, Date.now());
       return existing;
     }
     const inflight = inflightInstances.get(instanceKey);
@@ -353,10 +449,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     if (!profile) {
       throw new Error(`Provider profile '${profileId}' not found`);
     }
+    const savedVendorSessionId = hibernatedSessionIds.get(instanceKey);
     const creationPromise = driverRegistry
-      .createInstance(profile, { workingDirectory })
+      .createInstance(profile, {
+        workingDirectory,
+        vendorSessionId: savedVendorSessionId,
+      })
       .then((instance) => {
+        hibernatedSessionIds.delete(instanceKey);
         activeInstances.set(instanceKey, instance);
+        instanceLastActiveAt.set(instanceKey, Date.now());
         return instance;
       })
       .finally(() => {
@@ -455,6 +557,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           guard: guardClient.getMetrics(),
           traces: traceBus.getStats(),
           activeInstances: activeInstances.size,
+          hibernatedSessions: hibernatedSessionIds.size,
           activeTurns: activeTurns.size,
           pendingApprovals: pendingApprovals.size,
         });
@@ -481,6 +584,49 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/providers" && request.method === "GET") {
         return reply(loadProviderSnapshot());
+      }
+
+      if (pathname === "/api/providers" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, RuntimeProfileSchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const saved = saveUserProviderProfile(userProvidersDirectory, bodyResult.data);
+          return reply(saved, 201);
+        } catch (providerError) {
+          return reply(
+            {
+              error:
+                providerError instanceof Error
+                  ? providerError.message
+                  : String(providerError),
+            },
+            400,
+          );
+        }
+      }
+
+      const providerDeleteMatch = /^\/api\/providers\/([^/]+)$/.exec(pathname);
+      if (providerDeleteMatch && request.method === "DELETE") {
+        const providerId = decodeURIComponent(providerDeleteMatch[1] ?? "");
+        try {
+          const deleted = deleteUserProviderProfile(userProvidersDirectory, providerId);
+          if (!deleted) {
+            return reply({ error: "provider_not_found" }, 404);
+          }
+          return reply({ ok: true });
+        } catch (providerError) {
+          return reply(
+            {
+              error:
+                providerError instanceof Error
+                  ? providerError.message
+                  : String(providerError),
+            },
+            400,
+          );
+        }
       }
 
       if (pathname === "/api/mcp/drift" && request.method === "GET") {
@@ -884,8 +1030,26 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         if (request.method === "GET") {
           const branchId = requestUrl.searchParams.get("branchId") ?? undefined;
+          const allNodes = store.getBranchNodes(threadId, branchId);
+          const rawLimit = requestUrl.searchParams.get("limit");
+          const rawOffset = requestUrl.searchParams.get("offset");
+          const offset =
+            rawOffset !== null && Number.isFinite(Number(rawOffset)) && Number(rawOffset) >= 0
+              ? Math.trunc(Number(rawOffset))
+              : 0;
+          const limit =
+            rawLimit !== null && Number.isFinite(Number(rawLimit)) && Number(rawLimit) > 0
+              ? Math.trunc(Number(rawLimit))
+              : undefined;
+          const sliced =
+            limit !== undefined
+              ? allNodes.slice(offset, offset + limit)
+              : offset > 0
+                ? allNodes.slice(offset)
+                : allNodes;
           return reply({
-            nodes: store.getBranchNodes(threadId, branchId),
+            nodes: sliced,
+            totalCount: allNodes.length,
           });
         }
         if (request.method === "POST") {
@@ -1180,6 +1344,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             }
           })
           .finally(() => {
+            instanceLastActiveAt.set(
+              `${threadId}:${branchId}:${bodyResult.data.profileId}`,
+              Date.now(),
+            );
             activeTurns.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
           });
@@ -1280,10 +1448,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   activePort = server.port ?? requestedPort;
 
   const close = async (): Promise<void> => {
+    if (hibernationInterval) {
+      clearInterval(hibernationInterval);
+    }
+    flushDeltaBatch();
     for (const [, instance] of activeInstances) {
       await instance.dispose().catch(() => {});
     }
     activeInstances.clear();
+    instanceLastActiveAt.clear();
+    hibernatedSessionIds.clear();
     inflightInstances.clear();
     activeTurns.clear();
     pendingApprovals.clear();
@@ -1309,6 +1483,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     approvalEngine,
     driverRegistry,
     broadcast,
+    hibernateIdleInstances,
     close,
   };
 }

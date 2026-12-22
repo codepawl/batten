@@ -886,4 +886,180 @@ for await (const chunk of process.stdin) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("supports provider CRUD, node pagination, WS delta batching, and idle hibernation resume", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-perf-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const seenVendorSessionIds: Array<string | undefined> = [];
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory, providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      wsBatchMs: 25,
+      instanceIdleTimeoutMs: 60_000,
+    });
+
+    daemon.driverRegistry.register({
+      kind: "stream-cli",
+      async createInstance(profile, options) {
+        seenVendorSessionIds.push(options.vendorSessionId);
+        return {
+          profile,
+          vendorSessionId: options.vendorSessionId ?? "hibernated-sess-42",
+          async startTurn(input, onEvent) {
+            onEvent({
+              type: "turn_started",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId: "t-hib",
+              profileId: profile.id,
+              model: "m",
+              timestamp: new Date().toISOString(),
+            });
+            onEvent({
+              type: "text_delta",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId: "t-hib",
+              delta: "ok",
+              timestamp: new Date().toISOString(),
+            });
+            onEvent({
+              type: "turn_completed",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId: "t-hib",
+              status: "completed",
+              timestamp: new Date().toISOString(),
+            });
+          },
+          async cancel() {},
+          async resolveApproval() {},
+          async dispose() {},
+        };
+      },
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      // Provider CRUD: POST -> GET -> DELETE
+      const createProviderRes = await fetch(`${daemon.url}/api/providers`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "custom-stream",
+          label: "Custom Stream",
+          driver: "stream-cli",
+          command: ["echo", "hi"],
+          envKeys: [],
+          defaultModel: "m",
+          enabled: true,
+        }),
+      });
+      expect(createProviderRes.status).toBe(201);
+
+      const listProviders = (await (
+        await fetch(`${daemon.url}/api/providers`, { headers: { Cookie: cookie } })
+      ).json()) as { profiles: Array<{ id: string }> };
+      expect(listProviders.profiles.some((profile) => profile.id === "custom-stream")).toBe(true);
+
+      // Node pagination
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Perf thread", workingDirectory: tempDirectory }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+
+      for (let index = 0; index < 4; index += 1) {
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/nodes`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            branchId: created.thread.activeBranchId,
+            kind: "user_message",
+            payload: { text: `msg-${index}` },
+          }),
+        });
+      }
+
+      const paged = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/nodes?limit=2&offset=1`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { nodes: Array<{ payload: { text: string } }>; totalCount: number };
+      expect(paged.totalCount).toBe(4);
+      expect(paged.nodes.map((node) => node.payload.text)).toEqual(["msg-1", "msg-2"]);
+
+      // WS delta batching: 5 rapid text_delta events collapse into 1 event_batch flushed by turn_completed
+      const ticket = (await (
+        await fetch(`${daemon.url}/api/auth/ws-ticket`, {
+          method: "POST",
+          headers: { Cookie: cookie, Origin: daemon.url },
+        })
+      ).json()) as { ticket: string };
+
+      const receivedFrames: Array<Record<string, unknown>> = [];
+      const socket = new WebSocket(`${daemon.url.replace("http://", "ws://")}/ws?ticket=${ticket.ticket}`);
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        socket.onopen = () => resolveOpen();
+        socket.onerror = () => rejectOpen(new Error("ws open failed"));
+      });
+      socket.onmessage = (event) => {
+        receivedFrames.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+      };
+      await Bun.sleep(20);
+      for (let index = 0; index < 5; index += 1) {
+        daemon.broadcast({ type: "text_delta", delta: `c${index}` });
+      }
+      daemon.broadcast({ type: "turn_completed", status: "completed" });
+      await Bun.sleep(50);
+      socket.close();
+
+      const batchFrame = receivedFrames.find((frame) => frame["type"] === "event_batch");
+      expect(batchFrame).toBeDefined();
+      expect((batchFrame?.["events"] as unknown[]).length).toBe(5);
+
+      // Idle hibernation preserves vendorSessionId across sleep & wake
+      await fetch(`${daemon.url}/api/threads/${created.thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ profileId: "custom-stream", prompt: "turn 1" }),
+      });
+
+      const hibernatedCount = await daemon.hibernateIdleInstances(Date.now() + 120_000);
+      expect(hibernatedCount).toBe(1);
+
+      const metricsAfterHibernate = (await (
+        await fetch(`${daemon.url}/api/debug/metrics`, { headers: { Cookie: cookie } })
+      ).json()) as { activeInstances: number; hibernatedSessions: number };
+      expect(metricsAfterHibernate.activeInstances).toBe(0);
+      expect(metricsAfterHibernate.hibernatedSessions).toBe(1);
+
+      await fetch(`${daemon.url}/api/threads/${created.thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ profileId: "custom-stream", prompt: "turn 2" }),
+      });
+      expect(seenVendorSessionIds).toEqual([undefined, "hibernated-sess-42"]);
+
+      const deleteProviderRes = await fetch(`${daemon.url}/api/providers/custom-stream`, {
+        method: "DELETE",
+        headers: { Cookie: cookie },
+      });
+      expect(deleteProviderRes.status).toBe(200);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

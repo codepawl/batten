@@ -9,10 +9,13 @@ export {
   type GuardEvaluator,
 } from "./auto-approval";
 export {
+  deleteUserProviderProfile,
   inspectProviderStatus,
   loadProviderCatalog,
   loadProviderProfiles,
   resolveExecutablePath,
+  saveUserProviderProfile,
+  serializeProviderProfileToml,
   type ProviderCatalog,
   type ProviderLoadError,
   type ProviderLoadResult,

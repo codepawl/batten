@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  deleteUserProviderProfile,
   inspectProviderStatus,
   loadProviderCatalog,
   loadProviderProfiles,
+  saveUserProviderProfile,
   SqliteSessionStore,
 } from "./index";
 
@@ -224,6 +226,48 @@ describe("loadProviderProfiles and catalog", () => {
       );
       expect(syntheticStatus.missingEnvKey).toBe("BATTEN_NONEXISTENT_TEST_KEY_99");
       expect(syntheticStatus.ready).toBe(false);
+    } finally {
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("round-trips saveUserProviderProfile, deletes safely, and rejects traversal ids", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-provider-crud-"));
+    try {
+      const saved = saveUserProviderProfile(tempDirectory, {
+        id: "my-local-qwen",
+        label: "My Local Qwen",
+        driver: "native-llm",
+        apiFormat: "openai",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        envKeys: [],
+        defaultModel: "qwen3-coder",
+        models: ["qwen3-coder"],
+        supportedEfforts: ["low", "high"],
+        defaultEffort: "low",
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: true,
+          resume: true,
+        },
+      });
+      expect(saved.profile.id).toBe("my-local-qwen");
+
+      const loaded = loadProviderProfiles([tempDirectory]);
+      expect(loaded.errors).toHaveLength(0);
+      expect(loaded.profiles).toHaveLength(1);
+      expect(loaded.profiles[0]?.defaultEffort).toBe("low");
+      expect(loaded.profiles[0]?.models).toEqual(["qwen3-coder"]);
+
+      expect(() => deleteUserProviderProfile(tempDirectory, "../escape")).toThrow();
+      expect(deleteUserProviderProfile(tempDirectory, "my-local-qwen")).toBe(true);
+      expect(deleteUserProviderProfile(tempDirectory, "my-local-qwen")).toBe(false);
     } finally {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
