@@ -171,6 +171,7 @@ describe("@batten/protocol schemas", () => {
   test("validates AppSettings defaults and display formatting helpers", () => {
     const defaults = AppSettingsSchema.parse({});
     expect(defaults.autoVerifyAfterEdit).toBe(true);
+    expect(defaults.defaultWorkingDirectory).toBeNull();
     expect(defaults.theme).toBe("system");
     expect(defaults.disabledMcpServers).toEqual([]);
     expect(ThemePreferenceSchema.parse("dark")).toBe("dark");

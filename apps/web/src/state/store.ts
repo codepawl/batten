@@ -25,6 +25,7 @@ import {
   killTerminalCommand,
   mergeWorktree,
   openExternal,
+  openFolder,
   patchSettings,
   patchThread,
   pickFolder,
@@ -119,6 +120,8 @@ export interface BattenState {
   quickAddOpen: boolean;
   moreMenuOpen: boolean;
   forkModal: ForkModalState | null;
+  renameModal: { threadId: string; currentTitle: string } | null;
+  moveFolderModal: { threadId: string; currentDirectory: string } | null;
   contextMenu: ContextMenuState | null;
   toast: string | null;
 }
@@ -129,6 +132,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultProfileId: null,
   defaultModel: null,
   defaultEffort: "medium",
+  defaultWorkingDirectory: null,
   theme: "system",
   notifications: true,
   disabledMcpServers: [],
@@ -221,6 +225,8 @@ function createBattenStore() {
     quickAddOpen: false,
     moreMenuOpen: false,
     forkModal: null,
+    renameModal: null,
+    moveFolderModal: null,
     contextMenu: null,
     toast: null,
   });
@@ -377,6 +383,9 @@ function createBattenStore() {
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
     setState("contextMenu", null);
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setState("sidebarOpen", false);
+    }
     if (!options.skipHistory) {
       pushHistory({ view: "thread", threadId, settingsTab: state.settingsTab });
     }
@@ -406,6 +415,9 @@ function createBattenStore() {
     setState("modelPopoverOpen", false);
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setState("sidebarOpen", false);
+    }
     if (directory) {
       setState("newThreadDirectory", directory);
     }
@@ -420,6 +432,9 @@ function createBattenStore() {
     setState("modelPopoverOpen", false);
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setState("sidebarOpen", false);
+    }
     pushHistory({ view: "settings", threadId: state.activeThreadId, settingsTab: tab });
     void refreshProviders();
     void refreshMcp();
@@ -532,6 +547,15 @@ function createBattenStore() {
           }
         }),
       );
+      if (
+        typeof document !== "undefined" &&
+        document.hidden &&
+        state.settings.notifications &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        new Notification("batten", { body: `Approval needed: ${request.toolName}` });
+      }
       return;
     }
 
@@ -629,6 +653,17 @@ function createBattenStore() {
 
     if (eventType === "turn_completed" && eventThreadId) {
       setState("streamingTurn", null);
+      if (
+        typeof document !== "undefined" &&
+        document.hidden &&
+        state.settings.notifications &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        const threadTitle =
+          state.threads.find((entry) => entry.id === eventThreadId)?.title ?? "Thread";
+        new Notification("batten", { body: `Finished: ${threadTitle}` });
+      }
       void (async () => {
         const nodeResponse = await fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined);
         setState("nodes", nodeResponse.nodes);
@@ -694,8 +729,14 @@ function createBattenStore() {
       setState("threads", threadsRes.threads);
       setState("branchesByThread", threadsRes.branchesByThread);
       setState("pendingApprovals", approvalsRes.approvals);
-      if (threadsRes.threads.length > 0 && !state.newThreadDirectory) {
-        setState("newThreadDirectory", threadsRes.threads[0]?.workingDirectory ?? "");
+      if (!state.newThreadDirectory) {
+        const preferred =
+          settingsRes.settings.defaultWorkingDirectory ??
+          threadsRes.threads[0]?.workingDirectory ??
+          "";
+        if (preferred) {
+          setState("newThreadDirectory", preferred);
+        }
       }
       void refreshMcp();
       void refreshMetrics();
@@ -717,6 +758,18 @@ function createBattenStore() {
       setState("metrics", metrics);
     } catch {
       // Ignore transient error.
+    }
+  };
+
+  const refreshConnectionStatus = async (): Promise<void> => {
+    try {
+      const [health, metrics] = await Promise.all([fetchHealth(), fetchMetrics()]);
+      setState("health", health);
+      setState("metrics", metrics);
+      setState("connectionState", "connected");
+      showToast("Connection refreshed");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to refresh connection");
     }
   };
 
@@ -931,6 +984,18 @@ function createBattenStore() {
     }
   };
 
+  const toggleNotifications = async (): Promise<void> => {
+    const next = !state.settings.notifications;
+    if (next && typeof Notification !== "undefined" && Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore browser permission prompt errors.
+      }
+    }
+    await updateSettings({ notifications: next });
+  };
+
   const toggleMcpServer = async (serverName: string): Promise<void> => {
     const current = state.settings.disabledMcpServers;
     const next = current.includes(serverName)
@@ -983,6 +1048,75 @@ function createBattenStore() {
     }
   };
 
+  const pickDefaultWorkspaceFolder = async (): Promise<"picked" | "cancelled" | "remote_fallback"> => {
+    try {
+      const initialDirectory =
+        state.settings.defaultWorkingDirectory ??
+        (state.newThreadDirectory.trim() || undefined);
+      const result = await pickFolder(initialDirectory);
+      if (!result.cancelled && result.path) {
+        await updateSettings({ defaultWorkingDirectory: result.path });
+        setState("newThreadDirectory", result.path);
+        showToast("Default folder updated");
+        return "picked";
+      }
+      return "cancelled";
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        return "remote_fallback";
+      }
+      showToast(error instanceof Error ? error.message : "Failed to open folder picker");
+      return "cancelled";
+    }
+  };
+
+  const setDefaultWorkspaceFolder = async (directory: string | null): Promise<void> => {
+    await updateSettings({ defaultWorkingDirectory: directory });
+    if (directory) {
+      setState("newThreadDirectory", directory);
+      showToast("Default folder updated");
+    } else {
+      showToast("Default folder cleared");
+    }
+  };
+
+  const moveThreadToPickedFolder = async (threadId: string): Promise<void> => {
+    const currentDirectory =
+      state.threads.find((entry) => entry.id === threadId)?.workingDirectory ?? "";
+    try {
+      const result = await pickFolder(currentDirectory || undefined);
+      if (!result.cancelled && result.path) {
+        await handleThreadPatch(threadId, { workingDirectory: result.path });
+        showToast(`Moved to ${basenameOfPath(result.path)}`);
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        setState("moveFolderModal", { threadId, currentDirectory });
+        return;
+      }
+      showToast(error instanceof Error ? error.message : "Failed to open folder picker");
+    }
+  };
+
+  const triggerOpenFolderPath = async (directory: string): Promise<void> => {
+    const trimmed = directory.trim();
+    if (!trimmed) {
+      showToast("Choose a folder first");
+      return;
+    }
+    try {
+      await openFolder(trimmed);
+      showToast("Opened folder");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        await navigator.clipboard?.writeText(trimmed).catch(() => {});
+        showToast("Remote session: copied folder path");
+        return;
+      }
+      showToast(error instanceof Error ? error.message : "Failed to open folder");
+    }
+  };
+
   const triggerOpenExternal = async (
     target: "folder" | "terminal",
     explicitThreadId?: string,
@@ -991,9 +1125,14 @@ function createBattenStore() {
     if (!threadId) {
       if (target === "terminal") {
         setState("terminalOpen", true);
-      } else {
-        showToast("Open a thread first");
+        return;
       }
+      const fallbackDirectory = state.newThreadDirectory.trim();
+      if (fallbackDirectory) {
+        await triggerOpenFolderPath(fallbackDirectory);
+        return;
+      }
+      await pickWorkspaceFolder();
       return;
     }
     try {
@@ -1136,6 +1275,7 @@ function createBattenStore() {
     refreshThreads,
     refreshDiff,
     refreshTraces,
+    refreshConnectionStatus,
     openThread,
     openNewThread,
     openSettings,
@@ -1149,10 +1289,15 @@ function createBattenStore() {
     handleMergeWorktree,
     handleDiscardWorktree,
     updateSettings,
+    toggleNotifications,
     toggleMcpServer,
     runTerminal,
     killTerminal,
     pickWorkspaceFolder,
+    pickDefaultWorkspaceFolder,
+    setDefaultWorkspaceFolder,
+    moveThreadToPickedFolder,
+    triggerOpenFolderPath,
     triggerOpenExternal,
     handleToggleSidebar,
     handleForkConfirm,

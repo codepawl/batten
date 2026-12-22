@@ -166,7 +166,22 @@ export function ChatCanvas() {
   let fileMenuRef: HTMLDivElement | undefined;
   let quickAddButtonRef: HTMLButtonElement | undefined;
   let modelButtonRef: HTMLButtonElement | undefined;
+  let composerTextareaRef: HTMLTextAreaElement | undefined;
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
+
+  const autoResizeComposer = () => {
+    if (!composerTextareaRef) {
+      return;
+    }
+    composerTextareaRef.style.height = "auto";
+    composerTextareaRef.style.height = `${Math.min(160, composerTextareaRef.scrollHeight)}px`;
+  };
+
+  createEffect(() => {
+    if (battenStore.state.composerDraft === "" && composerTextareaRef) {
+      composerTextareaRef.style.height = "auto";
+    }
+  });
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
@@ -758,9 +773,13 @@ export function ChatCanvas() {
           class="w-full rounded-composer border border-line bg-surface px-4 pt-3 pb-2.5 shadow-viewport flex flex-col gap-2 relative"
         >
           <textarea
+            ref={composerTextareaRef}
             rows={1}
             value={battenStore.state.composerDraft}
-            onInput={(event) => handleComposerInput(event.currentTarget.value)}
+            onInput={(event) => {
+              handleComposerInput(event.currentTarget.value);
+              autoResizeComposer();
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();

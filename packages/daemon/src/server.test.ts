@@ -1153,18 +1153,51 @@ for (const entry of events) {
 
       const getSettings = (await (
         await fetch(`${daemon.url}/api/settings`, { headers: { Cookie: cookie } })
-      ).json()) as { settings: { autoVerifyAfterEdit: boolean; theme: string } };
+      ).json()) as {
+        settings: {
+          autoVerifyAfterEdit: boolean;
+          theme: string;
+          defaultWorkingDirectory: string | null;
+        };
+      };
       expect(getSettings.settings.autoVerifyAfterEdit).toBe(true);
+      expect(getSettings.settings.defaultWorkingDirectory).toBeNull();
 
       const patchedSettings = (await (
         await fetch(`${daemon.url}/api/settings`, {
           method: "PATCH",
           headers: { Cookie: cookie, "content-type": "application/json" },
-          body: JSON.stringify({ theme: "dark" }),
+          body: JSON.stringify({ theme: "dark", defaultWorkingDirectory: repoDirectory }),
         })
-      ).json()) as { settings: { theme: string; autoVerifyAfterEdit: boolean } };
+      ).json()) as {
+        settings: {
+          theme: string;
+          autoVerifyAfterEdit: boolean;
+          defaultWorkingDirectory: string | null;
+        };
+      };
       expect(patchedSettings.settings.theme).toBe("dark");
       expect(patchedSettings.settings.autoVerifyAfterEdit).toBe(true);
+      expect(patchedSettings.settings.defaultWorkingDirectory).toBe(repoDirectory);
+
+      const reloadedSettings = (await (
+        await fetch(`${daemon.url}/api/settings`, { headers: { Cookie: cookie } })
+      ).json()) as { settings: { defaultWorkingDirectory: string | null } };
+      expect(reloadedSettings.settings.defaultWorkingDirectory).toBe(repoDirectory);
+
+      const openFolderUnauth = await fetch(`${daemon.url}/api/fs/open-folder`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ directory: repoDirectory }),
+      });
+      expect(openFolderUnauth.status).toBe(401);
+
+      const openFolderMissing = await fetch(`${daemon.url}/api/fs/open-folder`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ directory: join(tempDirectory, "does-not-exist") }),
+      });
+      expect(openFolderMissing.status).toBe(404);
 
       const created = (await (
         await fetch(`${daemon.url}/api/threads`, {

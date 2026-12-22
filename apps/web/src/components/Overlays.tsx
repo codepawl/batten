@@ -2,6 +2,7 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@batten/proto
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
+import { formatShortcut } from "../lib/platform";
 import type { ExecutionMode, ReasoningEffort, SearchHit } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -253,6 +254,9 @@ export function QuickAddMcpPopover(props: {
         onClick={() => {
           battenStore.setState("quickAddOpen", false);
           battenStore.setState("composerDraft", (previous) => `${previous}@`);
+          queueMicrotask(() => {
+            document.querySelector<HTMLTextAreaElement>("main textarea")?.focus();
+          });
         }}
         class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
@@ -261,6 +265,7 @@ export function QuickAddMcpPopover(props: {
       </button>
       <button
         type="button"
+        disabled={!battenStore.state.activeThreadId || battenStore.state.nodes.length === 0}
         onClick={() => {
           battenStore.setState("quickAddOpen", false);
           const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
@@ -272,7 +277,7 @@ export function QuickAddMcpPopover(props: {
             });
           }
         }}
-        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
+        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
         <ForkIcon class="w-3.5 h-3.5 text-muted" />
         <span>Fork thread</span>
@@ -290,6 +295,7 @@ export function QuickAddMcpPopover(props: {
       </button>
       <button
         type="button"
+        disabled={!battenStore.state.activeThreadId}
         onClick={() => {
           battenStore.setState("quickAddOpen", false);
           if (battenStore.state.activeThreadId) {
@@ -298,7 +304,7 @@ export function QuickAddMcpPopover(props: {
             void battenStore.triggerCritic(battenStore.state.activeThreadId);
           }
         }}
-        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
+        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
         <CodeIcon class="w-3.5 h-3.5 text-muted" />
         <span>Code review</span>
@@ -397,6 +403,77 @@ export function CommandPalette() {
     const needle = query().trim().toLowerCase();
     return Array.from(map.entries()).filter(
       ([directory]) => !needle || directory.toLowerCase().includes(needle),
+    );
+  });
+
+  const paletteCommands = createMemo(() => {
+    const hasActiveThread = Boolean(battenStore.state.activeThreadId);
+    const hasNodes = battenStore.state.nodes.length > 0;
+    const allCommands = [
+      {
+        id: "new-thread",
+        label: "New thread",
+        hint: formatShortcut("N"),
+        disabled: false,
+        icon: () => <PlusIcon class="w-3.5 h-3.5 text-muted" />,
+        run: () => battenStore.openNewThread(),
+      },
+      {
+        id: "choose-folder",
+        label: "Choose project folder",
+        hint: "",
+        disabled: false,
+        icon: () => <FolderIcon class="w-3.5 h-3.5 text-muted" />,
+        run: () => {
+          void battenStore.pickWorkspaceFolder();
+        },
+      },
+      {
+        id: "fork-thread",
+        label: "Fork thread",
+        hint: formatShortcut("Shift+F"),
+        disabled: !hasActiveThread || !hasNodes,
+        icon: () => <ForkIcon class="w-3.5 h-3.5 text-muted" />,
+        run: () => {
+          const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
+          if (battenStore.state.activeThreadId && lastNode) {
+            battenStore.setState("forkModal", {
+              threadId: battenStore.state.activeThreadId,
+              fromNodeId: lastNode.id,
+              defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+            });
+          }
+        },
+      },
+      {
+        id: "code-review",
+        label: "Run code review",
+        hint: "/review",
+        disabled: !hasActiveThread,
+        icon: () => <CheckIcon class="w-3.5 h-3.5 text-muted" />,
+        run: () => {
+          if (battenStore.state.activeThreadId) {
+            battenStore.setState("inspectorOpen", true);
+            battenStore.setState("inspectorTab", "checks");
+            void battenStore.triggerCritic(battenStore.state.activeThreadId);
+          }
+        },
+      },
+      {
+        id: "settings",
+        label: "Open Settings",
+        hint: formatShortcut(","),
+        disabled: false,
+        icon: () => <SettingsIcon class="w-3.5 h-3.5 text-muted" />,
+        run: () => battenStore.openSettings(),
+      },
+    ];
+    const needle = query().trim().toLowerCase();
+    return allCommands.filter(
+      (command) =>
+        !needle ||
+        command.label.toLowerCase().includes(needle) ||
+        command.hint.toLowerCase().includes(needle),
     );
   });
 
@@ -509,62 +586,32 @@ export function CommandPalette() {
           </div>
         </Show>
 
-        <div class="flex flex-col gap-0.5">
-          <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Commands</div>
-          <button
-            type="button"
-            onClick={() => {
-              closePalette();
-              const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-              if (battenStore.state.activeThreadId && lastNode) {
-                battenStore.setState("forkModal", {
-                  threadId: battenStore.state.activeThreadId,
-                  fromNodeId: lastNode.id,
-                  defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
-                });
-              }
-            }}
-            class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-[13px] text-fg transition-colors"
-          >
-            <span class="flex items-center gap-2.5">
-              <ForkIcon class="w-3.5 h-3.5 text-muted" />
-              <span>Fork thread</span>
-            </span>
-            <span class="font-mono text-[11px] text-subtle">Cmd+Shift+F</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              closePalette();
-              if (battenStore.state.activeThreadId) {
-                battenStore.setState("inspectorOpen", true);
-                battenStore.setState("inspectorTab", "checks");
-                void battenStore.triggerCritic(battenStore.state.activeThreadId);
-              }
-            }}
-            class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-[13px] text-fg transition-colors"
-          >
-            <span class="flex items-center gap-2.5">
-              <CheckIcon class="w-3.5 h-3.5 text-muted" />
-              <span>Run code review</span>
-            </span>
-            <span class="font-mono text-[11px] text-subtle">/review</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              closePalette();
-              battenStore.openSettings();
-            }}
-            class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-[13px] text-fg transition-colors"
-          >
-            <span class="flex items-center gap-2.5">
-              <SettingsIcon class="w-3.5 h-3.5 text-muted" />
-              <span>Open Settings</span>
-            </span>
-            <span class="font-mono text-[11px] text-subtle">Ctrl+,</span>
-          </button>
-        </div>
+        <Show when={paletteCommands().length > 0}>
+          <div class="flex flex-col gap-0.5">
+            <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Commands</div>
+            <For each={paletteCommands()}>
+              {(command) => (
+                <button
+                  type="button"
+                  disabled={command.disabled}
+                  onClick={() => {
+                    closePalette();
+                    command.run();
+                  }}
+                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center justify-between text-[13px] text-fg transition-colors"
+                >
+                  <span class="flex items-center gap-2.5">
+                    {command.icon()}
+                    <span>{command.label}</span>
+                  </span>
+                  <Show when={command.hint}>
+                    <span class="font-mono text-[11px] text-subtle">{command.hint}</span>
+                  </Show>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
       </div>
     </dialog>
   );
@@ -694,17 +741,240 @@ export function ForkModal() {
   );
 }
 
+export function RenameThreadModal() {
+  let dialogRef: HTMLDialogElement | undefined;
+  let inputRef: HTMLInputElement | undefined;
+  const [titleDraft, setTitleDraft] = createSignal("");
+
+  const closeModal = () => battenStore.setState("renameModal", null);
+
+  createEffect(() => {
+    if (!dialogRef) {
+      return;
+    }
+    const modal = battenStore.state.renameModal;
+    if (modal) {
+      setTitleDraft(modal.currentTitle);
+      if (!dialogRef.open) {
+        dialogRef.showModal();
+      }
+      queueMicrotask(() => {
+        inputRef?.focus();
+        inputRef?.select();
+      });
+    } else if (dialogRef.open) {
+      dialogRef.close();
+    }
+  });
+
+  createEffect(() => {
+    if (!dialogRef || !battenStore.state.renameModal) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(dialogRef, closeModal);
+    onCleanup(cleanup);
+  });
+
+  const handleSubmit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const modal = battenStore.state.renameModal;
+    const trimmed = titleDraft().trim();
+    if (!modal || !trimmed) {
+      return;
+    }
+    closeModal();
+    await battenStore.handleThreadPatch(modal.threadId, { title: trimmed });
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      closedby="any"
+      aria-labelledby="rename-modal-title"
+      onClose={() => closeModal()}
+      class="m-auto w-[400px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
+    >
+      <form onSubmit={(event) => void handleSubmit(event)} class="p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h1 id="rename-modal-title" class="text-[15px] font-medium text-fg">Rename thread</h1>
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={() => closeModal()}
+            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+          >
+            <CloseIcon class="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <input
+          ref={inputRef}
+          type="text"
+          value={titleDraft()}
+          onInput={(event) => setTitleDraft(event.currentTarget.value)}
+          placeholder="Thread title"
+          class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg"
+        />
+        <div class="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => closeModal()}
+            class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 py-1.5 text-[12.5px] font-medium text-fg transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
+          >
+            Save
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+export function MoveFolderModal() {
+  let dialogRef: HTMLDialogElement | undefined;
+  let inputRef: HTMLInputElement | undefined;
+  const [directoryDraft, setDirectoryDraft] = createSignal("");
+
+  const closeModal = () => battenStore.setState("moveFolderModal", null);
+
+  createEffect(() => {
+    if (!dialogRef) {
+      return;
+    }
+    const modal = battenStore.state.moveFolderModal;
+    if (modal) {
+      setDirectoryDraft(modal.currentDirectory);
+      if (!dialogRef.open) {
+        dialogRef.showModal();
+      }
+      queueMicrotask(() => {
+        inputRef?.focus();
+        inputRef?.select();
+      });
+    } else if (dialogRef.open) {
+      dialogRef.close();
+    }
+  });
+
+  createEffect(() => {
+    if (!dialogRef || !battenStore.state.moveFolderModal) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(dialogRef, closeModal);
+    onCleanup(cleanup);
+  });
+
+  const handleSubmit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const modal = battenStore.state.moveFolderModal;
+    const trimmed = directoryDraft().trim();
+    if (!modal || !trimmed) {
+      return;
+    }
+    closeModal();
+    await battenStore.handleThreadPatch(modal.threadId, { workingDirectory: trimmed });
+    battenStore.showToast(`Moved to ${basenameOfPath(trimmed)}`);
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      closedby="any"
+      aria-labelledby="move-folder-modal-title"
+      onClose={() => closeModal()}
+      class="m-auto w-[420px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
+    >
+      <form onSubmit={(event) => void handleSubmit(event)} class="p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h1 id="move-folder-modal-title" class="text-[15px] font-medium text-fg">Move to project folder</h1>
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={() => closeModal()}
+            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+          >
+            <CloseIcon class="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <input
+          ref={inputRef}
+          type="text"
+          value={directoryDraft()}
+          onInput={(event) => setDirectoryDraft(event.currentTarget.value)}
+          placeholder="Path to project directory"
+          class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+        />
+        <div class="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => closeModal()}
+            class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 py-1.5 text-[12.5px] font-medium text-fg transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
+          >
+            Move
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 export function ContextMenus() {
   const menu = () => battenStore.state.contextMenu;
   const closeMenu = () => battenStore.setState("contextMenu", null);
 
   createEffect(() => {
-    if (!menu()) {
+    const activeMenu = menu();
+    if (!activeMenu) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
+      const lowered = event.key.toLowerCase();
       if (event.key === "Escape") {
         closeMenu();
+        return;
+      }
+      if (activeMenu.kind === "thread" && activeMenu.threadId) {
+        const thread = battenStore.state.threads.find(
+          (entry) => entry.id === activeMenu.threadId,
+        );
+        if (lowered === "p") {
+          event.preventDefault();
+          closeMenu();
+          void battenStore.handleThreadPatch(activeMenu.threadId, { pinned: !thread?.pinned });
+        } else if (lowered === "r") {
+          event.preventDefault();
+          closeMenu();
+          battenStore.setState("renameModal", {
+            threadId: activeMenu.threadId,
+            currentTitle: thread?.title ?? "",
+          });
+        } else if (lowered === "a") {
+          event.preventDefault();
+          closeMenu();
+          void battenStore.handleThreadPatch(activeMenu.threadId, { archived: true });
+        }
+        return;
+      }
+      if (activeMenu.kind === "project") {
+        if (lowered === "e") {
+          event.preventDefault();
+          closeMenu();
+          battenStore.openSettings("general");
+        } else if (lowered === "o" && activeMenu.projectDirectory) {
+          event.preventDefault();
+          closeMenu();
+          void battenStore.triggerOpenFolderPath(activeMenu.projectDirectory);
+        }
       }
     };
     const handleBlur = () => closeMenu();
@@ -755,10 +1025,10 @@ export function ContextMenus() {
                         type="button"
                         onClick={() => {
                           closeMenu();
-                          const nextTitle = window.prompt("Rename thread", thread?.title ?? "");
-                          if (nextTitle && nextTitle.trim()) {
-                            void battenStore.handleThreadPatch(threadId, { title: nextTitle.trim() });
-                          }
+                          battenStore.setState("renameModal", {
+                            threadId,
+                            currentTitle: thread?.title ?? "",
+                          });
                         }}
                         class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
                       >
@@ -815,10 +1085,7 @@ export function ContextMenus() {
                         type="button"
                         onClick={() => {
                           closeMenu();
-                          const nextDir = window.prompt("Move to project folder", thread?.workingDirectory ?? "");
-                          if (nextDir && nextDir.trim()) {
-                            void battenStore.handleThreadPatch(threadId, { workingDirectory: nextDir.trim() });
-                          }
+                          void battenStore.moveThreadToPickedFolder(threadId);
                         }}
                         class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
                       >
@@ -885,15 +1152,28 @@ export function ContextMenus() {
                   type="button"
                   onClick={() => {
                     closeMenu();
-                    battenStore.setState("terminalOpen", true);
+                    if (current().projectDirectory) {
+                      void battenStore.triggerOpenFolderPath(current().projectDirectory!);
+                    }
                   }}
                   class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
                 >
                   <span class="flex items-center gap-2.5">
-                    <TerminalIcon class="w-4 h-4 text-muted" />
-                    <span>Open terminal here</span>
+                    <FolderIcon class="w-4 h-4 text-muted" />
+                    <span>Open in Explorer</span>
                   </span>
                   <span class="font-mono text-[11px] text-subtle">O</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeMenu();
+                    battenStore.setState("terminalOpen", true);
+                  }}
+                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                >
+                  <TerminalIcon class="w-4 h-4 text-muted" />
+                  <span>Open terminal</span>
                 </button>
               </Show>
             </div>

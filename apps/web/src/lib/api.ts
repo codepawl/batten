@@ -341,6 +341,15 @@ export function pickFolder(
   });
 }
 
+export function openFolder(
+  directory: string,
+): Promise<{ ok: boolean; directory: string }> {
+  return requestJson("/api/fs/open-folder", {
+    method: "POST",
+    body: JSON.stringify({ directory }),
+  });
+}
+
 export async function exportThread(
   threadId: string,
   format: "md" | "jsonl",

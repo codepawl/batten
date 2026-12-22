@@ -3,7 +3,13 @@ import { AuthGate } from "./components/AuthGate";
 import { ChatCanvas } from "./components/ChatCanvas";
 import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
-import { CommandPalette, ContextMenus, ForkModal } from "./components/Overlays";
+import {
+  CommandPalette,
+  ContextMenus,
+  ForkModal,
+  MoveFolderModal,
+  RenameThreadModal,
+} from "./components/Overlays";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
@@ -107,6 +113,8 @@ export function App() {
           </div>
           <CommandPalette />
           <ForkModal />
+          <RenameThreadModal />
+          <MoveFolderModal />
           <ContextMenus />
           <Show when={battenStore.state.toast}>
             <div class="fixed top-[52px] left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none">

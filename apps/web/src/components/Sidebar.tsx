@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { formatShortcut } from "../lib/platform";
 import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -289,7 +290,7 @@ export function Sidebar() {
                   <SettingsIcon class="w-4 h-4" />
                   <span>Settings</span>
                 </span>
-                <span class="font-mono text-[11px] text-subtle">Ctrl+,</span>
+                <span class="font-mono text-[11px] text-subtle">{formatShortcut(",")}</span>
               </button>
             </div>
           }

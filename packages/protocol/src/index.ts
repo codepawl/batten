@@ -297,6 +297,7 @@ export const AppSettingsSchema = z.object({
   defaultProfileId: z.string().min(1).nullable().default(null),
   defaultModel: z.string().min(1).nullable().default(null),
   defaultEffort: ReasoningEffortSchema.default("medium"),
+  defaultWorkingDirectory: z.string().min(1).nullable().default(null),
   theme: ThemePreferenceSchema.default("system"),
   notifications: z.boolean().default(true),
   disabledMcpServers: z.array(z.string().min(1)).default([]),

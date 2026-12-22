@@ -84,6 +84,7 @@ const PatchSettingsBodySchema = z.object({
   defaultProfileId: z.string().min(1).nullable().optional(),
   defaultModel: z.string().min(1).nullable().optional(),
   defaultEffort: ReasoningEffortSchema.optional(),
+  defaultWorkingDirectory: z.string().min(1).nullable().optional(),
   theme: ThemePreferenceSchema.optional(),
   notifications: z.boolean().optional(),
   disabledMcpServers: z.array(z.string().min(1)).optional(),
@@ -108,6 +109,10 @@ const OpenExternalBodySchema = z.object({
 
 const PickFolderBodySchema = z.object({
   initialDirectory: z.string().min(1).optional(),
+});
+
+const OpenFolderBodySchema = z.object({
+  directory: z.string().min(1),
 });
 
 const VALID_TRACE_KINDS = new Set<TraceKind>([
@@ -1574,6 +1579,32 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             {
               error:
                 pickError instanceof Error ? pickError.message : String(pickError),
+            },
+            500,
+          );
+        }
+      }
+
+      if (pathname === "/api/fs/open-folder" && request.method === "POST") {
+        if (!isLoopbackAddress(requestUrl.hostname)) {
+          return reply({ error: "local_host_only" }, 403);
+        }
+        const bodyResult = await parseJsonBody(request, OpenFolderBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const targetDirectory = resolve(bodyResult.data.directory);
+        if (!existsSync(targetDirectory) || !statSync(targetDirectory).isDirectory()) {
+          return reply({ error: "directory_not_found" }, 404);
+        }
+        try {
+          spawnDetachedExternal("folder", targetDirectory);
+          return reply({ ok: true, directory: targetDirectory });
+        } catch (openError) {
+          return reply(
+            {
+              error:
+                openError instanceof Error ? openError.message : String(openError),
             },
             500,
           );

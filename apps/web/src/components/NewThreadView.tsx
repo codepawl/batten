@@ -1,5 +1,5 @@
 import { formatModelDisplayName } from "@batten/protocol";
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { attachDismissHandlers } from "../lib/dismiss";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -29,6 +29,27 @@ export function NewThreadView() {
   let projectMenuRef: HTMLDivElement | undefined;
   let quickAddButtonRef: HTMLButtonElement | undefined;
   let modelButtonRef: HTMLButtonElement | undefined;
+  let textareaRef: HTMLTextAreaElement | undefined;
+
+  const autoResizeTextarea = () => {
+    if (!textareaRef) {
+      return;
+    }
+    textareaRef.style.height = "auto";
+    textareaRef.style.height = `${Math.min(160, textareaRef.scrollHeight)}px`;
+  };
+
+  onMount(() => {
+    queueMicrotask(() => {
+      textareaRef?.focus();
+    });
+  });
+
+  createEffect(() => {
+    if (battenStore.state.composerDraft === "" && textareaRef) {
+      textareaRef.style.height = "auto";
+    }
+  });
 
   createEffect(() => {
     if (!projectPickerOpen()) {
@@ -87,9 +108,13 @@ export function NewThreadView() {
 
         <div class="w-full rounded-composer border border-line bg-surface px-4 pt-3.5 pb-2.5 shadow-viewport flex flex-col gap-2 relative">
           <textarea
+            ref={textareaRef}
             rows={2}
             value={battenStore.state.composerDraft}
-            onInput={(event) => battenStore.setState("composerDraft", event.currentTarget.value)}
+            onInput={(event) => {
+              battenStore.setState("composerDraft", event.currentTarget.value);
+              autoResizeTextarea();
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
