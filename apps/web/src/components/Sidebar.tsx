@@ -208,12 +208,12 @@ export function Sidebar() {
         onClick={() => battenStore.setState("sidebarOpen", false)}
         class="fixed md:hidden inset-x-0 inset-y-[44px] z-20 bg-fg/15"
       />
-      <aside class="fixed md:static inset-y-[44px] left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-1 pb-1 px-2 md:px-1 min-h-0 shadow-glass md:shadow-none">
+      <aside class="fixed md:static inset-y-[44px] left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-0 pb-1 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none">
         <Show
           when={battenStore.state.view === "settings"}
           fallback={
             <div class="flex-1 flex flex-col justify-between min-h-0">
-              <div class="flex-1 overflow-y-auto flex flex-col gap-6 pr-0.5">
+              <div class="flex-1 overflow-y-auto flex flex-col gap-6">
                 <button
                   type="button"
                   onClick={() => battenStore.openNewThread()}
@@ -380,9 +380,9 @@ export function Sidebar() {
             </div>
           }
         >
-          <div class="flex-1 flex flex-col justify-start gap-5 pt-1.5 overflow-y-auto px-0.5">
-            <div class="relative flex items-center px-1">
-              <SearchIcon class="w-3.5 h-3.5 text-subtle absolute left-3.5 pointer-events-none" />
+          <div class="flex-1 flex flex-col justify-start gap-5 pt-0.5 overflow-y-auto">
+            <div class="relative flex items-center">
+              <SearchIcon class="w-3.5 h-3.5 text-subtle absolute left-3 pointer-events-none" />
               <input
                 type="search"
                 aria-label="Search settings"
@@ -396,7 +396,7 @@ export function Sidebar() {
                   type="button"
                   aria-label="Clear settings search"
                   onClick={() => setSettingsQuery("")}
-                  class="w-6 h-6 rounded-pill text-subtle hover:text-fg flex items-center justify-center absolute right-2 transition-colors"
+                  class="w-6 h-6 rounded-pill text-subtle hover:text-fg flex items-center justify-center absolute right-1.5 transition-colors"
                 >
                   <CloseIcon class="w-3 h-3" />
                 </button>

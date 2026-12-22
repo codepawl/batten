@@ -376,7 +376,7 @@ export function Topbar() {
   );
 
   return (
-    <header class="h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 relative min-w-0">
+    <header class="h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,470px)_minmax(0,1fr)] xl:items-center shrink-0 relative min-w-0">
       <div class="flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
         <button
           ref={appMenuButtonRef}
@@ -503,7 +503,7 @@ export function Topbar() {
       <button
         type="button"
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class={`h-8 flex-1 min-w-0 max-w-[470px] mx-1 sm:mx-4 rounded-pill bg-surface border border-line px-2.5 sm:px-3.5 items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors ${
+        class={`h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-2.5 sm:px-3.5 items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors ${
           battenStore.state.appMenuOpen ? "hidden sm:flex" : "flex"
         }`}
       >
@@ -517,7 +517,7 @@ export function Topbar() {
         </span>
       </button>
 
-      <div class="flex items-center gap-0.5 sm:gap-1 relative shrink-0">
+      <div class="flex items-center gap-0.5 sm:gap-1 xl:justify-end relative shrink-0">
         <button
           type="button"
           aria-label="Open folder"

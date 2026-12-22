@@ -95,7 +95,7 @@ export function App() {
       <Show when={!battenStore.state.authRequired} fallback={<AuthGate />}>
         <div class="h-dvh w-full bg-shell flex flex-col overflow-hidden">
           <Topbar />
-          <div class="flex-1 flex gap-2.5 px-2.5 pb-2.5 min-h-0">
+          <div class="flex-1 flex gap-2.5 px-2 sm:px-3 pb-2.5 min-h-0">
             <Sidebar />
             <div
               class={`flex-1 flex min-w-0 min-h-0 ${
