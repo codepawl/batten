@@ -88,6 +88,7 @@ const PatchSettingsBodySchema = z.object({
   theme: ThemePreferenceSchema.optional(),
   notifications: z.boolean().optional(),
   disabledMcpServers: z.array(z.string().min(1)).optional(),
+  keybindings: z.record(z.string().min(1), z.string().min(1)).optional(),
 });
 
 const UndoBodySchema = z.object({

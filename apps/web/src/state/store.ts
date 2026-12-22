@@ -1,3 +1,4 @@
+import type { ShortcutActionId } from "@batten/protocol";
 import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import {
@@ -116,6 +117,7 @@ export interface BattenState {
   selectedMode: ExecutionMode;
   newThreadDirectory: string;
   cmdkOpen: boolean;
+  recordingShortcut: boolean;
   modelPopoverOpen: boolean;
   quickAddOpen: boolean;
   moreMenuOpen: boolean;
@@ -136,6 +138,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
   notifications: true,
   disabledMcpServers: [],
+  keybindings: {},
 };
 
 export function applyThemePreference(theme: ThemePreference): void {
@@ -221,6 +224,7 @@ function createBattenStore() {
     selectedMode: "auto",
     newThreadDirectory: "",
     cmdkOpen: false,
+    recordingShortcut: false,
     modelPopoverOpen: false,
     quickAddOpen: false,
     moreMenuOpen: false,
@@ -1016,6 +1020,24 @@ function createBattenStore() {
     await updateSettings({ disabledMcpServers: next });
   };
 
+  const updateKeybinding = async (
+    actionId: ShortcutActionId,
+    combo: string | null,
+  ): Promise<void> => {
+    const nextBindings: Record<string, string> = { ...state.settings.keybindings };
+    if (combo === null) {
+      delete nextBindings[actionId];
+    } else {
+      nextBindings[actionId] = combo;
+    }
+    await updateSettings({ keybindings: nextBindings });
+  };
+
+  const resetAllKeybindings = async (): Promise<void> => {
+    await updateSettings({ keybindings: {} });
+    showToast("Shortcuts reset to defaults");
+  };
+
   const runTerminal = async (command: string): Promise<void> => {
     const threadId = state.activeThreadId;
     if (!threadId || !command.trim()) {
@@ -1303,6 +1325,8 @@ function createBattenStore() {
     updateSettings,
     toggleNotifications,
     toggleMcpServer,
+    updateKeybinding,
+    resetAllKeybindings,
     runTerminal,
     killTerminal,
     pickWorkspaceFolder,

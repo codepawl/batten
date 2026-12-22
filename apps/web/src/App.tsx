@@ -13,6 +13,7 @@ import {
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
+import { matchesKeyboardEvent, resolveShortcut } from "./lib/shortcuts";
 import { battenStore } from "./state/store";
 
 export function App() {
@@ -20,24 +21,26 @@ export function App() {
     void battenStore.bootstrap();
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      const mod = event.metaKey || event.ctrlKey;
-      const lower = event.key.toLowerCase();
-      if (mod && lower === "k") {
+      if (battenStore.state.recordingShortcut) {
+        return;
+      }
+      const bindings = battenStore.state.settings.keybindings;
+      if (matchesKeyboardEvent(event, resolveShortcut("commandPalette", bindings))) {
         event.preventDefault();
         battenStore.setState("cmdkOpen", (previous) => !previous);
         return;
       }
-      if (mod && event.key === ",") {
+      if (matchesKeyboardEvent(event, resolveShortcut("openSettings", bindings))) {
         event.preventDefault();
         battenStore.openSettings();
         return;
       }
-      if (mod && lower === "b") {
+      if (matchesKeyboardEvent(event, resolveShortcut("toggleSidebar", bindings))) {
         event.preventDefault();
         battenStore.handleToggleSidebar();
         return;
       }
-      if (mod && event.shiftKey && lower === "i") {
+      if (matchesKeyboardEvent(event, resolveShortcut("toggleInspector", bindings))) {
         event.preventDefault();
         const next = !battenStore.state.inspectorOpen;
         battenStore.setState("inspectorOpen", next);
@@ -46,12 +49,12 @@ export function App() {
         }
         return;
       }
-      if (mod && event.key === "`") {
+      if (matchesKeyboardEvent(event, resolveShortcut("toggleTerminal", bindings))) {
         event.preventDefault();
         battenStore.setState("terminalOpen", (previous) => !previous);
         return;
       }
-      if (mod && event.shiftKey && lower === "f") {
+      if (matchesKeyboardEvent(event, resolveShortcut("forkThread", bindings))) {
         event.preventDefault();
         const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
         if (battenStore.state.activeThreadId && lastNode) {
@@ -63,7 +66,7 @@ export function App() {
         }
         return;
       }
-      if (mod && lower === "n") {
+      if (matchesKeyboardEvent(event, resolveShortcut("newThread", bindings))) {
         event.preventDefault();
         battenStore.openNewThread();
         return;

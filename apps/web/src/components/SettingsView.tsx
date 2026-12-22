@@ -1,7 +1,13 @@
-import { formatModelDisplayName, formatProviderDisplayName } from "@batten/protocol";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { syncMcp, testProvider } from "../lib/api";
-import { formatShortcut } from "../lib/platform";
+import {
+  captureKeyboardEvent,
+  formatBindingForDisplay,
+  normalizeShortcutCombo,
+  resolveShortcut,
+  SHORTCUT_DEFINITIONS,
+} from "../lib/shortcuts";
 import type { ReasoningEffort, RuntimeProfile, ThemePreference } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -157,6 +163,7 @@ export function SettingsView() {
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
   const [manualFolderDraft, setManualFolderDraft] = createSignal("");
   const [pickingDefaultFolder, setPickingDefaultFolder] = createSignal(false);
+  const [recordingActionId, setRecordingActionId] = createSignal<ShortcutActionId | null>(null);
 
   let scrollContainerRef: HTMLElement | undefined;
   let providerFormRef: HTMLElement | undefined;
@@ -313,21 +320,67 @@ export function SettingsView() {
   const effectiveDefaultProfileId = () =>
     battenStore.state.settings.defaultProfileId ?? battenStore.state.selectedProfileId;
 
-  const shortcutItems = createMemo(() => [
-    ["Command palette", formatShortcut("K")],
-    ["New thread", formatShortcut("N")],
-    ["Open Settings", formatShortcut(",")],
-    ["Toggle sidebar", formatShortcut("B")],
-    ["Toggle inspector", formatShortcut("Shift+I")],
-    ["Toggle terminal", formatShortcut("`")],
-    ["Fork thread", formatShortcut("Shift+F")],
-  ]);
+  const hasCustomShortcuts = createMemo(
+    () => Object.keys(battenStore.state.settings.keybindings).length > 0,
+  );
 
   createEffect(() => {
     void battenStore.state.settingsTab;
+    setRecordingActionId(null);
     if (scrollContainerRef) {
       scrollContainerRef.scrollTop = 0;
     }
+  });
+
+  createEffect(() => {
+    const activeId = recordingActionId();
+    battenStore.setState("recordingShortcut", Boolean(activeId));
+    if (!activeId) {
+      return;
+    }
+    const handleKeyCapture = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const captured = captureKeyboardEvent(event);
+      if (captured.kind === "ignore") {
+        return;
+      }
+      if (captured.kind === "cancel") {
+        setRecordingActionId(null);
+        return;
+      }
+      if (captured.kind === "invalid") {
+        battenStore.showToast(captured.reason);
+        return;
+      }
+      const existingBindings = battenStore.state.settings.keybindings;
+      const conflict = SHORTCUT_DEFINITIONS.find(
+        (entry) =>
+          entry.id !== activeId &&
+          normalizeShortcutCombo(resolveShortcut(entry.id, existingBindings)) === captured.combo,
+      );
+      if (conflict) {
+        battenStore.showToast(`Already used by ${conflict.label}`);
+        return;
+      }
+      const definition = SHORTCUT_DEFINITIONS.find((entry) => entry.id === activeId);
+      const overrideValue =
+        definition && captured.combo === definition.defaultCombo ? null : captured.combo;
+      setRecordingActionId(null);
+      void battenStore.updateKeybinding(activeId, overrideValue).then(() => {
+        battenStore.showToast(
+          definition ? `Updated ${definition.label} shortcut` : "Shortcut updated",
+        );
+      });
+    };
+    const handleBlur = () => setRecordingActionId(null);
+    window.addEventListener("keydown", handleKeyCapture, true);
+    window.addEventListener("blur", handleBlur);
+    onCleanup(() => {
+      battenStore.setState("recordingShortcut", false);
+      window.removeEventListener("keydown", handleKeyCapture, true);
+      window.removeEventListener("blur", handleBlur);
+    });
   });
 
   return (
@@ -928,18 +981,76 @@ export function SettingsView() {
         </Show>
 
         <Show when={battenStore.state.settingsTab === "shortcuts"}>
-          <div class="flex flex-col gap-1">
-            <h1 class="text-[22px] font-medium tracking-tight text-fg">Keyboard shortcuts</h1>
-            <p class="text-[13px] text-muted">Quick navigation across batten.</p>
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <h1 class="text-[22px] font-medium tracking-tight text-fg">Keyboard shortcuts</h1>
+              <p class="text-[13px] text-muted">
+                Click any shortcut to rebind. Press Escape to cancel.
+              </p>
+            </div>
+            <Show when={hasCustomShortcuts()}>
+              <button
+                type="button"
+                onClick={() => {
+                  setRecordingActionId(null);
+                  void battenStore.resetAllKeybindings();
+                }}
+                class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 py-2 text-[12.5px] font-medium text-fg transition-colors shrink-0"
+              >
+                Reset all
+              </button>
+            </Show>
           </div>
-          <div class="flex flex-col gap-1">
-            <For each={shortcutItems()}>
-              {([label, shortcut]) => (
-                <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between text-[13px]">
-                  <span class="text-fg">{label}</span>
-                  <span class="font-mono text-[11.5px] text-subtle">{shortcut}</span>
-                </div>
-              )}
+          <div class="flex flex-col gap-1.5">
+            <For each={SHORTCUT_DEFINITIONS}>
+              {(item) => {
+                const isRecording = () => recordingActionId() === item.id;
+                const isCustomized = () =>
+                  Boolean(battenStore.state.settings.keybindings[item.id]);
+                const displayText = () =>
+                  isRecording()
+                    ? "Press keys..."
+                    : formatBindingForDisplay(
+                        resolveShortcut(item.id, battenStore.state.settings.keybindings),
+                      );
+                return (
+                  <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3 text-[13px]">
+                    <span class="text-fg">{item.label}</span>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <Show when={isCustomized() && !isRecording()}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void battenStore.updateKeybinding(item.id, null).then(() => {
+                              battenStore.showToast(`Reset ${item.label} shortcut`);
+                            });
+                          }}
+                          class="text-[12px] text-muted hover:text-fg transition-colors"
+                        >
+                          Reset
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        aria-label={`Edit shortcut for ${item.label}`}
+                        aria-pressed={isRecording()}
+                        onClick={() =>
+                          setRecordingActionId((previous) =>
+                            previous === item.id ? null : item.id,
+                          )
+                        }
+                        class={`h-7 min-w-[84px] px-2.5 rounded-control font-mono text-[11.5px] font-medium flex items-center justify-center transition-colors ${
+                          isRecording()
+                            ? "bg-action text-action-fg"
+                            : "bg-surface border border-line text-fg hover:border-fg"
+                        }`}
+                      >
+                        {displayText()}
+                      </button>
+                    </div>
+                  </div>
+                );
+              }}
             </For>
           </div>
         </Show>

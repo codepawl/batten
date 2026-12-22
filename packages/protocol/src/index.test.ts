@@ -174,6 +174,7 @@ describe("@batten/protocol schemas", () => {
     expect(defaults.defaultWorkingDirectory).toBeNull();
     expect(defaults.theme).toBe("system");
     expect(defaults.disabledMcpServers).toEqual([]);
+    expect(defaults.keybindings).toEqual({});
     expect(ThemePreferenceSchema.parse("dark")).toBe("dark");
 
     expect(

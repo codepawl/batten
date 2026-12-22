@@ -1,7 +1,7 @@
 import { createEffect, createMemo, onCleanup, Show } from "solid-js";
 import { exportThread } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
-import { formatShortcut } from "../lib/platform";
+import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   ChevronLeftIcon,
@@ -146,7 +146,9 @@ export function Topbar() {
           <span class="hidden sm:inline text-line shrink-0">|</span>
           <span class="text-fg font-medium truncate">{omniboxRight()}</span>
         </div>
-        <span class="hidden sm:inline font-mono text-[11px] text-subtle shrink-0 pl-2">{formatShortcut("K")}</span>
+        <span class="hidden sm:inline font-mono text-[11px] text-subtle shrink-0 pl-2">
+          {formatBindingForDisplay(resolveShortcut("commandPalette", battenStore.state.settings.keybindings))}
+        </span>
       </button>
 
       <div class="flex items-center gap-0.5 sm:gap-1 relative shrink-0">

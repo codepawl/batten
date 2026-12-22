@@ -1167,23 +1167,35 @@ for (const entry of events) {
         await fetch(`${daemon.url}/api/settings`, {
           method: "PATCH",
           headers: { Cookie: cookie, "content-type": "application/json" },
-          body: JSON.stringify({ theme: "dark", defaultWorkingDirectory: repoDirectory }),
+          body: JSON.stringify({
+            theme: "dark",
+            defaultWorkingDirectory: repoDirectory,
+            keybindings: { commandPalette: "Mod+Shift+P" },
+          }),
         })
       ).json()) as {
         settings: {
           theme: string;
           autoVerifyAfterEdit: boolean;
           defaultWorkingDirectory: string | null;
+          keybindings: Record<string, string>;
         };
       };
       expect(patchedSettings.settings.theme).toBe("dark");
       expect(patchedSettings.settings.autoVerifyAfterEdit).toBe(true);
       expect(patchedSettings.settings.defaultWorkingDirectory).toBe(repoDirectory);
+      expect(patchedSettings.settings.keybindings).toEqual({ commandPalette: "Mod+Shift+P" });
 
       const reloadedSettings = (await (
         await fetch(`${daemon.url}/api/settings`, { headers: { Cookie: cookie } })
-      ).json()) as { settings: { defaultWorkingDirectory: string | null } };
+      ).json()) as {
+        settings: {
+          defaultWorkingDirectory: string | null;
+          keybindings: Record<string, string>;
+        };
+      };
       expect(reloadedSettings.settings.defaultWorkingDirectory).toBe(repoDirectory);
+      expect(reloadedSettings.settings.keybindings).toEqual({ commandPalette: "Mod+Shift+P" });
 
       const openFolderUnauth = await fetch(`${daemon.url}/api/fs/open-folder`, {
         method: "POST",

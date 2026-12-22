@@ -291,6 +291,28 @@ export const ThemePreferenceSchema = z.enum([
 
 export type ThemePreference = z.infer<typeof ThemePreferenceSchema>;
 
+export const ShortcutActionIdSchema = z.enum([
+  "commandPalette",
+  "newThread",
+  "openSettings",
+  "toggleSidebar",
+  "toggleInspector",
+  "toggleTerminal",
+  "forkThread",
+]);
+
+export type ShortcutActionId = z.infer<typeof ShortcutActionIdSchema>;
+
+export const DEFAULT_KEYBINDINGS: Record<ShortcutActionId, string> = {
+  commandPalette: "Mod+K",
+  newThread: "Mod+N",
+  openSettings: "Mod+,",
+  toggleSidebar: "Mod+B",
+  toggleInspector: "Mod+Shift+I",
+  toggleTerminal: "Mod+`",
+  forkThread: "Mod+Shift+F",
+};
+
 export const AppSettingsSchema = z.object({
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
@@ -301,6 +323,7 @@ export const AppSettingsSchema = z.object({
   theme: ThemePreferenceSchema.default("system"),
   notifications: z.boolean().default(true),
   disabledMcpServers: z.array(z.string().min(1)).default([]),
+  keybindings: z.record(z.string().min(1), z.string().min(1)).default({}),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

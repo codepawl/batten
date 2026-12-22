@@ -2,7 +2,7 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@batten/proto
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
-import { formatShortcut } from "../lib/platform";
+import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import type { ExecutionMode, ReasoningEffort, SearchHit } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -640,7 +640,7 @@ export function CommandPalette() {
       {
         id: "new-thread",
         label: "New thread",
-        hint: formatShortcut("N"),
+        hint: formatBindingForDisplay(resolveShortcut("newThread", battenStore.state.settings.keybindings)),
         disabled: false,
         icon: () => <PlusIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => battenStore.openNewThread(),
@@ -658,7 +658,7 @@ export function CommandPalette() {
       {
         id: "fork-thread",
         label: "Fork thread",
-        hint: formatShortcut("Shift+F"),
+        hint: formatBindingForDisplay(resolveShortcut("forkThread", battenStore.state.settings.keybindings)),
         disabled: !hasActiveThread || !hasNodes,
         icon: () => <ForkIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => {
@@ -689,7 +689,7 @@ export function CommandPalette() {
       {
         id: "settings",
         label: "Open Settings",
-        hint: formatShortcut(","),
+        hint: formatBindingForDisplay(resolveShortcut("openSettings", battenStore.state.settings.keybindings)),
         disabled: false,
         icon: () => <SettingsIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => battenStore.openSettings(),
