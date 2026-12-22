@@ -106,6 +106,10 @@ const OpenExternalBodySchema = z.object({
   target: z.enum(["folder", "terminal"]),
 });
 
+const PickFolderBodySchema = z.object({
+  initialDirectory: z.string().min(1).optional(),
+});
+
 const VALID_TRACE_KINDS = new Set<TraceKind>([
   "guard_check",
   "approval_decision",
@@ -199,6 +203,7 @@ export interface DaemonOptions {
   wsBatchMs?: number;
   instanceIdleTimeoutMs?: number;
   staticDir?: string;
+  pickFolder?: (initialDirectory?: string) => Promise<string | null>;
 }
 
 export interface RunningDaemon {
@@ -385,6 +390,141 @@ function spawnDetachedExternal(target: "folder" | "terminal", directory: string)
   }).unref();
 }
 
+async function pickFolderNative(initialDirectory?: string): Promise<string | null> {
+  const validInitial =
+    initialDirectory && existsSync(initialDirectory) ? resolve(initialDirectory) : undefined;
+
+  if (process.platform === "win32") {
+    const shellExecutable = Bun.which("pwsh") ?? "powershell.exe";
+    const script = [
+      "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "Add-Type -AssemblyName System.Drawing",
+      "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
+      "$dialog.Description = 'Choose project folder'",
+      "$dialog.ShowNewFolderButton = $true",
+      "if ($dialog.PSObject.Properties['UseDescriptionForTitle']) { $dialog.UseDescriptionForTitle = $true }",
+      "if ($dialog.PSObject.Properties['AutoUpgradeEnabled']) { $dialog.AutoUpgradeEnabled = $true }",
+      "if ($env:BATTEN_PICK_DIR -and (Test-Path -LiteralPath $env:BATTEN_PICK_DIR)) { if ($dialog.PSObject.Properties['InitialDirectory']) { $dialog.InitialDirectory = $env:BATTEN_PICK_DIR } else { $dialog.SelectedPath = $env:BATTEN_PICK_DIR } }",
+      "$owner = New-Object System.Windows.Forms.Form",
+      "$owner.TopMost = $true",
+      "$owner.Opacity = 0",
+      "$owner.ShowInTaskbar = $false",
+      "$owner.StartPosition = 'Manual'",
+      "$owner.Location = New-Object System.Drawing.Point(-32000, -32000)",
+      "$owner.Size = New-Object System.Drawing.Size(1, 1)",
+      "$owner.Show()",
+      "$owner.Activate()",
+      "try { if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.SelectedPath) } } finally { $owner.Dispose(); $dialog.Dispose() }",
+    ].join("; ");
+    const env = validInitial
+      ? { ...process.env, BATTEN_PICK_DIR: validInitial }
+      : { ...process.env };
+    const subprocess = Bun.spawn(
+      [shellExecutable, "-NoProfile", "-STA", "-Command", script],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe", env },
+    );
+    const [stdoutText, stderrText, exitCode] = await Promise.all([
+      new Response(subprocess.stdout).text(),
+      new Response(subprocess.stderr).text(),
+      subprocess.exited,
+    ]);
+    if (exitCode !== 0) {
+      throw new Error(stderrText.trim() || `Folder picker exited with code ${exitCode}`);
+    }
+    const selected = stdoutText.trim();
+    return selected.length > 0 ? selected : null;
+  }
+
+  if (process.platform === "darwin") {
+    const script = [
+      "on run argv",
+      "  try",
+      "    if (count of argv) > 0 then",
+      "      set startDir to POSIX file (item 1 of argv)",
+      '      return POSIX path of (choose folder with prompt "Choose project folder" default location startDir)',
+      "    else",
+      '      return POSIX path of (choose folder with prompt "Choose project folder")',
+      "    end if",
+      "  on error number -128",
+      '    return ""',
+      "  end try",
+      "end run",
+    ].join("\n");
+    const commandArgs = validInitial
+      ? ["osascript", "-e", script, validInitial]
+      : ["osascript", "-e", script];
+    const subprocess = Bun.spawn(commandArgs, {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdoutText, stderrText, exitCode] = await Promise.all([
+      new Response(subprocess.stdout).text(),
+      new Response(subprocess.stderr).text(),
+      subprocess.exited,
+    ]);
+    if (exitCode !== 0) {
+      throw new Error(stderrText.trim() || `Folder picker exited with code ${exitCode}`);
+    }
+    const selected = stdoutText.trim().replace(/\/+$/, "");
+    return selected.length > 0 ? selected : null;
+  }
+
+  const zenityArgs = [
+    "zenity",
+    "--file-selection",
+    "--directory",
+    "--title=Choose project folder",
+    ...(validInitial ? [`--filename=${validInitial}/`] : []),
+  ];
+  try {
+    const subprocess = Bun.spawn(zenityArgs, {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdoutText, stderrText, exitCode] = await Promise.all([
+      new Response(subprocess.stdout).text(),
+      new Response(subprocess.stderr).text(),
+      subprocess.exited,
+    ]);
+    if (exitCode === 1) {
+      return null;
+    }
+    if (exitCode !== 0) {
+      throw new Error(stderrText.trim() || `zenity exited with code ${exitCode}`);
+    }
+    const selected = stdoutText.trim();
+    return selected.length > 0 ? selected : null;
+  } catch (zenityError) {
+    const message = zenityError instanceof Error ? zenityError.message : String(zenityError);
+    if (!message.includes("ENOENT") && !message.includes("not found")) {
+      throw zenityError;
+    }
+  }
+
+  const kdialogArgs = ["kdialog", "--getexistingdirectory", validInitial ?? homedir()];
+  const fallbackProcess = Bun.spawn(kdialogArgs, {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [fallbackOut, fallbackErr, fallbackCode] = await Promise.all([
+    new Response(fallbackProcess.stdout).text(),
+    new Response(fallbackProcess.stderr).text(),
+    fallbackProcess.exited,
+  ]);
+  if (fallbackCode === 1) {
+    return null;
+  }
+  if (fallbackCode !== 0) {
+    throw new Error(fallbackErr.trim() || `kdialog exited with code ${fallbackCode}`);
+  }
+  const selected = fallbackOut.trim();
+  return selected.length > 0 ? selected : null;
+}
+
 function serveStaticAsset(staticDir: string, pathname: string): Response | null {
   if (!existsSync(staticDir)) {
     return null;
@@ -487,6 +627,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     options.staticDir ?? (existsSync(join(defaultStaticDir, "index.html")) ? defaultStaticDir : "");
   const settingsPath = join(dataDirectory, "settings.json");
   let currentSettings: AppSettings = loadAppSettings(settingsPath);
+  const pickFolder = options.pickFolder ?? pickFolderNative;
 
   const startedAtMs = Date.now();
   const auth = new DaemonAuthManager(token);
@@ -1400,6 +1541,43 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         activeTerminals.delete(bodyResult.data.execId);
         return reply({ ok: true });
+      }
+
+      if (pathname === "/api/fs/pick-folder" && request.method === "POST") {
+        if (!isLoopbackAddress(requestUrl.hostname)) {
+          return reply({ error: "local_host_only" }, 403);
+        }
+        let initialDirectory: string | undefined;
+        try {
+          const rawText = await request.text();
+          if (rawText.trim().length > 0) {
+            const parsed = PickFolderBodySchema.parse(JSON.parse(rawText));
+            initialDirectory = parsed.initialDirectory;
+          }
+        } catch (parseError) {
+          return reply(
+            {
+              error:
+                parseError instanceof Error ? parseError.message : String(parseError),
+            },
+            400,
+          );
+        }
+        try {
+          const picked = await pickFolder(initialDirectory);
+          if (!picked) {
+            return reply({ cancelled: true, path: null });
+          }
+          return reply({ cancelled: false, path: picked });
+        } catch (pickError) {
+          return reply(
+            {
+              error:
+                pickError instanceof Error ? pickError.message : String(pickError),
+            },
+            500,
+          );
+        }
       }
 
       const openExternalMatch = /^\/api\/threads\/([^/]+)\/open-external$/.exec(pathname);

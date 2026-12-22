@@ -1,7 +1,6 @@
 import { formatModelDisplayName } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { attachDismissHandlers } from "../lib/dismiss";
-import type { WorkspaceMode } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   ArrowUpIcon,
@@ -12,12 +11,6 @@ import {
 } from "./Icons";
 import { ModelEffortPopover, QuickAddMcpPopover } from "./Overlays";
 import { TerminalDrawer } from "./TerminalDrawer";
-
-const MODE_LABELS: Record<WorkspaceMode, string> = {
-  direct: "Direct",
-  "auto-worktree": "Worktree",
-  "undo-snapshot": "Snapshot",
-};
 
 const EFFORT_LABELS: Record<string, string> = {
   low: "Low",
@@ -31,6 +24,7 @@ const EFFORT_LABELS: Record<string, string> = {
 
 export function NewThreadView() {
   const [projectPickerOpen, setProjectPickerOpen] = createSignal(false);
+  const [pickingFolder, setPickingFolder] = createSignal(false);
   let projectButtonRef: HTMLButtonElement | undefined;
   let projectMenuRef: HTMLDivElement | undefined;
   let quickAddButtonRef: HTMLButtonElement | undefined;
@@ -46,6 +40,23 @@ export function NewThreadView() {
     );
     onCleanup(cleanup);
   });
+
+  const handleChooseFolder = async () => {
+    if (pickingFolder()) {
+      return;
+    }
+    setProjectPickerOpen(false);
+    battenStore.closeAllPopovers();
+    setPickingFolder(true);
+    try {
+      const outcome = await battenStore.pickWorkspaceFolder();
+      if (outcome === "remote_fallback") {
+        setProjectPickerOpen(true);
+      }
+    } finally {
+      setPickingFolder(false);
+    }
+  };
 
   const readyCount = createMemo(
     () => (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready).length,
@@ -111,56 +122,42 @@ export function NewThreadView() {
                 <button
                   ref={projectButtonRef}
                   type="button"
-                  aria-label="Select project and worktree"
-                  aria-expanded={projectPickerOpen()}
-                  onClick={() => {
-                    const next = !projectPickerOpen();
-                    battenStore.closeAllPopovers();
-                    setProjectPickerOpen(next);
-                  }}
-                  class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
+                  aria-label="Choose project folder"
+                  aria-busy={pickingFolder()}
+                  disabled={pickingFolder()}
+                  onClick={() => void handleChooseFolder()}
+                  class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors disabled:opacity-60"
                 >
                   <FolderIcon class="w-3.5 h-3.5 text-muted" />
                   <span class="font-medium text-fg">{projectLabel()}</span>
-                  <span class="text-line">/</span>
-                  <span>{MODE_LABELS[battenStore.state.newThreadWorkspaceMode]}</span>
-                  <ChevronDownIcon class="w-3 h-3" />
                 </button>
                 <Show when={projectPickerOpen()}>
                   <div
                     ref={projectMenuRef}
-                    class="absolute left-0 top-9 z-40 w-80 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2.5"
+                    class="absolute left-0 top-9 z-40 w-80 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2"
                   >
-                    <div class="flex flex-col gap-1">
-                      <label class="text-[11.5px] font-medium text-subtle">Workspace folder</label>
+                    <label class="text-[11.5px] font-medium text-subtle">Workspace folder</label>
+                    <div class="flex items-center gap-2">
                       <input
                         type="text"
                         value={battenStore.state.newThreadDirectory}
                         onInput={(event) => battenStore.setState("newThreadDirectory", event.currentTarget.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            setProjectPickerOpen(false);
+                          }
+                        }}
                         placeholder="Path to project directory"
-                        class="h-8 rounded-control border border-line bg-surface px-2.5 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                        class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-2.5 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
                       />
-                    </div>
-                    <div class="flex flex-col gap-1">
-                      <span class="text-[11.5px] font-medium text-subtle">Workspace mode</span>
-                      <div class="grid grid-cols-3 gap-1">
-                        {(["direct", "auto-worktree", "undo-snapshot"] as WorkspaceMode[]).map((mode) => (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              battenStore.setState("newThreadWorkspaceMode", mode);
-                              setProjectPickerOpen(false);
-                            }}
-                            class={`rounded-control px-2 py-1 text-[12px] transition-colors ${
-                              battenStore.state.newThreadWorkspaceMode === mode
-                                ? "bg-action text-action-fg font-medium"
-                                : "bg-surface-2 text-fg hover:bg-surface-hover"
-                            }`}
-                          >
-                            {MODE_LABELS[mode]}
-                          </button>
-                        ))}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setProjectPickerOpen(false)}
+                        class="h-8 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 transition-opacity shrink-0"
+                      >
+                        Done
+                      </button>
                     </div>
                   </div>
                 </Show>

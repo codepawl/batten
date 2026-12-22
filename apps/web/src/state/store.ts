@@ -27,6 +27,7 @@ import {
   openExternal,
   patchSettings,
   patchThread,
+  pickFolder,
   resolveApproval,
   runCritic,
   runVerify,
@@ -62,7 +63,6 @@ import type {
   ThreadRecord,
   TraceEvent,
   VerifyGateReport,
-  WorkspaceMode,
 } from "../lib/types";
 
 const MAX_TERMINAL_LINES = 2000;
@@ -114,7 +114,6 @@ export interface BattenState {
   selectedEffort: ReasoningEffort;
   selectedMode: ExecutionMode;
   newThreadDirectory: string;
-  newThreadWorkspaceMode: WorkspaceMode;
   cmdkOpen: boolean;
   modelPopoverOpen: boolean;
   quickAddOpen: boolean;
@@ -217,7 +216,6 @@ function createBattenStore() {
     selectedEffort: "medium",
     selectedMode: "auto",
     newThreadDirectory: "",
-    newThreadWorkspaceMode: "direct",
     cmdkOpen: false,
     modelPopoverOpen: false,
     quickAddOpen: false,
@@ -793,7 +791,6 @@ function createBattenStore() {
         const created = await createThread({
           title,
           workingDirectory: targetDir,
-          workspaceMode: state.newThreadWorkspaceMode,
         });
         await refreshThreads();
         await openThread(created.thread.id);
@@ -968,6 +965,24 @@ function createBattenStore() {
     setState("activeTerminalExecId", null);
   };
 
+  const pickWorkspaceFolder = async (): Promise<"picked" | "cancelled" | "remote_fallback"> => {
+    try {
+      const initialDirectory = state.newThreadDirectory.trim() || undefined;
+      const result = await pickFolder(initialDirectory);
+      if (!result.cancelled && result.path) {
+        setState("newThreadDirectory", result.path);
+        return "picked";
+      }
+      return "cancelled";
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        return "remote_fallback";
+      }
+      showToast(error instanceof Error ? error.message : "Failed to open folder picker");
+      return "cancelled";
+    }
+  };
+
   const triggerOpenExternal = async (
     target: "folder" | "terminal",
     explicitThreadId?: string,
@@ -1137,6 +1152,7 @@ function createBattenStore() {
     toggleMcpServer,
     runTerminal,
     killTerminal,
+    pickWorkspaceFolder,
     triggerOpenExternal,
     handleToggleSidebar,
     handleForkConfirm,

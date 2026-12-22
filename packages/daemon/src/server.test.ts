@@ -1254,4 +1254,68 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("picks folders via loopback-only POST /api/fs/pick-folder", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-pick-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+
+    let nextPick: string | null = join(tempDirectory, "demo-project");
+    let receivedInitial: string | undefined;
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      pickFolder: async (initialDirectory) => {
+        receivedInitial = initialDirectory;
+        return nextPick;
+      },
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const unauthResponse = await fetch(`${daemon.url}/api/fs/pick-folder`, {
+        method: "POST",
+      });
+      expect(unauthResponse.status).toBe(401);
+
+      const pickedResponse = await fetch(`${daemon.url}/api/fs/pick-folder`, {
+        method: "POST",
+        headers: { Cookie: cookie, "content-type": "application/json" },
+        body: JSON.stringify({ initialDirectory: tempDirectory }),
+      });
+      expect(pickedResponse.status).toBe(200);
+      const pickedJson = (await pickedResponse.json()) as {
+        cancelled: boolean;
+        path: string | null;
+      };
+      expect(receivedInitial).toBe(tempDirectory);
+      expect(pickedJson).toEqual({
+        cancelled: false,
+        path: join(tempDirectory, "demo-project"),
+      });
+
+      nextPick = null;
+      const cancelledResponse = await fetch(`${daemon.url}/api/fs/pick-folder`, {
+        method: "POST",
+        headers: { Cookie: cookie },
+      });
+      expect(cancelledResponse.status).toBe(200);
+      const cancelledJson = (await cancelledResponse.json()) as {
+        cancelled: boolean;
+        path: string | null;
+      };
+      expect(cancelledJson).toEqual({ cancelled: true, path: null });
+      expect(receivedInitial).toBeUndefined();
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

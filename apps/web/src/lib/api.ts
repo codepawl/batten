@@ -332,6 +332,15 @@ export function openExternal(
   });
 }
 
+export function pickFolder(
+  initialDirectory?: string,
+): Promise<{ cancelled: boolean; path: string | null }> {
+  return requestJson("/api/fs/pick-folder", {
+    method: "POST",
+    body: initialDirectory ? JSON.stringify({ initialDirectory }) : undefined,
+  });
+}
+
 export async function exportThread(
   threadId: string,
   format: "md" | "jsonl",

@@ -502,13 +502,28 @@ export function SettingsView() {
           </div>
           <div class="flex flex-col gap-3">
             <label class="text-[12px] font-medium text-muted">Default workspace folder</label>
-            <input
-              type="text"
-              value={battenStore.state.newThreadDirectory}
-              onInput={(event) => battenStore.setState("newThreadDirectory", event.currentTarget.value)}
-              placeholder="Path to default project"
-              class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
-            />
+            <div class="flex items-center gap-2">
+              <input
+                type="text"
+                value={battenStore.state.newThreadDirectory}
+                onInput={(event) => battenStore.setState("newThreadDirectory", event.currentTarget.value)}
+                placeholder="Path to default project"
+                class="flex-1 min-w-0 h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  void battenStore.pickWorkspaceFolder().then((outcome) => {
+                    if (outcome === "remote_fallback") {
+                      battenStore.showToast("Enter the folder path manually in remote mode");
+                    }
+                  });
+                }}
+                class="h-9 rounded-pill bg-surface-2 hover:bg-surface-hover px-4 text-[12.5px] font-medium text-fg transition-colors shrink-0"
+              >
+                Browse
+              </button>
+            </div>
           </div>
         </Show>
 
