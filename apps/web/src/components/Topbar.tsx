@@ -405,22 +405,18 @@ export function Topbar() {
         <Show when={battenStore.state.appMenuOpen}>
           <div
             ref={appMenuRef}
-            role="menubar"
+            role="menu"
             aria-label="Application menu"
-            class="flex items-center gap-0.5 pl-0.5"
+            class="absolute left-0 top-9 z-40 w-60 sm:w-44 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
           >
             <For each={appMenuCategories()}>
               {(category) => {
                 const isOpen = () => activeSubmenu() === category.id;
                 return (
                   <div
-                    class="relative flex items-center"
+                    class="relative"
                     onPointerEnter={(event) => {
-                      if (
-                        event.pointerType === "mouse" &&
-                        window.innerWidth >= 640 &&
-                        activeSubmenu() !== null
-                      ) {
+                      if (event.pointerType === "mouse" && window.innerWidth >= 640) {
                         setActiveSubmenu(category.id);
                       }
                     }}
@@ -430,26 +426,47 @@ export function Topbar() {
                       role="menuitem"
                       aria-haspopup="menu"
                       aria-expanded={isOpen()}
-                      onClick={() =>
+                      onClick={() => {
+                        if (window.innerWidth >= 640) {
+                          setActiveSubmenu(category.id);
+                          return;
+                        }
                         setActiveSubmenu((previous) =>
                           previous === category.id ? null : category.id,
-                        )
-                      }
-                      class={`h-7 px-2 sm:px-2.5 rounded-control text-[12.5px] font-medium whitespace-nowrap flex items-center transition-colors ${
+                        );
+                      }}
+                      class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
                         isOpen()
-                          ? "bg-surface-hover text-fg"
-                          : "text-muted hover:text-fg hover:bg-surface-hover"
+                          ? "bg-surface-hover text-fg font-medium"
+                          : "text-fg hover:bg-surface-2"
                       }`}
                     >
-                      {category.label}
+                      <span>{category.label}</span>
+                      <ChevronRightIcon
+                        class={`w-3.5 h-3.5 text-muted shrink-0 transition-transform ${
+                          isOpen() ? "rotate-90 sm:rotate-0" : ""
+                        }`}
+                      />
                     </button>
 
                     <Show when={isOpen()}>
-                      <div
-                        role="menu"
-                        aria-label={`${category.label} menu`}
-                        class="fixed left-2 top-[46px] w-[min(260px,calc(100vw-16px))] sm:absolute sm:left-0 sm:top-9 sm:w-60 z-50 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-2 text-[12.5px]"
-                      >
+                      <div class="hidden sm:block absolute left-full top-[-6px] pl-3.5 z-50">
+                        <div
+                          role="menu"
+                          aria-label={`${category.label} menu`}
+                          class="w-60 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-2 text-[12.5px]"
+                        >
+                          <For each={category.groups}>
+                            {(group) => (
+                              <div class="flex flex-col gap-0.5">
+                                <For each={group}>{(action) => renderMenuActionRow(action)}</For>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+
+                      <div class="sm:hidden pl-2 py-1 flex flex-col gap-2">
                         <For each={category.groups}>
                           {(group) => (
                             <div class="flex flex-col gap-0.5">
@@ -503,9 +520,7 @@ export function Topbar() {
       <button
         type="button"
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class={`h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-2.5 sm:px-3.5 items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors ${
-          battenStore.state.appMenuOpen ? "hidden sm:flex" : "flex"
-        }`}
+        class="h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-2.5 sm:px-3.5 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
       >
         <div class="flex items-center gap-1.5 sm:gap-2 text-[12px] truncate min-w-0">
           <span class="hidden sm:inline font-mono text-muted shrink-0">{omniboxLeft()}</span>
