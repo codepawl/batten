@@ -214,15 +214,69 @@ export type ActiveView = "new-thread" | "thread" | "settings";
 
 export type SettingsTab =
   | "providers"
+  | "usage"
   | "mcp"
-  | "checks"
-  | "approvals"
   | "general"
   | "appearance"
   | "notifications"
   | "shortcuts"
-  | "connections"
   | "storage";
+
+export type UsageWindow = "24h" | "7d" | "30d" | "all";
+
+export interface ModelUsageItem {
+  model: string;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+}
+
+export interface ProviderUsageItem {
+  profileId: string;
+  displayName: string;
+  driver: string;
+  ready: boolean;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  sharePercent: number;
+  avgDurationMs: number | null;
+  lastUsedAt: string | null;
+  models: ModelUsageItem[];
+}
+
+export interface RecentUsageItem {
+  nodeId: string;
+  threadId: string;
+  threadTitle: string;
+  profileId: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  durationMs: number | null;
+  createdAt: string;
+}
+
+export interface UsageReport {
+  window: UsageWindow;
+  sinceIso: string | null;
+  totals: {
+    turns: number;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    totalTokens: number;
+    threadsCount: number;
+  };
+  providers: ProviderUsageItem[];
+  recent: RecentUsageItem[];
+}
 
 export type InspectorTab = "diff" | "checks" | "trace";
 

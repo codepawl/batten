@@ -27,8 +27,12 @@ export {
   type BranchRecord,
   type CreateThreadInput,
   type ForkBranchInput,
+  type ModelUsageSummary,
+  type ProviderUsageSummary,
+  type RecentUsageEntry,
   type SearchHit,
   type ThreadRecord,
+  type UsageSummary,
 } from "./sqlite-session-store";
 export {
   TraceBus,

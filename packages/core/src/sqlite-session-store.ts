@@ -74,6 +74,54 @@ export interface SearchHit {
   snippet: string;
 }
 
+export interface ModelUsageSummary {
+  model: string;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+}
+
+export interface ProviderUsageSummary {
+  profileId: string;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  avgDurationMs: number | null;
+  lastUsedAt: string | null;
+  models: ModelUsageSummary[];
+}
+
+export interface RecentUsageEntry {
+  nodeId: string;
+  threadId: string;
+  threadTitle: string;
+  profileId: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  durationMs: number | null;
+  createdAt: string;
+}
+
+export interface UsageSummary {
+  totals: {
+    turns: number;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    totalTokens: number;
+    threadsCount: number;
+  };
+  byProvider: ProviderUsageSummary[];
+  recent: RecentUsageEntry[];
+}
+
 interface StoredThreadRow {
   id: string;
   title: string;
@@ -274,6 +322,9 @@ export class SqliteSessionStore {
 
       CREATE INDEX IF NOT EXISTS index_nodes_parent
         ON nodes(parent_id);
+
+      CREATE INDEX IF NOT EXISTS index_nodes_kind_created
+        ON nodes(kind, created_at);
 
       CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
         node_id UNINDEXED,
@@ -771,6 +822,191 @@ export class SqliteSessionStore {
     }
 
     return lines.join("\n");
+  }
+
+  summarizeUsage(options?: { sinceIso?: string; recentLimit?: number }): UsageSummary {
+    const recentLimit = Math.max(1, Math.min(100, Math.trunc(options?.recentLimit ?? 25)));
+    const hasSince = Boolean(options?.sinceIso && options.sinceIso.trim().length > 0);
+    const query = hasSince
+      ? `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
+         FROM nodes n
+         LEFT JOIN threads t ON t.id = n.thread_id
+         WHERE n.kind = 'assistant_message' AND n.created_at >= ?
+         ORDER BY n.created_at DESC`
+      : `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
+         FROM nodes n
+         LEFT JOIN threads t ON t.id = n.thread_id
+         WHERE n.kind = 'assistant_message'
+         ORDER BY n.created_at DESC`;
+    const statement = this.database.query(query);
+    const rows = (hasSince ? statement.all(options!.sinceIso!) : statement.all()) as Array<{
+      id: string;
+      thread_id: string;
+      thread_title: string | null;
+      profile_id: string | null;
+      model: string | null;
+      created_at: string;
+      payload_codec: string;
+      payload_data: Uint8Array;
+    }>;
+
+    const threadIds = new Set<string>();
+    let totalTurns = 0;
+    let totalInput = 0;
+    let totalOutput = 0;
+    let totalCached = 0;
+
+    interface ProviderAccumulator {
+      profileId: string;
+      turns: number;
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+      durationSum: number;
+      durationCount: number;
+      lastUsedAt: string | null;
+      models: Map<string, ModelUsageSummary>;
+    }
+
+    const providersMap = new Map<string, ProviderAccumulator>();
+    const recent: RecentUsageEntry[] = [];
+
+    for (const row of rows) {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = decodePayload(row.payload_codec, row.payload_data);
+      } catch {
+        payload = {};
+      }
+      const usageRaw = payload["usage"];
+      const usageRecord =
+        usageRaw && typeof usageRaw === "object" ? (usageRaw as Record<string, unknown>) : null;
+      const inputTokens =
+        usageRecord && typeof usageRecord["inputTokens"] === "number" && Number.isFinite(usageRecord["inputTokens"])
+          ? Math.max(0, Math.trunc(usageRecord["inputTokens"]))
+          : 0;
+      const outputTokens =
+        usageRecord && typeof usageRecord["outputTokens"] === "number" && Number.isFinite(usageRecord["outputTokens"])
+          ? Math.max(0, Math.trunc(usageRecord["outputTokens"]))
+          : 0;
+      const cachedCandidate =
+        usageRecord && typeof usageRecord["cachedTokens"] === "number"
+          ? usageRecord["cachedTokens"]
+          : usageRecord && typeof usageRecord["cachedReadTokens"] === "number"
+            ? usageRecord["cachedReadTokens"]
+            : 0;
+      const cachedTokens = Number.isFinite(cachedCandidate)
+        ? Math.max(0, Math.trunc(cachedCandidate))
+        : 0;
+      const turnTotalTokens = inputTokens + outputTokens;
+      const durationRaw = payload["durationMs"];
+      const durationMs =
+        typeof durationRaw === "number" && Number.isFinite(durationRaw) && durationRaw >= 0
+          ? Math.round(durationRaw)
+          : null;
+
+      const profileId = row.profile_id && row.profile_id.trim().length > 0 ? row.profile_id : "unknown";
+      const modelName = row.model && row.model.trim().length > 0 ? row.model : "default";
+
+      threadIds.add(row.thread_id);
+      totalTurns += 1;
+      totalInput += inputTokens;
+      totalOutput += outputTokens;
+      totalCached += cachedTokens;
+
+      let accumulator = providersMap.get(profileId);
+      if (!accumulator) {
+        accumulator = {
+          profileId,
+          turns: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: 0,
+          durationSum: 0,
+          durationCount: 0,
+          lastUsedAt: row.created_at,
+          models: new Map(),
+        };
+        providersMap.set(profileId, accumulator);
+      }
+      accumulator.turns += 1;
+      accumulator.inputTokens += inputTokens;
+      accumulator.outputTokens += outputTokens;
+      accumulator.cachedTokens += cachedTokens;
+      if (durationMs !== null) {
+        accumulator.durationSum += durationMs;
+        accumulator.durationCount += 1;
+      }
+      if (!accumulator.lastUsedAt || row.created_at > accumulator.lastUsedAt) {
+        accumulator.lastUsedAt = row.created_at;
+      }
+
+      let modelEntry = accumulator.models.get(modelName);
+      if (!modelEntry) {
+        modelEntry = {
+          model: modelName,
+          turns: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: 0,
+          totalTokens: 0,
+        };
+        accumulator.models.set(modelName, modelEntry);
+      }
+      modelEntry.turns += 1;
+      modelEntry.inputTokens += inputTokens;
+      modelEntry.outputTokens += outputTokens;
+      modelEntry.cachedTokens += cachedTokens;
+      modelEntry.totalTokens += turnTotalTokens;
+
+      if (recent.length < recentLimit) {
+        recent.push({
+          nodeId: row.id,
+          threadId: row.thread_id,
+          threadTitle: row.thread_title ?? "Untitled thread",
+          profileId,
+          model: modelName,
+          inputTokens,
+          outputTokens,
+          cachedTokens,
+          totalTokens: turnTotalTokens,
+          durationMs,
+          createdAt: row.created_at,
+        });
+      }
+    }
+
+    const byProvider: ProviderUsageSummary[] = Array.from(providersMap.values())
+      .map((accumulator) => ({
+        profileId: accumulator.profileId,
+        turns: accumulator.turns,
+        inputTokens: accumulator.inputTokens,
+        outputTokens: accumulator.outputTokens,
+        cachedTokens: accumulator.cachedTokens,
+        totalTokens: accumulator.inputTokens + accumulator.outputTokens,
+        avgDurationMs:
+          accumulator.durationCount > 0
+            ? Math.round(accumulator.durationSum / accumulator.durationCount)
+            : null,
+        lastUsedAt: accumulator.lastUsedAt,
+        models: Array.from(accumulator.models.values()).sort(
+          (first, second) => second.totalTokens - first.totalTokens || second.turns - first.turns,
+        ),
+      }))
+      .sort((first, second) => second.totalTokens - first.totalTokens || second.turns - first.turns);
+
+    return {
+      totals: {
+        turns: totalTurns,
+        inputTokens: totalInput,
+        outputTokens: totalOutput,
+        cachedTokens: totalCached,
+        totalTokens: totalInput + totalOutput,
+        threadsCount: threadIds.size,
+      },
+      byProvider,
+      recent,
+    };
   }
 
   checkpoint(): void {

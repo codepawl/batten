@@ -17,6 +17,8 @@ import type {
   SessionNode,
   ThreadRecord,
   TraceEvent,
+  UsageReport,
+  UsageWindow,
   VerifyGateReport,
   WorkspaceLease,
   WorkspaceMode,
@@ -299,6 +301,10 @@ export function runCritic(threadId: string, goal?: string): Promise<{ review: Cr
 
 export function searchNodes(query: string): Promise<{ hits: SearchHit[] }> {
   return requestJson(`/api/search?q=${encodeURIComponent(query)}`);
+}
+
+export function fetchUsage(window: UsageWindow = "7d", limit = 25): Promise<UsageReport> {
+  return requestJson(`/api/usage?window=${encodeURIComponent(window)}&limit=${limit}`);
 }
 
 export function searchFiles(threadId: string, query: string): Promise<{ files: string[] }> {

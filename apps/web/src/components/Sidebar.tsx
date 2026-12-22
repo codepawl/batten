@@ -8,21 +8,34 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloseIcon,
   CpuIcon,
   DatabaseIcon,
   FolderIcon,
+  GaugeIcon,
   KeyboardIcon,
-  LinkIcon,
-  LockIcon,
   PinIcon,
   PlugIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
-  ShieldCheckIcon,
   SlidersIcon,
   SpinnerIcon,
   SunIcon,
 } from "./Icons";
+
+interface SettingsNavEntry {
+  tab: SettingsTab;
+  label: string;
+  keywords: string;
+  icon: () => ReturnType<typeof CpuIcon>;
+  badge?: () => number;
+}
+
+interface SettingsNavGroup {
+  title: string;
+  items: SettingsNavEntry[];
+}
 
 interface ProjectGroup {
   key: string;
@@ -34,6 +47,7 @@ interface ProjectGroup {
 export function Sidebar() {
   const [collapsedProjects, setCollapsedProjects] = createSignal<Record<string, boolean>>({});
   const [expandedThreads, setExpandedThreads] = createSignal<Record<string, boolean>>({});
+  const [settingsQuery, setSettingsQuery] = createSignal("");
 
   const visibleThreads = createMemo(() =>
     battenStore.state.threads.filter((thread) => !thread.archived),
@@ -80,25 +94,112 @@ export function Sidebar() {
     return report.targets.filter((target) => !target.inSync).length;
   });
 
-  const settingsItem = (tab: SettingsTab, label: string, icon: () => ReturnType<typeof CpuIcon>, badge?: number) => (
-    <button
-      type="button"
-      onClick={() => battenStore.openSettings(tab)}
-      class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-[13px] transition-colors ${
-        battenStore.state.settingsTab === tab
-          ? "bg-surface-hover font-medium text-fg"
-          : "text-muted hover:text-fg hover:bg-surface-hover"
-      }`}
-    >
-      <span class="flex items-center gap-2.5">
-        {icon()}
-        <span>{label}</span>
-      </span>
-      <Show when={badge && badge > 0}>
-        <span class="font-mono text-[11px] text-subtle">{badge}</span>
-      </Show>
-    </button>
-  );
+  const settingsGroups: SettingsNavGroup[] = [
+    {
+      title: "AI & Usage",
+      items: [
+        {
+          tab: "providers",
+          label: "Providers",
+          keywords: "provider model api key antigravity codex claude ollama openai local",
+          icon: () => <CpuIcon class="w-4 h-4 shrink-0" />,
+        },
+        {
+          tab: "usage",
+          label: "Usage",
+          keywords: "usage tokens billing limits turns activity latency share",
+          icon: () => <GaugeIcon class="w-4 h-4 shrink-0" />,
+        },
+        {
+          tab: "mcp",
+          label: "MCP & Tools",
+          keywords: "mcp tools sync drift config servers",
+          icon: () => <PlugIcon class="w-4 h-4 shrink-0" />,
+          badge: () => driftCount(),
+        },
+      ],
+    },
+    {
+      title: "App",
+      items: [
+        {
+          tab: "general",
+          label: "General",
+          keywords: "general permissions approval mode full access checks verify workspace folder default effort",
+          icon: () => <SlidersIcon class="w-4 h-4 shrink-0" />,
+        },
+        {
+          tab: "appearance",
+          label: "Appearance",
+          keywords: "appearance theme light dark system",
+          icon: () => <SunIcon class="w-4 h-4 shrink-0" />,
+        },
+        {
+          tab: "notifications",
+          label: "Notifications",
+          keywords: "notifications alerts desktop browser sound",
+          icon: () => <BellIcon class="w-4 h-4 shrink-0" />,
+        },
+        {
+          tab: "shortcuts",
+          label: "Keyboard shortcuts",
+          keywords: "keyboard shortcuts hotkeys keybindings rebind",
+          icon: () => <KeyboardIcon class="w-4 h-4 shrink-0" />,
+        },
+      ],
+    },
+    {
+      title: "Data & System",
+      items: [
+        {
+          tab: "storage",
+          label: "Data & Storage",
+          keywords: "storage archived threads export sqlite connections daemon health guard latency",
+          icon: () => <DatabaseIcon class="w-4 h-4 shrink-0" />,
+        },
+      ],
+    },
+  ];
+
+  const filteredSettingsGroups = createMemo(() => {
+    const query = settingsQuery().trim().toLowerCase();
+    if (!query) {
+      return settingsGroups;
+    }
+    return settingsGroups
+      .map((group) => ({
+        title: group.title,
+        items: group.items.filter(
+          (item) =>
+            item.label.toLowerCase().includes(query) ||
+            item.keywords.toLowerCase().includes(query),
+        ),
+      }))
+      .filter((group) => group.items.length > 0);
+  });
+
+  const settingsItem = (entry: SettingsNavEntry) => {
+    const badgeCount = () => entry.badge?.() ?? 0;
+    return (
+      <button
+        type="button"
+        onClick={() => battenStore.openSettings(entry.tab)}
+        class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-[13px] transition-colors ${
+          battenStore.state.settingsTab === entry.tab
+            ? "bg-surface-hover font-medium text-fg"
+            : "text-muted hover:text-fg hover:bg-surface-hover"
+        }`}
+      >
+        <span class="flex items-center gap-2.5 min-w-0">
+          {entry.icon()}
+          <span class="truncate">{entry.label}</span>
+        </span>
+        <Show when={badgeCount() > 0}>
+          <span class="font-mono text-[11px] text-subtle">{badgeCount()}</span>
+        </Show>
+      </button>
+    );
+  };
 
   return (
     <Show when={battenStore.state.sidebarOpen}>
@@ -279,28 +380,44 @@ export function Sidebar() {
             </div>
           }
         >
-          <div class="flex-1 flex flex-col justify-start gap-6 pt-1.5 overflow-y-auto">
-            <div class="flex flex-col gap-0.5">
-              <div class="text-[12px] text-subtle font-normal px-2.5 pb-1">AI &amp; Tools</div>
-              {settingsItem("providers", "Providers", () => <CpuIcon class="w-4 h-4 shrink-0" />)}
-              {settingsItem("mcp", "MCP & Tools", () => <PlugIcon class="w-4 h-4 shrink-0" />, driftCount())}
-              {settingsItem("checks", "Checks", () => <ShieldCheckIcon class="w-4 h-4 shrink-0" />)}
-              {settingsItem("approvals", "Approvals", () => <LockIcon class="w-4 h-4 shrink-0" />)}
+          <div class="flex-1 flex flex-col justify-start gap-5 pt-1.5 overflow-y-auto px-0.5">
+            <div class="relative flex items-center px-1">
+              <SearchIcon class="w-3.5 h-3.5 text-subtle absolute left-3.5 pointer-events-none" />
+              <input
+                type="search"
+                aria-label="Search settings"
+                value={settingsQuery()}
+                onInput={(event) => setSettingsQuery(event.currentTarget.value)}
+                placeholder="Search settings"
+                class="w-full h-8 rounded-pill bg-surface border border-line pl-8 pr-8 text-[12.5px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg transition-colors"
+              />
+              <Show when={settingsQuery().length > 0}>
+                <button
+                  type="button"
+                  aria-label="Clear settings search"
+                  onClick={() => setSettingsQuery("")}
+                  class="w-6 h-6 rounded-pill text-subtle hover:text-fg flex items-center justify-center absolute right-2 transition-colors"
+                >
+                  <CloseIcon class="w-3 h-3" />
+                </button>
+              </Show>
             </div>
 
-            <div class="flex flex-col gap-0.5">
-              <div class="text-[12px] text-subtle font-normal px-2.5 pb-1">App</div>
-              {settingsItem("general", "General", () => <SlidersIcon class="w-4 h-4 shrink-0" />)}
-              {settingsItem("appearance", "Appearance", () => <SunIcon class="w-4 h-4 shrink-0" />)}
-              {settingsItem("notifications", "Notifications", () => <BellIcon class="w-4 h-4 shrink-0" />)}
-              {settingsItem("shortcuts", "Keyboard shortcuts", () => <KeyboardIcon class="w-4 h-4 shrink-0" />)}
-            </div>
-
-            <div class="flex flex-col gap-0.5">
-              <div class="text-[12px] text-subtle font-normal px-2.5 pb-1">System</div>
-              {settingsItem("connections", "Connections", () => <LinkIcon class="w-4 h-4 shrink-0" />)}
-              {settingsItem("storage", "Storage & Export", () => <DatabaseIcon class="w-4 h-4 shrink-0" />)}
-            </div>
+            <Show
+              when={filteredSettingsGroups().length > 0}
+              fallback={
+                <div class="px-3 py-2 text-[12.5px] text-subtle">No matching settings</div>
+              }
+            >
+              <For each={filteredSettingsGroups()}>
+                {(group) => (
+                  <div class="flex flex-col gap-0.5">
+                    <div class="text-[12px] text-subtle font-normal px-2.5 pb-1">{group.title}</div>
+                    <For each={group.items}>{(entry) => settingsItem(entry)}</For>
+                  </div>
+                )}
+              </For>
+            </Show>
           </div>
         </Show>
       </aside>

@@ -15,15 +15,13 @@ import {
 
 const SETTINGS_TAB_LABELS: Record<string, string> = {
   providers: "Providers",
+  usage: "Usage",
   mcp: "MCP & Tools",
-  checks: "Checks",
-  approvals: "Approvals",
   general: "General",
   appearance: "Appearance",
   notifications: "Notifications",
   shortcuts: "Keyboard shortcuts",
-  connections: "Connections",
-  storage: "Storage & Export",
+  storage: "Data & Storage",
 };
 
 export function Topbar() {

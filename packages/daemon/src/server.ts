@@ -46,6 +46,7 @@ import {
   AppSettingsSchema,
   ContextBridgePacketSchema,
   ExecutionModeSchema,
+  formatProviderDisplayName,
   NodeKindSchema,
   ReasoningEffortSchema,
   RuntimeProfileSchema,
@@ -1000,6 +1001,90 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/providers" && request.method === "GET") {
         return reply(loadProviderSnapshot());
+      }
+
+      if (pathname === "/api/usage" && request.method === "GET") {
+        const rawWindow = requestUrl.searchParams.get("window") ?? "7d";
+        const usageWindow: "24h" | "7d" | "30d" | "all" =
+          rawWindow === "24h" || rawWindow === "7d" || rawWindow === "30d" || rawWindow === "all"
+            ? rawWindow
+            : "7d";
+        const nowMs = Date.now();
+        const sinceIso =
+          usageWindow === "24h"
+            ? new Date(nowMs - 24 * 60 * 60 * 1000).toISOString()
+            : usageWindow === "7d"
+              ? new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString()
+              : usageWindow === "30d"
+                ? new Date(nowMs - 30 * 24 * 60 * 60 * 1000).toISOString()
+                : undefined;
+        const limitParam = Number(requestUrl.searchParams.get("limit") ?? "25");
+        const recentLimit =
+          Number.isFinite(limitParam) && limitParam > 0
+            ? Math.max(1, Math.min(100, Math.trunc(limitParam)))
+            : 25;
+
+        const summary = store.summarizeUsage({ sinceIso, recentLimit });
+        const snapshot = loadProviderSnapshot();
+        const statusById = new Map(
+          snapshot.statuses.map((entry) => [entry.profile.id, entry]),
+        );
+        const usageById = new Map(
+          summary.byProvider.map((entry) => [entry.profileId, entry]),
+        );
+        const allProfileIds = new Set<string>([
+          ...usageById.keys(),
+          ...statusById.keys(),
+        ]);
+
+        const providers = Array.from(allProfileIds)
+          .map((profileId) => {
+            const usage = usageById.get(profileId);
+            const status = statusById.get(profileId);
+            const totalTokens = usage?.totalTokens ?? 0;
+            const turns = usage?.turns ?? 0;
+            const sharePercent =
+              summary.totals.totalTokens > 0
+                ? Math.round((totalTokens / summary.totals.totalTokens) * 100)
+                : summary.totals.turns > 0
+                  ? Math.round((turns / summary.totals.turns) * 100)
+                  : 0;
+            return {
+              profileId,
+              displayName: status ? formatProviderDisplayName(status.profile) : profileId,
+              driver: status?.profile.driver ?? "unknown",
+              ready: status?.ready ?? false,
+              turns,
+              inputTokens: usage?.inputTokens ?? 0,
+              outputTokens: usage?.outputTokens ?? 0,
+              cachedTokens: usage?.cachedTokens ?? 0,
+              totalTokens,
+              sharePercent,
+              avgDurationMs: usage?.avgDurationMs ?? null,
+              lastUsedAt: usage?.lastUsedAt ?? null,
+              models: usage?.models ?? [],
+            };
+          })
+          .sort((first, second) => {
+            if (second.totalTokens !== first.totalTokens) {
+              return second.totalTokens - first.totalTokens;
+            }
+            if (second.turns !== first.turns) {
+              return second.turns - first.turns;
+            }
+            if (first.ready !== second.ready) {
+              return first.ready ? -1 : 1;
+            }
+            return first.displayName.localeCompare(second.displayName);
+          });
+
+        return reply({
+          window: usageWindow,
+          sinceIso: sinceIso ?? null,
+          totals: summary.totals,
+          providers,
+          recent: summary.recent,
+        });
       }
 
       if (pathname === "/api/providers/test" && request.method === "POST") {
@@ -2144,9 +2229,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               error: finalErrorMessage,
             });
             if (assistantText.length > 0 || reasoningText.length > 0 || finalErrorMessage) {
+              const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
               const payload: Record<string, unknown> = {
                 text: assistantText,
                 status: finalStatus,
+                durationMs: turnDurationMs,
               };
               if (reasoningText.length > 0) {
                 payload["reasoning"] = reasoningText;

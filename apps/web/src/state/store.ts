@@ -22,6 +22,7 @@ import {
   fetchThreadNodes,
   fetchThreads,
   fetchTraces,
+  fetchUsage,
   forkThread,
   killTerminalCommand,
   mergeWorktree,
@@ -64,6 +65,8 @@ import type {
   ThemePreference,
   ThreadRecord,
   TraceEvent,
+  UsageReport,
+  UsageWindow,
   VerifyGateReport,
 } from "../lib/types";
 
@@ -107,6 +110,9 @@ export interface BattenState {
   health: HealthResponse | null;
   providers: ProviderCatalogResponse | null;
   mcpDrift: McpDriftResponse["report"] | null;
+  usageReport: UsageReport | null;
+  usageWindow: UsageWindow;
+  usageLoading: boolean;
   settings: AppSettings;
   terminalLines: TerminalLine[];
   activeTerminalExecId: string | null;
@@ -214,6 +220,9 @@ function createBattenStore() {
     health: null,
     providers: null,
     mcpDrift: null,
+    usageReport: null,
+    usageWindow: "7d",
+    usageLoading: false,
     settings: DEFAULT_SETTINGS,
     terminalLines: [],
     activeTerminalExecId: null,
@@ -344,6 +353,19 @@ function createBattenStore() {
     }
   };
 
+  const refreshUsage = async (window: UsageWindow = state.usageWindow): Promise<void> => {
+    setState("usageWindow", window);
+    setState("usageLoading", true);
+    try {
+      const report = await fetchUsage(window, 30);
+      setState("usageReport", report);
+    } catch {
+      // Keep previous report on transient errors.
+    } finally {
+      setState("usageLoading", false);
+    }
+  };
+
   const refreshThreads = async (): Promise<void> => {
     const data = await fetchThreads();
     setState("threads", data.threads);
@@ -455,6 +477,9 @@ function createBattenStore() {
     void refreshProviders();
     void refreshMcp();
     void refreshTraces(state.activeThreadId ?? undefined);
+    if (tab === "usage" || !state.usageReport) {
+      void refreshUsage();
+    }
   };
 
   const navigateHistory = (delta: number): void => {
@@ -685,6 +710,9 @@ function createBattenStore() {
         setState("nodes", nodeResponse.nodes);
         extractLatestReports(nodeResponse.nodes, true);
         await Promise.all([refreshDiff(eventThreadId), refreshTraces(eventThreadId), refreshThreads()]);
+        if (state.view === "settings" && state.settingsTab === "usage") {
+          void refreshUsage();
+        }
         const nextPrompt = state.queuedPrompts[0];
         if (nextPrompt) {
           setState("queuedPrompts", (previous) => previous.slice(1));
@@ -1306,6 +1334,7 @@ function createBattenStore() {
     unlockWithToken,
     refreshProviders,
     refreshMcp,
+    refreshUsage,
     refreshThreads,
     refreshDiff,
     refreshTraces,

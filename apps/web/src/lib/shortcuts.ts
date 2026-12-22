@@ -1,20 +1,66 @@
 import { DEFAULT_KEYBINDINGS, type ShortcutActionId } from "@batten/protocol";
 import { isMacPlatform } from "./platform";
 
+export type ShortcutCategory = "chat" | "navigation" | "tools";
+
 export interface ShortcutDefinition {
   id: ShortcutActionId;
   label: string;
+  description: string;
+  category: ShortcutCategory;
   defaultCombo: string;
 }
 
 export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
-  { id: "commandPalette", label: "Command palette", defaultCombo: DEFAULT_KEYBINDINGS.commandPalette },
-  { id: "newThread", label: "New thread", defaultCombo: DEFAULT_KEYBINDINGS.newThread },
-  { id: "openSettings", label: "Open Settings", defaultCombo: DEFAULT_KEYBINDINGS.openSettings },
-  { id: "toggleSidebar", label: "Toggle sidebar", defaultCombo: DEFAULT_KEYBINDINGS.toggleSidebar },
-  { id: "toggleInspector", label: "Toggle inspector", defaultCombo: DEFAULT_KEYBINDINGS.toggleInspector },
-  { id: "toggleTerminal", label: "Toggle terminal", defaultCombo: DEFAULT_KEYBINDINGS.toggleTerminal },
-  { id: "forkThread", label: "Fork thread", defaultCombo: DEFAULT_KEYBINDINGS.forkThread },
+  {
+    id: "newThread",
+    label: "New thread",
+    description: "Start a fresh thread in your workspace",
+    category: "chat",
+    defaultCombo: DEFAULT_KEYBINDINGS.newThread,
+  },
+  {
+    id: "forkThread",
+    label: "Fork thread",
+    description: "Branch the current conversation from its latest turn",
+    category: "chat",
+    defaultCombo: DEFAULT_KEYBINDINGS.forkThread,
+  },
+  {
+    id: "commandPalette",
+    label: "Command palette",
+    description: "Jump to any thread, project, or setting",
+    category: "navigation",
+    defaultCombo: DEFAULT_KEYBINDINGS.commandPalette,
+  },
+  {
+    id: "openSettings",
+    label: "Open Settings",
+    description: "Open application settings",
+    category: "navigation",
+    defaultCombo: DEFAULT_KEYBINDINGS.openSettings,
+  },
+  {
+    id: "toggleSidebar",
+    label: "Toggle sidebar",
+    description: "Show or hide the left sidebar",
+    category: "navigation",
+    defaultCombo: DEFAULT_KEYBINDINGS.toggleSidebar,
+  },
+  {
+    id: "toggleInspector",
+    label: "Toggle inspector",
+    description: "Show or hide diffs, checks, and traces",
+    category: "tools",
+    defaultCombo: DEFAULT_KEYBINDINGS.toggleInspector,
+  },
+  {
+    id: "toggleTerminal",
+    label: "Toggle terminal",
+    description: "Open or close the integrated terminal",
+    category: "tools",
+    defaultCombo: DEFAULT_KEYBINDINGS.toggleTerminal,
+  },
 ];
 
 const CODE_TO_KEY: Record<string, string> = {

@@ -182,6 +182,97 @@ describe("SqliteSessionStore", () => {
       store.close();
     }
   });
+
+  test("summarizeUsage aggregates multi-provider tokens, cached variants, window filtering, and recent order", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const firstThread = store.createThread({
+        title: "First usage thread",
+        workingDirectory: "C:/workspace/batten",
+      });
+      const secondThread = store.createThread({
+        title: "Second usage thread",
+        workingDirectory: "C:/workspace/batten",
+      });
+      store.appendNode({
+        threadId: firstThread.id,
+        branchId: firstThread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "agy-main",
+        model: "gemini-helium",
+        payload: {
+          text: "First reply",
+          durationMs: 1200,
+          usage: { inputTokens: 1000, outputTokens: 200, cachedTokens: 400 },
+        },
+      });
+      store.appendNode({
+        threadId: secondThread.id,
+        branchId: secondThread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "codex-personal",
+        model: "gpt-6.3-astra",
+        payload: {
+          text: "Second reply",
+          durationMs: 800,
+          usage: { inputTokens: 500, outputTokens: 100, cachedReadTokens: 150 },
+        },
+      });
+      store.appendNode({
+        threadId: firstThread.id,
+        branchId: firstThread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "agy-main",
+        model: "gemini-helium",
+        payload: {
+          text: "Third reply",
+          durationMs: 1600,
+          usage: { inputTokens: 300, outputTokens: 50 },
+        },
+      });
+
+      const allSummary = store.summarizeUsage({ recentLimit: 10 });
+      expect(allSummary.totals).toEqual({
+        turns: 3,
+        inputTokens: 1800,
+        outputTokens: 350,
+        cachedTokens: 550,
+        totalTokens: 2150,
+        threadsCount: 2,
+      });
+      expect(allSummary.byProvider).toHaveLength(2);
+      expect(allSummary.byProvider[0]).toMatchObject({
+        profileId: "agy-main",
+        turns: 2,
+        inputTokens: 1300,
+        outputTokens: 250,
+        cachedTokens: 400,
+        totalTokens: 1550,
+        avgDurationMs: 1400,
+      });
+      expect(allSummary.byProvider[1]).toMatchObject({
+        profileId: "codex-personal",
+        turns: 1,
+        inputTokens: 500,
+        outputTokens: 100,
+        cachedTokens: 150,
+        totalTokens: 600,
+        avgDurationMs: 800,
+      });
+      expect(allSummary.recent).toHaveLength(3);
+      expect(allSummary.recent[0]?.model).toBe("gemini-helium");
+      expect(allSummary.recent[0]?.totalTokens).toBe(350);
+
+      const futureSummary = store.summarizeUsage({
+        sinceIso: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(futureSummary.totals.turns).toBe(0);
+      expect(futureSummary.byProvider).toHaveLength(0);
+      expect(futureSummary.recent).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("loadProviderProfiles and catalog", () => {

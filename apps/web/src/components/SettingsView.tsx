@@ -1,5 +1,5 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import { syncMcp, testProvider } from "../lib/api";
 import { attachDialogBackdropDismiss } from "../lib/dismiss";
 import {
@@ -8,22 +8,28 @@ import {
   normalizeShortcutCombo,
   resolveShortcut,
   SHORTCUT_DEFINITIONS,
+  type ShortcutCategory,
 } from "../lib/shortcuts";
-import type { ReasoningEffort, RuntimeProfile, ThemePreference } from "../lib/types";
+import type {
+  ExecutionMode,
+  ReasoningEffort,
+  RuntimeProfile,
+  ThemePreference,
+  UsageWindow,
+} from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   CopyIcon,
   EditIcon,
   ExternalIcon,
-  FolderIcon,
-  MonitorIcon,
-  MoonIcon,
+  GaugeIcon,
   PlusIcon,
   RetryIcon,
-  SunIcon,
   TrashIcon,
+  UndoIcon,
 } from "./Icons";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 
@@ -85,6 +91,199 @@ const EFFORT_CHOICES: Array<{ value: ReasoningEffort; label: string }> = [
   { value: "high", label: "High" },
   { value: "max", label: "Max" },
 ];
+
+const PERMISSION_CHOICES: Array<{ value: ExecutionMode; label: string; description: string }> = [
+  {
+    value: "plan",
+    label: "Plan (read-only)",
+    description: "Inspect files and propose changes without editing your workspace.",
+  },
+  {
+    value: "ask",
+    label: "Ask for approval",
+    description: "Pause and ask before applying edits or running shell commands.",
+  },
+  {
+    value: "auto",
+    label: "Approve for me",
+    description: "Run safe reversible actions automatically and ask on risky steps.",
+  },
+  {
+    value: "accept-edits",
+    label: "Full access",
+    description: "Apply edits automatically while deterministic safety guards stay active.",
+  },
+];
+
+const USAGE_WINDOW_CHOICES: Array<{ value: UsageWindow; label: string }> = [
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+  { value: "all", label: "All" },
+];
+
+const SHORTCUT_CATEGORIES: Array<{ value: "all" | ShortcutCategory; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "chat", label: "Chat" },
+  { value: "navigation", label: "Navigation" },
+  { value: "tools", label: "Tools" },
+];
+
+const SHORTCUT_GROUP_TITLES: Record<ShortcutCategory, string> = {
+  chat: "Chat",
+  navigation: "Navigation",
+  tools: "Tools",
+};
+
+function formatCompactTokens(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
+  }
+  if (value >= 1_000) {
+    return `${(value / 1_000).toFixed(value >= 100_000 ? 0 : 1)}k`;
+  }
+  return value.toLocaleString();
+}
+
+function formatDurationSeconds(durationMs: number | null): string {
+  if (durationMs === null || !Number.isFinite(durationMs)) {
+    return "";
+  }
+  if (durationMs < 1000) {
+    return `${Math.round(durationMs)}ms`;
+  }
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+function formatRelativeTime(isoString: string | null): string {
+  if (!isoString) {
+    return "never";
+  }
+  const timestamp = Date.parse(isoString);
+  if (!Number.isFinite(timestamp)) {
+    return "";
+  }
+  const deltaSeconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+  if (deltaSeconds < 60) {
+    return "just now";
+  }
+  const deltaMinutes = Math.round(deltaSeconds / 60);
+  if (deltaMinutes < 60) {
+    return `${deltaMinutes}m ago`;
+  }
+  const deltaHours = Math.round(deltaMinutes / 60);
+  if (deltaHours < 24) {
+    return `${deltaHours}h ago`;
+  }
+  const deltaDays = Math.round(deltaHours / 24);
+  return `${deltaDays}d ago`;
+}
+
+function formatCompactPath(rawPath: string): string {
+  if (rawPath.length <= 34) {
+    return rawPath;
+  }
+  return `${rawPath.slice(0, 14)}...${rawPath.slice(-17)}`;
+}
+
+function SettingsSection(props: {
+  title: string;
+  subtitle?: string;
+  action?: JSX.Element;
+  children: JSX.Element;
+}) {
+  return (
+    <section class="flex flex-col gap-2">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5">
+          <h2 class="text-[14px] font-semibold text-fg">{props.title}</h2>
+          <Show when={props.subtitle}>
+            <p class="text-[12.5px] text-muted">{props.subtitle}</p>
+          </Show>
+        </div>
+        <Show when={props.action}>{props.action}</Show>
+      </div>
+      <div class="flex flex-col gap-0.5">{props.children}</div>
+    </section>
+  );
+}
+
+function SettingsRow(props: {
+  title: string;
+  description?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <div class="py-3 px-3 -mx-3 rounded-card hover:bg-surface-2/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors">
+      <div class="flex flex-col gap-0.5 min-w-0 flex-1">
+        <span class="text-[13.5px] font-medium text-fg">{props.title}</span>
+        <Show when={props.description}>
+          <span class="text-[12.5px] text-muted">{props.description}</span>
+        </Show>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">{props.children}</div>
+    </div>
+  );
+}
+
+function SelectControl(props: {
+  ariaLabel: string;
+  value: string;
+  options: Array<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div class="relative inline-flex items-center shrink-0">
+      <select
+        aria-label={props.ariaLabel}
+        value={props.value}
+        onChange={(event) => props.onChange(event.currentTarget.value)}
+        class="appearance-none h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 pl-3 pr-7 text-[12.5px] font-medium text-fg focus:outline-none focus:border-fg transition-colors cursor-pointer"
+      >
+        <For each={props.options}>
+          {(option) => <option value={option.value}>{option.label}</option>}
+        </For>
+      </select>
+      <ChevronDownIcon class="w-3.5 h-3.5 text-muted absolute right-2.5 pointer-events-none" />
+    </div>
+  );
+}
+
+function ThemePreview(props: { variant: ThemePreference }) {
+  const isDark = () => props.variant === "dark";
+  const isSystem = () => props.variant === "system";
+  return (
+    <div class="w-full h-16 rounded-control border border-line overflow-hidden flex bg-surface">
+      <Show
+        when={isSystem()}
+        fallback={
+          <>
+            <div class={`w-1/4 h-full p-2 flex flex-col gap-1.5 ${isDark() ? "bg-fg" : "bg-surface-2"}`}>
+              <div class={`w-full h-1.5 rounded-pill ${isDark() ? "bg-surface/25" : "bg-line"}`} />
+              <div class={`w-3/4 h-1.5 rounded-pill ${isDark() ? "bg-surface/15" : "bg-line"}`} />
+            </div>
+            <div class={`flex-1 h-full p-2.5 flex flex-col gap-2 ${isDark() ? "bg-fg/95" : "bg-surface"}`}>
+              <div class={`w-1/2 h-2 rounded-pill ${isDark() ? "bg-surface/75" : "bg-fg/75"}`} />
+              <div class={`w-4/5 h-1.5 rounded-pill ${isDark() ? "bg-surface/25" : "bg-line"}`} />
+              <div class={`w-3/5 h-1.5 rounded-pill ${isDark() ? "bg-surface/20" : "bg-line"}`} />
+            </div>
+          </>
+        }
+      >
+        <div class="w-1/2 h-full p-2.5 flex flex-col gap-1.5 bg-surface">
+          <div class="w-3/5 h-2 rounded-pill bg-fg/75" />
+          <div class="w-4/5 h-1.5 rounded-pill bg-line" />
+          <div class="w-1/2 h-1.5 rounded-pill bg-line" />
+        </div>
+        <div class="w-1/2 h-full p-2.5 flex flex-col gap-1.5 bg-fg">
+          <div class="w-3/5 h-2 rounded-pill bg-surface/80" />
+          <div class="w-4/5 h-1.5 rounded-pill bg-surface/25" />
+          <div class="w-1/2 h-1.5 rounded-pill bg-surface/20" />
+        </div>
+      </Show>
+    </div>
+  );
+}
 
 function SwitchPill(props: {
   checked: boolean;
@@ -158,6 +357,8 @@ export function SettingsView() {
   const [manualFolderDraft, setManualFolderDraft] = createSignal("");
   const [pickingDefaultFolder, setPickingDefaultFolder] = createSignal(false);
   const [recordingActionId, setRecordingActionId] = createSignal<ShortcutActionId | null>(null);
+  const [shortcutFilter, setShortcutFilter] = createSignal<"all" | ShortcutCategory>("all");
+  const [usageProviderFilter, setUsageProviderFilter] = createSignal<string>("all");
 
   let scrollContainerRef: HTMLElement | undefined;
   let providerDialogRef: HTMLDialogElement | undefined;
@@ -382,6 +583,100 @@ export function SettingsView() {
     () => Object.keys(battenStore.state.settings.keybindings).length > 0,
   );
 
+  const selectedPermissionMeta = createMemo(
+    () =>
+      PERMISSION_CHOICES.find((choice) => choice.value === battenStore.state.settings.defaultMode) ??
+      PERMISSION_CHOICES[2]!,
+  );
+
+  const providerNameById = createMemo(() => {
+    const names = new Map<string, string>();
+    for (const entry of statuses()) {
+      names.set(entry.profile.id, formatProviderDisplayName(entry.profile));
+    }
+    for (const entry of battenStore.state.usageReport?.providers ?? []) {
+      names.set(entry.profileId, entry.displayName);
+    }
+    return names;
+  });
+
+  const providerDriverById = createMemo(() => {
+    const drivers = new Map<string, RuntimeProfile["driver"]>();
+    for (const entry of statuses()) {
+      drivers.set(entry.profile.id, entry.profile.driver);
+    }
+    for (const entry of battenStore.state.usageReport?.providers ?? []) {
+      if (
+        entry.driver === "acp" ||
+        entry.driver === "codex-rpc" ||
+        entry.driver === "stream-cli" ||
+        entry.driver === "native-llm"
+      ) {
+        drivers.set(entry.profileId, entry.driver);
+      }
+    }
+    return drivers;
+  });
+
+  const asProfileDriver = (rawDriver: string | undefined): RuntimeProfile["driver"] => {
+    if (
+      rawDriver === "acp" ||
+      rawDriver === "codex-rpc" ||
+      rawDriver === "stream-cli" ||
+      rawDriver === "native-llm"
+    ) {
+      return rawDriver;
+    }
+    return "acp";
+  };
+
+  const filteredUsageRecent = createMemo(() => {
+    const report = battenStore.state.usageReport;
+    if (!report) {
+      return [];
+    }
+    const filterId = usageProviderFilter();
+    if (filterId === "all") {
+      return report.recent;
+    }
+    return report.recent.filter((entry) => entry.profileId === filterId);
+  });
+
+  const shortcutGroups = createMemo(() => {
+    const activeFilter = shortcutFilter();
+    const categories: ShortcutCategory[] =
+      activeFilter === "all" ? ["chat", "navigation", "tools"] : [activeFilter];
+    return categories.map((category) => ({
+      category,
+      title: SHORTCUT_GROUP_TITLES[category],
+      items: SHORTCUT_DEFINITIONS.filter((entry) => entry.category === category),
+    }));
+  });
+
+  const sendTestNotification = () => {
+    if (typeof Notification === "undefined") {
+      battenStore.showToast("Browser notifications are unavailable");
+      return;
+    }
+    if (Notification.permission === "granted") {
+      new Notification("batten", { body: "Notifications are working." });
+      battenStore.showToast("Sent test notification");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      battenStore.showToast("Notifications are blocked in browser settings");
+      return;
+    }
+    void Notification.requestPermission().then((permission) => {
+      if (permission === "granted") {
+        new Notification("batten", { body: "Notifications are working." });
+        battenStore.showToast("Notifications enabled");
+      } else {
+        battenStore.showToast("Notification permission dismissed");
+      }
+    });
+  };
+
   createEffect(() => {
     if (!providerDialogRef) {
       return;
@@ -467,7 +762,7 @@ export function SettingsView() {
 
   return (
     <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0">
-      <div class="max-w-[680px] mx-auto px-5 sm:px-8 py-6 flex flex-col gap-6">
+      <div class="max-w-[720px] mx-auto px-6 sm:px-10 py-8 flex flex-col gap-8">
         <Show when={battenStore.state.settingsTab === "providers"}>
           <div class="flex flex-wrap items-center justify-between gap-4">
             <div class="flex flex-col gap-1">
@@ -486,32 +781,32 @@ export function SettingsView() {
             </button>
           </div>
 
-          <section class="flex flex-col gap-2">
-            <h2 class="text-[13px] font-medium text-muted">Connected</h2>
-            <div class="flex flex-col gap-1">
+          <section class="flex flex-col gap-2.5">
+            <h2 class="text-[14px] font-semibold text-fg">Connected</h2>
+            <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
               <For each={statuses()}>
                 {(entry) => {
                   const isDefault = () =>
                     battenStore.state.settings.defaultProfileId === entry.profile.id;
                   return (
-                    <div class="py-3 px-3 rounded-card bg-surface-2/50 flex flex-wrap items-center justify-between gap-3">
+                    <div class="py-2.5 px-3 rounded-control hover:bg-surface-2/60 flex flex-wrap items-center justify-between gap-3 transition-colors">
                       <div class="flex items-center gap-3 min-w-0 flex-1">
-                        <div class="w-6 h-6 flex items-center justify-center shrink-0">
+                        <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
                           <ProviderLogo
                             profile={entry.profile}
-                            class="w-[18px] h-[18px] text-fg shrink-0"
+                            class="w-4 h-4 text-fg shrink-0"
                           />
                         </div>
                         <div class="flex flex-col gap-0.5 min-w-0">
                           <span class="text-[13.5px] font-medium text-fg truncate">
                             {formatProviderDisplayName(entry.profile)}
                           </span>
-                          <span class="text-[12.5px] text-muted truncate">
+                          <span class="text-[12px] text-muted truncate">
                             Default: {formatModelDisplayName(entry.profile.defaultModel)}
                           </span>
                         </div>
                       </div>
-                      <div class="flex items-center gap-2.5 shrink-0">
+                      <div class="flex items-center gap-2 shrink-0">
                         <Show
                           when={isDefault()}
                           fallback={
@@ -529,24 +824,24 @@ export function SettingsView() {
                                     `Default set to ${formatProviderDisplayName(entry.profile)}`,
                                   );
                                 }}
-                                class="text-[12px] text-muted hover:text-fg transition-colors"
+                                class="h-7 px-2.5 rounded-pill text-[12px] text-muted hover:text-fg hover:bg-surface-hover transition-colors"
                               >
                                 Set default
                               </button>
                             </Show>
                           }
                         >
-                          <span class="text-[12px] font-medium text-fg">Default</span>
+                          <span class="h-7 px-2.5 flex items-center text-[12px] font-medium text-fg">Default</span>
                         </Show>
                         <Show
                           when={entry.ready}
                           fallback={
-                            <span class="text-[12px] text-subtle">
+                            <span class="text-[12px] text-subtle px-1">
                               {entry.missingEnvKey ? `Needs ${entry.missingEnvKey}` : "Not installed"}
                             </span>
                           }
                         >
-                          <span class="flex items-center gap-1.5 text-[12px] font-medium text-ok">
+                          <span class="flex items-center gap-1 text-[12px] font-medium text-ok px-1">
                             <CheckIcon class="w-3.5 h-3.5" />
                             <span>Ready</span>
                           </span>
@@ -554,6 +849,7 @@ export function SettingsView() {
                         <button
                           type="button"
                           aria-label={`Edit ${entry.profile.label}`}
+                          title="Edit provider"
                           onClick={() => editExistingProvider(entry.profile)}
                           class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
                         >
@@ -563,6 +859,7 @@ export function SettingsView() {
                           <button
                             type="button"
                             aria-label={`Remove ${entry.profile.label}`}
+                            title="Remove provider"
                             onClick={() => void battenStore.handleDeleteProvider(entry.profile.id)}
                             class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
                           >
@@ -576,6 +873,234 @@ export function SettingsView() {
               </For>
             </div>
           </section>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "usage"}>
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <h1 class="text-[22px] font-medium tracking-tight text-fg">Usage</h1>
+              <p class="text-[13px] text-muted">
+                Track token usage, turns, and activity across all providers.
+              </p>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <For each={USAGE_WINDOW_CHOICES}>
+                {(choice) => {
+                  const isActive = () => battenStore.state.usageWindow === choice.value;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => void battenStore.refreshUsage(choice.value)}
+                      class={`h-7 px-3 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
+                        isActive()
+                          ? "bg-action text-action-fg"
+                          : "text-muted hover:text-fg hover:bg-surface-2"
+                      }`}
+                    >
+                      {choice.label}
+                    </button>
+                  );
+                }}
+              </For>
+              <button
+                type="button"
+                aria-label="Refresh usage"
+                title="Refresh"
+                onClick={() => void battenStore.refreshUsage()}
+                class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+              >
+                <RetryIcon class={`w-3.5 h-3.5 ${battenStore.state.usageLoading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          <Show
+            when={battenStore.state.usageReport}
+            fallback={
+              <div class="rounded-card border border-line p-5 text-[13px] text-muted">
+                Loading usage summary...
+              </div>
+            }
+          >
+            {(report) => (
+              <div class="flex flex-col gap-8">
+                <div class="flex items-center justify-between gap-4 py-1">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-9 h-9 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                      <GaugeIcon class="w-4 h-4 text-fg" />
+                    </div>
+                    <div class="flex flex-col gap-0.5 min-w-0">
+                      <span class="text-[13.5px] font-medium text-fg">
+                        Unified usage across all providers
+                      </span>
+                      <span class="text-[12.5px] text-muted">
+                        {report().totals.turns > 0
+                          ? `${formatCompactTokens(report().totals.totalTokens)} tokens across ${report().totals.turns} ${report().totals.turns === 1 ? "turn" : "turns"} in ${report().totals.threadsCount} ${report().totals.threadsCount === 1 ? "thread" : "threads"}`
+                          : "No completed turns recorded in this window yet."}
+                      </span>
+                    </div>
+                  </div>
+                  <Show when={report().totals.cachedTokens > 0}>
+                    <span class="font-mono text-[12px] text-muted shrink-0">
+                      {formatCompactTokens(report().totals.cachedTokens)} cached
+                    </span>
+                  </Show>
+                </div>
+
+                <section class="flex flex-col gap-2.5">
+                  <div class="flex flex-col gap-0.5">
+                    <h2 class="text-[14px] font-semibold text-fg">By provider</h2>
+                    <p class="text-[12.5px] text-muted">
+                      Share of tokens and turns tracked locally from completed batten turns.
+                    </p>
+                  </div>
+                  <div class="rounded-card border border-line bg-surface p-5 flex flex-col gap-5">
+                    <For each={report().providers}>
+                      {(provider) => {
+                        const modelSummary = () =>
+                          provider.models.length > 0
+                            ? provider.models
+                                .slice(0, 3)
+                                .map((entry) => formatModelDisplayName(entry.model))
+                                .join(", ")
+                            : provider.ready
+                              ? "No turns yet"
+                              : "Not configured";
+                        const barWidth = () =>
+                          provider.turns > 0 ? Math.max(4, Math.min(100, provider.sharePercent)) : 0;
+                        return (
+                          <div class="flex flex-col gap-2">
+                            <div class="flex items-center justify-between gap-3">
+                              <div class="flex items-center gap-2.5 min-w-0">
+                                <ProviderLogo
+                                  profile={{
+                                    id: provider.profileId,
+                                    label: provider.displayName,
+                                    driver: asProfileDriver(provider.driver),
+                                  }}
+                                  class="w-4 h-4 text-fg shrink-0"
+                                />
+                                <div class="flex flex-col min-w-0">
+                                  <span class="text-[13.5px] font-medium text-fg truncate">
+                                    {provider.displayName}
+                                  </span>
+                                  <span class="text-[12px] text-muted truncate">{modelSummary()}</span>
+                                </div>
+                              </div>
+                              <div class="flex items-center gap-3 shrink-0 text-[12.5px]">
+                                <span class="font-mono text-fg font-medium">
+                                  {formatCompactTokens(provider.totalTokens)}
+                                </span>
+                                <span class="text-muted w-12 text-right font-mono">
+                                  {provider.sharePercent}%
+                                </span>
+                              </div>
+                            </div>
+                            <div class="h-1.5 w-full rounded-pill bg-surface-2 overflow-hidden">
+                              <div
+                                class="h-full rounded-pill bg-action transition-all duration-300"
+                                style={{ width: `${barWidth()}%` }}
+                              />
+                            </div>
+                            <Show when={provider.turns > 0}>
+                              <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-subtle font-mono">
+                                <span>
+                                  {provider.turns} {provider.turns === 1 ? "turn" : "turns"}, in {formatCompactTokens(provider.inputTokens)}, out {formatCompactTokens(provider.outputTokens)}
+                                  {provider.cachedTokens > 0
+                                    ? `, cached ${formatCompactTokens(provider.cachedTokens)}`
+                                    : ""}
+                                </span>
+                                <span>
+                                  {provider.avgDurationMs !== null
+                                    ? `avg ${formatDurationSeconds(provider.avgDurationMs)}`
+                                    : ""}
+                                  {provider.lastUsedAt
+                                    ? `${provider.avgDurationMs !== null ? ", " : ""}${formatRelativeTime(provider.lastUsedAt)}`
+                                    : ""}
+                                </span>
+                              </div>
+                            </Show>
+                          </div>
+                        );
+                      }}
+                    </For>
+                    <p class="text-[12px] text-subtle pt-1">
+                      Billing quotas and plan limits are managed separately by each external provider.
+                    </p>
+                  </div>
+                </section>
+
+                <SettingsSection
+                  title="Recent usage"
+                  subtitle="How recent turns contribute to your total usage."
+                  action={
+                    <Show when={report().recent.length > 0}>
+                      <SelectControl
+                        ariaLabel="Filter recent usage by provider"
+                        value={usageProviderFilter()}
+                        onChange={(value) => setUsageProviderFilter(value)}
+                        options={[
+                          { value: "all", label: "All providers" },
+                          ...report()
+                            .providers.filter((entry) => entry.turns > 0)
+                            .map((entry) => ({
+                              value: entry.profileId,
+                              label: entry.displayName,
+                            })),
+                        ]}
+                      />
+                    </Show>
+                  }
+                >
+                  <Show
+                    when={filteredUsageRecent().length > 0}
+                    fallback={
+                      <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
+                        No turns recorded for this selection yet.
+                      </div>
+                    }
+                  >
+                    <For each={filteredUsageRecent()}>
+                      {(entry) => (
+                        <button
+                          type="button"
+                          onClick={() => void battenStore.openThread(entry.threadId)}
+                          class="py-2.5 px-3 -mx-3 rounded-card hover:bg-surface-2/60 flex items-center justify-between gap-4 text-left transition-colors"
+                        >
+                          <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                            <ProviderLogo
+                              profile={{
+                                id: entry.profileId,
+                                label: providerNameById().get(entry.profileId) ?? entry.profileId,
+                                driver: asProfileDriver(providerDriverById().get(entry.profileId)),
+                              }}
+                              class="w-4 h-4 text-fg shrink-0"
+                            />
+                            <div class="flex flex-col gap-0.5 min-w-0">
+                              <span class="text-[13px] font-medium text-fg truncate">
+                                {entry.threadTitle}
+                              </span>
+                              <span class="text-[12px] text-muted truncate">
+                                {providerNameById().get(entry.profileId) ?? entry.profileId}, {formatModelDisplayName(entry.model)}, {formatRelativeTime(entry.createdAt)}
+                              </span>
+                            </div>
+                          </div>
+                          <div class="flex flex-col items-end gap-0.5 shrink-0 font-mono">
+                            <span class="text-[12.5px] font-medium text-fg">
+                              {formatCompactTokens(entry.totalTokens)}
+                            </span>
+                            <span class="text-[11px] text-subtle">
+                              {formatCompactTokens(entry.inputTokens)} in / {formatCompactTokens(entry.outputTokens)} out
+                            </span>
+                          </div>
+                        </button>
+                      )}
+                    </For>
+                  </Show>
+                </SettingsSection>
+              </div>
+            )}
+          </Show>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "mcp"}>
@@ -618,20 +1143,25 @@ export function SettingsView() {
             }
           >
             {(report) => (
-              <div class="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(report().canonicalPath)
-                      .then(() => battenStore.showToast("Copied config path"));
-                  }}
-                  class="self-start flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg font-mono transition-colors text-left break-all"
-                  title="Copy path"
+              <div class="flex flex-col gap-4">
+                <SettingsRow
+                  title="Canonical config"
+                  description="Source file synced across your installed AI clients."
                 >
-                  <span>{report().canonicalPath}</span>
-                  <CopyIcon class="w-3.5 h-3.5 shrink-0" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(report().canonicalPath)
+                        .then(() => battenStore.showToast("Copied config path"));
+                    }}
+                    class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 flex items-center gap-1.5 text-[12px] font-mono text-fg transition-colors"
+                    title={report().canonicalPath}
+                  >
+                    <span>{formatCompactPath(report().canonicalPath)}</span>
+                    <CopyIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+                  </button>
+                </SettingsRow>
                 <Show
                   when={report().targets.length > 0}
                   fallback={
@@ -640,16 +1170,18 @@ export function SettingsView() {
                     </div>
                   }
                 >
-                  <For each={report().targets}>
-                    {(target) => (
-                      <div class="p-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-3 text-[13px]">
-                        <span class="font-medium text-fg truncate">{target.id}</span>
-                        <span class={`shrink-0 text-[12.5px] ${target.inSync ? "text-ok" : "text-warn"}`}>
-                          {summarizeTargetDrift(target)}
-                        </span>
-                      </div>
-                    )}
-                  </For>
+                  <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
+                    <For each={report().targets}>
+                      {(target) => (
+                        <div class="px-3 py-2.5 rounded-control flex items-center justify-between gap-3 text-[13px]">
+                          <span class="font-medium text-fg truncate">{target.id}</span>
+                          <span class={`shrink-0 text-[12.5px] ${target.inSync ? "text-ok" : "text-warn"}`}>
+                            {summarizeTargetDrift(target)}
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
                 </Show>
               </div>
             )}
@@ -659,31 +1191,66 @@ export function SettingsView() {
         <Show when={battenStore.state.settingsTab === "general"}>
           <div class="flex flex-col gap-1">
             <h1 class="text-[22px] font-medium tracking-tight text-fg">General</h1>
-            <p class="text-[13px] text-muted">Default workspace folder and reasoning effort for new threads.</p>
+            <p class="text-[13px] text-muted">
+              Set default permissions, automated checks, and workspace preferences.
+            </p>
           </div>
 
-          <section class="flex flex-col gap-2.5">
-            <div class="flex flex-col gap-0.5">
-              <span class="text-[13px] font-medium text-fg">Default workspace folder</span>
-              <span class="text-[12px] text-muted">Used automatically when you open a new thread.</span>
-            </div>
-            <div class="flex items-center gap-1.5">
+          <SettingsSection title="Permissions">
+            <SettingsRow
+              title="Default permissions"
+              description={selectedPermissionMeta().description}
+            >
+              <SelectControl
+                ariaLabel="Default permissions"
+                value={battenStore.state.settings.defaultMode}
+                onChange={(value) =>
+                  void battenStore.updateSettings({ defaultMode: value as ExecutionMode })
+                }
+                options={PERMISSION_CHOICES.map((choice) => ({
+                  value: choice.value,
+                  label: choice.label,
+                }))}
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Auto-run checks after edit"
+              description="Runs .batten/verify.toml tests automatically when a turn modifies files."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.autoVerifyAfterEdit}
+                label="Auto-run checks after edit"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
+                  })
+                }
+              />
+            </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection title="Workspace">
+            <SettingsRow
+              title="Default workspace folder"
+              description="Used automatically when you open a new thread."
+            >
+              <Show when={currentDefaultFolder()}>
+                <span
+                  class="hidden sm:inline font-mono text-[12px] text-muted max-w-[210px] truncate"
+                  title={currentDefaultFolder()}
+                >
+                  {formatCompactPath(currentDefaultFolder())}
+                </span>
+              </Show>
               <button
                 type="button"
                 aria-label="Choose default workspace folder"
                 aria-busy={pickingDefaultFolder()}
                 disabled={pickingDefaultFolder()}
                 onClick={() => void handlePickDefaultFolder()}
-                class="flex-1 min-w-0 h-10 rounded-control border border-line bg-surface hover:bg-surface-2 px-3 flex items-center gap-2.5 text-left transition-colors disabled:opacity-60"
+                class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12.5px] font-medium text-fg transition-colors disabled:opacity-60"
               >
-                <FolderIcon class="w-4 h-4 text-muted shrink-0" />
-                <span
-                  class={`font-mono text-[12.5px] truncate ${
-                    currentDefaultFolder() ? "text-fg" : "text-subtle"
-                  }`}
-                >
-                  {currentDefaultFolder() || "Click to choose default folder..."}
-                </span>
+                {currentDefaultFolder() ? "Change" : "Choose"}
               </button>
               <Show when={currentDefaultFolder()}>
                 <button
@@ -691,9 +1258,9 @@ export function SettingsView() {
                   aria-label="Open default folder"
                   title="Open in Explorer"
                   onClick={() => void battenStore.triggerOpenFolderPath(currentDefaultFolder())}
-                  class="w-9 h-9 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+                  class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
                 >
-                  <ExternalIcon class="w-4 h-4" />
+                  <ExternalIcon class="w-3.5 h-3.5" />
                 </button>
               </Show>
               <button
@@ -710,13 +1277,13 @@ export function SettingsView() {
                     });
                   }
                 }}
-                class={`w-9 h-9 rounded-control flex items-center justify-center transition-colors shrink-0 ${
+                class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
                   manualFolderOpen()
                     ? "bg-surface-hover text-fg"
                     : "text-muted hover:text-fg hover:bg-surface-2"
                 }`}
               >
-                <EditIcon class="w-4 h-4" />
+                <EditIcon class="w-3.5 h-3.5" />
               </button>
               <Show when={currentDefaultFolder()}>
                 <button
@@ -724,14 +1291,14 @@ export function SettingsView() {
                   aria-label="Clear default folder"
                   title="Clear default folder"
                   onClick={() => void battenStore.setDefaultWorkspaceFolder(null)}
-                  class="w-9 h-9 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors shrink-0"
+                  class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
                 >
-                  <CloseIcon class="w-4 h-4" />
+                  <CloseIcon class="w-3.5 h-3.5" />
                 </button>
               </Show>
-            </div>
+            </SettingsRow>
             <Show when={manualFolderOpen()}>
-              <div class="flex items-center gap-2 pt-1">
+              <div class="flex items-center gap-2 pb-2">
                 <input
                   ref={manualFolderInputRef}
                   type="text"
@@ -744,42 +1311,31 @@ export function SettingsView() {
                     }
                   }}
                   placeholder="Path to default project"
-                  class="flex-1 min-w-0 h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+                  class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
                 />
                 <button
                   type="button"
                   onClick={() => void handleSaveManualFolder()}
-                  class="h-9 rounded-pill bg-action text-action-fg px-4 text-[12.5px] font-medium hover:opacity-90 transition-opacity shrink-0"
+                  class="h-8 rounded-pill bg-action text-action-fg px-4 text-[12.5px] font-medium hover:opacity-90 transition-opacity shrink-0"
                 >
                   Save
                 </button>
               </div>
             </Show>
-          </section>
-
-          <section class="flex flex-col gap-2">
-            <span class="text-[13px] font-medium text-fg">Default reasoning effort</span>
-            <div class="grid grid-cols-4 gap-2">
-              <For each={EFFORT_CHOICES}>
-                {(choice) => {
-                  const isActive = () => battenStore.state.settings.defaultEffort === choice.value;
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => void battenStore.updateSettings({ defaultEffort: choice.value })}
-                      class={`h-9 rounded-pill text-[12.5px] font-medium transition-colors ${
-                        isActive()
-                          ? "bg-action text-action-fg"
-                          : "bg-surface-2 hover:bg-surface-hover text-fg"
-                      }`}
-                    >
-                      {choice.label}
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          </section>
+            <SettingsRow
+              title="Default reasoning effort"
+              description="Balance speed and thinking depth for new turns."
+            >
+              <SelectControl
+                ariaLabel="Default reasoning effort"
+                value={battenStore.state.settings.defaultEffort}
+                onChange={(value) =>
+                  void battenStore.updateSettings({ defaultEffort: value as ReasoningEffort })
+                }
+                options={EFFORT_CHOICES}
+              />
+            </SettingsRow>
+          </SettingsSection>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "appearance"}>
@@ -787,104 +1343,38 @@ export function SettingsView() {
             <h1 class="text-[22px] font-medium tracking-tight text-fg">Appearance</h1>
             <p class="text-[13px] text-muted">Follow your system theme or pin Light or Dark.</p>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {(
               [
-                { value: "system", label: "System" },
-                { value: "light", label: "Light" },
-                { value: "dark", label: "Dark" },
-              ] as Array<{ value: ThemePreference; label: string }>
+                { value: "system", label: "System", description: "Match device setting" },
+                { value: "light", label: "Light", description: "Bright minimal surface" },
+                { value: "dark", label: "Dark", description: "Low-glare dark surface" },
+              ] as Array<{ value: ThemePreference; label: string; description: string }>
             ).map((option) => {
               const isActive = () => battenStore.state.settings.theme === option.value;
               return (
                 <button
                   type="button"
                   onClick={() => void battenStore.updateSettings({ theme: option.value })}
-                  class={`rounded-card py-3.5 px-4 text-[13px] font-medium border flex items-center justify-between gap-2 transition-colors ${
+                  class={`rounded-card p-3 border text-left flex flex-col gap-2.5 transition-colors ${
                     isActive()
-                      ? "bg-action text-action-fg border-transparent"
-                      : "bg-surface border-line text-fg hover:bg-surface-2"
+                      ? "border-fg bg-surface-2/60"
+                      : "border-line bg-surface hover:bg-surface-2/40"
                   }`}
                 >
-                  <span class="flex items-center gap-2">
-                    <Show when={option.value === "system"}>
-                      <MonitorIcon class="w-4 h-4 shrink-0" />
+                  <ThemePreview variant={option.value} />
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex flex-col">
+                      <span class="text-[13px] font-medium text-fg">{option.label}</span>
+                      <span class="text-[11.5px] text-muted">{option.description}</span>
+                    </div>
+                    <Show when={isActive()}>
+                      <CheckIcon class="w-4 h-4 text-fg shrink-0" />
                     </Show>
-                    <Show when={option.value === "light"}>
-                      <SunIcon class="w-4 h-4 shrink-0" />
-                    </Show>
-                    <Show when={option.value === "dark"}>
-                      <MoonIcon class="w-4 h-4 shrink-0" />
-                    </Show>
-                    <span>{option.label}</span>
-                  </span>
-                  <Show when={isActive()}>
-                    <CheckIcon class="w-4 h-4 shrink-0" />
-                  </Show>
+                  </div>
                 </button>
               );
             })}
-          </div>
-        </Show>
-
-        <Show when={battenStore.state.settingsTab === "checks"}>
-          <div class="flex flex-col gap-1">
-            <h1 class="text-[22px] font-medium tracking-tight text-fg">Checks</h1>
-            <p class="text-[13px] text-muted">
-              Automated tests read from <span class="font-mono text-fg">.batten/verify.toml</span> in each workspace.
-            </p>
-          </div>
-          <div class="py-3.5 px-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-4">
-            <div class="flex flex-col gap-0.5">
-              <span class="text-[13.5px] font-medium text-fg">Auto-run checks after edit</span>
-              <span class="text-[12.5px] text-muted">Runs automatically when a turn modifies files</span>
-            </div>
-            <SwitchPill
-              checked={battenStore.state.settings.autoVerifyAfterEdit}
-              label="Auto-run checks after edit"
-              onToggle={() =>
-                void battenStore.updateSettings({
-                  autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
-                })
-              }
-            />
-          </div>
-        </Show>
-
-        <Show when={battenStore.state.settingsTab === "approvals"}>
-          <div class="flex flex-col gap-1">
-            <h1 class="text-[22px] font-medium tracking-tight text-fg">Approvals</h1>
-            <p class="text-[13px] text-muted">Choose the default permission level for new threads.</p>
-          </div>
-          <div class="flex flex-col gap-2">
-            {[
-              { id: "plan", label: "Plan (read-only)", desc: "Inspect files without making edits" },
-              { id: "ask", label: "Ask for approval", desc: "Pause before edits and shell commands" },
-              { id: "auto", label: "Approve for me", desc: "Run safe reversible actions automatically" },
-              { id: "accept-edits", label: "Full access", desc: "Accept edits automatically with safety guards" },
-            ].map((option) => (
-              <button
-                type="button"
-                onClick={() =>
-                  void battenStore.updateSettings({
-                    defaultMode: option.id as typeof battenStore.state.settings.defaultMode,
-                  })
-                }
-                class={`p-3 rounded-card text-left flex items-center justify-between transition-colors ${
-                  battenStore.state.settings.defaultMode === option.id
-                    ? "bg-surface-hover"
-                    : "bg-surface-2/40 hover:bg-surface-2"
-                }`}
-              >
-                <div class="flex flex-col gap-0.5">
-                  <span class="text-[13.5px] font-medium text-fg">{option.label}</span>
-                  <span class="text-[12.5px] text-muted">{option.desc}</span>
-                </div>
-                <Show when={battenStore.state.settings.defaultMode === option.id}>
-                  <CheckIcon class="w-4 h-4 text-fg shrink-0" />
-                </Show>
-              </button>
-            ))}
           </div>
         </Show>
 
@@ -893,25 +1383,38 @@ export function SettingsView() {
             <h1 class="text-[22px] font-medium tracking-tight text-fg">Notifications</h1>
             <p class="text-[13px] text-muted">Alerts when a turn needs approval or finishes in the background.</p>
           </div>
-          <div class="py-3.5 px-3 rounded-card bg-surface-2/50 flex items-center justify-between gap-4">
-            <div class="flex flex-col gap-0.5">
-              <span class="text-[13.5px] font-medium text-fg">Enable notifications</span>
-              <span class="text-[12px] text-muted">{formatNotificationHint()}</span>
-            </div>
-            <SwitchPill
-              checked={battenStore.state.settings.notifications}
-              label="Enable notifications"
-              onToggle={() => void battenStore.toggleNotifications()}
-            />
-          </div>
+          <SettingsSection title="Desktop alerts">
+            <SettingsRow
+              title="Enable notifications"
+              description={formatNotificationHint()}
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.notifications}
+                label="Enable notifications"
+                onToggle={() => void battenStore.toggleNotifications()}
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Test notification"
+              description="Send a sample notification to confirm browser alerts work."
+            >
+              <button
+                type="button"
+                onClick={() => sendTestNotification()}
+                class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12.5px] font-medium text-fg transition-colors"
+              >
+                Send test
+              </button>
+            </SettingsRow>
+          </SettingsSection>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "shortcuts"}>
-          <div class="flex flex-wrap items-center justify-between gap-4">
+          <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="flex flex-col gap-1">
               <h1 class="text-[22px] font-medium tracking-tight text-fg">Keyboard shortcuts</h1>
               <p class="text-[13px] text-muted">
-                Click any shortcut to rebind. Press Escape to cancel.
+                Review and change keyboard shortcuts. Press Escape while recording to cancel.
               </p>
             </div>
             <Show when={hasCustomShortcuts()}>
@@ -923,143 +1426,116 @@ export function SettingsView() {
                 }}
                 class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 py-2 text-[12.5px] font-medium text-fg transition-colors shrink-0"
               >
-                Reset all
+                Reset all to defaults
               </button>
             </Show>
           </div>
-          <div class="flex flex-col gap-1.5">
-            <For each={SHORTCUT_DEFINITIONS}>
-              {(item) => {
-                const isRecording = () => recordingActionId() === item.id;
-                const isCustomized = () =>
-                  Boolean(battenStore.state.settings.keybindings[item.id]);
-                const displayText = () =>
-                  isRecording()
-                    ? "Press keys..."
-                    : formatBindingForDisplay(
-                        resolveShortcut(item.id, battenStore.state.settings.keybindings),
-                      );
+
+          <div class="flex items-center gap-1.5">
+            <For each={SHORTCUT_CATEGORIES}>
+              {(category) => {
+                const isActive = () => shortcutFilter() === category.value;
                 return (
-                  <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3 text-[13px]">
-                    <span class="text-fg">{item.label}</span>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <Show when={isCustomized() && !isRecording()}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void battenStore.updateKeybinding(item.id, null).then(() => {
-                              battenStore.showToast(`Reset ${item.label} shortcut`);
-                            });
-                          }}
-                          class="text-[12px] text-muted hover:text-fg transition-colors"
-                        >
-                          Reset
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        aria-label={`Edit shortcut for ${item.label}`}
-                        aria-pressed={isRecording()}
-                        onClick={() =>
-                          setRecordingActionId((previous) =>
-                            previous === item.id ? null : item.id,
-                          )
-                        }
-                        class={`h-7 min-w-[84px] px-2.5 rounded-control font-mono text-[11.5px] font-medium flex items-center justify-center transition-colors ${
-                          isRecording()
-                            ? "bg-action text-action-fg"
-                            : "bg-surface border border-line text-fg hover:border-fg"
-                        }`}
-                      >
-                        {displayText()}
-                      </button>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShortcutFilter(category.value)}
+                    class={`h-7 px-3 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
+                      isActive()
+                        ? "bg-action text-action-fg"
+                        : "bg-surface-2 hover:bg-surface-hover text-fg"
+                    }`}
+                  >
+                    {category.label}
+                  </button>
                 );
               }}
             </For>
           </div>
-        </Show>
 
-        <Show when={battenStore.state.settingsTab === "connections"}>
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <div class="flex flex-col gap-1">
-              <h1 class="text-[22px] font-medium tracking-tight text-fg">Connections</h1>
-              <p class="text-[13px] text-muted">Live status for the connected daemon.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void battenStore.refreshConnectionStatus()}
-              class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-2 text-[13px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
-            >
-              <RetryIcon class="w-3.5 h-3.5" />
-              <span>Refresh</span>
-            </button>
-          </div>
-          <div class="flex flex-col gap-1.5 text-[13px]">
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
-              <span class="text-muted">Status</span>
-              <span
-                class={`font-medium ${
-                  battenStore.state.connectionState === "connected" ? "text-ok" : "text-warn"
-                }`}
-              >
-                {battenStore.state.connectionState === "connected" ? "Connected" : "Reconnecting"}
-              </span>
-            </div>
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
-              <span class="text-muted">Host</span>
-              <span class="font-mono text-fg truncate">
-                {typeof window !== "undefined" ? window.location.origin : "127.0.0.1"}
-              </span>
-            </div>
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
-              <span class="text-muted">Version</span>
-              <span class="font-mono text-fg">{battenStore.state.health?.version ?? "unknown"}</span>
-            </div>
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
-              <span class="text-muted">Safety guard</span>
-              <span class="font-mono text-fg">
-                {battenStore.state.health?.guardAvailable ? "Active" : "Unavailable"}
-              </span>
-            </div>
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
-              <span class="text-muted">Guard latency (p50 / p95)</span>
-              <span class="font-mono text-fg">
-                {battenStore.state.metrics
-                  ? `${battenStore.state.metrics.guard.p50Ms}ms / ${battenStore.state.metrics.guard.p95Ms}ms`
-                  : "0ms / 0ms"}
-              </span>
-            </div>
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3">
-              <span class="text-muted">Active / Hibernated sessions</span>
-              <span class="font-mono text-fg">
-                {battenStore.state.metrics?.activeInstances ?? 0} / {battenStore.state.metrics?.hibernatedSessions ?? 0}
-              </span>
-            </div>
+          <div class="flex flex-col gap-6">
+            <For each={shortcutGroups()}>
+              {(group) => (
+                <SettingsSection title={group.title}>
+                  <For each={group.items}>
+                    {(item) => {
+                      const isRecording = () => recordingActionId() === item.id;
+                      const isCustomized = () =>
+                        Boolean(battenStore.state.settings.keybindings[item.id]);
+                      const displayText = () =>
+                        isRecording()
+                          ? "Press keys..."
+                          : formatBindingForDisplay(
+                              resolveShortcut(item.id, battenStore.state.settings.keybindings),
+                            );
+                      return (
+                        <SettingsRow title={item.label} description={item.description}>
+                          <button
+                            type="button"
+                            aria-label={`Edit shortcut for ${item.label}`}
+                            aria-pressed={isRecording()}
+                            onClick={() =>
+                              setRecordingActionId((previous) =>
+                                previous === item.id ? null : item.id,
+                              )
+                            }
+                            class={`h-7 min-w-[92px] px-2.5 rounded-pill font-mono text-[11.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                              isRecording()
+                                ? "bg-action text-action-fg"
+                                : "text-muted hover:text-fg hover:bg-surface-hover"
+                            }`}
+                          >
+                            <span>{displayText()}</span>
+                            <Show when={!isRecording()}>
+                              <EditIcon class="w-3 h-3 shrink-0" />
+                            </Show>
+                          </button>
+                          <Show when={isCustomized() && !isRecording()}>
+                            <button
+                              type="button"
+                              aria-label={`Reset ${item.label} shortcut`}
+                              title="Reset to default"
+                              onClick={() => {
+                                void battenStore.updateKeybinding(item.id, null).then(() => {
+                                  battenStore.showToast(`Reset ${item.label} shortcut`);
+                                });
+                              }}
+                              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                            >
+                              <UndoIcon class="w-3.5 h-3.5" />
+                            </button>
+                          </Show>
+                        </SettingsRow>
+                      );
+                    }}
+                  </For>
+                </SettingsSection>
+              )}
+            </For>
           </div>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "storage"}>
           <div class="flex flex-col gap-1">
-            <h1 class="text-[22px] font-medium tracking-tight text-fg">Storage &amp; Export</h1>
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Data &amp; Storage</h1>
             <p class="text-[13px] text-muted">
-              Threads are stored locally in SQLite WAL with zstd compression for large payloads.
+              Manage archived threads, local SQLite storage, and daemon diagnostics.
             </p>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px]">
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between">
-              <span class="text-muted">Active threads</span>
-              <span class="font-mono text-fg">{activeThreads().length}</span>
-            </div>
-            <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between">
-              <span class="text-muted">Archived threads</span>
-              <span class="font-mono text-fg">{archivedThreads().length}</span>
-            </div>
-          </div>
 
-          <section class="flex flex-col gap-2">
-            <h2 class="text-[13px] font-medium text-muted">Archived threads</h2>
+          <SettingsSection title="Local storage">
+            <SettingsRow title="Active threads" description="Stored locally in SQLite WAL with zstd compression.">
+              <span class="font-mono text-[13px] text-fg">{activeThreads().length}</span>
+            </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection
+            title="Archived threads"
+            subtitle={
+              archivedThreads().length > 0
+                ? `${archivedThreads().length} hidden from sidebar until restored.`
+                : "Hidden from sidebar until restored."
+            }
+          >
             <Show
               when={archivedThreads().length > 0}
               fallback={
@@ -1068,43 +1544,88 @@ export function SettingsView() {
                 </div>
               }
             >
-              <div class="flex flex-col gap-1.5">
-                <For each={archivedThreads()}>
-                  {(thread) => (
-                    <div class="px-3 py-2.5 rounded-card bg-surface-2/50 flex items-center justify-between gap-3 text-[13px]">
-                      <div class="flex flex-col gap-0.5 min-w-0">
-                        <span class="font-medium text-fg truncate">{thread.title}</span>
-                        <span class="font-mono text-[11.5px] text-muted truncate">
-                          {basenameOfPath(thread.workingDirectory)}
-                        </span>
-                      </div>
-                      <div class="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void battenStore
-                              .handleThreadPatch(thread.id, { archived: false })
-                              .then(() => battenStore.showToast("Thread restored"))
-                          }
-                          class="rounded-pill bg-surface hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
-                        >
-                          Restore
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${thread.title}`}
-                          onClick={() => void battenStore.handleThreadDelete(thread.id)}
-                          class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
-                        >
-                          <TrashIcon class="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </For>
-              </div>
+              <For each={archivedThreads()}>
+                {(thread) => (
+                  <SettingsRow
+                    title={thread.title}
+                    description={basenameOfPath(thread.workingDirectory)}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void battenStore
+                          .handleThreadPatch(thread.id, { archived: false })
+                          .then(() => battenStore.showToast("Thread restored"))
+                      }
+                      class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12px] font-medium text-fg transition-colors"
+                    >
+                      Restore
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${thread.title}`}
+                      onClick={() => void battenStore.handleThreadDelete(thread.id)}
+                      class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
+                    >
+                      <TrashIcon class="w-3.5 h-3.5" />
+                    </button>
+                  </SettingsRow>
+                )}
+              </For>
             </Show>
-          </section>
+          </SettingsSection>
+
+          <SettingsSection
+            title="Daemon & Diagnostics"
+            subtitle="Live status for the connected local daemon."
+            action={
+              <button
+                type="button"
+                onClick={() => void battenStore.refreshConnectionStatus()}
+                class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 text-fg px-3 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
+              >
+                <RetryIcon class="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+            }
+          >
+            <SettingsRow title="Connection status">
+              <span
+                class={`text-[13px] font-medium ${
+                  battenStore.state.connectionState === "connected" ? "text-ok" : "text-warn"
+                }`}
+              >
+                {battenStore.state.connectionState === "connected" ? "Connected" : "Reconnecting"}
+              </span>
+            </SettingsRow>
+            <SettingsRow title="Host">
+              <span class="font-mono text-[12.5px] text-fg">
+                {typeof window !== "undefined" ? window.location.origin : "127.0.0.1"}
+              </span>
+            </SettingsRow>
+            <SettingsRow title="Version">
+              <span class="font-mono text-[12.5px] text-fg">
+                {battenStore.state.health?.version ?? "unknown"}
+              </span>
+            </SettingsRow>
+            <SettingsRow title="Safety guard">
+              <span class="font-mono text-[12.5px] text-fg">
+                {battenStore.state.health?.guardAvailable ? "Active" : "Unavailable"}
+              </span>
+            </SettingsRow>
+            <SettingsRow title="Guard latency (p50 / p95)">
+              <span class="font-mono text-[12.5px] text-fg">
+                {battenStore.state.metrics
+                  ? `${battenStore.state.metrics.guard.p50Ms}ms / ${battenStore.state.metrics.guard.p95Ms}ms`
+                  : "0ms / 0ms"}
+              </span>
+            </SettingsRow>
+            <SettingsRow title="Active / Hibernated sessions">
+              <span class="font-mono text-[12.5px] text-fg">
+                {battenStore.state.metrics?.activeInstances ?? 0} / {battenStore.state.metrics?.hibernatedSessions ?? 0}
+              </span>
+            </SettingsRow>
+          </SettingsSection>
         </Show>
       </div>
 

@@ -290,6 +290,27 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
       expect(tracesJson.traces.length).toBeGreaterThanOrEqual(1);
       expect(tracesJson.traces[0]?.outcome).toBe("completed");
 
+      const usageResponse = await fetch(`${daemon.url}/api/usage?window=7d`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(usageResponse.status).toBe(200);
+      const usageJson = (await usageResponse.json()) as {
+        window: string;
+        totals: { turns: number; inputTokens: number; outputTokens: number; cachedTokens: number; totalTokens: number };
+        providers: Array<{ profileId: string; sharePercent: number; totalTokens: number }>;
+        recent: Array<{ threadId: string; durationMs: number | null; totalTokens: number }>;
+      };
+      expect(usageJson.window).toBe("7d");
+      expect(usageJson.totals.turns).toBe(1);
+      expect(usageJson.totals.inputTokens).toBe(100);
+      expect(usageJson.totals.outputTokens).toBe(20);
+      expect(usageJson.totals.cachedTokens).toBe(50);
+      expect(usageJson.totals.totalTokens).toBe(120);
+      expect(usageJson.providers[0]?.profileId).toBe("mock-acp");
+      expect(usageJson.providers[0]?.sharePercent).toBe(100);
+      expect(usageJson.recent[0]?.threadId).toBe(created.thread.id);
+      expect(typeof usageJson.recent[0]?.durationMs).toBe("number");
+
       const exportResponse = await fetch(
         `${daemon.url}/api/threads/${created.thread.id}/export?format=md`,
         { headers: { Cookie: cookiePair } },
