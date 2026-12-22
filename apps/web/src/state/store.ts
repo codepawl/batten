@@ -127,6 +127,7 @@ export interface BattenState {
   modelPopoverOpen: boolean;
   quickAddOpen: boolean;
   moreMenuOpen: boolean;
+  appMenuOpen: boolean;
   forkModal: ForkModalState | null;
   renameModal: { threadId: string; currentTitle: string } | null;
   moveFolderModal: { threadId: string; currentDirectory: string } | null;
@@ -237,6 +238,7 @@ function createBattenStore() {
     modelPopoverOpen: false,
     quickAddOpen: false,
     moreMenuOpen: false,
+    appMenuOpen: false,
     forkModal: null,
     renameModal: null,
     moveFolderModal: null,
@@ -408,6 +410,7 @@ function createBattenStore() {
     setState("modelPopoverOpen", false);
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
+    setState("appMenuOpen", false);
     setState("contextMenu", null);
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setState("sidebarOpen", false);
@@ -441,6 +444,7 @@ function createBattenStore() {
     setState("modelPopoverOpen", false);
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
+    setState("appMenuOpen", false);
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setState("sidebarOpen", false);
     }
@@ -459,6 +463,7 @@ function createBattenStore() {
     setState("modelPopoverOpen", false);
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
+    setState("appMenuOpen", false);
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setState("sidebarOpen", false);
     }
@@ -1308,8 +1313,9 @@ function createBattenStore() {
   };
 
   const closeAllPopovers = (
-    except?: "more" | "model" | "quickAdd" | "context",
+    except?: "appMenu" | "more" | "model" | "quickAdd" | "context",
   ): void => {
+    if (except !== "appMenu") setState("appMenuOpen", false);
     if (except !== "more") setState("moreMenuOpen", false);
     if (except !== "model") setState("modelPopoverOpen", false);
     if (except !== "quickAdd") setState("quickAddOpen", false);
