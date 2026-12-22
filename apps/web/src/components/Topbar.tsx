@@ -111,18 +111,18 @@ export function Topbar() {
             aria-label="Back"
             disabled={!canGoBack()}
             onClick={() => battenStore.navigateHistory(-1)}
-            class="w-6 h-6 rounded-control hover:bg-surface-hover disabled:opacity-40 flex items-center justify-center transition-colors"
+            class="w-7 h-7 rounded-control hover:bg-surface-hover disabled:opacity-40 flex items-center justify-center transition-colors"
           >
-            <ChevronLeftIcon class="w-3.5 h-3.5" />
+            <ChevronLeftIcon class="w-4 h-4" />
           </button>
           <button
             type="button"
             aria-label="Forward"
             disabled={!canGoForward()}
             onClick={() => battenStore.navigateHistory(1)}
-            class="w-6 h-6 rounded-control hover:bg-surface-hover disabled:opacity-40 flex items-center justify-center transition-colors"
+            class="w-7 h-7 rounded-control hover:bg-surface-hover disabled:opacity-40 flex items-center justify-center transition-colors"
           >
-            <ChevronRightIcon class="w-3.5 h-3.5" />
+            <ChevronRightIcon class="w-4 h-4" />
           </button>
         </div>
         <button
