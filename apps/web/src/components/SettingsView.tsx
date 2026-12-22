@@ -12,21 +12,17 @@ import type { ReasoningEffort, RuntimeProfile, ThemePreference } from "../lib/ty
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   CopyIcon,
-  CpuIcon,
   EditIcon,
   FolderIcon,
   MonitorIcon,
   MoonIcon,
   PlusIcon,
   RetryIcon,
-  SparkleIcon,
   SunIcon,
-  TerminalIcon,
   TrashIcon,
 } from "./Icons";
+import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 
 type TemplateChoice = "antigravity" | "codex" | "claude" | "local";
 
@@ -34,6 +30,7 @@ const TEMPLATE_PRESETS: Record<
   TemplateChoice,
   {
     label: string;
+    brand: ProviderBrand;
     defaultId: string;
     defaultName: string;
     defaultDriver: RuntimeProfile["driver"];
@@ -43,6 +40,7 @@ const TEMPLATE_PRESETS: Record<
 > = {
   antigravity: {
     label: "Antigravity",
+    brand: "antigravity",
     defaultId: "agy-custom",
     defaultName: "Antigravity",
     defaultDriver: "acp",
@@ -51,6 +49,7 @@ const TEMPLATE_PRESETS: Record<
   },
   codex: {
     label: "Codex",
+    brand: "openai",
     defaultId: "codex-custom",
     defaultName: "Codex",
     defaultDriver: "codex-rpc",
@@ -59,6 +58,7 @@ const TEMPLATE_PRESETS: Record<
   },
   claude: {
     label: "Claude Code",
+    brand: "claude",
     defaultId: "claude-custom",
     defaultName: "Claude Code",
     defaultDriver: "stream-cli",
@@ -67,6 +67,7 @@ const TEMPLATE_PRESETS: Record<
   },
   local: {
     label: "Ollama / OpenAI",
+    brand: "ollama",
     defaultId: "local-custom",
     defaultName: "Ollama (Local)",
     defaultDriver: "native-llm",
@@ -81,16 +82,6 @@ const EFFORT_CHOICES: Array<{ value: ReasoningEffort; label: string }> = [
   { value: "high", label: "High" },
   { value: "max", label: "Max" },
 ];
-
-const VERIFY_TOML_EXAMPLE = `[[checks]]
-name = "Typecheck"
-command = ["bun", "run", "typecheck"]
-required = true
-
-[[checks]]
-name = "Tests"
-command = ["bun", "test"]
-required = true`;
 
 function SwitchPill(props: {
   checked: boolean;
@@ -159,7 +150,6 @@ export function SettingsView() {
   const [testResult, setTestResult] = createSignal<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [syncingMcp, setSyncingMcp] = createSignal(false);
-  const [verifyExampleOpen, setVerifyExampleOpen] = createSignal(false);
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
   const [manualFolderDraft, setManualFolderDraft] = createSignal("");
   const [pickingDefaultFolder, setPickingDefaultFolder] = createSignal(false);
@@ -417,20 +407,11 @@ export function SettingsView() {
                   return (
                     <div class="py-3 px-3 rounded-card bg-surface-2/50 flex flex-wrap items-center justify-between gap-3">
                       <div class="flex items-center gap-3 min-w-0 flex-1">
-                        <div class="w-5 h-5 flex items-center justify-center text-muted shrink-0">
-                          <Show
-                            when={entry.profile.driver === "native-llm"}
-                            fallback={
-                              <Show
-                                when={entry.profile.driver === "codex-rpc"}
-                                fallback={<SparkleIcon class="w-4 h-4" />}
-                              >
-                                <TerminalIcon class="w-4 h-4" />
-                              </Show>
-                            }
-                          >
-                            <CpuIcon class="w-4 h-4" />
-                          </Show>
+                        <div class="w-6 h-6 flex items-center justify-center shrink-0">
+                          <ProviderLogo
+                            profile={entry.profile}
+                            class="w-[18px] h-[18px] text-fg shrink-0"
+                          />
                         </div>
                         <div class="flex flex-col gap-0.5 min-w-0">
                           <span class="text-[13.5px] font-medium text-fg truncate">
@@ -533,13 +514,14 @@ export function SettingsView() {
                 <button
                   type="button"
                   onClick={() => selectTemplate(choice)}
-                  class={`rounded-pill px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                  class={`rounded-pill px-3.5 py-1.5 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors ${
                     templateChoice() === choice
                       ? "bg-action text-action-fg"
                       : "bg-surface-2 hover:bg-surface-hover text-fg"
                   }`}
                 >
-                  {TEMPLATE_PRESETS[choice].label}
+                  <ProviderLogo brand={TEMPLATE_PRESETS[choice].brand} class="w-3.5 h-3.5 shrink-0" />
+                  <span>{TEMPLATE_PRESETS[choice].label}</span>
                 </button>
               ))}
             </div>
@@ -897,31 +879,6 @@ export function SettingsView() {
                 })
               }
             />
-          </div>
-          <div class="rounded-card bg-surface-2/40 p-3 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => setVerifyExampleOpen((previous) => !previous)}
-              class="flex items-center justify-between text-[12.5px] font-medium text-fg"
-            >
-              <span class="flex items-center gap-1.5">
-                <Show
-                  when={verifyExampleOpen()}
-                  fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted" />}
-                >
-                  <ChevronDownIcon class="w-3.5 h-3.5 text-muted" />
-                </Show>
-                <span>Example .batten/verify.toml</span>
-              </span>
-              <span class="text-[11.5px] text-subtle">
-                {verifyExampleOpen() ? "Hide" : "Show"}
-              </span>
-            </button>
-            <Show when={verifyExampleOpen()}>
-              <pre class="font-mono text-[11.5px] leading-relaxed bg-code-bg rounded-control p-3 overflow-x-auto text-fg">
-                {VERIFY_TOML_EXAMPLE}
-              </pre>
-            </Show>
           </div>
         </Show>
 

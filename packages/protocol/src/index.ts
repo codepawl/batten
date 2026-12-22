@@ -346,7 +346,7 @@ const KNOWN_MODEL_LABELS: Record<string, string> = {
 };
 
 const PROTOCOL_SUFFIX_PATTERN =
-  /\s*\((?:acp|app server rpc|stream cli|native llm|rpc|stdio|api)\)\s*$/i;
+  /\s*\((?:acp|app server rpc|stream cli|stream-json|native llm|rpc|stdio|api)\)\s*$/i;
 
 export function formatProviderDisplayName(
   profile: Pick<RuntimeProfile, "id" | "label" | "displayName">,
@@ -354,7 +354,10 @@ export function formatProviderDisplayName(
   if (profile.displayName && profile.displayName.trim().length > 0) {
     return profile.displayName.trim();
   }
-  const stripped = profile.label.replace(PROTOCOL_SUFFIX_PATTERN, "").trim();
+  const stripped = profile.label
+    .replace(PROTOCOL_SUFFIX_PATTERN, "")
+    .replace(/\s*\(Local OpenAI-compatible\)\s*$/i, " (Local)")
+    .trim();
   if (stripped.length > 0) {
     return stripped;
   }
@@ -362,7 +365,7 @@ export function formatProviderDisplayName(
 }
 
 export function formatModelDisplayName(modelId: string): string {
-  const trimmed = modelId.trim();
+  const trimmed = modelId.trim().replace(/:latest$/i, "");
   if (trimmed.length === 0) {
     return "Default model";
   }

@@ -196,10 +196,23 @@ describe("@batten/protocol schemas", () => {
         label: "Ollama (Local)",
       }),
     ).toBe("Ollama (Local)");
+    expect(
+      formatProviderDisplayName({
+        id: "claude-cli",
+        label: "Claude CLI (stream-json)",
+      }),
+    ).toBe("Claude CLI");
+    expect(
+      formatProviderDisplayName({
+        id: "local-ollama",
+        label: "Ollama (Local OpenAI-compatible)",
+      }),
+    ).toBe("Ollama (Local)");
 
     expect(formatModelDisplayName("gemini-helium")).toBe("Gemini Helium");
     expect(formatModelDisplayName("gpt-6.3-astra")).toBe("GPT-6.3 Astra");
     expect(formatModelDisplayName("qwen3-coder")).toBe("Qwen 3 Coder");
+    expect(formatModelDisplayName("qwen3-coder:latest")).toBe("Qwen 3 Coder");
     expect(formatModelDisplayName("custom-alpha-2")).toBe("Custom Alpha 2");
   });
 });

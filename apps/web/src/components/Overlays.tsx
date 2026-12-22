@@ -3,8 +3,9 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
-import type { ExecutionMode, ReasoningEffort, SearchHit } from "../lib/types";
+import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
+import { ProviderLogo } from "./ProviderLogo";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -90,6 +91,7 @@ export function ModelEffortPopover(props: {
   const modelChoices = createMemo(() => {
     const rows: Array<{
       key: string;
+      profile: RuntimeProfile;
       profileId: string;
       providerName: string;
       model: string;
@@ -112,6 +114,7 @@ export function ModelEffortPopover(props: {
       for (const model of uniqueModels) {
         rows.push({
           key: `${profile.id}:${model}`,
+          profile,
           profileId: profile.id,
           providerName,
           model,
@@ -361,11 +364,14 @@ export function ModelEffortPopover(props: {
                           : "text-fg hover:bg-surface-2"
                       }`}
                     >
-                      <div class="flex flex-col min-w-0">
-                        <span class={`text-[12.5px] truncate ${isSelected() ? "font-medium" : ""}`}>
-                          {choice.modelName}
-                        </span>
-                        <span class="text-[11px] text-subtle truncate">{choice.providerName}</span>
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <ProviderLogo profile={choice.profile} class="w-4 h-4 text-fg shrink-0" />
+                        <div class="flex flex-col min-w-0">
+                          <span class={`text-[12.5px] truncate ${isSelected() ? "font-medium" : ""}`}>
+                            {choice.modelName}
+                          </span>
+                          <span class="text-[11px] text-subtle truncate">{choice.providerName}</span>
+                        </div>
                       </div>
                       <Show when={isSelected()}>
                         <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
