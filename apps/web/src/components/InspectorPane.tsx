@@ -45,7 +45,7 @@ export function InspectorPane() {
 
   return (
     <Show when={battenStore.state.inspectorOpen}>
-      <aside class="w-[412px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport">
+      <aside class="fixed lg:static inset-y-[44px] right-0 z-30 w-[min(412px,100vw-16px)] lg:w-[412px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport">
         <div class="px-4 pt-2.5 bg-surface-2/40 flex items-center gap-5 text-[13px] shrink-0">
           <button
             type="button"

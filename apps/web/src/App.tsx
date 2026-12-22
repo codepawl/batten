@@ -99,7 +99,7 @@ export function App() {
           <ForkModal />
           <ContextMenus />
           <Show when={battenStore.state.toast}>
-            <div class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass">
+            <div class="fixed top-[52px] left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none">
               {battenStore.state.toast}
             </div>
           </Show>

@@ -104,7 +104,7 @@ export function Sidebar() {
 
   return (
     <Show when={battenStore.state.sidebarOpen}>
-      <aside class="w-[254px] shrink-0 flex flex-col pt-1 pb-1 px-1 min-h-0">
+      <aside class="fixed md:static inset-y-[44px] left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-1 pb-1 px-2 md:px-1 min-h-0 shadow-glass md:shadow-none">
         <Show
           when={battenStore.state.view === "settings"}
           fallback={

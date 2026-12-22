@@ -50,9 +50,9 @@ export function NewThreadView() {
   });
 
   return (
-    <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col items-center justify-center pb-12 px-8 shadow-viewport overflow-hidden">
-      <div class="w-full max-w-[640px] flex flex-col items-center gap-5">
-        <h1 class="text-[28px] font-medium tracking-tight text-fg text-balance">
+    <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col items-center justify-center pb-12 px-4 sm:px-8 shadow-viewport overflow-hidden min-w-0">
+      <div class="w-full max-w-[640px] flex flex-col items-center gap-5 min-w-0">
+        <h1 class="text-[24px] sm:text-[28px] font-medium tracking-tight text-fg text-balance text-center">
           What are we working on?
         </h1>
 
@@ -71,8 +71,8 @@ export function NewThreadView() {
             class="w-full resize-none bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none min-h-6"
           />
 
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <button
                 type="button"
                 aria-label="Add context"

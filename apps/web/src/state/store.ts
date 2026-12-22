@@ -177,6 +177,9 @@ function createBattenStore() {
     settingsTab: "providers",
     sidebarOpen: (() => {
       try {
+        if (typeof window !== "undefined" && window.innerWidth < 768) {
+          return false;
+        }
         return localStorage.getItem("batten-sidebar") !== "closed";
       } catch {
         return true;
@@ -342,28 +345,35 @@ function createBattenStore() {
     }
   };
 
-  const extractLatestReports = (nodes: SessionNode[]): void => {
+  const extractLatestReports = (nodes: SessionNode[], preserveExisting = false): void => {
     const lastVerifyNode = [...nodes]
       .reverse()
       .find(
         (node) =>
           node.kind === "system_note" && node.payload["subtype"] === "verify_report",
       );
-    setState(
-      "latestVerify",
-      lastVerifyNode ? (lastVerifyNode.payload["report"] as VerifyGateReport) : null,
-    );
+    if (lastVerifyNode) {
+      setState("latestVerify", lastVerifyNode.payload["report"] as VerifyGateReport);
+      return;
+    }
+    if (!preserveExisting) {
+      setState("latestVerify", null);
+    }
   };
 
   const openThread = async (
     threadId: string,
     options: { skipHistory?: boolean; branchId?: string } = {},
   ): Promise<void> => {
+    const previousThreadId = state.activeThreadId;
     const targetThread = state.threads.find((entry) => entry.id === threadId);
     const branchId = options.branchId ?? targetThread?.activeBranchId;
     setState("view", "thread");
     setState("activeThreadId", threadId);
     setState("activeBranchId", branchId ?? null);
+    if (previousThreadId !== threadId) {
+      setState("latestVerify", null);
+    }
     setState("inspectorOpen", true);
     setState("modelPopoverOpen", false);
     setState("quickAddOpen", false);
@@ -378,7 +388,7 @@ function createBattenStore() {
         fetchApprovals(),
       ]);
       setState("nodes", nodeRes.nodes);
-      extractLatestReports(nodeRes.nodes);
+      extractLatestReports(nodeRes.nodes, previousThreadId === threadId);
       setState("pendingApprovals", approvalsRes.approvals);
       void refreshDiff(threadId);
       void refreshTraces(threadId);
@@ -624,7 +634,7 @@ function createBattenStore() {
       void (async () => {
         const nodeResponse = await fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined);
         setState("nodes", nodeResponse.nodes);
-        extractLatestReports(nodeResponse.nodes);
+        extractLatestReports(nodeResponse.nodes, true);
         await Promise.all([refreshDiff(eventThreadId), refreshTraces(eventThreadId), refreshThreads()]);
         const nextPrompt = state.queuedPrompts[0];
         if (nextPrompt) {

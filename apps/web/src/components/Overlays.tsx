@@ -300,6 +300,7 @@ const SEARCH_KIND_LABELS: Record<string, string> = {
 
 export function CommandPalette() {
   let dialogRef: HTMLDialogElement | undefined;
+  let searchInputRef: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
   const [searchHits, setSearchHits] = createSignal<SearchHit[]>([]);
 
@@ -313,6 +314,9 @@ export function CommandPalette() {
       if (!dialogRef.open) {
         dialogRef.showModal();
       }
+      queueMicrotask(() => {
+        searchInputRef?.focus();
+      });
     } else if (dialogRef.open) {
       dialogRef.close();
     }
@@ -374,6 +378,7 @@ export function CommandPalette() {
         <div class="flex items-center gap-2.5 flex-1">
           <SearchIcon class="w-4 h-4 text-muted shrink-0" />
           <input
+            ref={searchInputRef}
             type="text"
             role="searchbox"
             aria-label="Search threads, projects, or commands"

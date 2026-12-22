@@ -75,8 +75,8 @@ export function Topbar() {
   };
 
   return (
-    <header class="h-[44px] px-3 flex items-center justify-between shrink-0 relative">
-      <div class="flex items-center gap-1.5">
+    <header class="h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 relative min-w-0">
+      <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
         <button
           type="button"
           aria-label="Toggle sidebar"
@@ -89,7 +89,7 @@ export function Topbar() {
         >
           <SidebarIcon class="w-4 h-4" />
         </button>
-        <div class="flex items-center gap-0.5 text-muted">
+        <div class="hidden sm:flex items-center gap-0.5 text-muted">
           <button
             type="button"
             aria-label="Back"
@@ -111,34 +111,35 @@ export function Topbar() {
         </div>
         <button
           type="button"
+          aria-label="batten home"
           onClick={() => battenStore.openNewThread()}
-          class="flex items-center gap-2 pl-1.5 hover:opacity-80 transition-opacity"
+          class="flex items-center gap-2 pl-0.5 sm:pl-1.5 hover:opacity-80 transition-opacity"
         >
           <img src="/brand/codepawl-mark.svg" alt="CodePawl" class="w-4 h-4 shrink-0" />
-          <span class="font-wordmark font-semibold text-[15px] tracking-tight text-fg">batten</span>
+          <span class="hidden sm:inline font-wordmark font-semibold text-[15px] tracking-tight text-fg">batten</span>
         </button>
       </div>
 
       <button
         type="button"
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class="h-8 w-full max-w-[470px] mx-4 rounded-pill bg-surface border border-line px-3.5 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
+        class="h-8 flex-1 min-w-0 max-w-[470px] mx-1 sm:mx-4 rounded-pill bg-surface border border-line px-2.5 sm:px-3.5 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
       >
-        <div class="flex items-center gap-2 text-[12px] truncate min-w-0">
-          <span class="font-mono text-muted shrink-0">{omniboxLeft()}</span>
-          <span class="text-line shrink-0">|</span>
+        <div class="flex items-center gap-1.5 sm:gap-2 text-[12px] truncate min-w-0">
+          <span class="hidden sm:inline font-mono text-muted shrink-0">{omniboxLeft()}</span>
+          <span class="hidden sm:inline text-line shrink-0">|</span>
           <span class="text-fg font-medium truncate">{omniboxRight()}</span>
         </div>
-        <span class="font-mono text-[11px] text-subtle shrink-0 pl-2">Cmd+K</span>
+        <span class="hidden sm:inline font-mono text-[11px] text-subtle shrink-0 pl-2">Cmd+K</span>
       </button>
 
-      <div class="flex items-center gap-1 relative">
+      <div class="flex items-center gap-0.5 sm:gap-1 relative shrink-0">
         <button
           type="button"
           aria-label="Open folder"
           title="Open folder"
           onClick={() => void battenStore.triggerOpenExternal("folder")}
-          class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+          class="hidden sm:flex w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover items-center justify-center transition-colors"
         >
           <FolderIcon class="w-4 h-4" />
         </button>
@@ -202,7 +203,7 @@ export function Topbar() {
             </button>
           </div>
         </Show>
-        <div class="w-px h-4 bg-line mx-1" />
+        <div class="hidden sm:block w-px h-4 bg-line mx-1" />
         <button
           type="button"
           aria-label="Toggle inspector"
