@@ -1,6 +1,7 @@
 import { formatModelDisplayName, formatProviderDisplayName } from "@batten/protocol";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { searchNodes } from "../lib/api";
+import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import type { ExecutionMode, ReasoningEffort, SearchHit } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -47,7 +48,20 @@ const PERMISSION_OPTIONS: Array<{
   { mode: "accept-edits", label: "Full access", danger: true },
 ];
 
-export function ModelEffortPopover() {
+export function ModelEffortPopover(props: {
+  anchorEl?: () => HTMLElement | undefined;
+  placement?: "top" | "bottom";
+}) {
+  let popoverRef: HTMLDivElement | undefined;
+
+  onMount(() => {
+    const cleanup = attachDismissHandlers(
+      () => [popoverRef, props.anchorEl?.()],
+      () => battenStore.setState("modelPopoverOpen", false),
+    );
+    onCleanup(cleanup);
+  });
+
   const profiles = createMemo(() => battenStore.state.providers?.profiles ?? []);
   const activeProfile = createMemo(
     () => profiles().find((entry) => entry.id === battenStore.state.selectedProfileId) ?? null,
@@ -66,7 +80,14 @@ export function ModelEffortPopover() {
   };
 
   return (
-    <div class="absolute right-0 bottom-[calc(100%+8px)] z-40 w-[360px] max-w-[calc(100vw-40px)] rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2">
+    <div
+      ref={popoverRef}
+      class={`absolute right-0 z-40 w-[360px] max-w-[calc(100vw-40px)] rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2 overflow-y-auto ${
+        props.placement === "bottom"
+          ? "top-[calc(100%+8px)] max-h-[calc(50dvh-56px)]"
+          : "bottom-[calc(100%+8px)] max-h-[calc(100dvh-160px)]"
+      }`}
+    >
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 text-[13px] font-medium text-fg truncate">
           <span>{activeProfile() ? formatProviderDisplayName(activeProfile()!) : "AI"}</span>
@@ -186,7 +207,20 @@ export function ModelEffortPopover() {
   );
 }
 
-export function QuickAddMcpPopover() {
+export function QuickAddMcpPopover(props: {
+  anchorEl?: () => HTMLElement | undefined;
+  placement?: "top" | "bottom";
+}) {
+  let popoverRef: HTMLDivElement | undefined;
+
+  onMount(() => {
+    const cleanup = attachDismissHandlers(
+      () => [popoverRef, props.anchorEl?.()],
+      () => battenStore.setState("quickAddOpen", false),
+    );
+    onCleanup(cleanup);
+  });
+
   const mcpNames = createMemo(() => {
     const report = battenStore.state.mcpDrift;
     if (!report || report.targets.length === 0) {
@@ -205,15 +239,22 @@ export function QuickAddMcpPopover() {
     !battenStore.state.settings.disabledMcpServers.includes(name);
 
   return (
-    <div class="absolute left-0 bottom-[calc(100%+8px)] z-40 w-[240px] rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-2 flex flex-col gap-1">
-      <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Add</div>
+    <div
+      ref={popoverRef}
+      class={`absolute left-0 z-40 w-[240px] rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 overflow-y-auto ${
+        props.placement === "bottom"
+          ? "top-[calc(100%+8px)] max-h-[calc(50dvh-56px)]"
+          : "bottom-[calc(100%+8px)] max-h-[calc(100dvh-160px)]"
+      }`}
+    >
+      <div class="px-2.5 py-0.5 text-[11px] font-medium text-subtle">Add</div>
       <button
         type="button"
         onClick={() => {
           battenStore.setState("quickAddOpen", false);
           battenStore.setState("composerDraft", (previous) => `${previous}@`);
         }}
-        class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[13px] text-fg transition-colors"
+        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
         <FileIcon class="w-3.5 h-3.5 text-muted" />
         <span>Files and folders</span>
@@ -231,7 +272,7 @@ export function QuickAddMcpPopover() {
             });
           }
         }}
-        class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[13px] text-fg transition-colors"
+        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
         <ForkIcon class="w-3.5 h-3.5 text-muted" />
         <span>Fork thread</span>
@@ -242,7 +283,7 @@ export function QuickAddMcpPopover() {
           battenStore.setState("selectedMode", "plan");
           battenStore.setState("quickAddOpen", false);
         }}
-        class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[13px] text-fg transition-colors"
+        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
         <ChecklistIcon class="w-3.5 h-3.5 text-muted" />
         <span>Plan</span>
@@ -257,16 +298,16 @@ export function QuickAddMcpPopover() {
             void battenStore.triggerCritic(battenStore.state.activeThreadId);
           }
         }}
-        class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[13px] text-fg transition-colors"
+        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
       >
         <CodeIcon class="w-3.5 h-3.5 text-muted" />
         <span>Code review</span>
       </button>
 
-      <div class="px-2.5 pt-2 pb-1 text-[11px] font-medium text-subtle">MCP &amp; Tools</div>
+      <div class="px-2.5 pt-1.5 pb-0.5 text-[11px] font-medium text-subtle">MCP &amp; Tools</div>
       <For each={mcpNames()}>
         {(name) => (
-          <div class="px-2.5 py-1.5 rounded-control flex items-center justify-between text-[12.5px]">
+          <div class="px-2.5 py-1 rounded-control flex items-center justify-between text-[12px]">
             <span class={`font-mono ${isEnabled(name) ? "text-fg" : "text-muted"}`}>{name}</span>
             <button
               type="button"
@@ -361,17 +402,20 @@ export function CommandPalette() {
 
   const closePalette = () => battenStore.setState("cmdkOpen", false);
 
+  createEffect(() => {
+    if (!dialogRef || !battenStore.state.cmdkOpen) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(dialogRef, closePalette);
+    onCleanup(cleanup);
+  });
+
   return (
     <dialog
       ref={dialogRef}
       closedby="any"
       aria-label="Command palette"
       onClose={() => closePalette()}
-      onClick={(event) => {
-        if (event.target === dialogRef) {
-          closePalette();
-        }
-      }}
       class="m-auto mt-[104px] w-[560px] max-w-[calc(100vw-32px)] rounded-plate bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-0 text-fg overflow-hidden"
     >
       <div class="px-4 py-3 bg-surface/60 flex items-center justify-between gap-3">
@@ -551,17 +595,20 @@ export function ForkModal() {
 
   const closeModal = () => battenStore.setState("forkModal", null);
 
+  createEffect(() => {
+    if (!dialogRef || !battenStore.state.forkModal) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(dialogRef, closeModal);
+    onCleanup(cleanup);
+  });
+
   return (
     <dialog
       ref={dialogRef}
       closedby="any"
       aria-labelledby="fork-modal-title"
       onClose={() => closeModal()}
-      onClick={(event) => {
-        if (event.target === dialogRef) {
-          closeModal();
-        }
-      }}
       class="m-auto w-[420px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
     >
       <div class="p-4 flex flex-col gap-3">
@@ -650,6 +697,24 @@ export function ForkModal() {
 export function ContextMenus() {
   const menu = () => battenStore.state.contextMenu;
   const closeMenu = () => battenStore.setState("contextMenu", null);
+
+  createEffect(() => {
+    if (!menu()) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeMenu();
+      }
+    };
+    const handleBlur = () => closeMenu();
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("blur", handleBlur);
+    onCleanup(() => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("blur", handleBlur);
+    });
+  });
 
   return (
     <Show when={menu()}>

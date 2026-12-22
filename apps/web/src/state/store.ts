@@ -976,6 +976,8 @@ function createBattenStore() {
     if (!threadId) {
       if (target === "terminal") {
         setState("terminalOpen", true);
+      } else {
+        showToast("Open a thread first");
       }
       return;
     }
@@ -1089,6 +1091,15 @@ function createBattenStore() {
     }
   };
 
+  const closeAllPopovers = (
+    except?: "more" | "model" | "quickAdd" | "context",
+  ): void => {
+    if (except !== "more") setState("moreMenuOpen", false);
+    if (except !== "model") setState("modelPopoverOpen", false);
+    if (except !== "quickAdd") setState("quickAddOpen", false);
+    if (except !== "context") setState("contextMenu", null);
+  };
+
   const handleDeleteProvider = async (providerId: string): Promise<void> => {
     try {
       await deleteProvider(providerId);
@@ -1134,6 +1145,7 @@ function createBattenStore() {
     handleThreadDelete,
     handleSaveProvider,
     handleDeleteProvider,
+    closeAllPopovers,
   };
 }
 

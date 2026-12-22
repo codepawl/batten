@@ -104,6 +104,11 @@ export function Sidebar() {
 
   return (
     <Show when={battenStore.state.sidebarOpen}>
+      <div
+        aria-hidden="true"
+        onClick={() => battenStore.setState("sidebarOpen", false)}
+        class="fixed md:hidden inset-x-0 inset-y-[44px] z-20 bg-fg/15"
+      />
       <aside class="fixed md:static inset-y-[44px] left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-1 pb-1 px-2 md:px-1 min-h-0 shadow-glass md:shadow-none">
         <Show
           when={battenStore.state.view === "settings"}

@@ -33,7 +33,11 @@ export function App() {
       }
       if (mod && event.shiftKey && lower === "i") {
         event.preventDefault();
-        battenStore.setState("inspectorOpen", (previous) => !previous);
+        const next = !battenStore.state.inspectorOpen;
+        battenStore.setState("inspectorOpen", next);
+        if (next) {
+          void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
+        }
         return;
       }
       if (mod && event.key === "`") {
@@ -84,16 +88,22 @@ export function App() {
           <Topbar />
           <div class="flex-1 flex gap-2.5 px-2.5 pb-2.5 min-h-0">
             <Sidebar />
-            <Show when={battenStore.state.view === "new-thread"}>
-              <NewThreadView />
-            </Show>
-            <Show when={battenStore.state.view === "thread"}>
-              <ChatCanvas />
-              <InspectorPane />
-            </Show>
-            <Show when={battenStore.state.view === "settings"}>
-              <SettingsView />
-            </Show>
+            <div
+              class={`flex-1 flex min-w-0 min-h-0 ${
+                battenStore.state.inspectorOpen ? "hidden lg:flex" : ""
+              }`}
+            >
+              <Show when={battenStore.state.view === "new-thread"}>
+                <NewThreadView />
+              </Show>
+              <Show when={battenStore.state.view === "thread"}>
+                <ChatCanvas />
+              </Show>
+              <Show when={battenStore.state.view === "settings"}>
+                <SettingsView />
+              </Show>
+            </div>
+            <InspectorPane />
           </div>
           <CommandPalette />
           <ForkModal />

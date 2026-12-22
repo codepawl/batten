@@ -3,8 +3,9 @@ import {
   formatProviderDisplayName,
 } from "@batten/protocol";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { searchFiles } from "../lib/api";
+import { attachDismissHandlers } from "../lib/dismiss";
 import type { SessionNode, StreamingTurnState } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
@@ -160,12 +161,31 @@ function groupNodesIntoTimeline(
 
 export function ChatCanvas() {
   let scrollElementRef: HTMLDivElement | undefined;
+  let composerBoxRef: HTMLDivElement | undefined;
+  let slashMenuRef: HTMLDivElement | undefined;
+  let fileMenuRef: HTMLDivElement | undefined;
+  let quickAddButtonRef: HTMLButtonElement | undefined;
+  let modelButtonRef: HTMLButtonElement | undefined;
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
   const [fileSuggestions, setFileSuggestions] = createSignal<string[]>([]);
   const [slashOpen, setSlashOpen] = createSignal(false);
+
+  createEffect(() => {
+    if (!slashOpen() && fileSuggestions().length === 0) {
+      return;
+    }
+    const cleanup = attachDismissHandlers(
+      () => [composerBoxRef, slashMenuRef, fileMenuRef],
+      () => {
+        setSlashOpen(false);
+        setFileSuggestions([]);
+      },
+    );
+    onCleanup(cleanup);
+  });
 
   const timelineItems = createMemo(() =>
     groupNodesIntoTimeline(battenStore.state.nodes, battenStore.state.streamingTurn),
@@ -690,7 +710,10 @@ export function ChatCanvas() {
         </Show>
 
         <Show when={fileSuggestions().length > 0}>
-          <div class="absolute bottom-[98px] left-6 z-30 w-80 rounded-card bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5">
+          <div
+            ref={fileMenuRef}
+            class="absolute bottom-[98px] left-6 z-30 w-80 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5"
+          >
             <For each={fileSuggestions()}>
               {(filePath) => (
                 <button
@@ -706,7 +729,10 @@ export function ChatCanvas() {
         </Show>
 
         <Show when={slashOpen()}>
-          <div class="absolute bottom-[98px] left-6 z-30 w-60 rounded-card bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]">
+          <div
+            ref={slashMenuRef}
+            class="absolute bottom-[98px] left-6 z-30 w-60 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+          >
             {[
               { cmd: "/checks", desc: "Run workspace checks" },
               { cmd: "/review", desc: "Run code review" },
@@ -727,7 +753,10 @@ export function ChatCanvas() {
           </div>
         </Show>
 
-        <div class="w-full rounded-composer border border-line bg-surface px-4 pt-3 pb-2.5 shadow-viewport flex flex-col gap-2 relative">
+        <div
+          ref={composerBoxRef}
+          class="w-full rounded-composer border border-line bg-surface px-4 pt-3 pb-2.5 shadow-viewport flex flex-col gap-2 relative"
+        >
           <textarea
             rows={1}
             value={battenStore.state.composerDraft}
@@ -746,11 +775,14 @@ export function ChatCanvas() {
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <button
+                ref={quickAddButtonRef}
                 type="button"
                 aria-label="Add context"
+                aria-expanded={battenStore.state.quickAddOpen}
                 onClick={() => {
-                  battenStore.setState("modelPopoverOpen", false);
-                  battenStore.setState("quickAddOpen", (previous) => !previous);
+                  const next = !battenStore.state.quickAddOpen;
+                  battenStore.closeAllPopovers(next ? "quickAdd" : undefined);
+                  battenStore.setState("quickAddOpen", next);
                 }}
                 class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
               >
@@ -759,10 +791,13 @@ export function ChatCanvas() {
             </div>
             <div class="flex items-center gap-2">
               <button
+                ref={modelButtonRef}
                 type="button"
+                aria-expanded={battenStore.state.modelPopoverOpen}
                 onClick={() => {
-                  battenStore.setState("quickAddOpen", false);
-                  battenStore.setState("modelPopoverOpen", (previous) => !previous);
+                  const next = !battenStore.state.modelPopoverOpen;
+                  battenStore.closeAllPopovers(next ? "model" : undefined);
+                  battenStore.setState("modelPopoverOpen", next);
                 }}
                 class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
               >
@@ -781,10 +816,10 @@ export function ChatCanvas() {
             </div>
           </div>
           <Show when={battenStore.state.quickAddOpen}>
-            <QuickAddMcpPopover />
+            <QuickAddMcpPopover anchorEl={() => quickAddButtonRef} />
           </Show>
           <Show when={battenStore.state.modelPopoverOpen}>
-            <ModelEffortPopover />
+            <ModelEffortPopover anchorEl={() => modelButtonRef} />
           </Show>
         </div>
       </div>

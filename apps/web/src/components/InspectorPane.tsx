@@ -5,6 +5,7 @@ import {
   CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloseIcon,
   CollapseAllIcon,
   DiffIcon,
   FileIcon,
@@ -45,7 +46,7 @@ export function InspectorPane() {
 
   return (
     <Show when={battenStore.state.inspectorOpen}>
-      <aside class="fixed lg:static inset-y-[44px] right-0 z-30 w-[min(412px,100vw-16px)] lg:w-[412px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport">
+      <aside class="flex-1 lg:flex-none lg:w-[412px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0">
         <div class="px-4 pt-2.5 bg-surface-2/40 flex items-center gap-5 text-[13px] shrink-0">
           <button
             type="button"
@@ -87,6 +88,14 @@ export function InspectorPane() {
           >
             <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
             <span>Trace</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Close inspector"
+            onClick={() => battenStore.setState("inspectorOpen", false)}
+            class="lg:hidden ml-auto mb-2 w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+          >
+            <CloseIcon class="w-3.5 h-3.5" />
           </button>
         </div>
 

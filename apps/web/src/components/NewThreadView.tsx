@@ -1,5 +1,6 @@
 import { formatModelDisplayName } from "@batten/protocol";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { attachDismissHandlers } from "../lib/dismiss";
 import type { WorkspaceMode } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -10,6 +11,7 @@ import {
   PlusIcon,
 } from "./Icons";
 import { ModelEffortPopover, QuickAddMcpPopover } from "./Overlays";
+import { TerminalDrawer } from "./TerminalDrawer";
 
 const MODE_LABELS: Record<WorkspaceMode, string> = {
   direct: "Direct",
@@ -29,6 +31,21 @@ const EFFORT_LABELS: Record<string, string> = {
 
 export function NewThreadView() {
   const [projectPickerOpen, setProjectPickerOpen] = createSignal(false);
+  let projectButtonRef: HTMLButtonElement | undefined;
+  let projectMenuRef: HTMLDivElement | undefined;
+  let quickAddButtonRef: HTMLButtonElement | undefined;
+  let modelButtonRef: HTMLButtonElement | undefined;
+
+  createEffect(() => {
+    if (!projectPickerOpen()) {
+      return;
+    }
+    const cleanup = attachDismissHandlers(
+      () => [projectButtonRef, projectMenuRef],
+      () => setProjectPickerOpen(false),
+    );
+    onCleanup(cleanup);
+  });
 
   const readyCount = createMemo(
     () => (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready).length,
@@ -50,7 +67,8 @@ export function NewThreadView() {
   });
 
   return (
-    <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col items-center justify-center pb-12 px-4 sm:px-8 shadow-viewport overflow-hidden min-w-0">
+    <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col shadow-viewport overflow-hidden min-w-0">
+      <div class="flex-1 w-full flex flex-col items-center justify-center pb-24 px-4 sm:px-8 min-h-0">
       <div class="w-full max-w-[640px] flex flex-col items-center gap-5 min-w-0">
         <h1 class="text-[24px] sm:text-[28px] font-medium tracking-tight text-fg text-balance text-center">
           What are we working on?
@@ -74,11 +92,15 @@ export function NewThreadView() {
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <button
+                ref={quickAddButtonRef}
                 type="button"
                 aria-label="Add context"
+                aria-expanded={battenStore.state.quickAddOpen}
                 onClick={() => {
-                  battenStore.setState("modelPopoverOpen", false);
-                  battenStore.setState("quickAddOpen", (previous) => !previous);
+                  const next = !battenStore.state.quickAddOpen;
+                  setProjectPickerOpen(false);
+                  battenStore.closeAllPopovers(next ? "quickAdd" : undefined);
+                  battenStore.setState("quickAddOpen", next);
                 }}
                 class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
               >
@@ -87,9 +109,15 @@ export function NewThreadView() {
 
               <div class="relative">
                 <button
+                  ref={projectButtonRef}
                   type="button"
                   aria-label="Select project and worktree"
-                  onClick={() => setProjectPickerOpen((previous) => !previous)}
+                  aria-expanded={projectPickerOpen()}
+                  onClick={() => {
+                    const next = !projectPickerOpen();
+                    battenStore.closeAllPopovers();
+                    setProjectPickerOpen(next);
+                  }}
                   class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
                 >
                   <FolderIcon class="w-3.5 h-3.5 text-muted" />
@@ -99,7 +127,10 @@ export function NewThreadView() {
                   <ChevronDownIcon class="w-3 h-3" />
                 </button>
                 <Show when={projectPickerOpen()}>
-                  <div class="absolute left-0 top-9 z-40 w-80 rounded-card bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2.5">
+                  <div
+                    ref={projectMenuRef}
+                    class="absolute left-0 top-9 z-40 w-80 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2.5"
+                  >
                     <div class="flex flex-col gap-1">
                       <label class="text-[11.5px] font-medium text-subtle">Workspace folder</label>
                       <input
@@ -138,10 +169,14 @@ export function NewThreadView() {
 
             <div class="flex items-center gap-2">
               <button
+                ref={modelButtonRef}
                 type="button"
+                aria-expanded={battenStore.state.modelPopoverOpen}
                 onClick={() => {
-                  battenStore.setState("quickAddOpen", false);
-                  battenStore.setState("modelPopoverOpen", (previous) => !previous);
+                  const next = !battenStore.state.modelPopoverOpen;
+                  setProjectPickerOpen(false);
+                  battenStore.closeAllPopovers(next ? "model" : undefined);
+                  battenStore.setState("modelPopoverOpen", next);
                 }}
                 class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
               >
@@ -161,10 +196,10 @@ export function NewThreadView() {
             </div>
           </div>
           <Show when={battenStore.state.quickAddOpen}>
-            <QuickAddMcpPopover />
+            <QuickAddMcpPopover anchorEl={() => quickAddButtonRef} placement="bottom" />
           </Show>
           <Show when={battenStore.state.modelPopoverOpen}>
-            <ModelEffortPopover />
+            <ModelEffortPopover anchorEl={() => modelButtonRef} placement="bottom" />
           </Show>
         </div>
 
@@ -189,6 +224,8 @@ export function NewThreadView() {
           </div>
         </Show>
       </div>
+      </div>
+      <TerminalDrawer />
     </main>
   );
 }

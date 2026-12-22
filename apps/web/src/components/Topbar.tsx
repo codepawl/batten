@@ -1,5 +1,6 @@
-import { createMemo, Show } from "solid-js";
+import { createEffect, createMemo, onCleanup, Show } from "solid-js";
 import { exportThread } from "../lib/api";
+import { attachDismissHandlers } from "../lib/dismiss";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   ChevronLeftIcon,
@@ -25,6 +26,20 @@ const SETTINGS_TAB_LABELS: Record<string, string> = {
 };
 
 export function Topbar() {
+  let moreButtonRef: HTMLButtonElement | undefined;
+  let moreMenuRef: HTMLDivElement | undefined;
+
+  createEffect(() => {
+    if (!battenStore.state.moreMenuOpen) {
+      return;
+    }
+    const cleanup = attachDismissHandlers(
+      () => [moreButtonRef, moreMenuRef],
+      () => battenStore.setState("moreMenuOpen", false),
+    );
+    onCleanup(cleanup);
+  });
+
   const activeThread = createMemo(() =>
     battenStore.state.threads.find((entry) => entry.id === battenStore.state.activeThreadId) ?? null,
   );
@@ -113,7 +128,7 @@ export function Topbar() {
           type="button"
           aria-label="batten home"
           onClick={() => battenStore.openNewThread()}
-          class="flex items-center gap-2 pl-0.5 sm:pl-1.5 hover:opacity-80 transition-opacity"
+          class="flex items-center justify-center gap-2 min-w-7 min-h-7 px-1 sm:px-1.5 rounded-control hover:bg-surface-hover transition-colors"
         >
           <img src="/brand/codepawl-mark.svg" alt="CodePawl" class="w-4 h-4 shrink-0" />
           <span class="hidden sm:inline font-wordmark font-semibold text-[15px] tracking-tight text-fg">batten</span>
@@ -157,16 +172,29 @@ export function Topbar() {
           <TerminalIcon class="w-4 h-4" />
         </button>
         <button
+          ref={moreButtonRef}
           type="button"
           aria-label="More options"
           title="More"
-          onClick={() => battenStore.setState("moreMenuOpen", (previous) => !previous)}
-          class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+          aria-expanded={battenStore.state.moreMenuOpen}
+          onClick={() => {
+            const next = !battenStore.state.moreMenuOpen;
+            battenStore.closeAllPopovers(next ? "more" : undefined);
+            battenStore.setState("moreMenuOpen", next);
+          }}
+          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
+            battenStore.state.moreMenuOpen
+              ? "bg-surface-hover text-fg"
+              : "text-muted hover:text-fg hover:bg-surface-hover"
+          }`}
         >
           <MoreIcon class="w-4 h-4" />
         </button>
         <Show when={battenStore.state.moreMenuOpen}>
-          <div class="absolute right-10 top-9 z-40 w-48 rounded-card bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]">
+          <div
+            ref={moreMenuRef}
+            class="absolute right-10 top-9 z-40 w-48 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+          >
             <button
               type="button"
               disabled={!battenStore.state.activeThreadId}
@@ -207,7 +235,14 @@ export function Topbar() {
         <button
           type="button"
           aria-label="Toggle inspector"
-          onClick={() => battenStore.setState("inspectorOpen", (previous) => !previous)}
+          aria-pressed={battenStore.state.inspectorOpen}
+          onClick={() => {
+            const next = !battenStore.state.inspectorOpen;
+            battenStore.setState("inspectorOpen", next);
+            if (next) {
+              void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
+            }
+          }}
           class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
             battenStore.state.inspectorOpen
               ? "bg-surface-hover text-fg"
