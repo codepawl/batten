@@ -8,6 +8,8 @@ export {
   GuardClient,
   type GuardCheckInput,
   type GuardCheckResult,
+  type GuardClientOptions,
+  type GuardMetrics,
 } from "./guard-client";
 export {
   startBattenDaemon,

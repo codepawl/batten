@@ -328,4 +328,50 @@ describe("AutoApprovalEngine", () => {
       ).rule,
     ).toBe("plan_mode");
   });
+
+  test("records onDecision traces and fails closed on classifier error or timeout", async () => {
+    const traced: Array<{ rule: string | null; outcome: string; durationMs: number }> = [];
+    const throwingEngine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({ action: "allow", rule: null, reason: null })),
+      classifier: async () => {
+        throw new Error("upstream 500");
+      },
+      onDecision: ({ outcome, durationMs }) => {
+        traced.push({ rule: outcome.rule, outcome: outcome.outcome, durationMs });
+      },
+    });
+
+    const throwDecision = await throwingEngine.evaluate({
+      threadId: "thread-cls",
+      branchId: "main",
+      toolName: "bash",
+      command: "custom-unclassified-tool --run",
+      workingDirectory: tmpdir(),
+    });
+    expect(throwDecision.layer).toBe(3);
+    expect(throwDecision.outcome).toBe("ask_user");
+    expect(throwDecision.rule).toBe("classifier_error");
+    expect(traced).toHaveLength(1);
+    expect(traced[0]?.durationMs).toBeGreaterThanOrEqual(0);
+
+    const timeoutEngine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({ action: "allow", rule: null, reason: null })),
+      classifierTimeoutMs: 25,
+      classifier: async () => {
+        await Bun.sleep(150);
+        return { outcome: "allow", reason: "too late" };
+      },
+    });
+    const timeoutDecision = await timeoutEngine.evaluate({
+      threadId: "thread-cls",
+      branchId: "main",
+      toolName: "bash",
+      command: "another-unclassified-tool",
+      workingDirectory: tmpdir(),
+    });
+    expect(timeoutDecision.layer).toBe(3);
+    expect(timeoutDecision.outcome).toBe("ask_user");
+    expect(timeoutDecision.rule).toBe("classifier_error");
+    expect(timeoutDecision.reason).toContain("timed out");
+  });
 });

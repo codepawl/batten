@@ -1,6 +1,7 @@
 export {
   AutoApprovalEngine,
   buildAllowTaskKey,
+  type ApprovalDecisionTrace,
   type AutoApprovalInput,
   type AutoApprovalOutcome,
   type FallbackClassifier,
@@ -26,3 +27,13 @@ export {
   type SearchHit,
   type ThreadRecord,
 } from "./sqlite-session-store";
+export {
+  TraceBus,
+  type TraceBusOptions,
+  type TraceEmitInput,
+  type TraceEvent,
+  type TraceFilter,
+  type TraceKind,
+  type TraceStats,
+  type TraceSubscriber,
+} from "./trace-bus";

@@ -5,7 +5,9 @@ import { resolve } from "node:path";
 interface CaseMeta {
   id: string;
   title: string;
+  category?: string;
   expectedVerdict: "bug" | "clean";
+  bugTarget?: string;
 }
 
 interface ArmSummary {
@@ -33,14 +35,19 @@ interface TrialRecord {
   mode: "static" | "tools";
   effort: string;
   caseId: string;
+  category?: string;
+  expectedVerdict?: "bug" | "clean";
   grade: "TP" | "FN" | "TN" | "FP" | "ERROR";
+  verdictOnlyGrade?: "TP" | "FN" | "TN" | "FP" | "ERROR";
   durationMs: number;
   outputTokens: number;
   toolCalls: number;
+  configVerified?: boolean;
   detail: string;
 }
 
 interface ResultsPayload {
+  suite?: string;
   generatedAt: string;
   totalTrials: number;
   cases: CaseMeta[];
@@ -58,6 +65,14 @@ function escapeHtml(text: string): string {
 
 function percent(value: number): string {
   return `${Math.round(value * 100)}%`;
+}
+
+function shortCaseCode(caseId: string): string {
+  const parts = caseId.split("_");
+  if (parts[0] === "V2" && parts[1]) {
+    return parts[1];
+  }
+  return parts[0] ?? caseId;
 }
 
 function cellColor(grade: string): string {
@@ -80,21 +95,17 @@ function renderBarChart(
   metricKey: "f1" | "avgDurationMs" | "avgOutputTokens",
   formatter: (value: number) => string,
 ): string {
-  const maxValue = Math.max(
-    metricKey === "f1" ? 1 : 1,
-    ...summaries.map((item) => item[metricKey]),
-  );
+  const maxValue = Math.max(1, ...summaries.map((item) => item[metricKey]));
   const rows = summaries
     .map((item) => {
       const ratio = Math.max(0.02, item[metricKey] / maxValue);
-      const barColor =
-        item.model.includes("neon")
-          ? item.mode === "tools"
-            ? "#2563eb"
-            : "#60a5fa"
-          : item.mode === "tools"
-            ? "#059669"
-            : "#34d399";
+      const barColor = item.model.includes("neon")
+        ? item.mode === "tools"
+          ? "#2563eb"
+          : "#60a5fa"
+        : item.mode === "tools"
+          ? "#059669"
+          : "#34d399";
       const label = `${item.model.replace("gemini-4-", "").replace("gemini-", "")} / ${item.mode} / ${item.effort}`;
       return `
         <div class="bar-row">
@@ -112,8 +123,11 @@ function renderBarChart(
 
 const args = process.argv.slice(2);
 const inputPath = resolve(args[0] ?? "./results.json");
-const outputPath = resolve(args[1] ?? "./critic-effort-benchmark.html");
+const outputPath = resolve(args[1] ?? "./critic-eval-report.html");
 const payload = JSON.parse(readFileSync(inputPath, "utf8")) as ResultsPayload;
+const suiteLabel = (payload.suite ?? "v1").toUpperCase();
+const bugCaseCount = payload.cases.filter((entry) => entry.expectedVerdict === "bug").length;
+const cleanCaseCount = payload.cases.filter((entry) => entry.expectedVerdict === "clean").length;
 
 const sortedSummaries = [...payload.summaries].sort((left, right) => {
   if (left.model !== right.model) return left.model.localeCompare(right.model);
@@ -125,17 +139,18 @@ const sortedSummaries = [...payload.summaries].sort((left, right) => {
 const bestF1 = [...sortedSummaries].sort(
   (left, right) => right.f1 - left.f1 || left.avgDurationMs - right.avgDurationMs,
 )[0];
-const bestSpeed = [...sortedSummaries]
-  .filter((item) => item.f1 >= 0.8)
-  .sort((left, right) => left.avgDurationMs - right.avgDurationMs)[0] ?? bestF1;
+const bestSpeed =
+  [...sortedSummaries]
+    .filter((item) => item.f1 >= 0.8)
+    .sort((left, right) => left.avgDurationMs - right.avgDurationMs)[0] ?? bestF1;
 const totalFp = sortedSummaries.reduce((sum, item) => sum + item.fp, 0);
 const totalCleanTrials = sortedSummaries.reduce((sum, item) => sum + item.fp + item.tn, 0);
+const staticSummaries = sortedSummaries.filter((item) => item.mode === "static");
+const toolsSummaries = sortedSummaries.filter((item) => item.mode === "tools");
 const staticAvgF1 =
-  sortedSummaries.filter((item) => item.mode === "static").reduce((sum, item) => sum + item.f1, 0) /
-  Math.max(1, sortedSummaries.filter((item) => item.mode === "static").length);
+  staticSummaries.reduce((sum, item) => sum + item.f1, 0) / Math.max(1, staticSummaries.length);
 const toolsAvgF1 =
-  sortedSummaries.filter((item) => item.mode === "tools").reduce((sum, item) => sum + item.f1, 0) /
-  Math.max(1, sortedSummaries.filter((item) => item.mode === "tools").length);
+  toolsSummaries.reduce((sum, item) => sum + item.f1, 0) / Math.max(1, toolsSummaries.length);
 
 const lookup = new Map<string, TrialRecord>();
 for (const record of payload.records) {
@@ -166,10 +181,72 @@ const tableRows = sortedSummaries
   )
   .join("");
 
+const categoryOrder = Array.from(
+  new Set(payload.cases.map((entry) => entry.category ?? "general")),
+);
+const categoryRows = categoryOrder
+  .map((category) => {
+    const matchingCases = new Set(
+      payload.cases
+        .filter((entry) => (entry.category ?? "general") === category)
+        .map((entry) => entry.id),
+    );
+    const matchingRecords = payload.records.filter((record) => matchingCases.has(record.caseId));
+    const correct = matchingRecords.filter(
+      (record) => record.grade === "TP" || record.grade === "TN",
+    ).length;
+    const verdictCorrect = matchingRecords.filter((record) => {
+      const vg = record.verdictOnlyGrade ?? record.grade;
+      return vg === "TP" || vg === "TN";
+    }).length;
+    const errors = matchingRecords.filter((record) => record.grade === "ERROR").length;
+    const total = Math.max(1, matchingRecords.length);
+    return `
+      <tr>
+        <td><strong>${escapeHtml(category)}</strong></td>
+        <td>${matchingCases.size}</td>
+        <td>${matchingRecords.length}</td>
+        <td>${correct}/${matchingRecords.length} (${percent(correct / total)})</td>
+        <td>${verdictCorrect}/${matchingRecords.length} (${percent(verdictCorrect / total)})</td>
+        <td>${errors}</td>
+      </tr>
+    `;
+  })
+  .join("");
+
+const caseDifficultyRows = payload.cases
+  .map((entry) => {
+    const records = payload.records.filter((record) => record.caseId === entry.id);
+    const strictPass = records.filter(
+      (record) => record.grade === "TP" || record.grade === "TN",
+    ).length;
+    const verdictPass = records.filter((record) => {
+      const vg = record.verdictOnlyGrade ?? record.grade;
+      return vg === "TP" || vg === "TN";
+    }).length;
+    const errors = records.filter((record) => record.grade === "ERROR").length;
+    const avgSec =
+      records.reduce((sum, record) => sum + record.durationMs, 0) /
+      Math.max(1, records.length) /
+      1000;
+    return `
+      <tr>
+        <td><strong>${escapeHtml(entry.id)}</strong></td>
+        <td>${escapeHtml(entry.category ?? "general")}</td>
+        <td>${entry.expectedVerdict === "bug" ? "BUG" : "CLEAN"}</td>
+        <td>${strictPass}/${records.length} (${percent(strictPass / Math.max(1, records.length))})</td>
+        <td>${verdictPass}/${records.length} (${percent(verdictPass / Math.max(1, records.length))})</td>
+        <td>${errors}</td>
+        <td>${avgSec.toFixed(1)}s</td>
+      </tr>
+    `;
+  })
+  .join("");
+
 const heatmapHeader = payload.cases
   .map(
     (entry) =>
-      `<th title="${escapeHtml(entry.title)}">${escapeHtml(entry.id.split("_")[0] ?? entry.id)}<br><small>${entry.expectedVerdict === "bug" ? "BUG" : "OK"}</small></th>`,
+      `<th title="${escapeHtml(entry.title)}">${escapeHtml(shortCaseCode(entry.id))}<br><small>${entry.expectedVerdict === "bug" ? "BUG" : "OK"}</small></th>`,
   )
   .join("");
 
@@ -180,8 +257,12 @@ const heatmapRows = sortedSummaries
       .map((entry) => {
         const record = lookup.get(`${item.model}|${item.mode}|${item.effort}|${entry.id}`);
         const grade = record?.grade ?? "ERROR";
+        const verdictTag =
+          record?.verdictOnlyGrade && record.verdictOnlyGrade !== grade
+            ? ` (v:${record.verdictOnlyGrade})`
+            : "";
         const tooltip = record
-          ? `${entry.id}: ${grade} (${(record.durationMs / 1000).toFixed(1)}s, ${record.outputTokens}out) ${record.detail}`
+          ? `${entry.id}: ${grade}${verdictTag} (${(record.durationMs / 1000).toFixed(1)}s, ${record.outputTokens}out, tools=${record.toolCalls}) ${record.detail}`
           : "missing";
         return `<td class="heat-cell" style="background:${cellColor(grade)};color:${cellTextColor(grade)}" title="${escapeHtml(tooltip)}">${grade === "ERROR" ? "ERR" : grade}</td>`;
       })
@@ -195,10 +276,10 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Batten Differential Mutation Critic Benchmark</title>
+<title>Batten Critic Evaluation (${escapeHtml(suiteLabel)})</title>
 <style>
   body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; margin: 0; padding: 28px; background: #f8fafc; color: #0f172a; }
-  .wrap { max-width: 1180px; margin: 0 auto; }
+  .wrap { max-width: 1240px; margin: 0 auto; }
   h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
   .sub { margin: 0 0 22px; color: #475569; font-size: 14px; }
   .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
@@ -219,19 +300,19 @@ const html = `<!doctype html>
   .heat-cell { text-align: center; font-weight: 700; font-size: 12px; border-radius: 4px; }
   .heat-label { white-space: nowrap; font-weight: 600; font-size: 12px; }
   .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  .legend { display: flex; gap: 16px; font-size: 12px; color: #475569; margin-bottom: 10px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: #475569; margin-bottom: 10px; flex-wrap: wrap; }
   .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: middle; margin-right: 4px; }
   @media (max-width: 900px) { .cards, .charts { grid-template-columns: 1fr; } .bar-row { grid-template-columns: 150px 1fr 64px; } }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>Batten Differential Mutation Critic Benchmark</h1>
-  <p class="sub">${payload.totalTrials} lượt chạy tuần tự (6 mutant 1 dòng + 4 hàm sạch đối chứng), chấm tự động bằng oracle (không chấm bằng mắt). Xuất lúc ${escapeHtml(payload.generatedAt)}.</p>
+  <h1>Batten Critic Evaluation (${escapeHtml(suiteLabel)})</h1>
+  <p class="sub">${payload.totalTrials} trial (${bugCaseCount} bug case + ${cleanCaseCount} clean control), chấm tự động bằng oracle. Xuất lúc ${escapeHtml(payload.generatedAt)}.</p>
 
   <div class="cards">
     <div class="card">
-      <div class="card-title">F1 cao nhất</div>
+      <div class="card-title">Strict F1 cao nhất</div>
       <div class="card-value">${bestF1 ? percent(bestF1.f1) : "N/A"}</div>
       <div class="card-note">${bestF1 ? escapeHtml(`${bestF1.model} / ${bestF1.mode} / ${bestF1.effort}`) : ""}</div>
     </div>
@@ -259,7 +340,7 @@ const html = `<!doctype html>
   ${renderBarChart("Output tokens trung bình / case", sortedSummaries, "avgOutputTokens", (value) => `${value} tok`)}
 
   <section class="panel">
-    <h2>Bảng tổng hợp 12 cấu hình</h2>
+    <h2>Bảng tổng hợp ${sortedSummaries.length} cấu hình</h2>
     <table>
       <thead>
         <tr>
@@ -273,13 +354,35 @@ const html = `<!doctype html>
     </table>
   </section>
 
+  <div class="charts">
+    <section class="panel">
+      <h2>Theo nhóm lỗi (Category)</h2>
+      <table>
+        <thead>
+          <tr><th>Category</th><th>Cases</th><th>Trials</th><th>Strict Pass</th><th>Verdict Pass</th><th>ERR</th></tr>
+        </thead>
+        <tbody>${categoryRows}</tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h2>Độ khó từng case</h2>
+      <table>
+        <thead>
+          <tr><th>Case ID</th><th>Group</th><th>Loại</th><th>Strict Pass</th><th>Verdict Pass</th><th>ERR</th><th>Avg Time</th></tr>
+        </thead>
+        <tbody>${caseDifficultyRows}</tbody>
+      </table>
+    </section>
+  </div>
+
   <section class="panel">
-    <h2>Heatmap 10 case (rê chuột xem chi tiết)</h2>
+    <h2>Heatmap ${payload.cases.length} case (rê chuột xem chi tiết)</h2>
     <div class="legend">
       <span><span class="swatch" style="background:#dcfce7"></span>TP / TN (Đúng)</span>
       <span><span class="swatch" style="background:#fee2e2"></span>FP (Báo nhầm)</span>
       <span><span class="swatch" style="background:#ffedd5"></span>FN (Bỏ sót / trigger lỗi)</span>
-      <span><span class="swatch" style="background:#e5e7eb"></span>ERR (Timeout / JSON lỗi)</span>
+      <span><span class="swatch" style="background:#e5e7eb"></span>ERR (Timeout / JSON / Config lỗi)</span>
     </div>
     <table>
       <thead><tr><th>Cấu hình</th>${heatmapHeader}</tr></thead>

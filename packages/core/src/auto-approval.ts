@@ -44,6 +44,12 @@ export type FallbackClassifier = (
   input: AutoApprovalInput,
 ) => Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string }>;
 
+export interface ApprovalDecisionTrace {
+  input: AutoApprovalInput;
+  outcome: AutoApprovalOutcome;
+  durationMs: number;
+}
+
 const READ_ONLY_TOOLS = new Set([
   "read",
   "read_file",
@@ -316,11 +322,15 @@ export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null)
   return `tool:${input.toolName.toLowerCase()}`;
 }
 
+const DEFAULT_CLASSIFIER_TIMEOUT_MS = 8000;
+
 export class AutoApprovalEngine {
   private readonly guardEvaluator: GuardEvaluator | null;
   private readonly maxConsecutiveDenials: number;
   private readonly disabledGuardRules: string[];
   private readonly classifier: FallbackClassifier | null;
+  private readonly classifierTimeoutMs: number;
+  private readonly onDecision: ((record: ApprovalDecisionTrace) => void) | null;
   private readonly consecutiveDenials = new Map<string, number>();
   private readonly allowedTaskKeys = new Map<string, Set<string>>();
 
@@ -329,11 +339,53 @@ export class AutoApprovalEngine {
     maxConsecutiveDenials?: number;
     disabledGuardRules?: string[];
     classifier?: FallbackClassifier | null;
+    classifierTimeoutMs?: number;
+    onDecision?: ((record: ApprovalDecisionTrace) => void) | null;
   }) {
     this.guardEvaluator = options?.guardEvaluator ?? null;
     this.maxConsecutiveDenials = options?.maxConsecutiveDenials ?? 3;
     this.disabledGuardRules = options?.disabledGuardRules ?? [];
     this.classifier = options?.classifier ?? null;
+    this.classifierTimeoutMs = Math.max(
+      1,
+      options?.classifierTimeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS,
+    );
+    this.onDecision = options?.onDecision ?? null;
+  }
+
+  private recordDecision(
+    input: AutoApprovalInput,
+    outcome: AutoApprovalOutcome,
+    startedAt: number,
+  ): AutoApprovalOutcome {
+    if (this.onDecision) {
+      const durationMs = Number((performance.now() - startedAt).toFixed(3));
+      try {
+        this.onDecision({ input, outcome, durationMs });
+      } catch {
+        // Logging failures must never break security decisions.
+      }
+    }
+    return outcome;
+  }
+
+  private async runClassifierWithTimeout(
+    input: AutoApprovalInput,
+  ): Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string }> {
+    const classifier = this.classifier as FallbackClassifier;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`classifier timed out after ${this.classifierTimeoutMs}ms`));
+        }, this.classifierTimeoutMs);
+      });
+      return await Promise.race([classifier(input), timeoutPromise]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   private branchKey(threadId: string, branchId: string): string {
@@ -365,6 +417,12 @@ export class AutoApprovalEngine {
   }
 
   async evaluate(input: AutoApprovalInput): Promise<AutoApprovalOutcome> {
+    const startedAt = performance.now();
+    const outcome = await this.evaluateInternal(input);
+    return this.recordDecision(input, outcome, startedAt);
+  }
+
+  private async evaluateInternal(input: AutoApprovalInput): Promise<AutoApprovalOutcome> {
     const scopeKey = this.branchKey(input.threadId, input.branchId);
     const command = input.command?.trim() ?? "";
     const targetPaths = input.targetPaths ?? [];
@@ -588,9 +646,23 @@ export class AutoApprovalEngine {
       };
     }
 
-    // Step 4: Unclassified action -> optional classifier, else cautious default.
+    // Step 4: Unclassified action -> optional classifier (timeout + fail closed), else cautious default.
     if (this.classifier) {
-      const classified = await this.classifier(input);
+      let classified: { outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string };
+      try {
+        classified = await this.runClassifierWithTimeout(input);
+      } catch (classifierError) {
+        const message =
+          classifierError instanceof Error ? classifierError.message : String(classifierError);
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
+          rule: "classifier_error",
+          reason: `Fallback classifier failed (${message}). Require explicit approval.`,
+          decidedBy: "classifier",
+        };
+      }
       if (classified.outcome === "allow") {
         this.consecutiveDenials.delete(scopeKey);
         return {

@@ -11,6 +11,8 @@ import {
   AutoApprovalEngine,
   loadProviderProfiles,
   SqliteSessionStore,
+  TraceBus,
+  type TraceKind,
 } from "@batten/core";
 import { GuardClient, startBattenDaemon } from "@batten/daemon";
 import {
@@ -66,6 +68,7 @@ Usage:
   batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
   batten threads [--db <path>]
   batten export <thread-id> [--format jsonl|md] [--db <path>] [--branch <branch-id>]
+  batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--file <path>] [--json]
 `);
 }
 
@@ -188,8 +191,24 @@ async function runPromptCommand(args: string[]): Promise<void> {
     return;
   }
 
-  const guardClient = new GuardClient(defaultGuardBinaryPath());
-  const approvalEngine = new AutoApprovalEngine({ guardEvaluator: guardClient });
+  const traceBus = disablePersistence
+    ? new TraceBus()
+    : new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+  const guardClient = new GuardClient(defaultGuardBinaryPath(), { traceBus });
+  const approvalEngine = new AutoApprovalEngine({
+    guardEvaluator: guardClient,
+    onDecision: ({ input, outcome, durationMs }) => {
+      traceBus.emit({
+        kind: "approval_decision",
+        threadId: input.threadId,
+        branchId: input.branchId,
+        durationMs,
+        outcome: outcome.outcome,
+        rule: outcome.rule,
+        detail: `${input.toolName} (L${outcome.layer}/${outcome.decidedBy})`,
+      });
+    },
+  });
   const registry = new DriverRegistry();
   registry.register(new AcpDriver({ approvalEngine }));
   registry.register(new CodexRpcDriver({ approvalEngine }));
@@ -464,6 +483,15 @@ async function runPromptCommand(args: string[]): Promise<void> {
         if (event.type === "turn_completed") {
           closeThinkingBlock();
           ensureStderrBreak();
+          traceBus.emit({
+            kind: "driver_turn",
+            threadId: activeThreadId,
+            branchId: activeBranchId,
+            durationMs: Number((performance.now() - turnStartedAt).toFixed(3)),
+            outcome: event.status,
+            detail: `${profile.id}${activeModel ? `/${activeModel}` : ""}`,
+            error: event.errorMessage,
+          });
           if (store && (assistantText.length > 0 || reasoningText.length > 0 || event.errorMessage)) {
             const payload: Record<string, unknown> = {
               text: assistantText,
@@ -622,6 +650,37 @@ async function main(): Promise<void> {
       }
     } finally {
       store.close();
+    }
+    return;
+  }
+
+  if (command === "trace") {
+    const filePath =
+      readFlagValue(args, "--file") ??
+      join(homedir(), ".batten", "logs", "trace.jsonl");
+    const kind = readFlagValue(args, "--kind") as TraceKind | undefined;
+    const threadId = readFlagValue(args, "--thread");
+    const rawLimit = readFlagValue(args, "--limit");
+    const parsedLimit = rawLimit ? Number(rawLimit) : 50;
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.trunc(parsedLimit) : 50;
+    const asJson = args.includes("--json");
+
+    const traces = TraceBus.readFromFile(filePath, { kind, threadId, limit });
+    if (asJson) {
+      console.log(JSON.stringify({ filePath, count: traces.length, traces }, null, 2));
+    } else if (traces.length === 0) {
+      console.log(`No trace events found in ${filePath}.`);
+    } else {
+      for (const entry of traces) {
+        const timing = entry.durationMs !== undefined ? ` ${entry.durationMs}ms` : "";
+        const rulePart = entry.rule ? ` rule=${entry.rule}` : "";
+        const outcomePart = entry.outcome ? ` -> ${entry.outcome}` : "";
+        const errorPart = entry.error ? ` err=${entry.error}` : "";
+        const detailPart = entry.detail ? ` ${entry.detail}` : "";
+        console.log(
+          `${entry.timestamp.slice(0, 19)} [${entry.kind}]${detailPart}${outcomePart}${rulePart}${timing}${errorPart}`,
+        );
+      }
     }
     return;
   }

@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AutoApprovalEngine, TraceBus } from "@batten/core";
+import { GuardClient } from "./guard-client";
 import { startBattenDaemon } from "./server";
 
 const MOCK_DAEMON_ACP = `
@@ -244,6 +246,50 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
       );
       expect(detailResponse.status).toBe(200);
 
+      const renameResponse = await fetch(
+        `${daemon.url}/api/threads/${created.thread.id}`,
+        {
+          method: "PATCH",
+          headers: { Cookie: cookiePair, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Renamed daemon thread" }),
+        },
+      );
+      expect(renameResponse.status).toBe(200);
+      const renamedJson = (await renameResponse.json()) as {
+        thread: { title: string };
+      };
+      expect(renamedJson.thread.title).toBe("Renamed daemon thread");
+
+      const missingRename = await fetch(`${daemon.url}/api/threads/nonexistent-id`, {
+        method: "PATCH",
+        headers: { Cookie: cookiePair, "content-type": "application/json" },
+        body: JSON.stringify({ title: "Nope" }),
+      });
+      expect(missingRename.status).toBe(404);
+
+      const metricsResponse = await fetch(`${daemon.url}/api/debug/metrics`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(metricsResponse.status).toBe(200);
+      const metricsJson = (await metricsResponse.json()) as {
+        ok: boolean;
+        guard: { totalChecks: number };
+        traces: { totalEmitted: number; countsByKind: Record<string, number> };
+      };
+      expect(metricsJson.ok).toBe(true);
+      expect(metricsJson.traces.countsByKind["driver_turn"]).toBeGreaterThanOrEqual(1);
+
+      const tracesResponse = await fetch(
+        `${daemon.url}/api/debug/traces?kind=driver_turn&threadId=${created.thread.id}`,
+        { headers: { Cookie: cookiePair } },
+      );
+      expect(tracesResponse.status).toBe(200);
+      const tracesJson = (await tracesResponse.json()) as {
+        traces: Array<{ kind: string; outcome?: string }>;
+      };
+      expect(tracesJson.traces.length).toBeGreaterThanOrEqual(1);
+      expect(tracesJson.traces[0]?.outcome).toBe("completed");
+
       const exportResponse = await fetch(
         `${daemon.url}/api/threads/${created.thread.id}/export?format=md`,
         { headers: { Cookie: cookiePair } },
@@ -379,6 +425,66 @@ for await (const chunk of process.stdin) {
       expect(second.status).toBe(409);
     } finally {
       await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("GuardClient opens circuit after repeated crashes and fails closed", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-guard-cb-"));
+    const fakeBinary = join(
+      tempDirectory,
+      process.platform === "win32" ? "crashing-guard.exe" : "crashing-guard",
+    );
+    try {
+      try {
+        linkSync(process.execPath, fakeBinary);
+      } catch {
+        copyFileSync(process.execPath, fakeBinary);
+      }
+
+      const traceBus = new TraceBus();
+      const guardClient = new GuardClient(fakeBinary, {
+        traceBus,
+        requestTimeoutMs: 500,
+        maxRespawnsPerWindow: 2,
+        respawnWindowMs: 60_000,
+      });
+      const approvalEngine = new AutoApprovalEngine({ guardEvaluator: guardClient });
+
+      // 1st spawn + 2 allowed respawns fail when bun exits on unknown "guard-server" file.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        let threw = false;
+        try {
+          await guardClient.check({ tool: "bash", command: "bun test" });
+        } catch {
+          threw = true;
+        }
+        expect(threw).toBe(true);
+        await Bun.sleep(20);
+      }
+
+      // Next attempt hits open circuit breaker and AutoApprovalEngine fails closed to Layer 3.
+      const decision = await approvalEngine.evaluate({
+        threadId: "cb-thread",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun test",
+        workingDirectory: tempDirectory,
+      });
+      expect(decision.layer).toBe(3);
+      expect(decision.rule).toBe("guard_error");
+      expect(decision.reason).toContain("circuit open");
+
+      const metrics = guardClient.getMetrics();
+      expect(metrics.circuitOpen).toBe(true);
+      expect(metrics.respawnCount).toBe(2);
+      expect(metrics.errorCount).toBeGreaterThanOrEqual(4);
+      expect(
+        traceBus.query({ kind: "guard_check" }).some((entry) => entry.outcome === "circuit_open"),
+      ).toBe(true);
+
+      await guardClient.dispose();
+    } finally {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });

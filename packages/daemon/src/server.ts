@@ -12,6 +12,9 @@ import {
   loadProviderCatalog,
   loadProviderProfiles,
   SqliteSessionStore,
+  TraceBus,
+  type FallbackClassifier,
+  type TraceKind,
 } from "@batten/core";
 import {
   ApprovalDecisionActionSchema,
@@ -36,6 +39,22 @@ const CreateThreadBodySchema = z.object({
   workingDirectory: z.string().min(1),
   workspaceMode: WorkspaceModeSchema.optional(),
 });
+
+const RenameThreadBodySchema = z.object({
+  title: z.string().min(1).max(200),
+});
+
+const VALID_TRACE_KINDS = new Set<TraceKind>([
+  "guard_check",
+  "approval_decision",
+  "classifier_call",
+  "driver_turn",
+  "workspace_op",
+  "verify_gate",
+  "critic_review",
+  "mcp_sync",
+  "daemon_error",
+]);
 
 const AppendNodeBodySchema = z.object({
   branchId: z.string().min(1),
@@ -91,6 +110,9 @@ export interface DaemonOptions {
   token?: string;
   databasePath?: string;
   disabledGuardRules?: string[];
+  traceBus?: TraceBus;
+  classifier?: FallbackClassifier | null;
+  classifierTimeoutMs?: number;
 }
 
 export interface RunningDaemon {
@@ -100,6 +122,7 @@ export interface RunningDaemon {
   token: string;
   store: SqliteSessionStore;
   guardClient: GuardClient;
+  traceBus: TraceBus;
   approvalEngine: AutoApprovalEngine;
   driverRegistry: DriverRegistry;
   broadcast: (event: unknown) => void;
@@ -135,7 +158,7 @@ function applyCorsHeaders(
   headers.set("access-control-allow-origin", originHeader);
   headers.set("access-control-allow-credentials", "true");
   headers.set("access-control-allow-headers", "content-type, authorization");
-  headers.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+  headers.set("access-control-allow-methods", "GET, POST, PATCH, DELETE, OPTIONS");
   headers.set("vary", "Origin");
 }
 
@@ -186,12 +209,31 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const guardBinaryPath = options.guardBinaryPath ?? defaultGuardBinaryPath();
   const explicitAllowedOrigins = options.allowedOrigins ?? [];
 
+  const startedAtMs = Date.now();
   const auth = new DaemonAuthManager(token);
   const store = new SqliteSessionStore(databasePath);
-  const guardClient = new GuardClient(guardBinaryPath);
+  const traceBus =
+    options.traceBus ??
+    new TraceBus({
+      filePath: join(dataDirectory, "logs", "trace.jsonl"),
+    });
+  const guardClient = new GuardClient(guardBinaryPath, { traceBus });
   const approvalEngine = new AutoApprovalEngine({
     guardEvaluator: guardClient,
     disabledGuardRules: options.disabledGuardRules,
+    classifier: options.classifier ?? null,
+    classifierTimeoutMs: options.classifierTimeoutMs,
+    onDecision: ({ input, outcome, durationMs }) => {
+      traceBus.emit({
+        kind: "approval_decision",
+        threadId: input.threadId,
+        branchId: input.branchId,
+        durationMs,
+        outcome: outcome.outcome,
+        rule: outcome.rule,
+        detail: `${input.toolName} (L${outcome.layer}/${outcome.decidedBy})`,
+      });
+    },
   });
   const driverRegistry = new DriverRegistry();
   driverRegistry.register(new AcpDriver({ approvalEngine }));
@@ -357,6 +399,37 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply(auth.issueWsTicket());
       }
 
+      if (pathname === "/api/debug/metrics" && request.method === "GET") {
+        return reply({
+          ok: true,
+          uptimeMs: Math.max(0, Date.now() - startedAtMs),
+          guard: guardClient.getMetrics(),
+          traces: traceBus.getStats(),
+          activeInstances: activeInstances.size,
+          activeTurns: activeTurns.size,
+          pendingApprovals: pendingApprovals.size,
+        });
+      }
+
+      if (pathname === "/api/debug/traces" && request.method === "GET") {
+        const rawKind = requestUrl.searchParams.get("kind");
+        const kind =
+          rawKind && VALID_TRACE_KINDS.has(rawKind as TraceKind)
+            ? (rawKind as TraceKind)
+            : undefined;
+        const threadId = requestUrl.searchParams.get("threadId") ?? undefined;
+        const branchId = requestUrl.searchParams.get("branchId") ?? undefined;
+        const rawLimit = requestUrl.searchParams.get("limit");
+        const parsedLimit = rawLimit ? Number(rawLimit) : undefined;
+        const limit =
+          parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
+            ? Math.trunc(parsedLimit)
+            : undefined;
+        return reply({
+          traces: traceBus.query({ kind, threadId, branchId, limit }),
+        });
+      }
+
       if (pathname === "/api/providers" && request.method === "GET") {
         return reply(loadProviderSnapshot());
       }
@@ -456,6 +529,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             return reply({ error: "thread_not_found" }, 404);
           }
           return reply({ thread, branches: store.listBranches(threadId) });
+        }
+        if (request.method === "PATCH") {
+          const bodyResult = await parseJsonBody(request, RenameThreadBodySchema);
+          if (!bodyResult.ok) {
+            return reply({ error: bodyResult.error }, 400);
+          }
+          const updated = store.updateThreadTitle(threadId, bodyResult.data.title);
+          if (!updated) {
+            return reply({ error: "thread_not_found" }, 404);
+          }
+          return reply({ thread: updated });
         }
         if (request.method === "DELETE") {
           const branches = store.listBranches(threadId);
@@ -670,6 +754,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           | undefined;
         let finalErrorMessage: string | undefined;
 
+        const turnStartedAt = performance.now();
         const turnPromise = instance
           .startTurn(
             {
@@ -768,6 +853,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             },
           )
           .then(() => {
+            traceBus.emit({
+              kind: "driver_turn",
+              threadId,
+              branchId,
+              durationMs: Number((performance.now() - turnStartedAt).toFixed(3)),
+              outcome: finalStatus,
+              detail: `${bodyResult.data.profileId}${bodyResult.data.model ? `/${bodyResult.data.model}` : ""}`,
+              error: finalErrorMessage,
+            });
             if (assistantText.length > 0 || reasoningText.length > 0 || finalErrorMessage) {
               const payload: Record<string, unknown> = {
                 text: assistantText,
@@ -823,11 +917,20 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
 
         void turnPromise.catch((turnError) => {
+          const message =
+            turnError instanceof Error ? turnError.message : String(turnError);
+          traceBus.emit({
+            kind: "daemon_error",
+            threadId,
+            branchId,
+            durationMs: Number((performance.now() - turnStartedAt).toFixed(3)),
+            outcome: "error",
+            error: message,
+          });
           broadcast({
             type: "daemon_error",
             threadId,
-            message:
-              turnError instanceof Error ? turnError.message : String(turnError),
+            message,
           });
         });
 
@@ -909,6 +1012,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     token,
     store,
     guardClient,
+    traceBus,
     approvalEngine,
     driverRegistry,
     broadcast,
