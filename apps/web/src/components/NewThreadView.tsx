@@ -16,7 +16,7 @@ const EFFORT_LABELS: Record<string, string> = {
   low: "Low",
   medium: "Medium",
   high: "High",
-  xhigh: "High",
+  xhigh: "Max",
   max: "Max",
   ultra: "Max",
   persistent: "Max",
@@ -193,6 +193,7 @@ export function NewThreadView() {
               <button
                 ref={modelButtonRef}
                 type="button"
+                aria-label="Model and effort"
                 aria-expanded={battenStore.state.modelPopoverOpen}
                 onClick={() => {
                   const next = !battenStore.state.modelPopoverOpen;

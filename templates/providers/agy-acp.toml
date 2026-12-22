@@ -4,6 +4,7 @@ driver = "acp"
 command = ["agy", "acp", "--stdio"]
 envKeys = []
 defaultModel = "gemini-helium"
+models = ["gemini-helium", "gemini-4-neon"]
 supportedEfforts = ["low", "medium", "high", "xhigh"]
 defaultEffort = "low"
 defaultMode = "auto"

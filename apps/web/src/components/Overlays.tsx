@@ -8,9 +8,10 @@ import { basenameOfPath, battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
-  BoltIcon,
   CheckIcon,
   ChecklistIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CloseIcon,
   CodeIcon,
   CopyIcon,
@@ -22,7 +23,6 @@ import {
   MoveFolderIcon,
   PinIcon,
   PlusIcon,
-  RetryIcon,
   SearchIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -31,29 +31,49 @@ import {
   TrashIcon,
 } from "./Icons";
 
-const EFFORT_STEPS: Array<{ value: ReasoningEffort; label: string; width: string }> = [
-  { value: "low", label: "Low", width: "w-1/4" },
-  { value: "medium", label: "Medium", width: "w-1/2" },
-  { value: "high", label: "High", width: "w-3/4" },
-  { value: "max", label: "Max", width: "w-full" },
+const EFFORT_CHOICES: Array<{ key: "low" | "medium" | "high" | "max"; label: string }> = [
+  { key: "low", label: "Low" },
+  { key: "medium", label: "Medium" },
+  { key: "high", label: "High" },
+  { key: "max", label: "Max" },
 ];
 
 const PERMISSION_OPTIONS: Array<{
   mode: ExecutionMode;
   label: string;
+  description: string;
   danger?: boolean;
 }> = [
-  { mode: "plan", label: "Plan (read-only)" },
-  { mode: "ask", label: "Ask for approval" },
-  { mode: "auto", label: "Approve for me" },
-  { mode: "accept-edits", label: "Full access", danger: true },
+  { mode: "plan", label: "Plan", description: "Read-only inspection" },
+  { mode: "ask", label: "Ask", description: "Confirm edits & commands" },
+  { mode: "auto", label: "Auto", description: "Safe reversible actions" },
+  {
+    mode: "accept-edits",
+    label: "Full access",
+    description: "Skip prompts, guards stay on",
+    danger: true,
+  },
 ];
+
+function resolveEffortValue(
+  bucket: "low" | "medium" | "high" | "max",
+  supportedEfforts: ReasoningEffort[],
+): ReasoningEffort {
+  if (bucket !== "max") {
+    return bucket;
+  }
+  if (supportedEfforts.includes("xhigh") && !supportedEfforts.includes("max")) {
+    return "xhigh";
+  }
+  return "max";
+}
 
 export function ModelEffortPopover(props: {
   anchorEl?: () => HTMLElement | undefined;
   placement?: "top" | "bottom";
 }) {
   let popoverRef: HTMLDivElement | undefined;
+  const [panel, setPanel] = createSignal<"main" | "models" | "permissions">("main");
 
   onMount(() => {
     const cleanup = attachDismissHandlers(
@@ -63,147 +83,354 @@ export function ModelEffortPopover(props: {
     onCleanup(cleanup);
   });
 
-  const profiles = createMemo(() => battenStore.state.providers?.profiles ?? []);
-  const activeProfile = createMemo(
-    () => profiles().find((entry) => entry.id === battenStore.state.selectedProfileId) ?? null,
+  const readyStatuses = createMemo(() =>
+    (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready),
   );
-  const currentStep = createMemo(() => {
-    const effort = battenStore.state.selectedEffort;
-    return (
-      EFFORT_STEPS.find((step) => step.value === effort) ??
-      EFFORT_STEPS[1]
-    );
+
+  const modelChoices = createMemo(() => {
+    const rows: Array<{
+      key: string;
+      profileId: string;
+      providerName: string;
+      model: string;
+      modelName: string;
+      supportedEfforts: ReasoningEffort[];
+    }> = [];
+    for (const status of readyStatuses()) {
+      const profile = status.profile;
+      const candidateModels =
+        profile.models.length > 0
+          ? [...profile.models]
+          : profile.defaultModel
+            ? [profile.defaultModel]
+            : [""];
+      if (profile.defaultModel && !candidateModels.includes(profile.defaultModel)) {
+        candidateModels.unshift(profile.defaultModel);
+      }
+      const uniqueModels = Array.from(new Set(candidateModels));
+      const providerName = formatProviderDisplayName(profile);
+      for (const model of uniqueModels) {
+        rows.push({
+          key: `${profile.id}:${model}`,
+          profileId: profile.id,
+          providerName,
+          model,
+          modelName: model ? formatModelDisplayName(model) : providerName,
+          supportedEfforts: profile.supportedEfforts,
+        });
+      }
+    }
+    return rows;
   });
 
-  const handleSelectProfile = (profileId: string, model: string) => {
-    battenStore.setState("selectedProfileId", profileId);
-    battenStore.setState("selectedModel", model);
+  const activeSupportedEfforts = createMemo(() => {
+    const activeProfile = (battenStore.state.providers?.profiles ?? []).find(
+      (entry) => entry.id === battenStore.state.selectedProfileId,
+    );
+    return activeProfile?.supportedEfforts ?? [];
+  });
+
+  const activeModelLabel = createMemo(() => {
+    const model = battenStore.state.selectedModel;
+    return model ? formatModelDisplayName(model) : "Select AI";
+  });
+
+  const activeEffortIndex = createMemo(() => {
+    const effort = battenStore.state.selectedEffort;
+    if (effort === "low") {
+      return 0;
+    }
+    if (effort === "high") {
+      return 2;
+    }
+    if (effort === "max" || effort === "xhigh" || effort === "ultra" || effort === "persistent") {
+      return 3;
+    }
+    return 1;
+  });
+
+  const activeEffortLabel = createMemo(
+    () => EFFORT_CHOICES[activeEffortIndex()]?.label ?? "Medium",
+  );
+
+  const activePermissionLabel = createMemo(
+    () =>
+      PERMISSION_OPTIONS.find((option) => option.mode === battenStore.state.selectedMode)?.label ??
+      "Auto",
+  );
+
+  const handleEffortIndex = (indexValue: number) => {
+    const choice = EFFORT_CHOICES[indexValue] ?? EFFORT_CHOICES[1];
+    if (!choice) {
+      return;
+    }
+    const nextEffort = resolveEffortValue(choice.key, activeSupportedEfforts());
+    battenStore.setState("selectedEffort", nextEffort);
   };
+
+  const handleSelectModel = (choice: {
+    profileId: string;
+    model: string;
+    supportedEfforts: ReasoningEffort[];
+  }) => {
+    battenStore.setState("selectedProfileId", choice.profileId);
+    battenStore.setState("selectedModel", choice.model);
+    if (
+      battenStore.state.selectedEffort === "xhigh" &&
+      !choice.supportedEfforts.includes("xhigh")
+    ) {
+      battenStore.setState("selectedEffort", "max");
+    } else if (
+      battenStore.state.selectedEffort === "max" &&
+      choice.supportedEfforts.includes("xhigh") &&
+      !choice.supportedEfforts.includes("max")
+    ) {
+      battenStore.setState("selectedEffort", "xhigh");
+    }
+    setPanel("main");
+  };
+
+  const renderPermissionIcon = (mode: ExecutionMode) => (
+    <>
+      <Show when={mode === "plan"}>
+        <EyeIcon class="w-3.5 h-3.5 shrink-0" />
+      </Show>
+      <Show when={mode === "ask"}>
+        <ShieldAlertIcon class="w-3.5 h-3.5 shrink-0" />
+      </Show>
+      <Show when={mode === "auto"}>
+        <ShieldCheckIcon class="w-3.5 h-3.5 shrink-0" />
+      </Show>
+      <Show when={mode === "accept-edits"}>
+        <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0" />
+      </Show>
+    </>
+  );
 
   return (
     <div
       ref={popoverRef}
-      class={`absolute right-0 z-40 w-[360px] max-w-[calc(100vw-40px)] rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-3 flex flex-col gap-2 overflow-y-auto ${
-        props.placement === "bottom"
-          ? "top-[calc(100%+8px)] max-h-[calc(50dvh-56px)]"
-          : "bottom-[calc(100%+8px)] max-h-[calc(100dvh-160px)]"
-      }`}
+      data-popover="model-effort"
+      class={`absolute right-0 z-40 rounded-plate bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] overflow-hidden transition-[width] ${
+        panel() === "main" ? "w-[300px]" : "w-[272px]"
+      } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
     >
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-1.5 text-[13px] font-medium text-fg truncate">
-          <span>{activeProfile() ? formatProviderDisplayName(activeProfile()!) : "AI"}</span>
-          <span class="text-line">|</span>
-          <span class="truncate">{formatModelDisplayName(battenStore.state.selectedModel)}</span>
-        </div>
-        <div class="flex items-center gap-1 shrink-0">
-          <BoltIcon class="w-3.5 h-3.5 text-muted" />
-          <span class="text-[12px] font-medium text-muted">{currentStep()!.label}</span>
-          <button
-            type="button"
-            aria-label="Reset effort"
-            title="Reset effort"
-            onClick={() => battenStore.setState("selectedEffort", "medium")}
-            class="w-5 h-5 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-          >
-            <RetryIcon class="w-3 h-3" />
-          </button>
-        </div>
-      </div>
+      <Show when={panel() === "main"}>
+        <div class="p-2.5 flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              aria-label="Toggle auto-run checks"
+              aria-pressed={battenStore.state.settings.autoVerifyAfterEdit}
+              title={
+                battenStore.state.settings.autoVerifyAfterEdit
+                  ? "Auto-run checks: On"
+                  : "Auto-run checks: Off"
+              }
+              onClick={() =>
+                void battenStore.updateSettings({
+                  autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
+                })
+              }
+              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
+                battenStore.state.settings.autoVerifyAfterEdit
+                  ? "bg-action text-action-fg"
+                  : "text-muted hover:text-fg hover:bg-surface-2"
+              }`}
+            >
+              <ChecklistIcon class="w-3.5 h-3.5" />
+            </button>
 
-      <div class="flex flex-col gap-1.5">
-        <div class="h-7 rounded-pill bg-surface-2 p-1 flex items-center relative">
-          <div class={`h-full rounded-pill bg-action flex items-center justify-end pr-1 transition-all ${currentStep()!.width}`}>
-            <span class="w-3.5 h-3.5 rounded-pill bg-surface" />
+            <button
+              type="button"
+              aria-label="Select model"
+              onClick={() => setPanel("models")}
+              class="flex-1 min-w-0 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
+            >
+              <span class="font-medium text-fg truncate">{activeModelLabel()}</span>
+              <span class="text-muted shrink-0">{activeEffortLabel()}</span>
+              <ChevronRightIcon class="w-3 h-3 text-muted shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Select permissions"
+              title={`Permissions: ${activePermissionLabel()}`}
+              onClick={() => setPanel("permissions")}
+              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
+                battenStore.state.selectedMode === "accept-edits"
+                  ? "text-warn bg-warn/10 hover:bg-warn/15"
+                  : "text-fg bg-surface-2 hover:bg-surface-hover"
+              }`}
+            >
+              {renderPermissionIcon(battenStore.state.selectedMode)}
+            </button>
           </div>
-          <div class="absolute inset-0 grid grid-cols-4">
-            <For each={EFFORT_STEPS}>
-              {(step) => (
-                <button
-                  type="button"
-                  aria-label={`Set effort ${step.label}`}
-                  onClick={() => battenStore.setState("selectedEffort", step.value)}
-                  class="h-full w-full"
+
+          <div class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none">
+            <div
+              class="absolute inset-y-0 left-0 rounded-pill bg-action pointer-events-none transition-[width] duration-150"
+              style={{ width: `calc(28px + (100% - 28px) * ${activeEffortIndex()} / 3)` }}
+            />
+            <For each={[0, 1, 2, 3]}>
+              {(dotIndex) => (
+                <span
+                  style={{ left: `calc(14px + (100% - 28px) * ${dotIndex} / 3)` }}
+                  class={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-pill pointer-events-none transition-opacity ${
+                    dotIndex === activeEffortIndex()
+                      ? "opacity-0"
+                      : dotIndex < activeEffortIndex()
+                        ? "bg-action-fg/45"
+                        : "bg-muted/45"
+                  }`}
                 />
               )}
             </For>
+            <span
+              style={{ left: `calc(14px + (100% - 28px) * ${activeEffortIndex()} / 3)` }}
+              class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[22px] h-[22px] rounded-pill bg-surface shadow-viewport pointer-events-none transition-[left] duration-150"
+            />
+            <input
+              type="range"
+              min="0"
+              max="3"
+              step="1"
+              value={activeEffortIndex()}
+              aria-label="Reasoning effort"
+              aria-valuetext={activeEffortLabel()}
+              onInput={(event) => handleEffortIndex(Number(event.currentTarget.value))}
+              class="absolute inset-0 w-full h-full opacity-0 cursor-pointer m-0"
+            />
           </div>
         </div>
-        <div class="grid grid-cols-4 text-[11px] text-subtle px-1">
-          <For each={EFFORT_STEPS}>
-            {(step, index) => (
-              <span
-                class={`${
-                  step.value === currentStep()!.value ? "text-fg font-medium" : ""
-                } ${index() === 1 || index() === 2 ? "text-center" : index() === 3 ? "text-right" : ""}`}
-              >
-                {step.label}
-              </span>
-            )}
+      </Show>
+
+      <Show when={panel() === "models"}>
+        <div class="p-1.5 flex flex-col gap-0.5">
+          <div class="flex items-center justify-between px-1.5 py-1">
+            <button
+              type="button"
+              onClick={() => setPanel("main")}
+              class="flex items-center gap-1 text-[12px] font-medium text-muted hover:text-fg transition-colors"
+            >
+              <ChevronLeftIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Select model</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                battenStore.setState("modelPopoverOpen", false);
+                battenStore.openSettings("providers");
+              }}
+              class="text-[11px] font-medium text-fg/80 hover:text-fg hover:bg-surface-2 rounded-control px-1.5 py-0.5 transition-colors"
+            >
+              Manage
+            </button>
+          </div>
+          <Show
+            when={modelChoices().length > 0}
+            fallback={
+              <div class="px-2.5 py-2 rounded-control bg-surface-2/60 flex items-center justify-between gap-2 text-[12px]">
+                <span class="text-muted">No ready AI providers</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    battenStore.setState("modelPopoverOpen", false);
+                    battenStore.openSettings("providers");
+                  }}
+                  class="text-fg font-medium hover:opacity-80 transition-opacity shrink-0"
+                >
+                  Connect
+                </button>
+              </div>
+            }
+          >
+            <div class="max-h-[260px] overflow-y-auto flex flex-col gap-0.5">
+              <For each={modelChoices()}>
+                {(choice) => {
+                  const isSelected = () =>
+                    battenStore.state.selectedProfileId === choice.profileId &&
+                    battenStore.state.selectedModel === choice.model;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectModel(choice)}
+                      class={`w-full px-2.5 py-2 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
+                        isSelected()
+                          ? "bg-surface-hover text-fg"
+                          : "text-fg hover:bg-surface-2"
+                      }`}
+                    >
+                      <div class="flex flex-col min-w-0">
+                        <span class={`text-[12.5px] truncate ${isSelected() ? "font-medium" : ""}`}>
+                          {choice.modelName}
+                        </span>
+                        <span class="text-[11px] text-subtle truncate">{choice.providerName}</span>
+                      </div>
+                      <Show when={isSelected()}>
+                        <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={panel() === "permissions"}>
+        <div class="p-1.5 flex flex-col gap-0.5">
+          <div class="flex items-center px-1.5 py-1">
+            <button
+              type="button"
+              onClick={() => setPanel("main")}
+              class="flex items-center gap-1 text-[12px] font-medium text-muted hover:text-fg transition-colors"
+            >
+              <ChevronLeftIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Permissions</span>
+            </button>
+          </div>
+          <For each={PERMISSION_OPTIONS}>
+            {(option) => {
+              const isSelected = () => battenStore.state.selectedMode === option.mode;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    battenStore.setState("selectedMode", option.mode);
+                    setPanel("main");
+                  }}
+                  class={`w-full px-2.5 py-2 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
+                    isSelected()
+                      ? "bg-surface-hover text-fg"
+                      : "hover:bg-surface-2"
+                  }`}
+                >
+                  <span class="flex items-start gap-2.5 min-w-0">
+                    <span class={`pt-0.5 ${option.danger ? "text-warn" : "text-muted"}`}>
+                      {renderPermissionIcon(option.mode)}
+                    </span>
+                    <span class="flex flex-col min-w-0">
+                      <span
+                        class={`text-[12.5px] ${
+                          option.danger ? "text-warn font-medium" : isSelected() ? "font-medium text-fg" : "text-fg"
+                        }`}
+                      >
+                        {option.label}
+                      </span>
+                      <span class="text-[11px] text-subtle">{option.description}</span>
+                    </span>
+                  </span>
+                  <Show when={isSelected()}>
+                    <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
+                  </Show>
+                </button>
+              );
+            }}
           </For>
         </div>
-      </div>
-
-      <div class="flex flex-col gap-0.5 pt-1 max-h-[144px] overflow-y-auto">
-        <For each={profiles()}>
-          {(profile) => {
-            const isSelected = () => profile.id === battenStore.state.selectedProfileId;
-            return (
-              <button
-                type="button"
-                onClick={() => handleSelectProfile(profile.id, profile.defaultModel)}
-                class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-[12.5px] transition-colors ${
-                  isSelected()
-                    ? "bg-surface-hover font-medium text-fg"
-                    : "text-muted hover:text-fg hover:bg-surface-2"
-                }`}
-              >
-                <span class="truncate">
-                  {formatProviderDisplayName(profile)} | {formatModelDisplayName(profile.defaultModel)}
-                </span>
-                <Show when={isSelected()}>
-                  <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
-                </Show>
-              </button>
-            );
-          }}
-        </For>
-      </div>
-
-      <div class="flex flex-col gap-0.5 pt-1 max-h-[144px] overflow-y-auto">
-        <div class="px-2.5 py-0.5 text-[11px] font-medium text-subtle">Permissions</div>
-        <For each={PERMISSION_OPTIONS}>
-          {(option) => {
-            const isSelected = () => battenStore.state.selectedMode === option.mode;
-            return (
-              <button
-                type="button"
-                onClick={() => {
-                  battenStore.setState("selectedMode", option.mode);
-                  battenStore.setState("modelPopoverOpen", false);
-                }}
-                class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-[12.5px] transition-colors ${
-                  isSelected()
-                    ? "bg-surface-hover font-medium text-fg"
-                    : option.danger
-                      ? "text-warn hover:bg-surface-2"
-                      : "text-fg hover:bg-surface-2"
-                }`}
-              >
-                <span class="flex items-center gap-2">
-                  <Show when={option.mode === "plan"}><EyeIcon class="w-3.5 h-3.5 text-muted" /></Show>
-                  <Show when={option.mode === "ask"}><ShieldAlertIcon class="w-3.5 h-3.5 text-muted" /></Show>
-                  <Show when={option.mode === "auto"}><ShieldCheckIcon class="w-3.5 h-3.5 text-fg" /></Show>
-                  <Show when={option.mode === "accept-edits"}><AlertTriangleIcon class="w-3.5 h-3.5 text-warn" /></Show>
-                  <span>{option.label}</span>
-                </span>
-                <Show when={isSelected()}>
-                  <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
-                </Show>
-              </button>
-            );
-          }}
-        </For>
-      </div>
+      </Show>
     </div>
   );
 }

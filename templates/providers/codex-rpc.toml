@@ -4,6 +4,7 @@ driver = "codex-rpc"
 command = ["codex", "app-server", "--listen", "stdio://"]
 envKeys = []
 defaultModel = "gpt-6.3-astra"
+models = ["gpt-6.3-astra", "gpt-6.2-sol"]
 supportedEfforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 defaultEffort = "medium"
 defaultMode = "auto"
