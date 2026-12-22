@@ -1,6 +1,7 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { syncMcp, testProvider } from "../lib/api";
+import { attachDialogBackdropDismiss } from "../lib/dismiss";
 import {
   captureKeyboardEvent,
   formatBindingForDisplay,
@@ -12,8 +13,10 @@ import type { ReasoningEffort, RuntimeProfile, ThemePreference } from "../lib/ty
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   CheckIcon,
+  CloseIcon,
   CopyIcon,
   EditIcon,
+  ExternalIcon,
   FolderIcon,
   MonitorIcon,
   MoonIcon,
@@ -140,13 +143,14 @@ function formatNotificationHint(): string {
 }
 
 export function SettingsView() {
-  const [templateChoice, setTemplateChoice] = createSignal<TemplateChoice>("antigravity");
+  const [templateChoice, setTemplateChoice] = createSignal<TemplateChoice>("local");
+  const [providerModalOpen, setProviderModalOpen] = createSignal(false);
   const [editingProviderId, setEditingProviderId] = createSignal<string | null>(null);
   const [editingProviderName, setEditingProviderName] = createSignal<string>("");
-  const [formId, setFormId] = createSignal(TEMPLATE_PRESETS.antigravity.defaultId);
-  const [formName, setFormName] = createSignal(TEMPLATE_PRESETS.antigravity.defaultName);
-  const [formModel, setFormModel] = createSignal(TEMPLATE_PRESETS.antigravity.defaultModel);
-  const [formTarget, setFormTarget] = createSignal(TEMPLATE_PRESETS.antigravity.defaultTarget);
+  const [formName, setFormName] = createSignal(TEMPLATE_PRESETS.local.defaultName);
+  const [formModel, setFormModel] = createSignal(TEMPLATE_PRESETS.local.defaultModel);
+  const [formTarget, setFormTarget] = createSignal(TEMPLATE_PRESETS.local.defaultTarget);
+  const [validationError, setValidationError] = createSignal<string | null>(null);
   const [testResult, setTestResult] = createSignal<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [syncingMcp, setSyncingMcp] = createSignal(false);
@@ -156,26 +160,30 @@ export function SettingsView() {
   const [recordingActionId, setRecordingActionId] = createSignal<ShortcutActionId | null>(null);
 
   let scrollContainerRef: HTMLElement | undefined;
-  let providerFormRef: HTMLElement | undefined;
+  let providerDialogRef: HTMLDialogElement | undefined;
   let providerNameInputRef: HTMLInputElement | undefined;
   let manualFolderInputRef: HTMLInputElement | undefined;
 
-  const focusProviderForm = () => {
-    providerFormRef?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    queueMicrotask(() => {
-      providerNameInputRef?.focus();
-    });
-  };
-
-  const resetProviderForm = (choice: TemplateChoice = templateChoice()) => {
+  const resetProviderForm = (choice: TemplateChoice = "local") => {
     const preset = TEMPLATE_PRESETS[choice];
     setEditingProviderId(null);
     setEditingProviderName("");
     setTemplateChoice(choice);
-    setFormId(preset.defaultId);
     setFormName(preset.defaultName);
     setFormModel(preset.defaultModel);
     setFormTarget(preset.defaultTarget);
+    setValidationError(null);
+    setTestResult(null);
+  };
+
+  const openAddProviderModal = () => {
+    resetProviderForm("local");
+    setProviderModalOpen(true);
+  };
+
+  const closeProviderModal = () => {
+    setProviderModalOpen(false);
+    setValidationError(null);
     setTestResult(null);
   };
 
@@ -183,16 +191,65 @@ export function SettingsView() {
     resetProviderForm(choice);
   };
 
+  const resolveUniqueProviderId = (displayName: string, fallbackId: string): string => {
+    const baseSlug =
+      displayName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, "-")
+        .replace(/^-+|-+$/g, "") || fallbackId;
+    const existingIds = new Set(
+      (battenStore.state.providers?.profiles ?? []).map((profile) => profile.id),
+    );
+    if (!existingIds.has(baseSlug)) {
+      return baseSlug;
+    }
+    let counter = 2;
+    while (existingIds.has(`${baseSlug}-${counter}`)) {
+      counter += 1;
+    }
+    return `${baseSlug}-${counter}`;
+  };
+
+  const validateProviderForm = (): string | null => {
+    const preset = TEMPLATE_PRESETS[templateChoice()];
+    const cleanName = formName().trim();
+    const cleanTarget = formTarget().trim();
+    if (!cleanName) {
+      return "Enter a provider name.";
+    }
+    if (!cleanTarget) {
+      return preset.defaultDriver === "native-llm"
+        ? "Enter an API base URL."
+        : "Enter a CLI command.";
+    }
+    if (preset.defaultDriver === "native-llm") {
+      try {
+        const parsed = new URL(cleanTarget);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return "URL must start with http:// or https://.";
+        }
+      } catch {
+        return "Enter a valid http:// or https:// URL.";
+      }
+    }
+    return null;
+  };
+
+  const canSubmitProviderForm = createMemo(
+    () => formName().trim().length > 0 && formTarget().trim().length > 0,
+  );
+
   const buildProfilePayload = () => {
     const preset = TEMPLATE_PRESETS[templateChoice()];
+    const cleanName = formName().trim();
     const cleanId =
-      editingProviderId() ??
-      (formId().trim().toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || preset.defaultId);
+      editingProviderId() ?? resolveUniqueProviderId(cleanName, preset.defaultId);
     return preset.defaultDriver === "native-llm"
       ? {
           id: cleanId,
-          label: formName().trim() || preset.defaultName,
-          displayName: formName().trim() || preset.defaultName,
+          label: cleanName,
+          displayName: cleanName,
           driver: preset.defaultDriver,
           baseUrl: formTarget().trim(),
           apiFormat: "openai" as const,
@@ -200,8 +257,8 @@ export function SettingsView() {
         }
       : {
           id: cleanId,
-          label: formName().trim() || preset.defaultName,
-          displayName: formName().trim() || preset.defaultName,
+          label: cleanName,
+          displayName: cleanName,
           driver: preset.defaultDriver,
           command: formTarget().trim().split(/\s+/).filter(Boolean),
           defaultModel: formModel().trim(),
@@ -209,6 +266,12 @@ export function SettingsView() {
   };
 
   const handleTest = async () => {
+    const errorMessage = validateProviderForm();
+    if (errorMessage) {
+      setValidationError(errorMessage);
+      return;
+    }
+    setValidationError(null);
     setTesting(true);
     setTestResult(null);
     try {
@@ -225,11 +288,18 @@ export function SettingsView() {
   };
 
   const handleSave = async () => {
+    const errorMessage = validateProviderForm();
+    if (errorMessage) {
+      setValidationError(errorMessage);
+      return;
+    }
+    setValidationError(null);
     const saved = await battenStore.handleSaveProvider(buildProfilePayload());
     if (saved) {
       setEditingProviderId(null);
       setEditingProviderName("");
       setTestResult(null);
+      setProviderModalOpen(false);
     }
   };
 
@@ -237,7 +307,6 @@ export function SettingsView() {
     const readableName = formatProviderDisplayName(profile);
     setEditingProviderId(profile.id);
     setEditingProviderName(readableName);
-    setFormId(profile.id);
     setFormName(readableName);
     setFormModel(profile.defaultModel);
     if (profile.driver === "native-llm") {
@@ -253,8 +322,9 @@ export function SettingsView() {
       setTemplateChoice("antigravity");
       setFormTarget((profile.command ?? []).join(" "));
     }
+    setValidationError(null);
     setTestResult(null);
-    focusProviderForm();
+    setProviderModalOpen(true);
   };
 
   const handlePickDefaultFolder = async () => {
@@ -307,12 +377,34 @@ export function SettingsView() {
   );
   const currentDefaultFolder = () =>
     battenStore.state.settings.defaultWorkingDirectory ?? "";
-  const effectiveDefaultProfileId = () =>
-    battenStore.state.settings.defaultProfileId ?? battenStore.state.selectedProfileId;
 
   const hasCustomShortcuts = createMemo(
     () => Object.keys(battenStore.state.settings.keybindings).length > 0,
   );
+
+  createEffect(() => {
+    if (!providerDialogRef) {
+      return;
+    }
+    if (providerModalOpen()) {
+      if (!providerDialogRef.open) {
+        providerDialogRef.showModal();
+      }
+      queueMicrotask(() => {
+        providerNameInputRef?.focus();
+      });
+    } else if (providerDialogRef.open) {
+      providerDialogRef.close();
+    }
+  });
+
+  createEffect(() => {
+    if (!providerDialogRef || !providerModalOpen()) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(providerDialogRef, closeProviderModal);
+    onCleanup(cleanup);
+  });
 
   createEffect(() => {
     void battenStore.state.settingsTab;
@@ -386,10 +478,7 @@ export function SettingsView() {
             </div>
             <button
               type="button"
-              onClick={() => {
-                resetProviderForm("local");
-                focusProviderForm();
-              }}
+              onClick={() => openAddProviderModal()}
               class="rounded-pill bg-action text-action-fg px-4 py-2 text-[13px] font-medium flex items-center gap-1.5 hover:opacity-90 transition-opacity shrink-0"
             >
               <PlusIcon class="w-3.5 h-3.5" />
@@ -487,102 +576,6 @@ export function SettingsView() {
               </For>
             </div>
           </section>
-
-          <section
-            ref={providerFormRef}
-            class="rounded-card border border-line bg-surface p-4 flex flex-col gap-3.5"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <h2 class="text-[14px] font-medium text-fg">
-                {editingProviderId()
-                  ? `Edit ${editingProviderName() || "provider"}`
-                  : "Quick add provider"}
-              </h2>
-              <Show when={editingProviderId()}>
-                <button
-                  type="button"
-                  onClick={() => resetProviderForm("antigravity")}
-                  class="text-[12px] text-muted hover:text-fg transition-colors"
-                >
-                  Cancel
-                </button>
-              </Show>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-              {(["antigravity", "codex", "claude", "local"] as TemplateChoice[]).map((choice) => (
-                <button
-                  type="button"
-                  onClick={() => selectTemplate(choice)}
-                  class={`rounded-pill px-3.5 py-1.5 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors ${
-                    templateChoice() === choice
-                      ? "bg-action text-action-fg"
-                      : "bg-surface-2 hover:bg-surface-hover text-fg"
-                  }`}
-                >
-                  <ProviderLogo brand={TEMPLATE_PRESETS[choice].brand} class="w-3.5 h-3.5 shrink-0" />
-                  <span>{TEMPLATE_PRESETS[choice].label}</span>
-                </button>
-              ))}
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div class="flex flex-col gap-1.5">
-                <label class="text-[12px] font-medium text-muted">Name</label>
-                <input
-                  ref={providerNameInputRef}
-                  type="text"
-                  value={formName()}
-                  onInput={(event) => setFormName(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-                />
-              </div>
-              <div class="flex flex-col gap-1.5">
-                <label class="text-[12px] font-medium text-muted">Default model</label>
-                <input
-                  type="text"
-                  value={formModel()}
-                  onInput={(event) => setFormModel(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-                />
-              </div>
-              <div class="sm:col-span-2 flex flex-col gap-1.5">
-                <label class="text-[12px] font-medium text-muted">Command or URL</label>
-                <input
-                  type="text"
-                  value={formTarget()}
-                  onInput={(event) => setFormTarget(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-                />
-              </div>
-            </div>
-
-            <Show when={testResult()}>
-              {(result) => (
-                <div class={`text-[12.5px] ${result().ok ? "text-ok" : "text-bad"}`}>
-                  {result().message}
-                </div>
-              )}
-            </Show>
-
-            <div class="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={testing()}
-                onClick={() => void handleTest()}
-                class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-4 py-1.5 text-[13px] font-medium transition-colors"
-              >
-                {testing() ? "Testing..." : "Test connection"}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[13px] font-medium hover:opacity-90 transition-opacity"
-              >
-                Save
-              </button>
-            </div>
-          </section>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "mcp"}>
@@ -666,7 +659,7 @@ export function SettingsView() {
         <Show when={battenStore.state.settingsTab === "general"}>
           <div class="flex flex-col gap-1">
             <h1 class="text-[22px] font-medium tracking-tight text-fg">General</h1>
-            <p class="text-[13px] text-muted">Default workspace, AI model, and effort for new threads.</p>
+            <p class="text-[13px] text-muted">Default workspace folder and reasoning effort for new threads.</p>
           </div>
 
           <section class="flex flex-col gap-2.5">
@@ -674,14 +667,14 @@ export function SettingsView() {
               <span class="text-[13px] font-medium text-fg">Default workspace folder</span>
               <span class="text-[12px] text-muted">Used automatically when you open a new thread.</span>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-1.5">
               <button
                 type="button"
                 aria-label="Choose default workspace folder"
                 aria-busy={pickingDefaultFolder()}
                 disabled={pickingDefaultFolder()}
                 onClick={() => void handlePickDefaultFolder()}
-                class="flex-1 min-w-[200px] h-10 rounded-control border border-line bg-surface hover:bg-surface-2 px-3 flex items-center gap-2.5 text-left transition-colors disabled:opacity-60"
+                class="flex-1 min-w-0 h-10 rounded-control border border-line bg-surface hover:bg-surface-2 px-3 flex items-center gap-2.5 text-left transition-colors disabled:opacity-60"
               >
                 <FolderIcon class="w-4 h-4 text-muted shrink-0" />
                 <span
@@ -695,14 +688,18 @@ export function SettingsView() {
               <Show when={currentDefaultFolder()}>
                 <button
                   type="button"
+                  aria-label="Open default folder"
+                  title="Open in Explorer"
                   onClick={() => void battenStore.triggerOpenFolderPath(currentDefaultFolder())}
-                  class="h-10 rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 text-[12.5px] font-medium text-fg transition-colors shrink-0"
+                  class="w-9 h-9 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
                 >
-                  Open
+                  <ExternalIcon class="w-4 h-4" />
                 </button>
               </Show>
               <button
                 type="button"
+                aria-label="Edit default folder path"
+                title={manualFolderOpen() ? "Close path editor" : "Edit path manually"}
                 onClick={() => {
                   const nextOpen = !manualFolderOpen();
                   setManualFolderOpen(nextOpen);
@@ -713,17 +710,23 @@ export function SettingsView() {
                     });
                   }
                 }}
-                class="h-10 rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 text-[12.5px] font-medium text-fg transition-colors shrink-0"
+                class={`w-9 h-9 rounded-control flex items-center justify-center transition-colors shrink-0 ${
+                  manualFolderOpen()
+                    ? "bg-surface-hover text-fg"
+                    : "text-muted hover:text-fg hover:bg-surface-2"
+                }`}
               >
-                {manualFolderOpen() ? "Close" : "Edit"}
+                <EditIcon class="w-4 h-4" />
               </button>
               <Show when={currentDefaultFolder()}>
                 <button
                   type="button"
+                  aria-label="Clear default folder"
+                  title="Clear default folder"
                   onClick={() => void battenStore.setDefaultWorkspaceFolder(null)}
-                  class="h-10 rounded-pill text-muted hover:text-bad hover:bg-bad/5 px-3 text-[12.5px] font-medium transition-colors shrink-0"
+                  class="w-9 h-9 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors shrink-0"
                 >
-                  Clear
+                  <CloseIcon class="w-4 h-4" />
                 </button>
               </Show>
             </div>
@@ -752,40 +755,6 @@ export function SettingsView() {
                 </button>
               </div>
             </Show>
-          </section>
-
-          <section class="flex flex-col gap-2">
-            <label for="default-ai-select" class="text-[13px] font-medium text-fg">
-              Default AI
-            </label>
-            <select
-              id="default-ai-select"
-              value={effectiveDefaultProfileId()}
-              onChange={(event) => {
-                const chosenId = event.currentTarget.value;
-                const matched = statuses().find((entry) => entry.profile.id === chosenId);
-                if (!matched) {
-                  return;
-                }
-                battenStore.setState("selectedProfileId", matched.profile.id);
-                battenStore.setState("selectedModel", matched.profile.defaultModel);
-                void battenStore.updateSettings({
-                  defaultProfileId: matched.profile.id,
-                  defaultModel: matched.profile.defaultModel || null,
-                });
-              }}
-              class="h-10 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg"
-            >
-              <For each={statuses()}>
-                {(entry) => (
-                  <option value={entry.profile.id}>
-                    {formatProviderDisplayName(entry.profile)} |{" "}
-                    {formatModelDisplayName(entry.profile.defaultModel)} (
-                    {entry.ready ? "Ready" : "Not ready"})
-                  </option>
-                )}
-              </For>
-            </select>
           </section>
 
           <section class="flex flex-col gap-2">
@@ -1138,6 +1107,133 @@ export function SettingsView() {
           </section>
         </Show>
       </div>
+
+      <dialog
+        ref={providerDialogRef}
+        closedby="any"
+        aria-labelledby="provider-modal-title"
+        onClose={() => closeProviderModal()}
+        class="m-auto w-[480px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
+      >
+        <div class="p-5 flex flex-col gap-4">
+          <div class="flex items-center justify-between gap-3">
+            <h1 id="provider-modal-title" class="text-[16px] font-medium text-fg">
+              {editingProviderId()
+                ? `Edit ${editingProviderName() || "provider"}`
+                : "Add provider"}
+            </h1>
+            <button
+              type="button"
+              aria-label="Close modal"
+              onClick={() => closeProviderModal()}
+              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+            >
+              <CloseIcon class="w-4 h-4" />
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            {(["antigravity", "codex", "claude", "local"] as TemplateChoice[]).map((choice) => (
+              <button
+                type="button"
+                onClick={() => selectTemplate(choice)}
+                class={`rounded-pill px-3 py-1.5 text-[12px] font-medium flex items-center gap-1.5 transition-colors ${
+                  templateChoice() === choice
+                    ? "bg-action text-action-fg"
+                    : "bg-surface-2 hover:bg-surface-hover text-fg"
+                }`}
+              >
+                <ProviderLogo brand={TEMPLATE_PRESETS[choice].brand} class="w-3.5 h-3.5 shrink-0" />
+                <span>{TEMPLATE_PRESETS[choice].label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="flex flex-col gap-1.5">
+              <label for="provider-name-input" class="text-[12px] font-medium text-muted">
+                Name
+              </label>
+              <input
+                id="provider-name-input"
+                ref={providerNameInputRef}
+                type="text"
+                value={formName()}
+                onInput={(event) => {
+                  setFormName(event.currentTarget.value);
+                  setValidationError(null);
+                }}
+                class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              />
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <label for="provider-model-input" class="text-[12px] font-medium text-muted">
+                Default model
+              </label>
+              <input
+                id="provider-model-input"
+                type="text"
+                value={formModel()}
+                onInput={(event) => setFormModel(event.currentTarget.value)}
+                class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              />
+            </div>
+            <div class="sm:col-span-2 flex flex-col gap-1.5">
+              <label for="provider-target-input" class="text-[12px] font-medium text-muted">
+                {templateChoice() === "local" ? "API base URL" : "CLI command"}
+              </label>
+              <input
+                id="provider-target-input"
+                type="text"
+                value={formTarget()}
+                onInput={(event) => {
+                  setFormTarget(event.currentTarget.value);
+                  setValidationError(null);
+                }}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              />
+            </div>
+          </div>
+
+          <Show when={validationError()}>
+            {(message) => <div class="text-[12.5px] text-bad">{message()}</div>}
+          </Show>
+
+          <Show when={testResult()}>
+            {(result) => (
+              <div class={`text-[12.5px] ${result().ok ? "text-ok" : "text-bad"}`}>
+                {result().message}
+              </div>
+            )}
+          </Show>
+
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => closeProviderModal()}
+              class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12.5px] font-medium transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={testing() || !canSubmitProviderForm()}
+              onClick={() => void handleTest()}
+              class="rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 text-fg px-3.5 py-1.5 text-[12.5px] font-medium transition-colors"
+            >
+              {testing() ? "Testing..." : "Test connection"}
+            </button>
+            <button
+              type="button"
+              disabled={!canSubmitProviderForm()}
+              onClick={() => void handleSave()}
+              class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      </dialog>
     </main>
   );
 }

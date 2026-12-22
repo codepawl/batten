@@ -14,7 +14,6 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
-  CodeIcon,
   CopyIcon,
   EditIcon,
   EyeIcon,
@@ -495,52 +494,6 @@ export function QuickAddMcpPopover(props: {
       >
         <FileIcon class="w-3.5 h-3.5 text-muted" />
         <span>Files and folders</span>
-      </button>
-      <button
-        type="button"
-        disabled={!battenStore.state.activeThreadId || battenStore.state.nodes.length === 0}
-        onClick={() => {
-          battenStore.setState("quickAddOpen", false);
-          const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-          if (battenStore.state.activeThreadId && lastNode) {
-            battenStore.setState("forkModal", {
-              threadId: battenStore.state.activeThreadId,
-              fromNodeId: lastNode.id,
-              defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
-            });
-          }
-        }}
-        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
-      >
-        <ForkIcon class="w-3.5 h-3.5 text-muted" />
-        <span>Fork thread</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          battenStore.setState("selectedMode", "plan");
-          battenStore.setState("quickAddOpen", false);
-        }}
-        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
-      >
-        <ChecklistIcon class="w-3.5 h-3.5 text-muted" />
-        <span>Plan</span>
-      </button>
-      <button
-        type="button"
-        disabled={!battenStore.state.activeThreadId}
-        onClick={() => {
-          battenStore.setState("quickAddOpen", false);
-          if (battenStore.state.activeThreadId) {
-            battenStore.setState("inspectorOpen", true);
-            battenStore.setState("inspectorTab", "checks");
-            void battenStore.triggerCritic(battenStore.state.activeThreadId);
-          }
-        }}
-        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
-      >
-        <CodeIcon class="w-3.5 h-3.5 text-muted" />
-        <span>Code review</span>
       </button>
 
       <div class="px-2.5 pt-1.5 pb-0.5 text-[11px] font-medium text-subtle">MCP &amp; Tools</div>

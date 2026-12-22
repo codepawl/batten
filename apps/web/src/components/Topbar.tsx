@@ -174,65 +174,65 @@ export function Topbar() {
         >
           <TerminalIcon class="w-4 h-4" />
         </button>
-        <button
-          ref={moreButtonRef}
-          type="button"
-          aria-label="More options"
-          title="More"
-          aria-expanded={battenStore.state.moreMenuOpen}
-          onClick={() => {
-            const next = !battenStore.state.moreMenuOpen;
-            battenStore.closeAllPopovers(next ? "more" : undefined);
-            battenStore.setState("moreMenuOpen", next);
-          }}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-            battenStore.state.moreMenuOpen
-              ? "bg-surface-hover text-fg"
-              : "text-muted hover:text-fg hover:bg-surface-hover"
-          }`}
-        >
-          <MoreIcon class="w-4 h-4" />
-        </button>
-        <Show when={battenStore.state.moreMenuOpen}>
-          <div
-            ref={moreMenuRef}
-            class="absolute right-10 top-9 z-40 w-48 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+        <Show when={activeThread()}>
+          <button
+            ref={moreButtonRef}
+            type="button"
+            aria-label="More options"
+            title="More"
+            aria-expanded={battenStore.state.moreMenuOpen}
+            onClick={() => {
+              const next = !battenStore.state.moreMenuOpen;
+              battenStore.closeAllPopovers(next ? "more" : undefined);
+              battenStore.setState("moreMenuOpen", next);
+            }}
+            class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
+              battenStore.state.moreMenuOpen
+                ? "bg-surface-hover text-fg"
+                : "text-muted hover:text-fg hover:bg-surface-hover"
+            }`}
           >
-            <button
-              type="button"
-              disabled={!battenStore.state.activeThreadId}
-              onClick={() => void handleExport("md")}
-              class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 text-left text-fg transition-colors"
+            <MoreIcon class="w-4 h-4" />
+          </button>
+          <Show when={battenStore.state.moreMenuOpen}>
+            <div
+              ref={moreMenuRef}
+              class="absolute right-10 top-9 z-40 w-48 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
             >
-              Export Markdown
-            </button>
-            <button
-              type="button"
-              disabled={!battenStore.state.activeThreadId}
-              onClick={() => void handleExport("jsonl")}
-              class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 text-left text-fg transition-colors"
-            >
-              Export JSONL
-            </button>
-            <button
-              type="button"
-              disabled={!battenStore.state.activeThreadId || battenStore.state.nodes.length === 0}
-              onClick={() => {
-                battenStore.setState("moreMenuOpen", false);
-                const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-                if (battenStore.state.activeThreadId && lastNode) {
-                  battenStore.setState("forkModal", {
-                    threadId: battenStore.state.activeThreadId,
-                    fromNodeId: lastNode.id,
-                    defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
-                  });
-                }
-              }}
-              class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 text-left text-fg transition-colors"
-            >
-              Fork thread
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => void handleExport("md")}
+                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+              >
+                Export Markdown
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExport("jsonl")}
+                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+              >
+                Export JSONL
+              </button>
+              <button
+                type="button"
+                disabled={battenStore.state.nodes.length === 0}
+                onClick={() => {
+                  battenStore.setState("moreMenuOpen", false);
+                  const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
+                  if (battenStore.state.activeThreadId && lastNode) {
+                    battenStore.setState("forkModal", {
+                      threadId: battenStore.state.activeThreadId,
+                      fromNodeId: lastNode.id,
+                      defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+                    });
+                  }
+                }}
+                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 text-left text-fg transition-colors"
+              >
+                Fork thread
+              </button>
+            </div>
+          </Show>
         </Show>
         <div class="hidden sm:block w-px h-4 bg-line mx-1" />
         <button
