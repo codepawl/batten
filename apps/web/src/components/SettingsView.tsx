@@ -1113,7 +1113,7 @@ export function SettingsView() {
         closedby="any"
         aria-labelledby="provider-modal-title"
         onClose={() => closeProviderModal()}
-        class="m-auto w-[480px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
+        class="m-auto w-[520px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
       >
         <div class="p-5 flex flex-col gap-4">
           <div class="flex items-center justify-between gap-3">
@@ -1132,12 +1132,12 @@ export function SettingsView() {
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-1.5">
+          <div class="grid grid-cols-2 sm:flex sm:flex-nowrap sm:items-center gap-1.5">
             {(["antigravity", "codex", "claude", "local"] as TemplateChoice[]).map((choice) => (
               <button
                 type="button"
                 onClick={() => selectTemplate(choice)}
-                class={`rounded-pill px-3 py-1.5 text-[12px] font-medium flex items-center gap-1.5 transition-colors ${
+                class={`rounded-pill px-2.5 py-1.5 text-[12px] font-medium flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap transition-colors ${
                   templateChoice() === choice
                     ? "bg-action text-action-fg"
                     : "bg-surface-2 hover:bg-surface-hover text-fg"
