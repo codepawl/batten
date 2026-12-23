@@ -11,6 +11,7 @@ import {
   PlusIcon,
 } from "./Icons";
 import { ModelEffortPopover, QuickAddMcpPopover } from "./Overlays";
+import { ProviderLogo } from "./ProviderLogo";
 import { TerminalDrawer } from "./TerminalDrawer";
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -82,6 +83,13 @@ export function NewThreadView() {
 
   const readyCount = createMemo(
     () => (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready).length,
+  );
+
+  const activeProfile = createMemo(
+    () =>
+      (battenStore.state.providers?.profiles ?? []).find(
+        (entry) => entry.id === battenStore.state.selectedProfileId,
+      ) ?? null,
   );
 
   const activeModelLabel = createMemo(() => {
@@ -221,6 +229,11 @@ export function NewThreadView() {
                 }}
                 class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
               >
+                <Show when={activeProfile()}>
+                  {(profile) => (
+                    <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
+                  )}
+                </Show>
                 <span class="font-medium text-fg">{activeModelLabel()}</span>
                 <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
                 <ChevronDownIcon class="w-3.5 h-3.5" />

@@ -27,6 +27,7 @@ import {
   SettingsIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SlidersIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
@@ -68,12 +69,45 @@ function resolveEffortValue(
   return "max";
 }
 
+function isLocalProfile(profile: RuntimeProfile): boolean {
+  if (profile.driver !== "native-llm" || !profile.baseUrl) {
+    return false;
+  }
+  try {
+    const parsed = new URL(profile.baseUrl);
+    const hostname = parsed.hostname.toLowerCase();
+    return (
+      hostname === "127.0.0.1" ||
+      hostname === "localhost" ||
+      hostname === "::1" ||
+      hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function formatShortProviderLabel(fullName: string): string {
+  return fullName
+    .replace(/\s*\(Local\)\s*$/i, "")
+    .replace(/\s+Server$/i, "")
+    .replace(/\s+API$/i, "")
+    .trim();
+}
+
 export function ModelEffortPopover(props: {
   anchorEl?: () => HTMLElement | undefined;
   placement?: "top" | "bottom";
 }) {
   let popoverRef: HTMLDivElement | undefined;
+  let modelSearchRef: HTMLInputElement | undefined;
   const [panel, setPanel] = createSignal<"main" | "models" | "permissions">("main");
+  const [modelQuery, setModelQuery] = createSignal("");
+  const [selectedProviderFilter, setSelectedProviderFilter] = createSignal<string>("all");
+  const [filtersOpen, setFiltersOpen] = createSignal(false);
+  const [filterReasoning, setFilterReasoning] = createSignal(false);
+  const [filterImages, setFilterImages] = createSignal(false);
+  const [filterLocal, setFilterLocal] = createSignal(false);
 
   onMount(() => {
     const cleanup = attachDismissHandlers(
@@ -83,9 +117,57 @@ export function ModelEffortPopover(props: {
     onCleanup(cleanup);
   });
 
+  createEffect(() => {
+    if (panel() === "models") {
+      queueMicrotask(() => {
+        modelSearchRef?.focus();
+      });
+    } else if (panel() === "main") {
+      setModelQuery("");
+      setFiltersOpen(false);
+    }
+  });
+
+  const activeProfile = createMemo(
+    () =>
+      (battenStore.state.providers?.profiles ?? []).find(
+        (entry) => entry.id === battenStore.state.selectedProfileId,
+      ) ?? null,
+  );
+
   const readyStatuses = createMemo(() =>
     (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready),
   );
+
+  const providerFilterOptions = createMemo(() =>
+    readyStatuses().map((status) => ({
+      id: status.profile.id,
+      name: formatShortProviderLabel(formatProviderDisplayName(status.profile)),
+      profile: status.profile,
+    })),
+  );
+
+  const activeCapabilityCount = createMemo(
+    () =>
+      (filterReasoning() ? 1 : 0) +
+      (filterImages() ? 1 : 0) +
+      (filterLocal() ? 1 : 0),
+  );
+
+  const hasActiveModelFilter = createMemo(
+    () =>
+      modelQuery().trim().length > 0 ||
+      selectedProviderFilter() !== "all" ||
+      activeCapabilityCount() > 0,
+  );
+
+  const resetModelFilters = () => {
+    setModelQuery("");
+    setSelectedProviderFilter("all");
+    setFilterReasoning(false);
+    setFilterImages(false);
+    setFilterLocal(false);
+  };
 
   const modelChoices = createMemo(() => {
     const rows: Array<{
@@ -123,6 +205,64 @@ export function ModelEffortPopover(props: {
       }
     }
     return rows;
+  });
+
+  const filteredModelGroups = createMemo(() => {
+    const normalizedQuery = modelQuery().trim().toLowerCase();
+    const providerFilter = selectedProviderFilter();
+    const requireReasoning = filterReasoning();
+    const requireImages = filterImages();
+    const requireLocal = filterLocal();
+
+    const groups = new Map<
+      string,
+      {
+        profileId: string;
+        providerName: string;
+        profile: RuntimeProfile;
+        models: typeof modelChoices extends () => infer T ? T : never;
+      }
+    >();
+
+    for (const choice of modelChoices()) {
+      if (providerFilter !== "all" && choice.profileId !== providerFilter) {
+        continue;
+      }
+      if (
+        requireReasoning &&
+        !choice.profile.capabilities.reasoningEffort &&
+        choice.supportedEfforts.length === 0
+      ) {
+        continue;
+      }
+      if (requireImages && !choice.profile.capabilities.images) {
+        continue;
+      }
+      if (requireLocal && !isLocalProfile(choice.profile)) {
+        continue;
+      }
+      if (
+        normalizedQuery.length > 0 &&
+        !choice.modelName.toLowerCase().includes(normalizedQuery) &&
+        !choice.model.toLowerCase().includes(normalizedQuery) &&
+        !choice.providerName.toLowerCase().includes(normalizedQuery)
+      ) {
+        continue;
+      }
+      const existing = groups.get(choice.profileId);
+      if (existing) {
+        existing.models.push(choice);
+      } else {
+        groups.set(choice.profileId, {
+          profileId: choice.profileId,
+          providerName: choice.providerName,
+          profile: choice.profile,
+          models: [choice],
+        });
+      }
+    }
+
+    return Array.from(groups.values());
   });
 
   const activeSupportedEfforts = createMemo(() => {
@@ -214,7 +354,7 @@ export function ModelEffortPopover(props: {
       ref={popoverRef}
       data-popover="model-effort"
       class={`absolute right-0 z-40 rounded-plate bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] overflow-hidden transition-[width] ${
-        panel() === "main" ? "w-[300px]" : "w-[272px]"
+        panel() === "main" ? "w-[316px]" : "w-[324px]"
       } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
     >
       <Show when={panel() === "main"}>
@@ -249,6 +389,11 @@ export function ModelEffortPopover(props: {
               onClick={() => setPanel("models")}
               class="flex-1 min-w-0 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
             >
+              <Show when={activeProfile()}>
+                {(profile) => (
+                  <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
+                )}
+              </Show>
               <span class="font-medium text-fg truncate">{activeModelLabel()}</span>
               <span class="text-muted shrink-0">{activeEffortLabel()}</span>
               <ChevronRightIcon class="w-3 h-3 text-muted shrink-0" />
@@ -308,8 +453,8 @@ export function ModelEffortPopover(props: {
       </Show>
 
       <Show when={panel() === "models"}>
-        <div class="p-1.5 flex flex-col gap-0.5">
-          <div class="flex items-center justify-between px-1.5 py-1">
+        <div class="p-2 flex flex-col gap-2">
+          <div class="flex items-center justify-between px-1">
             <button
               type="button"
               onClick={() => setPanel("main")}
@@ -329,6 +474,7 @@ export function ModelEffortPopover(props: {
               Manage
             </button>
           </div>
+
           <Show
             when={modelChoices().length > 0}
             fallback={
@@ -347,39 +493,208 @@ export function ModelEffortPopover(props: {
               </div>
             }
           >
-            <div class="max-h-[260px] overflow-y-auto flex flex-col gap-0.5">
-              <For each={modelChoices()}>
-                {(choice) => {
-                  const isSelected = () =>
-                    battenStore.state.selectedProfileId === choice.profileId &&
-                    battenStore.state.selectedModel === choice.model;
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => handleSelectModel(choice)}
-                      class={`w-full px-2.5 py-2 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
-                        isSelected()
-                          ? "bg-surface-hover text-fg"
-                          : "text-fg hover:bg-surface-2"
-                      }`}
-                    >
-                      <div class="flex items-center gap-2.5 min-w-0">
-                        <ProviderLogo profile={choice.profile} class="w-4 h-4 text-fg shrink-0" />
-                        <div class="flex flex-col min-w-0">
-                          <span class={`text-[12.5px] truncate ${isSelected() ? "font-medium" : ""}`}>
-                            {choice.modelName}
-                          </span>
-                          <span class="text-[11px] text-subtle truncate">{choice.providerName}</span>
-                        </div>
-                      </div>
-                      <Show when={isSelected()}>
-                        <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
+            <div class="flex items-center gap-1.5">
+              <div class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-2.5 flex items-center gap-1.5 focus-within:border-fg">
+                <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                <input
+                  ref={modelSearchRef}
+                  type="text"
+                  aria-label="Search models"
+                  value={modelQuery()}
+                  onInput={(event) => setModelQuery(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && modelQuery().length > 0) {
+                      event.stopPropagation();
+                      setModelQuery("");
+                    }
+                  }}
+                  placeholder="Search models..."
+                  class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none"
+                />
+                <Show when={modelQuery().length > 0}>
+                  <button
+                    type="button"
+                    aria-label="Clear model search"
+                    onClick={() => {
+                      setModelQuery("");
+                      modelSearchRef?.focus();
+                    }}
+                    class="w-4 h-4 rounded-control text-muted hover:text-fg flex items-center justify-center shrink-0"
+                  >
+                    <CloseIcon class="w-3 h-3" />
+                  </button>
+                </Show>
+              </div>
+              <button
+                type="button"
+                aria-label="Filter models"
+                aria-expanded={filtersOpen()}
+                title="Filter capabilities"
+                onClick={() => setFiltersOpen(!filtersOpen())}
+                class={`w-8 h-8 rounded-control flex items-center justify-center shrink-0 transition-colors ${
+                  filtersOpen() || activeCapabilityCount() > 0
+                    ? "bg-action text-action-fg"
+                    : "bg-surface-2 hover:bg-surface-hover text-fg"
+                }`}
+              >
+                <SlidersIcon class="w-3.5 h-3.5" />
+              </button>
             </div>
+
+            <Show when={providerFilterOptions().length > 1}>
+              <div class="flex items-center gap-1 overflow-x-auto pb-0.5 [mask-image:linear-gradient(to_right,black_92%,transparent)]">
+                <button
+                  type="button"
+                  aria-pressed={selectedProviderFilter() === "all"}
+                  onClick={() => setSelectedProviderFilter("all")}
+                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    selectedProviderFilter() === "all"
+                      ? "bg-action text-action-fg"
+                      : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                  }`}
+                >
+                  All
+                </button>
+                <For each={providerFilterOptions()}>
+                  {(provider) => {
+                    const isActive = () => selectedProviderFilter() === provider.id;
+                    return (
+                      <button
+                        type="button"
+                        aria-pressed={isActive()}
+                        onClick={() => setSelectedProviderFilter(provider.id)}
+                        class={`h-6 px-2 rounded-pill text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+                          isActive()
+                            ? "bg-action text-action-fg"
+                            : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                        }`}
+                      >
+                        <ProviderLogo profile={provider.profile} class="w-3 h-3 shrink-0" />
+                        <span>{provider.name}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+
+            <Show when={filtersOpen()}>
+              <div class="flex flex-wrap items-center gap-1.5 px-0.5">
+                <button
+                  type="button"
+                  aria-pressed={filterReasoning()}
+                  onClick={() => setFilterReasoning(!filterReasoning())}
+                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    filterReasoning()
+                      ? "bg-surface-hover text-fg ring-1 ring-fg/25"
+                      : "bg-surface-2 text-muted hover:text-fg"
+                  }`}
+                >
+                  Reasoning
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filterImages()}
+                  onClick={() => setFilterImages(!filterImages())}
+                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    filterImages()
+                      ? "bg-surface-hover text-fg ring-1 ring-fg/25"
+                      : "bg-surface-2 text-muted hover:text-fg"
+                  }`}
+                >
+                  Images
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filterLocal()}
+                  onClick={() => setFilterLocal(!filterLocal())}
+                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    filterLocal()
+                      ? "bg-surface-hover text-fg ring-1 ring-fg/25"
+                      : "bg-surface-2 text-muted hover:text-fg"
+                  }`}
+                >
+                  Local
+                </button>
+                <Show when={hasActiveModelFilter()}>
+                  <button
+                    type="button"
+                    onClick={resetModelFilters}
+                    class="ml-auto text-[11px] font-medium text-muted hover:text-fg px-1.5 py-0.5 transition-colors"
+                  >
+                    Reset
+                  </button>
+                </Show>
+              </div>
+            </Show>
+
+            <Show
+              when={filteredModelGroups().length > 0}
+              fallback={
+                <div class="px-2.5 py-3 rounded-control bg-surface-2/60 flex items-center justify-between gap-2 text-[12px]">
+                  <span class="text-muted">No models match your filters</span>
+                  <button
+                    type="button"
+                    onClick={resetModelFilters}
+                    class="text-fg font-medium hover:opacity-80 transition-opacity shrink-0"
+                  >
+                    Reset filters
+                  </button>
+                </div>
+              }
+            >
+              <div class="max-h-[196px] sm:max-h-[260px] overflow-y-auto flex flex-col gap-2 pt-0.5">
+                <For each={filteredModelGroups()}>
+                  {(group) => (
+                    <div data-provider-group={group.profileId} class="flex flex-col gap-0.5">
+                      <div class="px-2 py-1 flex items-center justify-between gap-2">
+                        <span class="flex items-center gap-2 min-w-0">
+                          <ProviderLogo
+                            profile={group.profile}
+                            class="w-3.5 h-3.5 text-muted shrink-0"
+                          />
+                          <span class="text-[11.5px] font-medium text-muted truncate">
+                            {group.providerName}
+                          </span>
+                        </span>
+                        <span class="font-mono text-[10.5px] text-subtle tabular-nums shrink-0">
+                          {group.models.length}
+                        </span>
+                      </div>
+                      <For each={group.models}>
+                        {(choice) => {
+                          const isSelected = () =>
+                            battenStore.state.selectedProfileId === choice.profileId &&
+                            battenStore.state.selectedModel === choice.model;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectModel(choice)}
+                              class={`w-full pl-[30px] pr-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
+                                isSelected()
+                                  ? "bg-surface-hover text-fg"
+                                  : "text-fg hover:bg-surface-2"
+                              }`}
+                            >
+                              <span
+                                class={`text-[12.5px] truncate ${
+                                  isSelected() ? "font-medium" : ""
+                                }`}
+                              >
+                                {choice.modelName}
+                              </span>
+                              <Show when={isSelected()}>
+                                <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
+                              </Show>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Show>
         </div>
       </Show>
