@@ -98,6 +98,8 @@ export interface BattenState {
   activeBranchId: string | null;
   nodes: SessionNode[];
   streamingTurn: StreamingTurnState | null;
+  runningThreadIds: Record<string, boolean>;
+  threadStatusById: Record<string, "done" | "error">;
   queuedPrompts: string[];
   pendingApprovals: ApprovalRequest[];
   liveDiff: LiveDiffResponse | null;
@@ -220,6 +222,8 @@ function createBattenStore() {
     activeBranchId: null,
     nodes: [],
     streamingTurn: null,
+    runningThreadIds: {},
+    threadStatusById: {},
     queuedPrompts: [],
     pendingApprovals: [],
     liveDiff: null,
@@ -421,9 +425,19 @@ function createBattenStore() {
     setState("activeBranchId", branchId ?? null);
     if (previousThreadId !== threadId) {
       setState("latestVerify", null);
+      if (state.streamingTurn && state.streamingTurn.threadId !== threadId) {
+        setState("streamingTurn", null);
+      }
     }
     setState("inspectorOpen", true);
     setState("modelPopoverOpen", false);
+    setState(
+      produce((draft) => {
+        if (draft.threadStatusById[threadId] === "done") {
+          delete draft.threadStatusById[threadId];
+        }
+      }),
+    );
     setState("quickAddOpen", false);
     setState("moreMenuOpen", false);
     setState("appMenuOpen", false);
@@ -629,6 +643,49 @@ function createBattenStore() {
         previous.filter((entry) => entry.approvalId !== decision.approvalId),
       );
       return;
+    }
+
+    if (eventThreadId) {
+      if (eventType === "turn_started") {
+        setState(
+          produce((draft) => {
+            draft.runningThreadIds[eventThreadId] = true;
+            delete draft.threadStatusById[eventThreadId];
+          }),
+        );
+      } else if (eventType === "turn_completed") {
+        const completionStatus = String(event["status"] ?? "completed");
+        if (state.streamingTurn?.threadId === eventThreadId) {
+          setState("streamingTurn", null);
+        }
+        setState(
+          produce((draft) => {
+            delete draft.runningThreadIds[eventThreadId];
+            if (completionStatus === "failed") {
+              draft.threadStatusById[eventThreadId] = "error";
+            } else if (
+              completionStatus === "completed" &&
+              (eventThreadId !== state.activeThreadId ||
+                (typeof document !== "undefined" && document.hidden))
+            ) {
+              draft.threadStatusById[eventThreadId] = "done";
+            }
+          }),
+        );
+        if (eventThreadId !== state.activeThreadId) {
+          void refreshThreads();
+        }
+      } else if (eventType === "daemon_error") {
+        if (state.streamingTurn?.threadId === eventThreadId) {
+          setState("streamingTurn", null);
+        }
+        setState(
+          produce((draft) => {
+            delete draft.runningThreadIds[eventThreadId];
+            draft.threadStatusById[eventThreadId] = "error";
+          }),
+        );
+      }
     }
 
     if (eventThreadId !== state.activeThreadId) {
@@ -923,6 +980,12 @@ function createBattenStore() {
             payload: { text: promptText },
           },
         ]);
+        setState(
+          produce((draft) => {
+            draft.runningThreadIds[created.thread.id] = true;
+            delete draft.threadStatusById[created.thread.id];
+          }),
+        );
         setState("streamingTurn", {
           threadId: created.thread.id,
           branchId: created.thread.activeBranchId,
@@ -953,6 +1016,15 @@ function createBattenStore() {
             previous.filter((entry) => entry.id !== optimisticId),
           );
         }
+        if (state.activeThreadId) {
+          const failedThreadId = state.activeThreadId;
+          setState(
+            produce((draft) => {
+              delete draft.runningThreadIds[failedThreadId];
+              draft.threadStatusById[failedThreadId] = "error";
+            }),
+          );
+        }
         setState("streamingTurn", null);
         setState("composerDraft", promptText);
         showToast(error instanceof Error ? error.message : "Failed to start thread");
@@ -977,6 +1049,12 @@ function createBattenStore() {
         payload: { text: promptText },
       },
     ]);
+    setState(
+      produce((draft) => {
+        draft.runningThreadIds[threadId] = true;
+        delete draft.threadStatusById[threadId];
+      }),
+    );
     setState("streamingTurn", {
       threadId,
       branchId: state.activeBranchId ?? "",
@@ -1007,6 +1085,12 @@ function createBattenStore() {
         setState("queuedPrompts", (previous) => [...previous, promptText]);
         return;
       }
+      setState(
+        produce((draft) => {
+          delete draft.runningThreadIds[threadId];
+          draft.threadStatusById[threadId] = "error";
+        }),
+      );
       setState("streamingTurn", null);
       showToast(error instanceof Error ? error.message : "Failed to send prompt");
     }
@@ -1364,6 +1448,12 @@ function createBattenStore() {
   const handleThreadDelete = async (threadId: string): Promise<void> => {
     try {
       await deleteThread(threadId);
+      setState(
+        produce((draft) => {
+          delete draft.runningThreadIds[threadId];
+          delete draft.threadStatusById[threadId];
+        }),
+      );
       await refreshThreads();
       if (state.activeThreadId === threadId) {
         openNewThread();

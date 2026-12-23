@@ -3,12 +3,11 @@ import { battenStore } from "../state/store";
 import {
   ActivityIcon,
   CheckCircleIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   CloseIcon,
   CollapseAllIcon,
   DiffIcon,
   FileIcon,
+  FileOpenIcon,
   UndoIcon,
 } from "./Icons";
 
@@ -165,6 +164,7 @@ export function InspectorPane() {
                       <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
                         <button
                           type="button"
+                          aria-expanded={!isCollapsed()}
                           onClick={() =>
                             setCollapsedFiles((previous) => ({
                               ...previous,
@@ -175,11 +175,10 @@ export function InspectorPane() {
                         >
                           <Show
                             when={!isCollapsed()}
-                            fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                            fallback={<FileIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
                           >
-                            <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                            <FileOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           </Show>
-                          <FileIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span class="font-mono text-[11.5px] font-medium text-fg truncate">
                             {file.filePath}
                           </span>

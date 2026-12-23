@@ -232,3 +232,15 @@ export const MoveFolderIcon = (props: IconProps) => (
 export const GaugeIcon = (props: IconProps) => (
   <Svg class={props.class}><path d="m12 14 4-4" /><path d="M3.34 19a10 10 0 1 1 17.32 0" /></Svg>
 );
+
+export const FolderOpenIcon = (props: IconProps) => (
+  <Svg class={props.class}><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2" /></Svg>
+);
+
+export const ChatOpenIcon = (props: IconProps) => (
+  <Svg class={props.class}><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" /><path d="M8 10h8" /><path d="M8 14h5" /></Svg>
+);
+
+export const FileOpenIcon = (props: IconProps) => (
+  <Svg class={props.class}><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></Svg>
+);

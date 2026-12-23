@@ -1,18 +1,16 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
-  AlertTriangleIcon,
   BellIcon,
   ChatIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
+  ChatOpenIcon,
   CloseIcon,
   CpuIcon,
   DatabaseIcon,
   FolderIcon,
+  FolderOpenIcon,
   GaugeIcon,
   KeyboardIcon,
   PinIcon,
@@ -46,10 +44,41 @@ interface ProjectGroup {
   threads: ThreadRecord[];
 }
 
+function formatRelativeTime(iso: string, nowMs: number): string {
+  const parsedMs = Date.parse(iso);
+  if (!Number.isFinite(parsedMs)) {
+    return "";
+  }
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - parsedMs) / 1000));
+  if (elapsedSeconds < 60) {
+    return "now";
+  }
+  const minutesAgo = Math.floor(elapsedSeconds / 60);
+  if (minutesAgo < 60) {
+    return `${minutesAgo}m`;
+  }
+  const hoursAgo = Math.floor(minutesAgo / 60);
+  if (hoursAgo < 24) {
+    return `${hoursAgo}h`;
+  }
+  const daysAgo = Math.floor(hoursAgo / 24);
+  if (daysAgo < 7) {
+    return `${daysAgo}d`;
+  }
+  const weeksAgo = Math.floor(daysAgo / 7);
+  return `${weeksAgo}w`;
+}
+
 export function Sidebar() {
   const [collapsedProjects, setCollapsedProjects] = createSignal<Record<string, boolean>>({});
   const [expandedThreads, setExpandedThreads] = createSignal<Record<string, boolean>>({});
   const [settingsQuery, setSettingsQuery] = createSignal("");
+  const [nowMs, setNowMs] = createSignal(Date.now());
+
+  const relativeTimeTimer = setInterval(() => {
+    setNowMs(Date.now());
+  }, 60_000);
+  onCleanup(() => clearInterval(relativeTimeTimer));
 
   const visibleThreads = createMemo(() =>
     battenStore.state.threads.filter((thread) => !thread.archived),
@@ -85,12 +114,23 @@ export function Sidebar() {
     setExpandedThreads((previous) => ({ ...previous, [threadId]: !previous[threadId] }));
   };
 
-  const threadStatus = (threadId: string): "approval" | "running" | "idle" => {
-    if (battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId)) {
-      return "approval";
-    }
-    if (battenStore.state.streamingTurn?.threadId === threadId) {
+  const threadStatus = (
+    threadId: string,
+  ): "running" | "error" | "attention" | "done" | "idle" => {
+    if (
+      battenStore.state.streamingTurn?.threadId === threadId ||
+      battenStore.state.runningThreadIds[threadId]
+    ) {
       return "running";
+    }
+    if (battenStore.state.threadStatusById[threadId] === "error") {
+      return "error";
+    }
+    if (battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId)) {
+      return "attention";
+    }
+    if (battenStore.state.threadStatusById[threadId] === "done") {
+      return "done";
     }
     return "idle";
   };
@@ -247,6 +287,7 @@ export function Sidebar() {
                           <div class="flex flex-col gap-0.5">
                             <button
                               type="button"
+                              aria-expanded={!isCollapsed()}
                               onClick={() => toggleProject(group.key)}
                               onContextMenu={(event) => {
                                 event.preventDefault();
@@ -260,18 +301,24 @@ export function Sidebar() {
                               }}
                               class="w-full px-2 py-1.5 rounded-control flex items-center justify-between text-[13px] font-medium text-fg hover:bg-surface-hover transition-colors"
                             >
-                              <span class="flex items-center gap-1.5 truncate">
-                                <Show
-                                  when={!isCollapsed()}
-                                  fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted" />}
-                                >
-                                  <ChevronDownIcon class="w-3.5 h-3.5 text-muted" />
-                                </Show>
+                              <span class="flex items-center gap-2 truncate">
                                 <Show
                                   when={group.isGeneral}
-                                  fallback={<FolderIcon class="w-3.5 h-3.5 text-muted" />}
+                                  fallback={
+                                    <Show
+                                      when={!isCollapsed()}
+                                      fallback={<FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                                    >
+                                      <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                    </Show>
+                                  }
                                 >
-                                  <ChatIcon class="w-3.5 h-3.5 text-muted" />
+                                  <Show
+                                    when={!isCollapsed()}
+                                    fallback={<ChatIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                                  >
+                                    <ChatOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                  </Show>
                                 </Show>
                                 <span class="truncate">{group.label}</span>
                               </span>
@@ -318,21 +365,38 @@ export function Sidebar() {
                                           <button
                                             type="button"
                                             onClick={() => void battenStore.openThread(thread.id)}
-                                            class="flex-1 min-w-0 px-2.5 py-1.5 flex items-center gap-2 text-left text-[12.5px]"
+                                            class="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
                                           >
-                                            <Show when={status() === "approval"}>
-                                              <AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />
-                                            </Show>
-                                            <Show when={status() === "running"}>
-                                              <SpinnerIcon class="w-3.5 h-3.5 text-fg shrink-0" />
-                                            </Show>
-                                            <Show when={status() === "idle"}>
-                                              <CheckIcon class="w-3.5 h-3.5 text-ok shrink-0" />
-                                            </Show>
                                             <span class="truncate">{thread.title}</span>
-                                            <Show when={thread.pinned}>
-                                              <PinIcon class="w-3 h-3 text-subtle shrink-0 ml-auto" />
-                                            </Show>
+                                            <span class="flex items-center gap-1.5 shrink-0">
+                                              <Show when={thread.pinned}>
+                                                <PinIcon class="w-3 h-3 text-subtle shrink-0" />
+                                              </Show>
+                                              <Show when={status() === "running"}>
+                                                <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                              </Show>
+                                              <Show when={status() === "error"}>
+                                                <span
+                                                  role="status"
+                                                  aria-label="Error"
+                                                  title="Last turn failed"
+                                                  class="w-2 h-2 rounded-pill bg-bad ring-2 ring-bad/20 shrink-0"
+                                                />
+                                              </Show>
+                                              <Show when={status() === "attention" || status() === "done"}>
+                                                <span
+                                                  role="status"
+                                                  aria-label={status() === "attention" ? "Needs approval" : "Completed"}
+                                                  title={status() === "attention" ? "Needs approval" : "Completed"}
+                                                  class="w-2 h-2 rounded-pill bg-warn ring-2 ring-warn/20 shrink-0"
+                                                />
+                                              </Show>
+                                              <Show when={status() === "idle"}>
+                                                <span class="font-mono text-[11px] text-subtle tabular-nums">
+                                                  {formatRelativeTime(thread.updatedAt, nowMs())}
+                                                </span>
+                                              </Show>
+                                            </span>
                                           </button>
                                           <Show when={childBranches().length > 0}>
                                             <button
