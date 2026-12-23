@@ -80,7 +80,7 @@ export function Topbar() {
   const activeThread = createMemo(() =>
     battenStore.state.threads.find((entry) => entry.id === battenStore.state.activeThreadId) ?? null,
   );
-  const canUseTerminal = () => battenStore.state.view === "thread" && Boolean(activeThread());
+  const canUseThreadTools = () => battenStore.state.view === "thread" && Boolean(activeThread());
 
   const canGoBack = () => battenStore.state.navIndex > 0;
   const canGoForward = () => battenStore.state.navIndex < battenStore.state.navHistory.length - 1;
@@ -265,9 +265,14 @@ export function Topbar() {
             {
               label: "Inspector",
               shortcut: shortcutText("toggleInspector"),
-              checked: battenStore.state.inspectorOpen,
+              checked: canUseThreadTools() && battenStore.state.inspectorOpen,
+              disabled: !canUseThreadTools(),
               onSelect: () => {
                 closeAppMenu();
+                if (!canUseThreadTools()) {
+                  battenStore.showToast("Open a thread to use inspector");
+                  return;
+                }
                 const next = !battenStore.state.inspectorOpen;
                 battenStore.setState("inspectorOpen", next);
                 if (next) {
@@ -278,11 +283,11 @@ export function Topbar() {
             {
               label: "Terminal",
               shortcut: shortcutText("toggleTerminal"),
-              checked: canUseTerminal() && battenStore.state.terminalOpen,
-              disabled: !canUseTerminal(),
+              checked: canUseThreadTools() && battenStore.state.terminalOpen,
+              disabled: !canUseThreadTools(),
               onSelect: () => {
                 closeAppMenu();
-                if (!canUseTerminal()) {
+                if (!canUseThreadTools()) {
                   battenStore.showToast("Open a thread to use terminal");
                   return;
                 }
@@ -544,11 +549,11 @@ export function Topbar() {
         <button
           type="button"
           aria-label="Toggle terminal"
-          title={canUseTerminal() ? "Terminal" : "Open a thread to use terminal"}
-          disabled={!canUseTerminal()}
+          title={canUseThreadTools() ? "Terminal" : "Open a thread to use terminal"}
+          disabled={!canUseThreadTools()}
           onClick={() => battenStore.setState("terminalOpen", (previous) => !previous)}
           class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
-            canUseTerminal() && battenStore.state.terminalOpen
+            canUseThreadTools() && battenStore.state.terminalOpen
               ? "bg-surface-hover text-fg"
               : "text-muted hover:text-fg hover:bg-surface-hover"
           }`}
@@ -601,16 +606,21 @@ export function Topbar() {
         <button
           type="button"
           aria-label="Toggle inspector"
-          aria-pressed={battenStore.state.inspectorOpen}
+          title={canUseThreadTools() ? "Inspector" : "Open a thread to use inspector"}
+          disabled={!canUseThreadTools()}
+          aria-pressed={canUseThreadTools() && battenStore.state.inspectorOpen}
           onClick={() => {
+            if (!canUseThreadTools()) {
+              return;
+            }
             const next = !battenStore.state.inspectorOpen;
             battenStore.setState("inspectorOpen", next);
             if (next) {
               void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
             }
           }}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-            battenStore.state.inspectorOpen
+          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+            canUseThreadTools() && battenStore.state.inspectorOpen
               ? "bg-surface-hover text-fg"
               : "text-muted hover:text-fg hover:bg-surface-hover"
           }`}

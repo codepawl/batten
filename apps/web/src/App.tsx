@@ -59,6 +59,10 @@ export function App() {
       }
       if (matchesKeyboardEvent(event, resolveShortcut("toggleInspector", bindings))) {
         event.preventDefault();
+        if (battenStore.state.view !== "thread" || !battenStore.state.activeThreadId) {
+          battenStore.showToast("Open a thread to use inspector");
+          return;
+        }
         const next = !battenStore.state.inspectorOpen;
         battenStore.setState("inspectorOpen", next);
         if (next) {
@@ -151,7 +155,11 @@ export function App() {
             <Sidebar />
             <div
               class={`relative flex-1 flex min-w-0 min-h-0 ${
-                battenStore.state.inspectorOpen ? "hidden lg:flex" : ""
+                battenStore.state.inspectorOpen &&
+                battenStore.state.view === "thread" &&
+                Boolean(battenStore.state.activeThreadId)
+                  ? "hidden lg:flex"
+                  : ""
               }`}
             >
               <Show when={battenStore.state.view === "new-thread"}>

@@ -260,7 +260,13 @@ export function InspectorPane() {
   });
 
   return (
-    <Show when={battenStore.state.inspectorOpen}>
+    <Show
+      when={
+        battenStore.state.inspectorOpen &&
+        battenStore.state.view === "thread" &&
+        Boolean(battenStore.state.activeThreadId)
+      }
+    >
       <aside class="flex-1 lg:flex-none lg:w-[448px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0">
         <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto">
           <button
