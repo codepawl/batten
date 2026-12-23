@@ -759,6 +759,8 @@ export function ChatCanvas() {
                 <MarkdownBlock
                   markdown={buildReadMarkdown(parsedRead!.body)}
                   class="batten-tool-code batten-scroll-contain"
+                  loadingLabel="Loading file preview..."
+                  loadingLines={5}
                 />
               </div>
             </Show>
@@ -1013,7 +1015,12 @@ export function ChatCanvas() {
             </button>
             <Show when={isReasonExpanded()}>
               <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5">
-                <MarkdownBlock markdown={reasoning} class="batten-thinking-prose" />
+                <MarkdownBlock
+                  markdown={reasoning}
+                  class="batten-thinking-prose"
+                  loadingLabel="Formatting thought process..."
+                  loadingLines={3}
+                />
               </div>
             </Show>
           </div>
@@ -1340,6 +1347,19 @@ export function ChatCanvas() {
         class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-10 batten-scroll-contain min-h-0"
       >
         <div class="w-full max-w-[780px] mx-auto">
+          <Show when={battenStore.state.threadLoading && timelineItems().length === 0}>
+            <div class="py-6 flex flex-col gap-3" aria-busy="true">
+              <div class="flex items-center gap-2 text-[12.5px] text-muted">
+                <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>Loading conversation...</span>
+              </div>
+              <div class="flex flex-col gap-2 max-w-[560px]">
+                <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: "86%" }} />
+                <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: "68%" }} />
+                <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: "76%" }} />
+              </div>
+            </div>
+          </Show>
           <div
             style={{
               height: `${virtualizer.getTotalSize()}px`,

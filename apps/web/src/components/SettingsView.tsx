@@ -28,6 +28,7 @@ import {
   ExternalIcon,
   PlusIcon,
   RetryIcon,
+  SpinnerIcon,
   TrashIcon,
   UndoIcon,
 } from "./Icons";
@@ -980,8 +981,16 @@ export function SettingsView() {
           <Show
             when={battenStore.state.usageReport}
             fallback={
-              <div class="rounded-card border border-line p-5 text-[13px] text-muted">
-                Checking plan quotas...
+              <div class="rounded-card border border-line p-5 flex flex-col gap-3" aria-busy="true">
+                <div class="flex items-center gap-2 text-[13px] text-muted">
+                  <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
+                  <span>Checking plan quotas...</span>
+                </div>
+                <div class="flex flex-col gap-2 max-w-[420px]">
+                  <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "84%" }} />
+                  <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "62%" }} />
+                  <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "74%" }} />
+                </div>
               </div>
             }
           >

@@ -31,6 +31,7 @@ import {
   PlugIcon,
   PlusIcon,
   SlashSquareIcon,
+  SpinnerIcon,
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ModelEffortPopover } from "./Overlays";
@@ -224,6 +225,7 @@ export function PromptComposer(props: {
   const [activeTrigger, setActiveTrigger] = createSignal<ActiveTrigger | null>(null);
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [workspaceEntries, setWorkspaceEntries] = createSignal<WorkspaceEntry[]>([]);
+  const [workspaceLoading, setWorkspaceLoading] = createSignal(false);
   const [isDraggingFiles, setIsDraggingFiles] = createSignal(false);
 
   const isStreaming = () => Boolean(props.isStreaming?.());
@@ -477,11 +479,13 @@ export function PromptComposer(props: {
         clearTimeout(fetchDebounceTimer);
         fetchDebounceTimer = null;
       }
+      setWorkspaceLoading(false);
       return;
     }
     const directory = props.workingDirectory().trim();
     if (!directory) {
       setWorkspaceEntries([]);
+      setWorkspaceLoading(false);
       return;
     }
     const query = trigger.query;
@@ -489,6 +493,7 @@ export function PromptComposer(props: {
     if (fetchDebounceTimer) {
       clearTimeout(fetchDebounceTimer);
     }
+    setWorkspaceLoading(true);
     fetchDebounceTimer = setTimeout(() => {
       void fetchWorkspaceEntries(directory, query)
         .then((response) => {
@@ -499,6 +504,11 @@ export function PromptComposer(props: {
         .catch(() => {
           if (requestId === activeFetchId) {
             setWorkspaceEntries([]);
+          }
+        })
+        .finally(() => {
+          if (requestId === activeFetchId) {
+            setWorkspaceLoading(false);
           }
         });
     }, 100);
@@ -1138,13 +1148,19 @@ export function PromptComposer(props: {
         </div>
       </Show>
 
-      <Show when={activeTrigger()?.kind === "@" && mentionItems().length > 0}>
+      <Show when={activeTrigger()?.kind === "@" && (mentionItems().length > 0 || workspaceLoading())}>
         <div
           ref={menuContainerRef}
           role="listbox"
           aria-label="Mentions"
           class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-1.5 ${popoverPlacementClass()}`}
         >
+          <Show when={workspaceLoading()}>
+            <div class="px-2.5 py-1.5 flex items-center gap-2 text-[12px] text-subtle" aria-busy="true">
+              <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Searching files...</span>
+            </div>
+          </Show>
           <For each={mentionGroups()}>
             {(group) => (
               <div class="flex flex-col gap-0.5">

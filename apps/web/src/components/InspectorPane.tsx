@@ -15,6 +15,7 @@ import {
   DiffIcon,
   RetryIcon,
   SparkleIcon,
+  SpinnerIcon,
   SubagentIcon,
   UndoIcon,
 } from "./Icons";
@@ -399,9 +400,24 @@ export function InspectorPane() {
             <Show
               when={fileCount() > 0}
               fallback={
-                <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
-                  No file changes yet
-                </div>
+                <Show
+                  when={battenStore.state.diffLoading && !diff()}
+                  fallback={
+                    <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
+                      No file changes yet
+                    </div>
+                  }
+                >
+                  <div class="rounded-card border border-line p-4 flex flex-col gap-2.5" aria-busy="true">
+                    <div class="flex items-center gap-2 text-[12.5px] text-muted">
+                      <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
+                      <span>Loading changes...</span>
+                    </div>
+                    <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "82%" }} />
+                    <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "64%" }} />
+                    <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "74%" }} />
+                  </div>
+                </Show>
               }
             >
               <For each={diff()?.files ?? []}>
@@ -527,13 +543,23 @@ export function InspectorPane() {
                 onClick={() => void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined)}
                 class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
               >
-                <RetryIcon class="w-3.5 h-3.5" />
+                <RetryIcon class={`w-3.5 h-3.5 ${battenStore.state.tracesLoading ? "animate-spin" : ""}`} />
               </button>
             </div>
             <LatencyPlot traces={battenStore.state.traces} />
             <Show
               when={battenStore.state.traces.length > 0}
-              fallback={<div class="text-[12.5px] text-subtle p-2">No trace events yet</div>}
+              fallback={
+                <Show
+                  when={battenStore.state.tracesLoading}
+                  fallback={<div class="text-[12.5px] text-subtle p-2">No trace events yet</div>}
+                >
+                  <div class="flex items-center gap-2 text-[12.5px] text-muted p-2" aria-busy="true">
+                    <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
+                    <span>Loading traces...</span>
+                  </div>
+                </Show>
+              }
             >
               {(() => {
                 const visibleTraces = createMemo(() =>

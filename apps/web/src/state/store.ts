@@ -119,6 +119,9 @@ export interface BattenState {
   latestCritic: CriticReviewResult | null;
   verifyRunning: boolean;
   criticRunning: boolean;
+  threadLoading: boolean;
+  diffLoading: boolean;
+  tracesLoading: boolean;
   traces: TraceEvent[];
   traceScope: "thread" | "all";
   updateAvailable: boolean;
@@ -305,6 +308,9 @@ function createBattenStore() {
     latestCritic: null,
     verifyRunning: false,
     criticRunning: false,
+    threadLoading: false,
+    diffLoading: false,
+    tracesLoading: false,
     traces: [],
     traceScope: "thread",
     updateAvailable: false,
@@ -386,6 +392,9 @@ function createBattenStore() {
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTickTimer: ReturnType<typeof setInterval> | null = null;
   let nextTerminalLineId = 1;
+  let activeThreadLoadId = 0;
+  let activeDiffLoadId = 0;
+  let activeTracesLoadId = 0;
 
   const showToast = (message: string): void => {
     setState("toast", message);
@@ -453,17 +462,27 @@ function createBattenStore() {
   };
 
   const refreshDiff = async (threadId: string): Promise<void> => {
+    const requestId = ++activeDiffLoadId;
+    if (state.activeThreadId === threadId) {
+      setState("diffLoading", true);
+    }
     try {
       const diff = await fetchLiveDiff(threadId);
-      if (state.activeThreadId === threadId) {
+      if (state.activeThreadId === threadId && requestId === activeDiffLoadId) {
         setState("liveDiff", diff);
       }
     } catch {
       // Ignore transient diff errors.
+    } finally {
+      if (requestId === activeDiffLoadId) {
+        setState("diffLoading", false);
+      }
     }
   };
 
   const refreshTraces = async (threadId?: string): Promise<void> => {
+    const requestId = ++activeTracesLoadId;
+    setState("tracesLoading", true);
     try {
       const effectiveThreadId =
         state.traceScope === "all" ? undefined : (threadId ?? state.activeThreadId ?? undefined);
@@ -471,10 +490,16 @@ function createBattenStore() {
         fetchTraces(effectiveThreadId, 150),
         fetchMetrics(),
       ]);
-      setState("traces", traces);
-      setState("metrics", metrics);
+      if (requestId === activeTracesLoadId) {
+        setState("traces", traces);
+        setState("metrics", metrics);
+      }
     } catch {
       // Ignore transient debug errors.
+    } finally {
+      if (requestId === activeTracesLoadId) {
+        setState("tracesLoading", false);
+      }
     }
   };
 
@@ -909,9 +934,13 @@ function createBattenStore() {
     setState("view", "thread");
     setState("activeThreadId", threadId);
     setState("activeBranchId", branchId ?? null);
+    const requestId = ++activeThreadLoadId;
     if (previousThreadId !== threadId) {
+      setState("nodes", []);
+      setState("liveDiff", null);
       setState("latestVerify", null);
       setState("quotedReply", null);
+      setState("threadLoading", true);
       if (state.streamingTurn && state.streamingTurn.threadId !== threadId) {
         setState("streamingTurn", null);
       }
@@ -940,13 +969,22 @@ function createBattenStore() {
         fetchThreadNodes(threadId, branchId),
         fetchApprovals(),
       ]);
+      if (requestId !== activeThreadLoadId) {
+        return;
+      }
       setState("nodes", nodeRes.nodes);
       extractLatestReports(nodeRes.nodes, previousThreadId === threadId);
       setState("pendingApprovals", approvalsRes.approvals);
       void refreshDiff(threadId);
       void refreshTraces(threadId);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "Failed to load thread");
+      if (requestId === activeThreadLoadId) {
+        showToast(error instanceof Error ? error.message : "Failed to load thread");
+      }
+    } finally {
+      if (requestId === activeThreadLoadId) {
+        setState("threadLoading", false);
+      }
     }
   };
 
