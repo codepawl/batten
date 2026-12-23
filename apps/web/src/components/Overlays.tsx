@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
-import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit } from "../lib/types";
+import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
@@ -834,6 +834,17 @@ const SEARCH_KIND_LABELS: Record<string, string> = {
   system_note: "Note",
 };
 
+const SETTINGS_SEARCH_ITEMS: Array<{ tab: SettingsTab; label: string; keywords: string }> = [
+  { tab: "providers", label: "Providers", keywords: "provider model api key antigravity codex claude ollama openai local" },
+  { tab: "usage", label: "Usage", keywords: "usage tokens billing quota limits turns activity latency share" },
+  { tab: "mcp", label: "MCP & Tools", keywords: "mcp tools sync drift config servers planish loupe" },
+  { tab: "general", label: "General", keywords: "general permissions approval mode full access checks verify workspace folder default effort" },
+  { tab: "appearance", label: "Appearance", keywords: "appearance theme light dark system" },
+  { tab: "notifications", label: "Notifications", keywords: "notifications alerts desktop browser sound" },
+  { tab: "shortcuts", label: "Keyboard shortcuts", keywords: "keyboard shortcuts hotkeys keybindings rebind" },
+  { tab: "storage", label: "Data & Storage", keywords: "storage archived threads export sqlite connections daemon health guard latency" },
+];
+
 export function CommandPalette() {
   let dialogRef: HTMLDialogElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
@@ -958,12 +969,28 @@ export function CommandPalette() {
       },
     ];
     const needle = query().trim().toLowerCase();
-    return allCommands.filter(
+    const matchedCommands = allCommands.filter(
       (command) =>
         !needle ||
         command.label.toLowerCase().includes(needle) ||
         command.hint.toLowerCase().includes(needle),
     );
+    if (!needle) {
+      return matchedCommands;
+    }
+    const matchedSettings = SETTINGS_SEARCH_ITEMS.filter(
+      (item) =>
+        item.label.toLowerCase().includes(needle) ||
+        item.keywords.toLowerCase().includes(needle),
+    ).map((item) => ({
+      id: `settings-${item.tab}`,
+      label: `Settings: ${item.label}`,
+      hint: "Settings",
+      disabled: false,
+      icon: () => <SettingsIcon class="w-3.5 h-3.5 text-muted" />,
+      run: () => battenStore.openSettings(item.tab),
+    }));
+    return [...matchedCommands, ...matchedSettings];
   });
 
   const closePalette = () => battenStore.setState("cmdkOpen", false);
