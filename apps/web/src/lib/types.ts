@@ -119,11 +119,14 @@ export interface CriticFinding {
 }
 
 export interface CriticReviewResult {
-  status: "clean" | "bugs_found" | "skipped" | "error";
+  verdict: "clean" | "bug" | "skipped" | "error";
+  status?: string;
   summary: string;
   findings: CriticFinding[];
   model?: string;
+  effort?: string;
   durationMs?: number;
+  error?: string;
 }
 
 export interface TraceEvent {
@@ -386,7 +389,7 @@ export interface UsageReport {
   recent: RecentUsageItem[];
 }
 
-export type InspectorTab = "diff" | "checks" | "trace" | "taste" | "subagents";
+export type InspectorTab = "diff" | "trace" | "taste" | "subagents";
 
 export type TasteScoringMode = "fast" | "deep";
 

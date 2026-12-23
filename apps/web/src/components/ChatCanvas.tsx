@@ -13,11 +13,12 @@ import {
   type TimelineToolEntry,
   type TurnStep,
 } from "../lib/timeline-groups";
-import type { SessionNode, StreamingTurnState } from "../lib/types";
+import type { SessionNode, StreamingTurnState, VerifyGateReport } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
+  CheckCircleIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -59,6 +60,7 @@ type TimelineItem =
       toolCalls: TimelineToolEntry[];
       diffs: SessionNode[];
       steps: TurnStep[];
+      verifyReport?: VerifyGateReport | null;
     }
   | { id: string; kind: "streaming"; streaming: StreamingTurnState };
 
@@ -180,6 +182,14 @@ function groupNodesIntoTimeline(
       ) {
         pendingAnchor = pendingAnchor ?? node;
         pendingStepNodes.push(node);
+      } else if (subtype === "verify_report" && node.payload["report"]) {
+        const report = node.payload["report"] as VerifyGateReport;
+        if (report.results.length > 0) {
+          const lastItem = items[items.length - 1];
+          if (lastItem && lastItem.kind === "assistant_group") {
+            lastItem.verifyReport = report;
+          }
+        }
       }
       continue;
     }
@@ -204,6 +214,7 @@ export function ChatCanvas() {
   const [expandedToolDetails, setExpandedToolDetails] = createSignal<Record<string, boolean>>({});
   const [expandedSubagents, setExpandedSubagents] = createSignal<Record<string, boolean>>({});
   const [expandedWorked, setExpandedWorked] = createSignal<Record<string, boolean>>({});
+  const [expandedChecks, setExpandedChecks] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
   const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
     null,
@@ -990,6 +1001,103 @@ export function ChatCanvas() {
               </button>
             </div>
           </div>
+        </Show>
+
+        <Show when={item.verifyReport && item.verifyReport.results.length > 0}>
+          {(() => {
+            const report = () => item.verifyReport!;
+            const passedCount = () => report().results.filter((entry) => entry.passed).length;
+            const totalCount = () => report().results.length;
+            const isExpanded = () => expandedChecks()[item.id] ?? !report().passed;
+            return (
+              <div class="rounded-card border border-line bg-surface overflow-hidden">
+                <div class="px-3.5 py-2 flex items-center justify-between gap-2 text-[12.5px]">
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded()}
+                    onClick={() =>
+                      setExpandedChecks((previous) => ({
+                        ...previous,
+                        [item.id]: !isExpanded(),
+                      }))
+                    }
+                    class="flex items-center gap-2 min-w-0 flex-1 text-left"
+                  >
+                    <Show
+                      when={report().passed}
+                      fallback={<AlertTriangleIcon class="w-4 h-4 text-bad shrink-0" />}
+                    >
+                      <CheckCircleIcon class="w-4 h-4 text-ok shrink-0" />
+                    </Show>
+                    <span class={`font-medium ${report().passed ? "text-fg" : "text-bad"}`}>
+                      {report().passed
+                        ? `Checks passed (${passedCount()}/${totalCount()})`
+                        : `${totalCount() - passedCount()} of ${totalCount()} checks failed`}
+                    </span>
+                    <Show when={report().source === "auto_detected"}>
+                      <span class="text-[11px] text-subtle shrink-0">Auto-detected</span>
+                    </Show>
+                    <Show
+                      when={isExpanded()}
+                      fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                    >
+                      <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                    </Show>
+                  </button>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <Show when={report().source === "auto_detected" && battenStore.state.activeThreadId}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (battenStore.state.activeThreadId) {
+                            void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
+                          }
+                        }}
+                        class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-0.5 text-[11px] font-medium text-fg transition-colors"
+                      >
+                        Save verify.toml
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      aria-label="Re-run checks"
+                      title="Re-run checks"
+                      disabled={battenStore.state.verifyRunning || !battenStore.state.activeThreadId}
+                      onClick={() => {
+                        if (battenStore.state.activeThreadId) {
+                          void battenStore.triggerVerify(battenStore.state.activeThreadId);
+                        }
+                      }}
+                      class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 disabled:opacity-50 flex items-center justify-center transition-colors"
+                    >
+                      <RetryIcon class="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <Show when={isExpanded()}>
+                  <div class="px-3.5 py-2 flex flex-col gap-1.5 bg-surface-2/30">
+                    <For each={report().results}>
+                      {(check) => (
+                        <div class="flex flex-col gap-1 text-[12px]">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="font-medium text-fg">{check.name}</span>
+                            <span class={`font-mono text-[11px] ${check.passed ? "text-ok" : "text-bad"}`}>
+                              {check.passed ? "pass" : "fail"} ({Math.round(check.durationMs)}ms)
+                            </span>
+                          </div>
+                          <Show when={!check.passed && check.outputTail}>
+                            <pre class="font-mono text-[11px] bg-code-bg rounded-control p-2 overflow-auto max-h-36 text-fg whitespace-pre-wrap">
+                              {check.outputTail}
+                            </pre>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            );
+          })()}
         </Show>
 
         <Show when={assistant}>

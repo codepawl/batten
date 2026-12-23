@@ -1064,8 +1064,20 @@ function createBattenStore() {
     }
 
     if (eventType === "verify_completed" && eventThreadId && eventThreadId === state.activeThreadId && event["report"]) {
-      setState("latestVerify", event["report"] as VerifyGateReport);
+      const report = event["report"] as VerifyGateReport;
+      setState("latestVerify", report);
       setState("verifyRunning", false);
+      if (report.results.length > 0) {
+        void fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined)
+          .then((response) => {
+            if (state.activeThreadId === eventThreadId) {
+              setState("nodes", response.nodes);
+            }
+          })
+          .catch(() => {
+            // Keep existing nodes if background refresh fails.
+          });
+      }
       void refreshTraces(eventThreadId);
       return;
     }
@@ -1514,7 +1526,7 @@ function createBattenStore() {
       setState("composerDraft", "");
       if (state.activeThreadId) {
         setState("inspectorOpen", true);
-        setState("inspectorTab", "checks");
+        setState("inspectorTab", "diff");
         await triggerVerify(state.activeThreadId);
       }
       return;
@@ -1523,7 +1535,7 @@ function createBattenStore() {
       setState("composerDraft", "");
       if (state.activeThreadId) {
         setState("inspectorOpen", true);
-        setState("inspectorTab", "checks");
+        setState("inspectorTab", "diff");
         await triggerCritic(state.activeThreadId);
       }
       return;
@@ -1769,8 +1781,22 @@ function createBattenStore() {
     setState("verifyRunning", true);
     try {
       const verifyResponse = await runVerify(threadId);
-      setState("latestVerify", verifyResponse.report);
-      showToast(verifyResponse.report.passed ? "Checks passed" : "Checks failed");
+      const report = verifyResponse.report;
+      setState("latestVerify", report);
+      if (report.results.length > 0 && state.activeThreadId === threadId) {
+        const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
+        if (state.activeThreadId === threadId) {
+          setState("nodes", nodeResponse.nodes);
+        }
+      }
+      const lookingAtDiff = state.inspectorOpen && state.inspectorTab === "diff";
+      if (!lookingAtDiff) {
+        if (report.results.length === 0) {
+          showToast("No runnable checks detected");
+        } else {
+          showToast(report.passed ? "Checks passed" : "Checks failed");
+        }
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Verify failed");
     } finally {
@@ -1783,7 +1809,19 @@ function createBattenStore() {
     try {
       const criticResponse = await runCritic(threadId);
       setState("latestCritic", criticResponse.review);
-      showToast(`Review: ${criticResponse.review.status}`);
+      const lookingAtDiff = state.inspectorOpen && state.inspectorTab === "diff";
+      if (!lookingAtDiff) {
+        const verdict: string = criticResponse.review.verdict ?? criticResponse.review.status ?? "error";
+        if (verdict === "skipped") {
+          showToast("No changes to review");
+        } else if (verdict === "clean") {
+          showToast("Review: clean");
+        } else if (verdict === "bug" || verdict === "bugs_found") {
+          showToast("Review: issues found");
+        } else {
+          showToast("Review failed");
+        }
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Code review failed");
     } finally {

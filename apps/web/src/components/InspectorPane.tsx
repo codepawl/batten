@@ -5,6 +5,7 @@ import type { SubagentRunRecord } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
   ActivityIcon,
+  AlertTriangleIcon,
   ArrowLeftIcon,
   CheckCircleIcon,
   CloseIcon,
@@ -20,6 +21,31 @@ import {
 import { MarkdownBlock } from "./MarkdownBlock";
 import { TastePanel } from "./TastePanel";
 import { LatencyPlot } from "./UsageChart";
+
+function formatCriticVerdict(review: { verdict?: string; status?: string }): string {
+  const raw = review.verdict ?? review.status ?? "error";
+  if (raw === "clean") {
+    return "Clean";
+  }
+  if (raw === "bug" || raw === "bugs_found") {
+    return "Issues found";
+  }
+  if (raw === "skipped") {
+    return "Skipped";
+  }
+  return "Error";
+}
+
+function criticVerdictTone(review: { verdict?: string; status?: string }): string {
+  const raw = review.verdict ?? review.status ?? "error";
+  if (raw === "clean") {
+    return "text-ok";
+  }
+  if (raw === "bug" || raw === "bugs_found" || raw === "error") {
+    return "text-bad";
+  }
+  return "text-muted";
+}
 
 export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
@@ -41,14 +67,158 @@ export function InspectorPane() {
     setCollapsedFiles(map);
   };
 
-  const checksSummary = createMemo(() => {
+  const checksStatusLabel = createMemo(() => {
     const report = battenStore.state.latestVerify;
-    if (!report || !report.configFound) {
-      return "Checks";
+    if (!report) {
+      return "Auto-runs after edits";
+    }
+    if (report.results.length === 0) {
+      return "No checks detected";
     }
     const passed = report.results.filter((entry) => entry.passed).length;
-    return `Checks (${passed}/${report.results.length})`;
+    if (passed === report.results.length) {
+      return `${passed}/${report.results.length} passed`;
+    }
+    return `${report.results.length - passed} of ${report.results.length} failed`;
   });
+
+  const shouldPinChecksTop = createMemo(() => {
+    const report = battenStore.state.latestVerify;
+    return Boolean(report && report.results.length > 0 && !report.passed);
+  });
+
+  const renderChecksAndReviewSection = () => (
+    <div class="flex flex-col gap-2.5">
+      <div class="rounded-card border border-line bg-surface p-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <Show
+              when={
+                battenStore.state.latestVerify &&
+                battenStore.state.latestVerify.results.length > 0 &&
+                !battenStore.state.latestVerify.passed
+              }
+              fallback={
+                <CheckCircleIcon
+                  class={`w-3.5 h-3.5 shrink-0 ${
+                    battenStore.state.latestVerify &&
+                    battenStore.state.latestVerify.results.length > 0 &&
+                    battenStore.state.latestVerify.passed
+                      ? "text-ok"
+                      : "text-muted"
+                  }`}
+                />
+              }
+            >
+              <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0 text-bad" />
+            </Show>
+            <span class="text-[12px] font-medium text-fg">Checks</span>
+            <span class="text-[11.5px] text-muted truncate">{checksStatusLabel()}</span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <Show
+              when={
+                battenStore.state.latestVerify?.source === "auto_detected" &&
+                battenStore.state.latestVerify.results.length > 0 &&
+                battenStore.state.activeThreadId
+              }
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (battenStore.state.activeThreadId) {
+                    void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
+                  }
+                }}
+                class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-1 text-[11px] font-medium text-fg transition-colors whitespace-nowrap"
+              >
+                Save verify.toml
+              </button>
+            </Show>
+            <button
+              type="button"
+              disabled={battenStore.state.verifyRunning || !battenStore.state.activeThreadId}
+              onClick={() => {
+                if (battenStore.state.activeThreadId) {
+                  void battenStore.triggerVerify(battenStore.state.activeThreadId);
+                }
+              }}
+              class="rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 px-2.5 py-1 text-[11px] font-medium text-fg transition-colors whitespace-nowrap"
+            >
+              {battenStore.state.verifyRunning ? "Running..." : "Run checks"}
+            </button>
+          </div>
+        </div>
+
+        <Show
+          when={battenStore.state.latestVerify}
+          fallback={
+            <div class="text-[12px] text-subtle">
+              Runs automatically after edits, or click <span class="font-medium text-fg">Run checks</span> now.
+            </div>
+          }
+        >
+          {(report) => (
+            <Show
+              when={report().results.length > 0}
+              fallback={
+                <div class="text-[12px] text-subtle">
+                  No <span class="font-mono text-fg">.batten/verify.toml</span> or runnable scripts detected in this folder.
+                </div>
+              }
+            >
+              <div class="flex flex-col gap-1.5">
+                <For each={report().results}>
+                  {(check) => (
+                    <div class="rounded-control border border-line bg-surface-2/40 p-2 flex flex-col gap-1">
+                      <div class="flex items-center justify-between text-[12px]">
+                        <span class="font-medium text-fg">{check.name}</span>
+                        <span class={`font-mono text-[11px] ${check.passed ? "text-ok" : "text-bad"}`}>
+                          {check.passed ? "pass" : "fail"} ({Math.round(check.durationMs)}ms)
+                        </span>
+                      </div>
+                      <Show when={!check.passed && check.outputTail}>
+                        <pre class="font-mono text-[11px] bg-code-bg rounded-control p-2 overflow-x-auto max-h-32 text-fg whitespace-pre-wrap">
+                          {check.outputTail}
+                        </pre>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          )}
+        </Show>
+      </div>
+
+      <Show when={battenStore.state.latestCritic}>
+        {(review) => (
+          <div class="rounded-card border border-line bg-surface p-3 text-[12px] text-fg flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium text-fg">Code review</span>
+              <span class={`font-medium text-[11.5px] ${criticVerdictTone(review())}`}>
+                {formatCriticVerdict(review())}
+              </span>
+            </div>
+            <p class="text-muted">{review().summary}</p>
+            <For each={review().findings}>
+              {(finding) => (
+                <div class="rounded-control bg-code-bg p-2 text-[11.5px] font-mono">
+                  <Show when={finding.file}>
+                    <div class="text-muted">
+                      {finding.file}
+                      {finding.line ? `:${finding.line}` : ""}
+                    </div>
+                  </Show>
+                  <div class="text-fg font-sans">{finding.summary}</div>
+                </div>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
 
   const isWorktree = () => diff()?.workspace?.mode === "auto-worktree";
   const snapshotCount = () => diff()?.workspace?.snapshotCount ?? 0;
@@ -104,20 +274,6 @@ export function InspectorPane() {
           >
             <DiffIcon class="w-3.5 h-3.5 shrink-0" />
             <span>Diff ({fileCount()})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => battenStore.setState("inspectorTab", "checks")}
-            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-              battenStore.state.inspectorTab === "checks"
-                ? "border-fg font-medium text-fg"
-                : battenStore.state.latestVerify?.passed
-                  ? "border-transparent text-ok font-medium hover:opacity-80"
-                  : "border-transparent text-muted hover:text-fg"
-            }`}
-          >
-            <CheckCircleIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>{checksSummary()}</span>
           </button>
           <button
             type="button"
@@ -183,6 +339,18 @@ export function InspectorPane() {
               <Show when={fileCount() > 0}>
                 <button
                   type="button"
+                  disabled={battenStore.state.criticRunning || !battenStore.state.activeThreadId}
+                  onClick={() => {
+                    if (battenStore.state.activeThreadId) {
+                      void battenStore.triggerCritic(battenStore.state.activeThreadId);
+                    }
+                  }}
+                  class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-2.5 py-1 text-[11.5px] font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
+                >
+                  {battenStore.state.criticRunning ? "Reviewing..." : "Run review"}
+                </button>
+                <button
+                  type="button"
                   aria-label="Collapse all"
                   title={allCollapsed() ? "Expand all" : "Collapse all"}
                   onClick={toggleAllFiles}
@@ -220,6 +388,7 @@ export function InspectorPane() {
           </div>
 
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain">
+            <Show when={shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
             <Show
               when={fileCount() > 0}
               fallback={
@@ -309,126 +478,7 @@ export function InspectorPane() {
                 }}
               </For>
             </Show>
-          </div>
-        </Show>
-
-        <Show when={battenStore.state.inspectorTab === "checks"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={battenStore.state.verifyRunning || !battenStore.state.activeThreadId}
-                onClick={() => {
-                  if (battenStore.state.activeThreadId) {
-                    void battenStore.triggerVerify(battenStore.state.activeThreadId);
-                  }
-                }}
-                class="rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 px-3.5 py-1.5 text-[12px] font-medium text-fg transition-colors"
-              >
-                {battenStore.state.verifyRunning ? "Running..." : "Run checks"}
-              </button>
-              <button
-                type="button"
-                disabled={battenStore.state.criticRunning || !battenStore.state.activeThreadId}
-                onClick={() => {
-                  if (battenStore.state.activeThreadId) {
-                    void battenStore.triggerCritic(battenStore.state.activeThreadId);
-                  }
-                }}
-                class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity"
-              >
-                {battenStore.state.criticRunning ? "Reviewing..." : "Run review"}
-              </button>
-            </div>
-
-            <Show
-              when={battenStore.state.latestVerify}
-              fallback={
-                <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle">
-                  Click Run checks to auto-detect scripts or add <span class="font-mono text-fg">.batten/verify.toml</span>.
-                </div>
-              }
-            >
-              {(report) => (
-                <div class="flex flex-col gap-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="text-[12px] font-medium text-muted">
-                      {report().source === "auto_detected"
-                        ? "Auto-detected check results"
-                        : "Latest check results"}
-                    </div>
-                    <Show
-                      when={
-                        report().source === "auto_detected" &&
-                        battenStore.state.activeThreadId
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (battenStore.state.activeThreadId) {
-                            void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
-                          }
-                        }}
-                        class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-1 text-[11px] font-medium text-fg transition-colors"
-                      >
-                        Save verify.toml
-                      </button>
-                    </Show>
-                  </div>
-                  <Show
-                    when={report().configFound || report().results.length > 0}
-                    fallback={
-                      <div class="text-[12px] text-subtle">
-                        Click <span class="font-medium text-fg">Run checks</span> to auto-detect scripts, or add <span class="font-mono text-fg">.batten/verify.toml</span>.
-                      </div>
-                    }
-                  >
-                    <For each={report().results}>
-                      {(check) => (
-                        <div class="rounded-card border border-line bg-surface p-2.5 flex flex-col gap-1">
-                          <div class="flex items-center justify-between text-[12.5px]">
-                            <span class="font-medium text-fg">{check.name}</span>
-                            <span class={`font-mono text-[11.5px] ${check.passed ? "text-ok" : "text-bad"}`}>
-                              {check.passed ? "pass" : "fail"} ({Math.round(check.durationMs)}ms)
-                            </span>
-                          </div>
-                          <Show when={!check.passed && check.outputTail}>
-                            <pre class="font-mono text-[11px] bg-code-bg rounded-control p-2 overflow-x-auto max-h-32 text-fg whitespace-pre-wrap">
-                              {check.outputTail}
-                            </pre>
-                          </Show>
-                        </div>
-                      )}
-                    </For>
-                  </Show>
-                </div>
-              )}
-            </Show>
-
-            <Show when={battenStore.state.latestCritic}>
-              {(review) => (
-                <div class="flex flex-col gap-2">
-                  <div class="text-[12px] font-medium text-muted">Latest review ({review().status})</div>
-                  <div class="rounded-card border border-line bg-surface p-3 text-[12.5px] text-fg flex flex-col gap-2">
-                    <p>{review().summary}</p>
-                    <For each={review().findings}>
-                      {(finding) => (
-                        <div class="rounded-control bg-code-bg p-2 text-[11.5px] font-mono">
-                          <Show when={finding.file}>
-                            <div class="text-muted">
-                              {finding.file}
-                              {finding.line ? `:${finding.line}` : ""}
-                            </div>
-                          </Show>
-                          <div class="text-fg font-sans">{finding.summary}</div>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              )}
-            </Show>
+            <Show when={!shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
           </div>
         </Show>
 

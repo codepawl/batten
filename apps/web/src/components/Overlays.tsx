@@ -958,7 +958,7 @@ export function CommandPalette() {
         run: () => {
           if (battenStore.state.activeThreadId) {
             battenStore.setState("inspectorOpen", true);
-            battenStore.setState("inspectorTab", "checks");
+            battenStore.setState("inspectorTab", "diff");
             void battenStore.triggerCritic(battenStore.state.activeThreadId);
           }
         },

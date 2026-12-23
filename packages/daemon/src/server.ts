@@ -3335,6 +3335,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         let finalErrorMessage: string | undefined;
         let mutatedFilesInTurn = false;
         let emittedFileDiffInTurn = false;
+        let activeTurnId: string | null = null;
         const toolOutputs = new Map<string, { text: string; truncated: boolean }>();
         const activeSubagents = new Map<
           string,
@@ -3389,6 +3390,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             },
             (event) => {
               collectedEvents.push(event);
+              if (!activeTurnId && "turnId" in event && typeof event.turnId === "string") {
+                activeTurnId = event.turnId;
+              }
               if (event.type === "text_delta") {
                 assistantText += event.delta;
                 currentTextSegment += event.delta;
@@ -3640,8 +3644,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   traceBus,
                   threadId,
                   branchId,
+                  autoDetect: true,
                 });
-                if (verifyReport.configFound) {
+                if (verifyReport.results.length > 0) {
                   store.appendNode({
                     threadId,
                     branchId,
@@ -3651,6 +3656,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                     searchText: verifyReport.passed ? "checks passed" : "checks failed",
                     payload: {
                       subtype: "verify_report",
+                      turnId: activeTurnId,
                       report: verifyReport,
                     },
                   });

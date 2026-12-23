@@ -145,7 +145,7 @@ export function App() {
           <div class="flex-1 flex gap-2.5 px-2 sm:px-3 pb-2.5 min-h-0">
             <Sidebar />
             <div
-              class={`flex-1 flex min-w-0 min-h-0 ${
+              class={`relative flex-1 flex min-w-0 min-h-0 ${
                 battenStore.state.inspectorOpen ? "hidden lg:flex" : ""
               }`}
             >
@@ -157,6 +157,15 @@ export function App() {
               </Show>
               <Show when={battenStore.state.view === "settings"}>
                 <SettingsView />
+              </Show>
+              <Show when={battenStore.state.toast}>
+                <div
+                  class={`absolute left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none whitespace-nowrap ${
+                    battenStore.state.view === "settings" ? "bottom-5" : "bottom-[118px]"
+                  }`}
+                >
+                  {battenStore.state.toast}
+                </div>
               </Show>
             </div>
             <InspectorPane />
@@ -177,11 +186,6 @@ export function App() {
               >
                 Reload
               </button>
-            </div>
-          </Show>
-          <Show when={battenStore.state.toast}>
-            <div class="fixed bottom-4 right-4 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none">
-              {battenStore.state.toast}
             </div>
           </Show>
         </div>
