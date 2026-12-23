@@ -581,7 +581,7 @@ export function ModelEffortPopover(props: {
                 } ${
                   filtersOpen() || activeFilterCount() > 0
                     ? "bg-action text-action-fg"
-                    : "bg-surface-2 hover:bg-surface-hover text-fg"
+                    : "text-muted hover:text-fg hover:bg-surface-2"
                 }`}
               >
                 <SlidersIcon class="w-3.5 h-3.5" />

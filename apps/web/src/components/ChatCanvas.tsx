@@ -900,7 +900,7 @@ export function ChatCanvas() {
               </Show>
             </button>
             <Show when={isReasonExpanded()}>
-              <div class="rounded-card bg-surface-2 px-3 py-2 text-[12px] text-muted whitespace-pre-wrap">
+              <div class="pl-4 py-0.5 text-[12.5px] leading-relaxed text-muted whitespace-pre-wrap">
                 {reasoning}
               </div>
             </Show>
@@ -1327,7 +1327,7 @@ export function ChatCanvas() {
                             </Show>
                           </Show>
                           <Show when={hasReasoning() && isThinkingExpanded()}>
-                            <div class="rounded-card bg-surface-2/80 border border-line/60 px-3 py-2 text-[12px] leading-relaxed text-muted whitespace-pre-wrap max-h-48 overflow-y-auto">
+                            <div class="pl-4 py-0.5 text-[12.5px] leading-relaxed text-muted whitespace-pre-wrap max-h-48 overflow-y-auto batten-scroll-contain">
                               {live()?.reasoning}
                             </div>
                           </Show>
@@ -1364,12 +1364,28 @@ export function ChatCanvas() {
                             <div class="pl-4 flex flex-col gap-1">
                               <For each={live()?.tools ?? []}>
                                 {(tool) => (
-                                  <div class="rounded-control bg-code-bg px-3 py-1 flex items-center justify-between font-mono text-[11.5px]">
-                                    <span class="text-fg truncate">
-                                      <span class="text-muted mr-2">{tool.toolName}</span>
-                                      {summarizeToolTarget(tool.arguments) || tool.summary}
-                                    </span>
-                                    <span class={tool.status === "ok" ? "text-ok" : "text-warn"}>
+                                  <div class="py-0.5 flex items-center justify-between gap-4 text-[12px] min-w-0">
+                                    <div class="flex items-center gap-2 min-w-0 flex-1">
+                                      <Show
+                                        when={tool.status === "running"}
+                                        fallback={<TerminalIcon class="w-3.5 h-3.5 text-subtle shrink-0" />}
+                                      >
+                                        <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                      </Show>
+                                      <span class="font-mono text-[11.5px] text-muted shrink-0">{tool.toolName}</span>
+                                      <span class="font-mono text-[11.5px] text-fg/85 truncate min-w-0">
+                                        {summarizeToolTarget(tool.arguments) || tool.summary}
+                                      </span>
+                                    </div>
+                                    <span
+                                      class={`font-mono text-[11px] shrink-0 pl-2 ${
+                                        tool.status === "ok"
+                                          ? "text-ok"
+                                          : tool.status === "running"
+                                            ? "text-muted"
+                                            : "text-bad"
+                                      }`}
+                                    >
                                       {tool.status}
                                     </span>
                                   </div>
