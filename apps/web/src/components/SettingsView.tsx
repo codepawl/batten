@@ -22,7 +22,6 @@ import type {
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   CheckIcon,
-  ChevronDownIcon,
   CloseIcon,
   CopyIcon,
   EditIcon,
@@ -33,6 +32,7 @@ import {
   UndoIcon,
 } from "./Icons";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
+import { SelectControl } from "./SelectControl";
 import { ActivityPlot } from "./UsageChart";
 
 type TemplateChoice = "antigravity" | "codex" | "claude" | "local";
@@ -224,29 +224,6 @@ function SettingsRow(props: {
         </Show>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">{props.children}</div>
-    </div>
-  );
-}
-
-function SelectControl(props: {
-  ariaLabel: string;
-  value: string;
-  options: Array<{ value: string; label: string }>;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <div class="relative inline-flex items-center shrink-0">
-      <select
-        aria-label={props.ariaLabel}
-        value={props.value}
-        onChange={(event) => props.onChange(event.currentTarget.value)}
-        class="appearance-none h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 pl-3 pr-7 text-[12.5px] font-medium text-fg focus:outline-none focus:border-fg transition-colors cursor-pointer"
-      >
-        <For each={props.options}>
-          {(option) => <option value={option.value}>{option.label}</option>}
-        </For>
-      </select>
-      <ChevronDownIcon class="w-3.5 h-3.5 text-muted absolute right-2.5 pointer-events-none" />
     </div>
   );
 }

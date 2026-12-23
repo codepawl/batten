@@ -6,6 +6,7 @@ import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo } from "./ProviderLogo";
+import { SelectControl } from "./SelectControl";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -1174,19 +1175,17 @@ export function ForkModal() {
 
         <div class="flex flex-col gap-1.5">
           <label class="text-[12px] font-medium text-muted">AI for new branch (optional switch)</label>
-          <select
+          <SelectControl
+            ariaLabel="AI for new branch"
+            variant="field"
+            align="start"
             value={targetProfileId()}
-            onChange={(event) => setTargetProfileId(event.currentTarget.value)}
-            class="h-9 rounded-control border border-line bg-surface px-3 text-[12.5px] text-fg focus:outline-none focus:border-fg"
-          >
-            <For each={battenStore.state.providers?.profiles ?? []}>
-              {(profile) => (
-                <option value={profile.id}>
-                  {formatProviderDisplayName(profile)} ({formatModelDisplayName(profile.defaultModel)})
-                </option>
-              )}
-            </For>
-          </select>
+            onChange={setTargetProfileId}
+            options={(battenStore.state.providers?.profiles ?? []).map((profile) => ({
+              value: profile.id,
+              label: `${formatProviderDisplayName(profile)} (${formatModelDisplayName(profile.defaultModel)})`,
+            }))}
+          />
         </div>
 
         <div class="flex flex-col gap-1.5">
