@@ -15,7 +15,6 @@ import {
   DiffIcon,
   RetryIcon,
   SparkleIcon,
-  SpinnerIcon,
   SubagentIcon,
   UndoIcon,
 } from "./Icons";
@@ -408,14 +407,16 @@ export function InspectorPane() {
                     </div>
                   }
                 >
-                  <div class="rounded-card border border-line p-4 flex flex-col gap-2.5" aria-busy="true">
-                    <div class="flex items-center gap-2 text-[12.5px] text-muted">
-                      <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
-                      <span>Loading changes...</span>
+                  <div class="rounded-card border border-line bg-surface overflow-hidden" aria-busy="true" aria-label="Loading changes">
+                    <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
+                      <span class="text-[12px] batten-shimmer-text">Loading changes</span>
+                      <div class="h-2.5 w-10 rounded-[4px] batten-skeleton-bar" />
                     </div>
-                    <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "82%" }} />
-                    <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "64%" }} />
-                    <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "74%" }} />
+                    <div class="p-3 flex flex-col gap-2">
+                      <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "82%" }} />
+                      <div class="h-2.5 rounded-[4px] batten-skeleton-bar ml-3" style={{ width: "64%" }} />
+                      <div class="h-2.5 rounded-[4px] batten-skeleton-bar ml-3" style={{ width: "74%" }} />
+                    </div>
                   </div>
                 </Show>
               }
@@ -554,9 +555,16 @@ export function InspectorPane() {
                   when={battenStore.state.tracesLoading}
                   fallback={<div class="text-[12.5px] text-subtle p-2">No trace events yet</div>}
                 >
-                  <div class="flex items-center gap-2 text-[12.5px] text-muted p-2" aria-busy="true">
-                    <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
-                    <span>Loading traces...</span>
+                  <div class="flex flex-col gap-2 p-2" aria-busy="true" aria-label="Loading traces">
+                    <For each={["58%", "74%", "48%"]}>
+                      {(nameWidth) => (
+                        <div class="flex items-center justify-between gap-3 py-1">
+                          <div class="h-2.5 w-12 rounded-[4px] batten-skeleton-bar shrink-0" />
+                          <div class="h-2.5 rounded-[4px] batten-skeleton-bar flex-1 max-w-[180px]" style={{ width: nameWidth }} />
+                          <div class="h-2.5 w-9 rounded-[4px] batten-skeleton-bar shrink-0" />
+                        </div>
+                      )}
+                    </For>
                   </div>
                 </Show>
               }

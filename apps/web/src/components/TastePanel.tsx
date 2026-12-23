@@ -17,7 +17,7 @@ import type {
   TasteStatusResponse,
 } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
-import { PlugIcon, RetryIcon, SparkleIcon, SpinnerIcon } from "./Icons";
+import { PlugIcon, RetryIcon, SparkleIcon } from "./Icons";
 
 const DEFAULT_DIALS: TasteDials = {
   density: 0.0,
@@ -496,9 +496,9 @@ export function TastePanel() {
   return (
     <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3.5 batten-scroll-contain min-h-0">
       <Show when={statusLoading() && !status()}>
-        <div class="rounded-card border border-line bg-surface-2/40 p-4 flex items-center gap-2 text-[12.5px] text-muted">
-          <SpinnerIcon class="w-3.5 h-3.5" />
-          <span>Checking planish MCP status...</span>
+        <div class="rounded-card border border-line bg-surface-2/40 p-4 flex flex-col gap-2.5" aria-busy="true">
+          <span class="text-[12.5px] batten-shimmer-text self-start">Checking planish MCP status</span>
+          <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "68%" }} />
         </div>
       </Show>
 

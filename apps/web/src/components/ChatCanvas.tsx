@@ -23,6 +23,7 @@ import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
+  BattenWaveMark,
   CheckCircleIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -37,7 +38,6 @@ import {
   GlobeIcon,
   MoreIcon,
   RetryIcon,
-  SpinnerIcon,
   SubagentIcon,
   TerminalIcon,
   UndoIcon,
@@ -1348,11 +1348,8 @@ export function ChatCanvas() {
       >
         <div class="w-full max-w-[780px] mx-auto">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0}>
-            <div class="py-6 flex flex-col gap-3" aria-busy="true">
-              <div class="flex items-center gap-2 text-[12.5px] text-muted">
-                <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
-                <span>Loading conversation...</span>
-              </div>
+            <div class="py-6 flex flex-col gap-5" aria-busy="true" aria-label="Loading conversation">
+              <div class="self-end w-[220px] max-w-[70%] h-9 rounded-plate batten-skeleton-bar" />
               <div class="flex flex-col gap-2 max-w-[560px]">
                 <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: "86%" }} />
                 <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: "68%" }} />
@@ -1394,7 +1391,7 @@ export function ChatCanvas() {
                     width: "100%",
                     transform: `translateY(${virtualRow.start}px)`,
                   }}
-                  class={`pb-3.5 transition-all duration-300 ${
+                  class={`pb-3.5 transition-[background-color,box-shadow] duration-200 ${
                     highlightedNodeId() && item()?.id === highlightedNodeId()
                       ? "rounded-card ring-2 ring-info/35 bg-info/[0.04]"
                       : ""
@@ -1419,15 +1416,16 @@ export function ChatCanvas() {
                         }
                         return hasReasoning() && !hasText();
                       };
+                      const isActivelyWorking = () => !hasText() || Boolean(activeTool());
                       const statusLabel = () => {
                         const tool = activeTool();
                         if (tool) {
-                          return `Running ${tool.toolName}...`;
+                          return `Running ${tool.toolName}`;
                         }
                         if (hasText()) {
                           return "Thought process";
                         }
-                        return "Thinking...";
+                        return "Thinking";
                       };
                       return (
                         <div class="flex flex-col gap-2 w-full">
@@ -1435,9 +1433,11 @@ export function ChatCanvas() {
                             <Show
                               when={hasReasoning()}
                               fallback={
-                                <div class="flex items-center gap-1.5 text-[12.5px] text-muted">
-                                  <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                                  <span>{statusLabel()}</span>
+                                <div class="flex items-center gap-2 text-[12.5px]">
+                                  <BattenWaveMark class="w-3.5 h-3.5 text-fg/80 shrink-0" />
+                                  <span class={isActivelyWorking() ? "batten-shimmer-text" : "text-muted"}>
+                                    {statusLabel()}
+                                  </span>
                                 </div>
                               }
                             >
@@ -1447,12 +1447,14 @@ export function ChatCanvas() {
                                 onClick={() =>
                                   setStreamingReasoningOverride(!isThinkingExpanded())
                                 }
-                                class="batten-reveal-host self-start flex items-center gap-1.5 text-[12px] text-muted hover:text-fg transition-colors"
+                                class="batten-reveal-host self-start flex items-center gap-2 text-[12px] text-muted hover:text-fg transition-colors"
                               >
-                                <Show when={!hasText() || activeTool()}>
-                                  <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                <Show when={isActivelyWorking()}>
+                                  <BattenWaveMark class="w-3.5 h-3.5 text-fg/80 shrink-0" />
                                 </Show>
-                                <span>{statusLabel()}</span>
+                                <span class={isActivelyWorking() ? "batten-shimmer-text" : "text-muted"}>
+                                  {statusLabel()}
+                                </span>
                                 <Show
                                   when={isThinkingExpanded()}
                                   fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}
@@ -1513,10 +1515,7 @@ export function ChatCanvas() {
                                   return (
                                     <div class="py-0.5 flex items-center justify-between gap-4 text-[12px] min-w-0">
                                       <div class="flex items-center gap-2 min-w-0 flex-1">
-                                        <Show
-                                          when={!isRunning()}
-                                          fallback={<SpinnerIcon class="w-3.5 h-3.5 text-info shrink-0" />}
-                                        >
+                                        <span class={isRunning() ? "batten-breath inline-flex shrink-0" : "inline-flex shrink-0"}>
                                           <Show when={category() === "file_edit" || category() === "file_read"}>
                                             <FileTypeIcon
                                               path={summarizeToolTarget(tool.arguments) || tool.summary}
@@ -1532,25 +1531,25 @@ export function ChatCanvas() {
                                           <Show when={category() === "other" || category() === "mcp"}>
                                             <TerminalIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
                                           </Show>
-                                        </Show>
+                                        </span>
                                         <span class="inline-flex items-baseline gap-1.5 min-w-0 flex-1 leading-snug">
-                                          <span class="text-[12px] leading-snug text-muted shrink-0">{verb()}</span>
+                                          <span class={`text-[12px] leading-snug shrink-0 ${isRunning() ? "batten-shimmer-text" : "text-muted"}`}>
+                                            {verb()}
+                                          </span>
                                           <span class="font-mono text-[11.5px] leading-snug text-fg/85 truncate min-w-0">
                                             {summarizeToolTarget(tool.arguments) || tool.summary}
                                           </span>
                                         </span>
                                       </div>
-                                      <span
-                                        class={`font-mono text-[11px] shrink-0 pl-2 ${
-                                          tool.status === "ok"
-                                            ? "text-ok"
-                                            : isRunning()
-                                              ? "text-info"
-                                              : "text-bad"
-                                        }`}
-                                      >
-                                        {tool.status}
-                                      </span>
+                                      <Show when={!isRunning()}>
+                                        <span
+                                          class={`font-mono text-[11px] shrink-0 pl-2 ${
+                                            tool.status === "ok" ? "text-ok" : "text-bad"
+                                          }`}
+                                        >
+                                          {tool.status}
+                                        </span>
+                                      </Show>
                                     </div>
                                   );
                                 }}

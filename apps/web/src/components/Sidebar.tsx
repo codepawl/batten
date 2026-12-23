@@ -4,6 +4,7 @@ import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   ArchiveIcon,
+  BattenWaveMark,
   BellIcon,
   CpuIcon,
   DatabaseIcon,
@@ -17,7 +18,6 @@ import {
   PlusIcon,
   SettingsIcon,
   SlidersIcon,
-  SpinnerIcon,
   SunIcon,
 } from "./Icons";
 
@@ -434,7 +434,9 @@ export function Sidebar() {
                                                 <PinIcon class="w-3 h-3 text-subtle shrink-0" />
                                               </Show>
                                               <Show when={status() === "running"}>
-                                                <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                                <span title="Running" class="inline-flex shrink-0">
+                                                  <BattenWaveMark class="w-3.5 h-3.5 text-fg/75 shrink-0" />
+                                                </span>
                                               </Show>
                                               <Show when={status() === "error"}>
                                                 <span

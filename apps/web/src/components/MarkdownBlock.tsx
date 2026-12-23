@@ -1,7 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { getCachedRenderedMarkdown, renderMarkdownInWorker } from "../lib/markdown-client";
 import { safeSetHTML } from "../lib/sanitize";
-import { SpinnerIcon } from "./Icons";
 
 interface MarkdownBlockProps {
   markdown: string;
@@ -11,6 +10,7 @@ interface MarkdownBlockProps {
 }
 
 const SKELETON_WIDTHS = ["72%", "92%", "58%", "84%", "44%"];
+const CODE_SKELETON_INDENTS = ["0px", "12px", "24px", "12px", "0px"];
 
 export function MarkdownBlock(props: MarkdownBlockProps) {
   let containerRef: HTMLDivElement | undefined;
@@ -18,9 +18,15 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
   let hasRendered = false;
   const [isLoading, setIsLoading] = createSignal(false);
 
-  const skeletonWidths = () => {
+  const skeletonRows = () => {
     const count = Math.max(1, props.loadingLines ?? 3);
-    return Array.from({ length: count }, (_, index) => SKELETON_WIDTHS[index % SKELETON_WIDTHS.length]!);
+    const useCodeIndents = count >= 4;
+    return Array.from({ length: count }, (_, index) => ({
+      width: SKELETON_WIDTHS[index % SKELETON_WIDTHS.length]!,
+      marginLeft: useCodeIndents
+        ? CODE_SKELETON_INDENTS[index % CODE_SKELETON_INDENTS.length]!
+        : "0px",
+    }));
   };
 
   createEffect(() => {
@@ -72,16 +78,15 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
           aria-busy="true"
         >
           <Show when={props.loadingLabel}>
-            <div class="flex items-center gap-1.5 text-[11.5px] text-subtle">
-              <SpinnerIcon class="w-3 h-3 shrink-0" />
-              <span>{props.loadingLabel}</span>
-            </div>
+            <span class="text-[11.5px] batten-shimmer-text self-start">
+              {props.loadingLabel!.replace(/\.\.\.$/, "")}
+            </span>
           </Show>
-          <For each={skeletonWidths()}>
-            {(width) => (
+          <For each={skeletonRows()}>
+            {(row) => (
               <div
                 class="h-2.5 rounded-[4px] batten-skeleton-bar"
-                style={{ width }}
+                style={{ width: row.width, "margin-left": row.marginLeft }}
               />
             )}
           </For>

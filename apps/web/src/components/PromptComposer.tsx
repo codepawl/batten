@@ -36,7 +36,6 @@ import {
   PlugIcon,
   PlusIcon,
   SlashSquareIcon,
-  SpinnerIcon,
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ModelEffortPopover } from "./Overlays";
@@ -1400,9 +1399,8 @@ export function PromptComposer(props: {
           class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-1.5 ${popoverPlacementClass()}`}
         >
           <Show when={workspaceLoading()}>
-            <div class="px-2.5 py-1.5 flex items-center gap-2 text-[12px] text-subtle" aria-busy="true">
-              <SpinnerIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>Searching files...</span>
+            <div class="px-2.5 py-1.5 text-[12px]" aria-busy="true">
+              <span class="batten-shimmer-text">Searching files</span>
             </div>
           </Show>
           <For each={mentionGroups()}>

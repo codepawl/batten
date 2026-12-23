@@ -1,6 +1,7 @@
 import { onCleanup, onMount, Show } from "solid-js";
 import { AuthGate } from "./components/AuthGate";
 import { ChatCanvas } from "./components/ChatCanvas";
+import { BattenWaveMark } from "./components/Icons";
 import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
 import {
@@ -143,8 +144,11 @@ export function App() {
     <Show
       when={!battenStore.state.booting}
       fallback={
-        <div class="h-dvh w-full bg-shell flex items-center justify-center text-[13px] text-muted">
-          Starting batten...
+        <div class="h-dvh w-full bg-shell flex flex-col items-center justify-center gap-3 text-[13px]">
+          <BattenWaveMark class="w-7 h-7 text-fg/85" />
+          <span class="batten-shimmer-text font-medium tracking-[-0.01em]">
+            Starting batten
+          </span>
         </div>
       }
     >
