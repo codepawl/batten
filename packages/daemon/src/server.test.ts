@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutoApprovalEngine, TraceBus } from "@batten/core";
@@ -1303,11 +1303,18 @@ for (const entry of events) {
         body: JSON.stringify({ command: "echo batten-term-ok" }),
       });
       expect(termRes.status).toBe(202);
-      await Bun.sleep(400);
-      const termText = wsEvents
-        .filter((entry) => entry["type"] === "terminal_output")
-        .map((entry) => String(entry["chunk"] ?? ""))
-        .join("");
+      const deadlineMs = Date.now() + 5_000;
+      let termText = "";
+      while (Date.now() < deadlineMs) {
+        termText = wsEvents
+          .filter((entry) => entry["type"] === "terminal_output")
+          .map((entry) => String(entry["chunk"] ?? ""))
+          .join("");
+        if (termText.includes("batten-term-ok")) {
+          break;
+        }
+        await Bun.sleep(50);
+      }
       expect(termText).toContain("batten-term-ok");
 
       const patchRes = await fetch(`${daemon.url}/api/threads/${created.thread.id}`, {
@@ -1493,8 +1500,13 @@ for (const entry of events) {
       const createdJson = (await createResponse.json()) as {
         thread: { id: string; workingDirectory: string; activeBranchId: string };
       };
-      expect(createdJson.thread.workingDirectory).toBe(
-        healthJson.defaultScratchDirectory!,
+      const expectedScratchPath = join(
+        realpathSync(tempDirectory),
+        "workspaces",
+        "default",
+      );
+      expect(realpathSync(createdJson.thread.workingDirectory)).toBe(
+        expectedScratchPath,
       );
 
       const appendResponse = await fetch(
@@ -1707,13 +1719,28 @@ for (const entry of events) {
       const projectsJson = (await projectsResponse.json()) as {
         projects: Array<{ path: string; name: string; isGitRepo: boolean; source: string }>;
       };
-      const scratchPath = join(tempDirectory, "workspaces", "default").toLowerCase();
+      const scratchPath = join(
+        realpathSync(tempDirectory),
+        "workspaces",
+        "default",
+      ).toLowerCase();
+      const canonicalGitPath = realpathSync(gitDirectory).toLowerCase();
       expect(
-        projectsJson.projects.some((entry) => entry.path.toLowerCase() === scratchPath),
+        projectsJson.projects.some((entry) => {
+          try {
+            return realpathSync(entry.path).toLowerCase() === scratchPath;
+          } catch {
+            return entry.path.toLowerCase() === scratchPath;
+          }
+        }),
       ).toBe(false);
-      const gitEntry = projectsJson.projects.find(
-        (entry) => entry.path.toLowerCase() === gitDirectory.toLowerCase(),
-      );
+      const gitEntry = projectsJson.projects.find((entry) => {
+        try {
+          return realpathSync(entry.path).toLowerCase() === canonicalGitPath;
+        } catch {
+          return entry.path.toLowerCase() === canonicalGitPath;
+        }
+      });
       expect(gitEntry?.name).toBe("sample-git-project");
       expect(gitEntry?.isGitRepo).toBe(true);
       expect(gitEntry?.source).toBe("recent");
