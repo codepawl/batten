@@ -332,6 +332,23 @@ export interface ContextMenuState {
   projectDirectory?: string;
 }
 
+export interface ProjectListEntry {
+  path: string;
+  name: string;
+  isGitRepo: boolean;
+  source: "recent" | "discovered";
+}
+
+export interface ProjectInspection {
+  exists: boolean;
+  directory: string;
+  name: string;
+  isGitRepo: boolean;
+  repoRoot: string | null;
+  branch: string | null;
+  canWorktree: boolean;
+}
+
 export interface ForkModalState {
   threadId: string;
   fromNodeId: string;

@@ -17,6 +17,7 @@ import {
   fetchLiveDiff,
   fetchMcpDrift,
   fetchMetrics,
+  fetchProjects,
   fetchProviders,
   fetchSettings,
   fetchThreadNodes,
@@ -24,6 +25,7 @@ import {
   fetchTraces,
   fetchUsage,
   forkThread,
+  inspectProject,
   killTerminalCommand,
   mergeWorktree,
   openExternal,
@@ -55,6 +57,8 @@ import type {
   InspectorTab,
   LiveDiffResponse,
   McpDriftResponse,
+  ProjectInspection,
+  ProjectListEntry,
   ProviderCatalogResponse,
   ReasoningEffort,
   RuntimeProfile,
@@ -124,6 +128,9 @@ export interface BattenState {
   selectedEffort: ReasoningEffort;
   selectedMode: ExecutionMode;
   newThreadDirectory: string;
+  newThreadWorkspaceMode: "default" | "auto-worktree";
+  newThreadProjectInfo: ProjectInspection | null;
+  knownProjects: ProjectListEntry[];
   cmdkOpen: boolean;
   recordingShortcut: boolean;
   modelPopoverOpen: boolean;
@@ -248,6 +255,9 @@ function createBattenStore() {
     selectedEffort: "medium",
     selectedMode: "auto",
     newThreadDirectory: "",
+    newThreadWorkspaceMode: "default",
+    newThreadProjectInfo: null,
+    knownProjects: [],
     cmdkOpen: false,
     recordingShortcut: false,
     modelPopoverOpen: false,
@@ -392,6 +402,133 @@ function createBattenStore() {
       return false;
     }
     return normalizePathForCompare(directory) === normalizePathForCompare(scratch);
+  };
+
+  const RECENT_PROJECTS_STORAGE_KEY = "batten-recent-projects";
+
+  const readRecentProjectPaths = (): string[] => {
+    try {
+      const raw = localStorage.getItem(RECENT_PROJECTS_STORAGE_KEY);
+      if (!raw) {
+        return [];
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      return parsed
+        .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+        .slice(0, 12);
+    } catch {
+      return [];
+    }
+  };
+
+  const saveRecentProjectPath = (directory: string): void => {
+    const trimmed = directory.trim();
+    if (!trimmed || isScratchDirectory(trimmed)) {
+      return;
+    }
+    const normalized = normalizePathForCompare(trimmed);
+    const next = [
+      trimmed,
+      ...readRecentProjectPaths().filter(
+        (entry) => normalizePathForCompare(entry) !== normalized,
+      ),
+    ].slice(0, 12);
+    try {
+      localStorage.setItem(RECENT_PROJECTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  };
+
+  const mergeProjects = (serverProjects: ProjectListEntry[]): ProjectListEntry[] => {
+    const merged: ProjectListEntry[] = [];
+    const seen = new Set<string>();
+    const pushEntry = (entry: ProjectListEntry) => {
+      if (isScratchDirectory(entry.path)) {
+        return;
+      }
+      const key = normalizePathForCompare(entry.path);
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      merged.push(entry);
+    };
+    const byKey = new Map<string, ProjectListEntry>();
+    for (const entry of serverProjects) {
+      byKey.set(normalizePathForCompare(entry.path), entry);
+    }
+    for (const storedPath of readRecentProjectPaths()) {
+      const existing = byKey.get(normalizePathForCompare(storedPath));
+      if (existing) {
+        pushEntry({ ...existing, source: "recent" });
+      } else {
+        pushEntry({
+          path: storedPath,
+          name: basenameOfPath(storedPath),
+          isGitRepo: false,
+          source: "recent",
+        });
+      }
+    }
+    for (const entry of serverProjects) {
+      pushEntry(entry);
+    }
+    return merged;
+  };
+
+  const refreshProjects = async (): Promise<void> => {
+    try {
+      const response = await fetchProjects();
+      setState("knownProjects", mergeProjects(response.projects));
+    } catch {
+      // Keep existing project list on transient errors.
+    }
+  };
+
+  const selectNewThreadProject = async (directory: string): Promise<void> => {
+    const trimmed = directory.trim();
+    setState("newThreadDirectory", trimmed);
+    setState("newThreadWorkspaceMode", "default");
+    if (!trimmed) {
+      setState("newThreadProjectInfo", null);
+      return;
+    }
+    saveRecentProjectPath(trimmed);
+    setState("knownProjects", (previous) =>
+      mergeProjects([
+        {
+          path: trimmed,
+          name: basenameOfPath(trimmed),
+          isGitRepo: false,
+          source: "recent",
+        },
+        ...previous,
+      ]),
+    );
+    try {
+      const info = await inspectProject(trimmed);
+      if (normalizePathForCompare(state.newThreadDirectory) !== normalizePathForCompare(trimmed)) {
+        return;
+      }
+      setState("newThreadProjectInfo", info);
+      if (info.exists) {
+        setState("knownProjects", (previous) =>
+          previous.map((entry) =>
+            normalizePathForCompare(entry.path) === normalizePathForCompare(trimmed)
+              ? { ...entry, name: info.name, isGitRepo: info.isGitRepo }
+              : entry,
+          ),
+        );
+      }
+    } catch {
+      if (normalizePathForCompare(state.newThreadDirectory) === normalizePathForCompare(trimmed)) {
+        setState("newThreadProjectInfo", null);
+      }
+    }
   };
 
   const refreshThreads = async (): Promise<void> => {
@@ -862,6 +999,16 @@ function createBattenStore() {
           setState("newThreadDirectory", preferred);
         }
       }
+      if (state.newThreadDirectory.trim()) {
+        void inspectProject(state.newThreadDirectory.trim())
+          .then((info) => {
+            if (state.newThreadDirectory.trim()) {
+              setState("newThreadProjectInfo", info);
+            }
+          })
+          .catch(() => {});
+      }
+      void refreshProjects();
       void refreshMcp();
       void refreshMetrics();
       startSocket();
@@ -963,8 +1110,18 @@ function createBattenStore() {
         const title = promptText.slice(0, 64);
         const created = await createThread({
           title,
-          ...(targetDir ? { workingDirectory: targetDir } : {}),
+          ...(targetDir
+            ? {
+                workingDirectory: targetDir,
+                ...(state.newThreadWorkspaceMode === "auto-worktree"
+                  ? { workspaceMode: "auto-worktree" as const }
+                  : {}),
+              }
+            : state.health?.defaultScratchDirectory
+              ? { workingDirectory: state.health.defaultScratchDirectory }
+              : {}),
         });
+        setState("newThreadWorkspaceMode", "default");
         await refreshThreads();
         await openThread(created.thread.id);
         optimisticId = `optimistic-user-${Date.now()}`;
@@ -1269,7 +1426,8 @@ function createBattenStore() {
       const initialDirectory = state.newThreadDirectory.trim() || undefined;
       const result = await pickFolder(initialDirectory);
       if (!result.cancelled && result.path) {
-        setState("newThreadDirectory", result.path);
+        await selectNewThreadProject(result.path);
+        void refreshProjects();
         return "picked";
       }
       return "cancelled";
@@ -1515,6 +1673,8 @@ function createBattenStore() {
     refreshMcp,
     refreshUsage,
     refreshThreads,
+    refreshProjects,
+    selectNewThreadProject,
     isScratchDirectory,
     refreshDiff,
     refreshTraces,

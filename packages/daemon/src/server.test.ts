@@ -1638,4 +1638,118 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("lists known projects excluding scratch dir and inspects git vs non-git folders", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-projects-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    const gitDirectory = join(tempDirectory, "sample-git-project");
+    const plainDirectory = join(tempDirectory, "sample-plain-folder");
+    mkdirSync(providersDirectory, { recursive: true });
+    mkdirSync(gitDirectory, { recursive: true });
+    mkdirSync(plainDirectory, { recursive: true });
+
+    Bun.spawnSync(["git", "-C", gitDirectory, "init", "-b", "main"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    Bun.spawnSync(["git", "-C", gitDirectory, "config", "user.email", "test@example.com"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    Bun.spawnSync(["git", "-C", gitDirectory, "config", "user.name", "Test User"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    writeFileSync(join(gitDirectory, "README.md"), "# sample\n", "utf8");
+    Bun.spawnSync(["git", "-C", gitDirectory, "add", "README.md"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    Bun.spawnSync(["git", "-C", gitDirectory, "commit", "-m", "initial commit"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const scratchCreate = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ title: "General scratch" }),
+      });
+      expect(scratchCreate.status).toBe(201);
+
+      const gitThreadCreate = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ title: "Git project thread", workingDirectory: gitDirectory }),
+      });
+      expect(gitThreadCreate.status).toBe(201);
+
+      const projectsResponse = await fetch(`${daemon.url}/api/projects`, {
+        headers: { Cookie: cookie },
+      });
+      expect(projectsResponse.status).toBe(200);
+      const projectsJson = (await projectsResponse.json()) as {
+        projects: Array<{ path: string; name: string; isGitRepo: boolean; source: string }>;
+      };
+      const scratchPath = join(tempDirectory, "workspaces", "default").toLowerCase();
+      expect(
+        projectsJson.projects.some((entry) => entry.path.toLowerCase() === scratchPath),
+      ).toBe(false);
+      const gitEntry = projectsJson.projects.find(
+        (entry) => entry.path.toLowerCase() === gitDirectory.toLowerCase(),
+      );
+      expect(gitEntry?.name).toBe("sample-git-project");
+      expect(gitEntry?.isGitRepo).toBe(true);
+      expect(gitEntry?.source).toBe("recent");
+
+      const inspectGitResponse = await fetch(
+        `${daemon.url}/api/fs/inspect-project?directory=${encodeURIComponent(gitDirectory)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(inspectGitResponse.status).toBe(200);
+      const inspectGit = (await inspectGitResponse.json()) as {
+        exists: boolean;
+        isGitRepo: boolean;
+        branch: string | null;
+        canWorktree: boolean;
+      };
+      expect(inspectGit.exists).toBe(true);
+      expect(inspectGit.isGitRepo).toBe(true);
+      expect(inspectGit.branch).toBe("main");
+      expect(inspectGit.canWorktree).toBe(true);
+
+      const inspectPlainResponse = await fetch(
+        `${daemon.url}/api/fs/inspect-project?directory=${encodeURIComponent(plainDirectory)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(inspectPlainResponse.status).toBe(200);
+      const inspectPlain = (await inspectPlainResponse.json()) as {
+        exists: boolean;
+        isGitRepo: boolean;
+        canWorktree: boolean;
+      };
+      expect(inspectPlain.exists).toBe(true);
+      expect(inspectPlain.isGitRepo).toBe(false);
+      expect(inspectPlain.canWorktree).toBe(false);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

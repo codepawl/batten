@@ -244,3 +244,19 @@ export const ChatOpenIcon = (props: IconProps) => (
 export const FileOpenIcon = (props: IconProps) => (
   <Svg class={props.class}><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></Svg>
 );
+
+export const FolderPlusIcon = (props: IconProps) => (
+  <Svg class={props.class}><path d="M12 10v6" /><path d="M9 13h6" /><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></Svg>
+);
+
+export const FolderOffIcon = (props: IconProps) => (
+  <Svg class={props.class}><path d="M2 2l20 20" /><path d="M4 20h14" /><path d="M2 6v12a2 2 0 0 0 2 2" /><path d="M6 6h1.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H20a2 2 0 0 1 2 2v6" /></Svg>
+);
+
+export const GitBranchIcon = (props: IconProps) => (
+  <Svg class={props.class}><line x1="6" x2="6" y1="3" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></Svg>
+);
+
+export const WorktreeIcon = (props: IconProps) => (
+  <Svg class={props.class}><circle cx="12" cy="18" r="2.5" /><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><path d="M12 15.5V12a2 2 0 0 0-2-2H8a2 2 0 0 1-2-2V8.5" /><path d="M12 15.5V12a2 2 0 0 1 2-2h2a2 2 0 0 0 2-2V8.5" /></Svg>
+);

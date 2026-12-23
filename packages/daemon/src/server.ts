@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, relative, resolve } from "node:path";
+import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
   AcpDriver,
@@ -25,6 +25,7 @@ import {
   collectProviderQuotas,
   DEFAULT_CRITIC_OPTIONS,
   deleteUserProviderProfile,
+  detectGitRepoRoot,
   forkThreadWithBridge,
   inspectProviderStatus,
   loadProviderCatalog,
@@ -296,6 +297,121 @@ function loadAppSettings(settingsPath: string): AppSettings {
 function saveAppSettings(settingsPath: string, settings: AppSettings): void {
   mkdirSync(resolve(settingsPath, ".."), { recursive: true });
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
+}
+
+const PROJECT_MARKERS = [".git", "package.json", "Cargo.toml", "pyproject.toml"];
+const MAX_KNOWN_PROJECTS = 24;
+
+interface ProjectListEntry {
+  path: string;
+  name: string;
+  isGitRepo: boolean;
+  source: "recent" | "discovered";
+}
+
+interface ProjectInspection {
+  exists: boolean;
+  directory: string;
+  name: string;
+  isGitRepo: boolean;
+  repoRoot: string | null;
+  branch: string | null;
+  canWorktree: boolean;
+}
+
+function normalizeProjectPathKey(targetPath: string): string {
+  const resolvedPath = resolve(targetPath);
+  return process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath;
+}
+
+function inspectProjectDirectory(directory: string): ProjectInspection {
+  const resolvedDirectory = resolve(directory);
+  const projectName = basename(resolvedDirectory) || resolvedDirectory;
+  try {
+    if (!existsSync(resolvedDirectory) || !statSync(resolvedDirectory).isDirectory()) {
+      return {
+        exists: false,
+        directory: resolvedDirectory,
+        name: projectName,
+        isGitRepo: false,
+        repoRoot: null,
+        branch: null,
+        canWorktree: false,
+      };
+    }
+  } catch {
+    return {
+      exists: false,
+      directory: resolvedDirectory,
+      name: projectName,
+      isGitRepo: false,
+      repoRoot: null,
+      branch: null,
+      canWorktree: false,
+    };
+  }
+
+  const repoRoot = detectGitRepoRoot(resolvedDirectory);
+  if (!repoRoot) {
+    return {
+      exists: true,
+      directory: resolvedDirectory,
+      name: projectName,
+      isGitRepo: false,
+      repoRoot: null,
+      branch: null,
+      canWorktree: false,
+    };
+  }
+
+  const headCheck = Bun.spawnSync(["git", "-C", repoRoot, "rev-parse", "--verify", "HEAD"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const canWorktree = headCheck.exitCode === 0;
+  let branch: string | null = null;
+  if (canWorktree) {
+    const branchResult = Bun.spawnSync(
+      ["git", "-C", repoRoot, "rev-parse", "--abbrev-ref", "HEAD"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const branchText = new TextDecoder().decode(branchResult.stdout).trim();
+    if (branchResult.exitCode === 0 && branchText === "HEAD") {
+      const shortResult = Bun.spawnSync(
+        ["git", "-C", repoRoot, "rev-parse", "--short", "HEAD"],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const shortText = new TextDecoder().decode(shortResult.stdout).trim();
+      branch = shortResult.exitCode === 0 && shortText ? shortText : "HEAD";
+    } else if (branchResult.exitCode === 0 && branchText) {
+      branch = branchText;
+    } else {
+      branch = "HEAD";
+    }
+  } else {
+    branch = "unborn";
+  }
+
+  return {
+    exists: true,
+    directory: resolvedDirectory,
+    name: projectName,
+    isGitRepo: true,
+    repoRoot,
+    branch,
+    canWorktree,
+  };
+}
+
+function isProjectDirectory(directory: string): boolean {
+  try {
+    if (!existsSync(directory) || !statSync(directory).isDirectory()) {
+      return false;
+    }
+    return PROJECT_MARKERS.some((marker) => existsSync(join(directory, marker)));
+  } catch {
+    return false;
+  }
 }
 
 function listWorkspaceFiles(
@@ -638,8 +754,67 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     options.staticDir ?? (existsSync(join(defaultStaticDir, "index.html")) ? defaultStaticDir : "");
   const settingsPath = join(dataDirectory, "settings.json");
   const defaultScratchDirectory = resolve(join(dataDirectory, "workspaces", "default"));
+  const scratchKey = normalizeProjectPathKey(defaultScratchDirectory);
   let currentSettings: AppSettings = loadAppSettings(settingsPath);
   const pickFolder = options.pickFolder ?? pickFolderNative;
+  const listKnownProjects = (): ProjectListEntry[] => {
+    const projects: ProjectListEntry[] = [];
+    const seen = new Set<string>([scratchKey]);
+    const pushCandidate = (candidatePath: string | null | undefined, source: "recent" | "discovered") => {
+      if (!candidatePath || !candidatePath.trim() || projects.length >= MAX_KNOWN_PROJECTS) {
+        return;
+      }
+      const resolvedPath = resolve(candidatePath.trim());
+      const key = normalizeProjectPathKey(resolvedPath);
+      if (seen.has(key)) {
+        return;
+      }
+      try {
+        if (!existsSync(resolvedPath) || !statSync(resolvedPath).isDirectory()) {
+          return;
+        }
+      } catch {
+        return;
+      }
+      seen.add(key);
+      projects.push({
+        path: resolvedPath,
+        name: basename(resolvedPath) || resolvedPath,
+        isGitRepo: detectGitRepoRoot(resolvedPath) !== null,
+        source,
+      });
+    };
+
+    const sortedThreads = [...store.listThreads()].sort((left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt),
+    );
+    for (const thread of sortedThreads) {
+      pushCandidate(thread.workingDirectory, "recent");
+    }
+    pushCandidate(currentSettings.defaultWorkingDirectory, "recent");
+
+    pushCandidate(process.cwd(), "discovered");
+    const documentsDirectory = join(homedir(), "Documents");
+    try {
+      if (existsSync(documentsDirectory) && statSync(documentsDirectory).isDirectory()) {
+        const entries = readdirSync(documentsDirectory, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+          .sort((left, right) => left.name.localeCompare(right.name));
+        for (const entry of entries) {
+          if (projects.length >= MAX_KNOWN_PROJECTS) {
+            break;
+          }
+          const fullPath = join(documentsDirectory, entry.name);
+          if (isProjectDirectory(fullPath)) {
+            pushCandidate(fullPath, "discovered");
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable home Documents directory.
+    }
+    return projects;
+  };
   const quotaCollector = options.quotaCollector ?? collectProviderQuotas;
   const QUOTA_CACHE_TTL_MS = 30_000;
   let cachedQuotas: { fetchedAtMs: number; quotas: ProviderQuotaSnapshot[] } | null = null;
@@ -1818,6 +1993,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             500,
           );
         }
+      }
+
+      if (pathname === "/api/projects" && request.method === "GET") {
+        return reply({ projects: listKnownProjects() });
+      }
+
+      if (pathname === "/api/fs/inspect-project" && request.method === "GET") {
+        const directory = requestUrl.searchParams.get("directory") ?? "";
+        if (!directory.trim()) {
+          return reply({ error: "missing_directory" }, 400);
+        }
+        return reply(inspectProjectDirectory(directory));
       }
 
       if (pathname === "/api/fs/open-folder" && request.method === "POST") {

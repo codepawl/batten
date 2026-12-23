@@ -9,6 +9,8 @@ import type {
   HealthResponse,
   LiveDiffResponse,
   McpDriftResponse,
+  ProjectInspection,
+  ProjectListEntry,
   ProviderCatalogResponse,
   ProviderTestResponse,
   ReasoningEffort,
@@ -356,6 +358,16 @@ export function pickFolder(
     method: "POST",
     body: initialDirectory ? JSON.stringify({ initialDirectory }) : undefined,
   });
+}
+
+export function fetchProjects(): Promise<{ projects: ProjectListEntry[] }> {
+  return requestJson<{ projects: ProjectListEntry[] }>("/api/projects");
+}
+
+export function inspectProject(directory: string): Promise<ProjectInspection> {
+  return requestJson<ProjectInspection>(
+    `/api/fs/inspect-project?directory=${encodeURIComponent(directory)}`,
+  );
 }
 
 export function openFolder(
