@@ -1631,6 +1631,8 @@ function createBattenStore() {
           turnId: "pending",
           profileId: state.selectedProfileId,
           model: state.selectedModel,
+          effort: state.selectedEffort,
+          promptText,
           startedAtMs: Date.now(),
           text: "",
           reasoning: "",
@@ -1708,6 +1710,8 @@ function createBattenStore() {
       turnId: "pending",
       profileId: state.selectedProfileId,
       model: state.selectedModel,
+      effort: state.selectedEffort,
+      promptText,
       startedAtMs: Date.now(),
       text: "",
       reasoning: "",
@@ -1760,6 +1764,40 @@ function createBattenStore() {
       await cancelTurn(state.activeThreadId);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Failed to cancel");
+    }
+  };
+
+  const restartActiveTurnWithSelection = async (): Promise<void> => {
+    const activeStream = state.streamingTurn;
+    const threadId = state.activeThreadId;
+    if (!activeStream || !threadId || activeStream.threadId !== threadId) {
+      return;
+    }
+    const lastUserNode = [...state.nodes]
+      .reverse()
+      .find((node) => node.kind === "user_message");
+    const fallbackPrompt =
+      typeof lastUserNode?.payload["text"] === "string"
+        ? lastUserNode.payload["text"]
+        : "";
+    const promptToRestart = (activeStream.promptText ?? fallbackPrompt).trim();
+    setState("modelPopoverOpen", false);
+    try {
+      await cancelTurn(threadId);
+    } catch {
+      // Proceed cleanly even if the turn already finished.
+    }
+    setState(
+      produce((draft) => {
+        delete draft.runningThreadIds[threadId];
+        if (draft.streamingTurn?.threadId === threadId) {
+          draft.streamingTurn = null;
+        }
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (promptToRestart.length > 0 && state.activeThreadId === threadId) {
+      await submitPrompt(promptToRestart);
     }
   };
 
@@ -2329,6 +2367,7 @@ function createBattenStore() {
     navigateHistory,
     submitPrompt,
     stopActiveTurn,
+    restartActiveTurnWithSelection,
     decideApproval,
     triggerVerify,
     triggerCritic,

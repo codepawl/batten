@@ -386,6 +386,26 @@ export function ModelEffortPopover(props: {
     </>
   );
 
+  const isStreamingCurrentThread = () =>
+    Boolean(
+      battenStore.state.activeThreadId &&
+        battenStore.state.streamingTurn?.threadId === battenStore.state.activeThreadId,
+    );
+
+  const selectionDiffersFromRunningTurn = () => {
+    const running = battenStore.state.streamingTurn;
+    if (!running || running.threadId !== battenStore.state.activeThreadId) {
+      return false;
+    }
+    if (running.profileId !== battenStore.state.selectedProfileId) {
+      return true;
+    }
+    if (running.model !== battenStore.state.selectedModel) {
+      return true;
+    }
+    return Boolean(running.effort && running.effort !== battenStore.state.selectedEffort);
+  };
+
   return (
     <div
       ref={popoverRef}
@@ -494,6 +514,20 @@ export function ModelEffortPopover(props: {
               class="absolute inset-0 w-full h-full opacity-0 cursor-pointer m-0"
             />
           </div>
+          <Show when={isStreamingCurrentThread()}>
+            <div class="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+              <span class="text-muted">Applies to next turn</span>
+              <Show when={selectionDiffersFromRunningTurn()}>
+                <button
+                  type="button"
+                  onClick={() => void battenStore.restartActiveTurnWithSelection()}
+                  class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-0.5 text-[11px] font-medium text-fg transition-colors whitespace-nowrap"
+                >
+                  Stop &amp; restart
+                </button>
+              </Show>
+            </div>
+          </Show>
         </div>
       </Show>
 

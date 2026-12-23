@@ -900,8 +900,8 @@ export function ChatCanvas() {
               </Show>
             </button>
             <Show when={isReasonExpanded()}>
-              <div class="pl-4 py-0.5 text-[12.5px] leading-relaxed text-muted whitespace-pre-wrap">
-                {reasoning}
+              <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5">
+                <MarkdownBlock markdown={reasoning} class="batten-thinking-prose" />
               </div>
             </Show>
           </div>
@@ -1327,8 +1327,8 @@ export function ChatCanvas() {
                             </Show>
                           </Show>
                           <Show when={hasReasoning() && isThinkingExpanded()}>
-                            <div class="pl-4 py-0.5 text-[12.5px] leading-relaxed text-muted whitespace-pre-wrap max-h-48 overflow-y-auto batten-scroll-contain">
-                              {live()?.reasoning}
+                            <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5 max-h-52 overflow-y-auto batten-scroll-contain">
+                              <MarkdownBlock markdown={live()?.reasoning ?? ""} class="batten-thinking-prose" />
                             </div>
                           </Show>
                           <Show when={(live()?.compactedCount ?? 0) > 0}>
@@ -1363,33 +1363,59 @@ export function ChatCanvas() {
                           <Show when={live()?.tools.length}>
                             <div class="pl-4 flex flex-col gap-1">
                               <For each={live()?.tools ?? []}>
-                                {(tool) => (
-                                  <div class="py-0.5 flex items-center justify-between gap-4 text-[12px] min-w-0">
-                                    <div class="flex items-center gap-2 min-w-0 flex-1">
-                                      <Show
-                                        when={tool.status === "running"}
-                                        fallback={<TerminalIcon class="w-3.5 h-3.5 text-subtle shrink-0" />}
+                                {(tool) => {
+                                  const category = () => classifyToolCategory(tool.toolName);
+                                  const isRunning = () => tool.status === "running";
+                                  const verb = () => {
+                                    const kind = category();
+                                    if (kind === "file_edit") return isRunning() ? "Editing" : "Edited";
+                                    if (kind === "command") return isRunning() ? "Running" : "Ran";
+                                    if (kind === "web_search") return isRunning() ? "Searching" : "Searched";
+                                    if (kind === "file_read") return isRunning() ? "Reading" : "Read";
+                                    return tool.toolName;
+                                  };
+                                  return (
+                                    <div class="py-0.5 flex items-center justify-between gap-4 text-[12px] min-w-0">
+                                      <div class="flex items-center gap-2 min-w-0 flex-1">
+                                        <Show
+                                          when={!isRunning()}
+                                          fallback={<SpinnerIcon class="w-3.5 h-3.5 text-info shrink-0" />}
+                                        >
+                                          <Show when={category() === "file_edit"}>
+                                            <EditIcon class="w-3.5 h-3.5 text-ok shrink-0" />
+                                          </Show>
+                                          <Show when={category() === "command"}>
+                                            <TerminalIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                                          </Show>
+                                          <Show when={category() === "web_search"}>
+                                            <GlobeIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                                          </Show>
+                                          <Show when={category() === "file_read"}>
+                                            <FileIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
+                                          </Show>
+                                          <Show when={category() === "other" || category() === "mcp"}>
+                                            <TerminalIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
+                                          </Show>
+                                        </Show>
+                                        <span class="text-[12px] text-muted shrink-0">{verb()}</span>
+                                        <span class="font-mono text-[11.5px] text-fg/85 truncate min-w-0">
+                                          {summarizeToolTarget(tool.arguments) || tool.summary}
+                                        </span>
+                                      </div>
+                                      <span
+                                        class={`font-mono text-[11px] shrink-0 pl-2 ${
+                                          tool.status === "ok"
+                                            ? "text-ok"
+                                            : isRunning()
+                                              ? "text-info"
+                                              : "text-bad"
+                                        }`}
                                       >
-                                        <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                                      </Show>
-                                      <span class="font-mono text-[11.5px] text-muted shrink-0">{tool.toolName}</span>
-                                      <span class="font-mono text-[11.5px] text-fg/85 truncate min-w-0">
-                                        {summarizeToolTarget(tool.arguments) || tool.summary}
+                                        {tool.status}
                                       </span>
                                     </div>
-                                    <span
-                                      class={`font-mono text-[11px] shrink-0 pl-2 ${
-                                        tool.status === "ok"
-                                          ? "text-ok"
-                                          : tool.status === "running"
-                                            ? "text-muted"
-                                            : "text-bad"
-                                      }`}
-                                    >
-                                      {tool.status}
-                                    </span>
-                                  </div>
-                                )}
+                                  );
+                                }}
                               </For>
                             </div>
                           </Show>

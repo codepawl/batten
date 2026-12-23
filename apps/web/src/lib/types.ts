@@ -248,6 +248,8 @@ export interface StreamingTurnState {
   turnId: string;
   profileId: string;
   model: string;
+  effort?: ReasoningEffort;
+  promptText?: string;
   startedAtMs: number;
   text: string;
   reasoning: string;
