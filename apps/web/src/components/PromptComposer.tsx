@@ -11,6 +11,11 @@ import {
 } from "solid-js";
 import { fetchWorkspaceEntries, pickFolder } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
+import {
+  EditorHistory,
+  type EditorSegment,
+  type EditorSnapshot,
+} from "../lib/editor-history";
 import { getFileTokenSvgSpec } from "../lib/file-icons";
 import {
   buildHighlightParts,
@@ -180,6 +185,170 @@ function serializeEditor(editor: HTMLElement): string {
   return serializeNode(editor).replace(/\u200B/g, "");
 }
 
+function measureLogicalLength(node: Node): number {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.nodeValue ?? "").length;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return 0;
+  }
+  const element = node as HTMLElement;
+  if (element.dataset.tokenValue !== undefined) {
+    return 1;
+  }
+  if (element.tagName === "BR") {
+    return 1;
+  }
+  let total = 0;
+  const children = element.childNodes;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (!child) {
+      continue;
+    }
+    if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      ((child as HTMLElement).tagName === "DIV" || (child as HTMLElement).tagName === "P") &&
+      total > 0
+    ) {
+      total += 1;
+    }
+    total += measureLogicalLength(child);
+  }
+  return total;
+}
+
+function collectEditorSegments(node: Node, segments: EditorSegment[]): void {
+  const appendText = (rawText: string) => {
+    if (!rawText) {
+      return;
+    }
+    const previous = segments[segments.length - 1];
+    if (previous && previous.type === "text") {
+      previous.text += rawText;
+    } else {
+      segments.push({ type: "text", text: rawText });
+    }
+  };
+
+  if (node.nodeType === Node.TEXT_NODE) {
+    appendText((node.nodeValue ?? "").replaceAll("\u00A0", " "));
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return;
+  }
+  const element = node as HTMLElement;
+  const tokenValue = element.dataset.tokenValue;
+  if (tokenValue !== undefined) {
+    segments.push({
+      type: "token",
+      kind: (element.dataset.tokenKind ?? "file") as PromptTokenKind,
+      value: tokenValue,
+      label: element.textContent ?? tokenValue,
+    });
+    return;
+  }
+  if (element.tagName === "BR") {
+    appendText("\n");
+    return;
+  }
+  const children = element.childNodes;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (!child) {
+      continue;
+    }
+    if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      ((child as HTMLElement).tagName === "DIV" || (child as HTMLElement).tagName === "P") &&
+      segments.length > 0
+    ) {
+      const last = segments[segments.length - 1];
+      if (!last || last.type !== "text" || !last.text.endsWith("\n")) {
+        appendText("\n");
+      }
+    }
+    collectEditorSegments(child, segments);
+  }
+}
+
+function captureEditorSnapshot(root: HTMLElement): EditorSnapshot {
+  const segments: EditorSegment[] = [];
+  collectEditorSegments(root, segments);
+  const totalLength = segments.reduce(
+    (sum, segment) => sum + (segment.type === "text" ? segment.text.length : 1),
+    0,
+  );
+  let caretOffset = totalLength;
+  const selection = window.getSelection();
+  if (selection && selection.rangeCount > 0) {
+    const activeRange = selection.getRangeAt(0);
+    if (root.contains(activeRange.startContainer)) {
+      const prefixRange = document.createRange();
+      prefixRange.selectNodeContents(root);
+      prefixRange.setEnd(activeRange.startContainer, activeRange.startOffset);
+      caretOffset = measureLogicalLength(prefixRange.cloneContents());
+    }
+  }
+  return { segments, caretOffset };
+}
+
+function restoreEditorSnapshot(root: HTMLElement, snapshot: EditorSnapshot): void {
+  root.innerHTML = "";
+  for (const segment of snapshot.segments) {
+    if (segment.type === "text") {
+      root.appendChild(document.createTextNode(segment.text));
+    } else {
+      root.appendChild(createTokenElement(segment.kind, segment.value, segment.label));
+    }
+  }
+  const selection = window.getSelection();
+  if (!selection) {
+    return;
+  }
+  const range = document.createRange();
+  let remaining = Math.max(0, snapshot.caretOffset);
+  let placed = false;
+  const children = root.childNodes;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (!child) {
+      continue;
+    }
+    if (child.nodeType === Node.TEXT_NODE) {
+      const textLength = (child.nodeValue ?? "").length;
+      if (remaining <= textLength) {
+        range.setStart(child, remaining);
+        range.collapse(true);
+        placed = true;
+        break;
+      }
+      remaining -= textLength;
+    } else {
+      if (remaining === 0) {
+        range.setStartBefore(child);
+        range.collapse(true);
+        placed = true;
+        break;
+      }
+      if (remaining === 1) {
+        range.setStartAfter(child);
+        range.collapse(true);
+        placed = true;
+        break;
+      }
+      remaining -= 1;
+    }
+  }
+  if (!placed) {
+    range.selectNodeContents(root);
+    range.collapse(false);
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 function HighlightedText(props: { text: string; query: string }) {
   const parts = createMemo(() => buildHighlightParts(props.text, props.query));
   return (
@@ -221,6 +390,7 @@ export function PromptComposer(props: {
   let lastSyncedDraft = "";
   let fetchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let activeFetchId = 0;
+  const editorHistory = new EditorHistory(100, 450);
 
   const [activeTrigger, setActiveTrigger] = createSignal<ActiveTrigger | null>(null);
   const [activeIndex, setActiveIndex] = createSignal(0);
@@ -422,6 +592,37 @@ export function PromptComposer(props: {
       editorRef.appendChild(document.createTextNode(value));
     }
     lastSyncedDraft = value;
+    editorHistory.reset(captureEditorSnapshot(editorRef));
+  };
+
+  const performUndo = () => {
+    if (!editorRef) {
+      return;
+    }
+    const previous = editorHistory.undo();
+    if (!previous) {
+      return;
+    }
+    restoreEditorSnapshot(editorRef, previous);
+    editorRef.focus();
+    setActiveTrigger(null);
+    syncDraftFromDom();
+    detectActiveTrigger();
+  };
+
+  const performRedo = () => {
+    if (!editorRef) {
+      return;
+    }
+    const next = editorHistory.redo();
+    if (!next) {
+      return;
+    }
+    restoreEditorSnapshot(editorRef, next);
+    editorRef.focus();
+    setActiveTrigger(null);
+    syncDraftFromDom();
+    detectActiveTrigger();
   };
 
   const detectActiveTrigger = () => {
@@ -559,6 +760,8 @@ export function PromptComposer(props: {
   onMount(() => {
     if (battenStore.state.composerDraft) {
       resetEditorDom(battenStore.state.composerDraft);
+    } else if (editorRef) {
+      editorHistory.reset(captureEditorSnapshot(editorRef));
     }
     if (props.autoFocus) {
       queueMicrotask(() => {
@@ -590,6 +793,7 @@ export function PromptComposer(props: {
     if (!editorRef || !trigger) {
       return;
     }
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
     const range = document.createRange();
     range.setStart(trigger.textNode, trigger.startOffset);
     range.setEnd(trigger.textNode, trigger.endOffset);
@@ -604,6 +808,7 @@ export function PromptComposer(props: {
     setActiveTrigger(null);
     editorRef.focus();
     syncDraftFromDom();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
   };
 
   const insertTokenAtCaret = (kind: PromptTokenKind, value: string, label: string) => {
@@ -611,6 +816,7 @@ export function PromptComposer(props: {
       return;
     }
     editorRef.focus();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
     const selection = window.getSelection();
     let range: Range;
     if (selection && selection.rangeCount > 0 && editorRef.contains(selection.getRangeAt(0).startContainer)) {
@@ -627,6 +833,7 @@ export function PromptComposer(props: {
     range.insertNode(chip);
     placeCaretAfterNode(trailingSpace);
     syncDraftFromDom();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
   };
 
   const insertTriggerChar = (symbol: "@" | "/") => {
@@ -635,6 +842,7 @@ export function PromptComposer(props: {
       return;
     }
     editorRef.focus();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
     const currentText = serializeEditor(editorRef);
     const needsLeadingSpace = currentText.length > 0 && !/\s$/.test(currentText);
     const insertion = needsLeadingSpace ? ` ${symbol}` : symbol;
@@ -653,6 +861,7 @@ export function PromptComposer(props: {
     placeCaretAfterNode(textNode);
     syncDraftFromDom();
     detectActiveTrigger();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
   };
 
   const applySlashItem = (item: SlashMenuItem) => {
@@ -679,16 +888,16 @@ export function PromptComposer(props: {
       void battenStore.addComposerFiles(files);
       return;
     }
-    const pastedText = event.clipboardData?.getData("text/plain") ?? "";
-    if (!pastedText) {
-      return;
-    }
-    const segments = tokenizePastedText(pastedText);
-    const hasTokens = segments.some((segment) => segment.type === "token");
-    if (!hasTokens || !editorRef) {
+    const rawPastedText = event.clipboardData?.getData("text/plain") ?? "";
+    if (!rawPastedText || !editorRef) {
       return;
     }
     event.preventDefault();
+    const pastedText = rawPastedText.replace(/\r\n/g, "\n");
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
+
+    const segments = tokenizePastedText(pastedText);
+    const hasTokens = segments.some((segment) => segment.type === "token");
     const selection = window.getSelection();
     let range: Range;
     if (selection && selection.rangeCount > 0 && editorRef.contains(selection.getRangeAt(0).startContainer)) {
@@ -701,16 +910,22 @@ export function PromptComposer(props: {
     }
     const fragment = document.createDocumentFragment();
     let lastNode: Node | null = null;
-    for (const segment of segments) {
-      if (segment.type === "text") {
-        const textNode = document.createTextNode(segment.text);
-        fragment.appendChild(textNode);
-        lastNode = textNode;
-      } else {
-        const chip = createTokenElement(segment.kind, segment.value, segment.label);
-        fragment.appendChild(chip);
-        lastNode = chip;
+    if (hasTokens) {
+      for (const segment of segments) {
+        if (segment.type === "text") {
+          const textNode = document.createTextNode(segment.text);
+          fragment.appendChild(textNode);
+          lastNode = textNode;
+        } else {
+          const chip = createTokenElement(segment.kind, segment.value, segment.label);
+          fragment.appendChild(chip);
+          lastNode = chip;
+        }
       }
+    } else {
+      const textNode = document.createTextNode(pastedText);
+      fragment.appendChild(textNode);
+      lastNode = textNode;
     }
     range.insertNode(fragment);
     if (lastNode) {
@@ -718,11 +933,25 @@ export function PromptComposer(props: {
     }
     syncDraftFromDom();
     detectActiveTrigger();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
   };
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if (isComposing || event.isComposing) {
       return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const loweredKey = event.key.toLowerCase();
+      if (loweredKey === "z" && !event.shiftKey) {
+        event.preventDefault();
+        performUndo();
+        return;
+      }
+      if ((loweredKey === "z" && event.shiftKey) || (loweredKey === "y" && !event.shiftKey)) {
+        event.preventDefault();
+        performRedo();
+        return;
+      }
     }
     const trigger = activeTrigger();
     if (trigger) {
@@ -930,11 +1159,26 @@ export function PromptComposer(props: {
             isComposing = false;
             syncDraftFromDom();
             detectActiveTrigger();
+            if (editorRef) {
+              editorHistory.record(captureEditorSnapshot(editorRef));
+            }
+          }}
+          onBeforeInput={(event) => {
+            if (event.inputType === "historyUndo") {
+              event.preventDefault();
+              performUndo();
+            } else if (event.inputType === "historyRedo") {
+              event.preventDefault();
+              performRedo();
+            }
           }}
           onInput={() => {
             if (!isComposing) {
               syncDraftFromDom();
               detectActiveTrigger();
+              if (editorRef) {
+                editorHistory.record(captureEditorSnapshot(editorRef));
+              }
             }
           }}
           onKeyUp={(event) => {
