@@ -74,7 +74,7 @@ const TEMPLATE_PRESETS: Record<
     defaultName: "Claude Code",
     defaultDriver: "stream-cli",
     defaultTarget: "claude -p --output-format stream-json",
-    defaultModel: "claude-sonnet-5-5",
+    defaultModel: "claude-sonnet-5-6",
   },
   local: {
     label: "Ollama / OpenAI",

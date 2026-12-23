@@ -210,7 +210,11 @@ describe("@batten/protocol schemas", () => {
     ).toBe("Ollama (Local)");
 
     expect(formatModelDisplayName("gemini-helium")).toBe("Gemini Helium");
+    expect(formatModelDisplayName("gemini-4-carbon")).toBe("Gemini 4 Carbon");
     expect(formatModelDisplayName("gpt-6.3-astra")).toBe("GPT-6.3 Astra");
+    expect(formatModelDisplayName("gpt-6-luna")).toBe("GPT-6 Luna");
+    expect(formatModelDisplayName("claude-sonnet-5-6")).toBe("Claude Sonnet 5.6");
+    expect(formatModelDisplayName("claude-opus-5-6")).toBe("Claude Opus 5.6");
     expect(formatModelDisplayName("qwen3-coder")).toBe("Qwen 3 Coder");
     expect(formatModelDisplayName("qwen3-coder:latest")).toBe("Qwen 3 Coder");
     expect(formatModelDisplayName("custom-alpha-2")).toBe("Custom Alpha 2");

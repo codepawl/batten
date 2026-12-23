@@ -108,6 +108,7 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
         join(import.meta.dir, "../../../templates/providers"),
         providersDirectory,
       ],
+      quotaCollector: async () => [],
     });
 
     try {
@@ -415,6 +416,7 @@ for await (const chunk of process.stdin) {
         join(import.meta.dir, "../../../templates/providers"),
         providersDirectory,
       ],
+      quotaCollector: async () => [],
     });
 
     try {
@@ -1163,6 +1165,7 @@ for (const entry of events) {
         join(import.meta.dir, "../../../templates/providers"),
         providersDirectory,
       ],
+      quotaCollector: async () => [],
     });
 
     try {
