@@ -327,7 +327,7 @@ export const ShieldIcon = (props: IconProps) => (
 
 export const QuestionMarkIcon = (props: IconProps) => (
   <Svg class={props.class} strokeWidth={2}>
-    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
-    <path d="M12 17h.01" />
+    <path d="M8.5 8.5a3.75 3.75 0 0 1 7.25 1.25c0 2.5-3.75 3.25-3.75 5.25" />
+    <path d="M12 19.5h.01" />
   </Svg>
 );
