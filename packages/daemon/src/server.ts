@@ -14,8 +14,11 @@ import {
   AcpDriver,
   CodexRpcDriver,
   DriverRegistry,
+  McpRuntimeManager,
   NativeLlmDriver,
+  resolvePlanishLaunchSpec,
   StreamCliDriver,
+  type McpServerLaunchSpec,
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
@@ -202,6 +205,51 @@ const StageAttachmentBodySchema = z.object({
   dataBase64: z.string().min(1),
 });
 
+const TasteNextPairBodySchema = z.object({
+  workspaceId: z.string().min(1).max(200).optional(),
+  context: z.string().max(400).optional(),
+});
+
+const TasteChoiceBodySchema = z.object({
+  workspaceId: z.string().min(1).max(200).optional(),
+  pairId: z.string().min(1).max(200),
+  winner: z.string().min(1).max(100),
+  note: z.string().max(1000).optional(),
+});
+
+const TasteDialsSchema = z.object({
+  density: z.number().min(-1).max(1).optional(),
+  warmth: z.number().min(-1).max(1).optional(),
+  expressiveness: z.number().min(-1).max(1).optional(),
+  maya_kappa: z.number().min(0).max(1).optional(),
+  anti_slop_eta: z.number().min(0).max(1).optional(),
+  kappa_u: z.number().min(0).max(1).optional(),
+  eta: z.number().min(0).max(1).optional(),
+});
+
+const TasteBriefBodySchema = z.object({
+  workspaceId: z.string().min(1).max(200).optional(),
+  context: z.string().max(400).optional(),
+  dials: TasteDialsSchema.optional(),
+  mode: z.enum(["fast", "deep"]).optional(),
+});
+
+const TasteScoreBodySchema = z.object({
+  workspaceId: z.string().min(1).max(200).optional(),
+  context: z.string().max(400).optional(),
+  htmlOrUrl: z.string().min(1).max(200_000),
+  mode: z.enum(["fast", "deep"]).optional(),
+});
+
+const TASTE_IMAGE_CONTENT_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".html": "text/html; charset=utf-8",
+};
+
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_INSTALLED_SKILLS = 80;
 
@@ -220,6 +268,8 @@ export interface DaemonOptions {
   classifierTimeoutMs?: number;
   mcpCanonicalPath?: string;
   mcpTargets?: McpTargetSpec[];
+  planishServerSpec?: McpServerLaunchSpec | null;
+  mcpIdleTimeoutMs?: number;
   wsBatchMs?: number;
   instanceIdleTimeoutMs?: number;
   staticDir?: string;
@@ -1070,6 +1120,139 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   });
   const mcpCanonicalPath = options.mcpCanonicalPath ?? join(dataDirectory, "mcp.json");
   const mcpTargets = options.mcpTargets ?? [];
+  const mcpRuntime = new McpRuntimeManager({ idleTimeoutMs: options.mcpIdleTimeoutMs });
+  const resolveActivePlanishSpec = (): McpServerLaunchSpec | null =>
+    resolvePlanishLaunchSpec({
+      mcpCanonicalPath,
+      disabledServers: loadAppSettings(dataDirectory).disabledMcpServers,
+      explicitSpec: options.planishServerSpec,
+    });
+
+  const isPathInsideRoot = (candidatePath: string, rootPath: string): boolean => {
+    const normalizedCandidate =
+      process.platform === "win32"
+        ? resolve(candidatePath).toLowerCase()
+        : resolve(candidatePath);
+    const normalizedRoot =
+      process.platform === "win32"
+        ? resolve(rootPath).toLowerCase()
+        : resolve(rootPath);
+    if (normalizedCandidate === normalizedRoot) {
+      return false;
+    }
+    const separator = process.platform === "win32" ? "\\" : "/";
+    const rootWithSeparator = normalizedRoot.endsWith(separator)
+      ? normalizedRoot
+      : `${normalizedRoot}${separator}`;
+    return normalizedCandidate.startsWith(rootWithSeparator);
+  };
+
+  const resolveAllowedTasteAssetPath = (rawPath: string): string | null => {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const resolvedPath = resolve(trimmed);
+    const extension = extname(resolvedPath).toLowerCase();
+    if (!TASTE_IMAGE_CONTENT_TYPES[extension]) {
+      return null;
+    }
+    const allowedRoots: string[] = [
+      join(homedir(), "Documents", "planish"),
+      join(homedir(), "Documents", "research", "planish"),
+      join(homedir(), ".planish"),
+      join(homedir(), ".loupe", "taste-bank"),
+      dataDirectory,
+    ];
+    const currentSettings = loadAppSettings(dataDirectory);
+    if (currentSettings.defaultWorkingDirectory) {
+      allowedRoots.push(currentSettings.defaultWorkingDirectory);
+    }
+    for (const threadEntry of store.listThreads()) {
+      if (threadEntry.workingDirectory) {
+        allowedRoots.push(threadEntry.workingDirectory);
+      }
+    }
+    const isAllowed = allowedRoots.some((rootPath) =>
+      isPathInsideRoot(resolvedPath, rootPath),
+    );
+    return isAllowed ? resolvedPath : null;
+  };
+
+  const rewriteTasteAssetUrl = (value: unknown): unknown => {
+    if (typeof value !== "string") {
+      return value;
+    }
+    const trimmed = value.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith("http://") ||
+      trimmed.startsWith("https://") ||
+      trimmed.startsWith("/api/") ||
+      trimmed.startsWith("data:")
+    ) {
+      return value;
+    }
+    const extension = extname(trimmed).toLowerCase();
+    if (!TASTE_IMAGE_CONTENT_TYPES[extension]) {
+      return value;
+    }
+    if (existsSync(resolve(trimmed))) {
+      return `/api/taste/asset?path=${encodeURIComponent(resolve(trimmed))}`;
+    }
+    return value;
+  };
+
+  const rewritePairImageUrls = (payload: Record<string, unknown>): Record<string, unknown> => {
+    const assetKeys = [
+      "imageA",
+      "imageB",
+      "leftImage",
+      "rightImage",
+      "imagePath",
+      "html_path",
+      "path",
+      "url",
+    ];
+    const rewritten: Record<string, unknown> = { ...payload };
+    for (const key of assetKeys) {
+      if (key in rewritten) {
+        rewritten[key] = rewriteTasteAssetUrl(rewritten[key]);
+      }
+    }
+    for (const nestedKey of ["optionA", "optionB", "option_a", "option_b", "left", "right"]) {
+      const nested = rewritten[nestedKey];
+      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+        const nestedCopy: Record<string, unknown> = {
+          ...(nested as Record<string, unknown>),
+        };
+        for (const assetKey of ["imagePath", "html_path", "htmlPath", "path", "imageUrl", "image", "url"]) {
+          if (assetKey in nestedCopy) {
+            nestedCopy[assetKey] = rewriteTasteAssetUrl(nestedCopy[assetKey]);
+          }
+        }
+        rewritten[nestedKey] = nestedCopy;
+      }
+    }
+    for (const listKey of ["candidates", "exemplars"]) {
+      if (Array.isArray(rewritten[listKey])) {
+        rewritten[listKey] = rewritten[listKey].map((item) => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            return item;
+          }
+          const copy: Record<string, unknown> = { ...(item as Record<string, unknown>) };
+          for (const assetKey of ["imagePath", "html_path", "htmlPath", "path", "imageUrl", "image", "url"]) {
+            if (assetKey in copy) {
+              copy[assetKey] = rewriteTasteAssetUrl(copy[assetKey]);
+            }
+          }
+          return copy;
+        });
+      }
+    }
+    return rewritten;
+  };
+
   const driverRegistry = new DriverRegistry();
   driverRegistry.register(new AcpDriver({ approvalEngine }));
   driverRegistry.register(new CodexRpcDriver({ approvalEngine }));
@@ -1648,6 +1831,233 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               error: mcpError instanceof Error ? mcpError.message : String(mcpError),
             },
             400,
+          );
+        }
+      }
+
+      if (pathname === "/api/taste/status" && request.method === "GET") {
+        const spec = resolveActivePlanishSpec();
+        if (!spec) {
+          return reply({
+            configured: false,
+            source: null,
+            running: false,
+            serverName: "planish",
+            commandPreview: null,
+            tools: [],
+            idleTimeoutMs: mcpRuntime.idleTimeoutMs,
+            defaultMode: "fast",
+          });
+        }
+        const runtimeState = mcpRuntime.getServerRuntimeState(spec.name);
+        return reply({
+          configured: true,
+          source: spec.source,
+          running: runtimeState.running,
+          serverName: spec.name,
+          commandPreview: spec.command.join(" "),
+          tools: runtimeState.tools.map((tool) => tool.name),
+          idleTimeoutMs: mcpRuntime.idleTimeoutMs,
+          defaultMode: "fast",
+        });
+      }
+
+      if (pathname === "/api/taste/asset" && request.method === "GET") {
+        const rawPath = requestUrl.searchParams.get("path") ?? "";
+        const allowedPath = resolveAllowedTasteAssetPath(rawPath);
+        if (!allowedPath) {
+          return reply({ error: "Asset path is not allowed" }, 403);
+        }
+        if (!existsSync(allowedPath)) {
+          return reply({ error: "Asset not found" }, 404);
+        }
+        try {
+          const fileStats = statSync(allowedPath);
+          if (!fileStats.isFile()) {
+            return reply({ error: "Asset is not a file" }, 404);
+          }
+          const extension = extname(allowedPath).toLowerCase();
+          const contentType =
+            TASTE_IMAGE_CONTENT_TYPES[extension] ??
+            "application/octet-stream";
+          const bytes = readFileSync(allowedPath);
+          const assetHeaders = new Headers({
+            "Content-Type": contentType,
+            "Cache-Control": "private, max-age=60",
+          });
+          if (extension === ".html") {
+            assetHeaders.set("Content-Security-Policy", "sandbox");
+          }
+          applyCorsHeaders(assetHeaders, originHeader);
+          return new Response(bytes, {
+            status: 200,
+            headers: assetHeaders,
+          });
+        } catch (assetError) {
+          return reply(
+            { error: assetError instanceof Error ? assetError.message : String(assetError) },
+            500,
+          );
+        }
+      }
+
+      if (pathname === "/api/taste/next-pair" && request.method === "POST") {
+        const spec = resolveActivePlanishSpec();
+        if (!spec) {
+          return reply(
+            {
+              error:
+                "planish MCP server is not configured yet. Create ~/Documents/planish or add a planish entry in Settings -> MCP & Tools.",
+              code: "PLANISH_NOT_CONFIGURED",
+            },
+            503,
+          );
+        }
+        const bodyResult = await parseJsonBody(request, TasteNextPairBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const callResult = await mcpRuntime.callTool<Record<string, unknown>>(
+            spec,
+            "taste_next_pair",
+            {
+              workspace_id: bodyResult.data.workspaceId ?? "general",
+              context: bodyResult.data.context ?? "ui",
+            },
+            30_000,
+          );
+          return reply({ pair: rewritePairImageUrls(callResult.data) });
+        } catch (tasteError) {
+          return reply(
+            { error: tasteError instanceof Error ? tasteError.message : String(tasteError) },
+            502,
+          );
+        }
+      }
+
+      if (pathname === "/api/taste/choice" && request.method === "POST") {
+        const spec = resolveActivePlanishSpec();
+        if (!spec) {
+          return reply(
+            {
+              error:
+                "planish MCP server is not configured yet. Create ~/Documents/planish or add a planish entry in Settings -> MCP & Tools.",
+              code: "PLANISH_NOT_CONFIGURED",
+            },
+            503,
+          );
+        }
+        const bodyResult = await parseJsonBody(request, TasteChoiceBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const callResult = await mcpRuntime.callTool<Record<string, unknown>>(
+            spec,
+            "taste_record_choice",
+            {
+              workspace_id: bodyResult.data.workspaceId ?? "general",
+              pair_id: bodyResult.data.pairId,
+              winner: bodyResult.data.winner,
+              note: bodyResult.data.note ?? undefined,
+            },
+            30_000,
+          );
+          return reply({ result: callResult.data });
+        } catch (tasteError) {
+          return reply(
+            { error: tasteError instanceof Error ? tasteError.message : String(tasteError) },
+            502,
+          );
+        }
+      }
+
+      if (pathname === "/api/taste/brief" && request.method === "POST") {
+        const spec = resolveActivePlanishSpec();
+        if (!spec) {
+          return reply(
+            {
+              error:
+                "planish MCP server is not configured yet. Create ~/Documents/planish or add a planish entry in Settings -> MCP & Tools.",
+              code: "PLANISH_NOT_CONFIGURED",
+            },
+            503,
+          );
+        }
+        const bodyResult = await parseJsonBody(request, TasteBriefBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const rawDials = bodyResult.data.dials ?? {};
+        const normalizedDials: Record<string, number> = {};
+        if (typeof rawDials.density === "number") normalizedDials["density"] = rawDials.density;
+        if (typeof rawDials.warmth === "number") normalizedDials["warmth"] = rawDials.warmth;
+        if (typeof rawDials.expressiveness === "number") normalizedDials["expressiveness"] = rawDials.expressiveness;
+        if (typeof rawDials.maya_kappa === "number") {
+          normalizedDials["maya_kappa"] = rawDials.maya_kappa;
+        } else if (typeof rawDials.kappa_u === "number") {
+          normalizedDials["maya_kappa"] = rawDials.kappa_u;
+        }
+        if (typeof rawDials.anti_slop_eta === "number") {
+          normalizedDials["anti_slop_eta"] = rawDials.anti_slop_eta;
+        } else if (typeof rawDials.eta === "number") {
+          normalizedDials["anti_slop_eta"] = rawDials.eta;
+        }
+        try {
+          const callResult = await mcpRuntime.callTool<Record<string, unknown>>(
+            spec,
+            "taste_export_brief",
+            {
+              workspace_id: bodyResult.data.workspaceId ?? "general",
+              context: bodyResult.data.context ?? "ui",
+              dials: normalizedDials,
+            },
+            30_000,
+          );
+          return reply({ brief: rewritePairImageUrls(callResult.data) });
+        } catch (tasteError) {
+          return reply(
+            { error: tasteError instanceof Error ? tasteError.message : String(tasteError) },
+            502,
+          );
+        }
+      }
+
+      if (pathname === "/api/taste/score" && request.method === "POST") {
+        const spec = resolveActivePlanishSpec();
+        if (!spec) {
+          return reply(
+            {
+              error:
+                "planish MCP server is not configured yet. Create ~/Documents/planish or add a planish entry in Settings -> MCP & Tools.",
+              code: "PLANISH_NOT_CONFIGURED",
+            },
+            503,
+          );
+        }
+        const bodyResult = await parseJsonBody(request, TasteScoreBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const scoringMode = bodyResult.data.mode ?? "fast";
+        try {
+          const callResult = await mcpRuntime.callTool<Record<string, unknown>>(
+            spec,
+            "taste_score_render",
+            {
+              workspace_id: bodyResult.data.workspaceId ?? "general",
+              context: bodyResult.data.context ?? "ui",
+              html_or_url: bodyResult.data.htmlOrUrl,
+              mode: scoringMode,
+            },
+            scoringMode === "deep" ? 90_000 : 30_000,
+          );
+          return reply({ score: callResult.data });
+        } catch (tasteError) {
+          return reply(
+            { error: tasteError instanceof Error ? tasteError.message : String(tasteError) },
+            502,
           );
         }
       }
@@ -3013,6 +3423,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     }
     connectedSockets.clear();
     server.stop(true);
+    await mcpRuntime.shutdownAll();
     await guardClient.dispose();
     store.checkpoint();
     store.close();

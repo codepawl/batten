@@ -1,0 +1,18 @@
+id = "frontend-taste"
+label = "Frontend Taste"
+default_mode = "auto"
+default_scoring_mode = "fast"
+mcp_servers = ["loupe", "planish"]
+tools = [
+  "taste_next_pair",
+  "taste_record_choice",
+  "taste_export_brief",
+  "taste_score_render",
+  "probe_ui",
+]
+
+system_prompt = """
+Before writing UI code, call taste_export_brief for the active workspace context to lock OKLCH tokens, spacing, radius, and anti-slop rules.
+After rendering edits, verify the live page with loupe probe_ui and planish taste_score_render (default fast mode; switch to deep only when requested).
+Fix deterministic Craft defects first, then address Taste alignment and Anti-Slop critique items concisely without duplicating chrome.
+"""

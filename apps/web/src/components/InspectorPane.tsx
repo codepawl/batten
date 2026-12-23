@@ -8,8 +8,10 @@ import {
   DiffIcon,
   FileIcon,
   FileOpenIcon,
+  SparkleIcon,
   UndoIcon,
 } from "./Icons";
+import { TastePanel } from "./TastePanel";
 import { LatencyPlot } from "./UsageChart";
 
 export function InspectorPane() {
@@ -47,14 +49,14 @@ export function InspectorPane() {
   return (
     <Show when={battenStore.state.inspectorOpen}>
       <aside class="flex-1 lg:flex-none lg:w-[412px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0">
-        <div class="px-4 pt-2.5 bg-surface-2/40 flex items-center gap-5 text-[13px] shrink-0">
+        <div class="px-2.5 sm:px-3 pt-1.5 bg-surface-2/40 flex items-center gap-1 sm:gap-2 text-[12.5px] sm:text-[13px] shrink-0">
           <button
             type="button"
             onClick={() => battenStore.setState("inspectorTab", "diff")}
-            class={`pb-2.5 -mb-px flex items-center gap-1.5 transition-colors ${
+            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "diff"
-                ? "border-b-2 border-fg font-medium text-fg"
-                : "text-muted hover:text-fg"
+                ? "border-fg font-medium text-fg"
+                : "border-transparent text-muted hover:text-fg"
             }`}
           >
             <DiffIcon class="w-3.5 h-3.5 shrink-0" />
@@ -63,12 +65,12 @@ export function InspectorPane() {
           <button
             type="button"
             onClick={() => battenStore.setState("inspectorTab", "checks")}
-            class={`pb-2.5 -mb-px flex items-center gap-1.5 transition-colors ${
+            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "checks"
-                ? "border-b-2 border-fg font-medium text-fg"
+                ? "border-fg font-medium text-fg"
                 : battenStore.state.latestVerify?.passed
-                  ? "text-ok font-medium hover:opacity-80"
-                  : "text-muted hover:text-fg"
+                  ? "border-transparent text-ok font-medium hover:opacity-80"
+                  : "border-transparent text-muted hover:text-fg"
             }`}
           >
             <CheckCircleIcon class="w-3.5 h-3.5 shrink-0" />
@@ -80,10 +82,10 @@ export function InspectorPane() {
               battenStore.setState("inspectorTab", "trace");
               void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
             }}
-            class={`pb-2.5 -mb-px flex items-center gap-1.5 transition-colors ${
+            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "trace"
-                ? "border-b-2 border-fg font-medium text-fg"
-                : "text-muted hover:text-fg"
+                ? "border-fg font-medium text-fg"
+                : "border-transparent text-muted hover:text-fg"
             }`}
           >
             <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
@@ -91,9 +93,21 @@ export function InspectorPane() {
           </button>
           <button
             type="button"
+            onClick={() => battenStore.setState("inspectorTab", "taste")}
+            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              battenStore.state.inspectorTab === "taste"
+                ? "border-fg font-medium text-fg"
+                : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            <SparkleIcon class="w-3.5 h-3.5 shrink-0" />
+            <span>Taste</span>
+          </button>
+          <button
+            type="button"
             aria-label="Close inspector"
             onClick={() => battenStore.setState("inspectorOpen", false)}
-            class="lg:hidden ml-auto mb-2 w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+            class="lg:hidden ml-auto w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
           >
             <CloseIcon class="w-3.5 h-3.5" />
           </button>
@@ -384,6 +398,9 @@ export function InspectorPane() {
               })()}
             </Show>
           </div>
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "taste"}>
+          <TastePanel />
         </Show>
       </aside>
     </Show>

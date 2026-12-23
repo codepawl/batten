@@ -519,7 +519,7 @@ export function ChatCanvas() {
         </Show>
 
         <Show when={assistant}>
-          <div class="flex items-center justify-between text-[11.5px] text-subtle pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div class="flex items-center flex-wrap gap-2 text-[11.5px] text-subtle pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <div class="flex items-center gap-1.5">
               <button
                 type="button"
@@ -576,7 +576,7 @@ export function ChatCanvas() {
                 <MoreIcon class="w-3.5 h-3.5" />
               </button>
             </div>
-            <span class="tabular-nums">
+            <span class="tabular-nums pl-1.5">
               {modelLabel}, {formatTimeShort(assistant!.createdAt)}
             </span>
           </div>

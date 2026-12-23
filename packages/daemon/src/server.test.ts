@@ -1837,4 +1837,182 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("returns unconfigured taste status and executes full planish MCP bridge round-trip", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-taste-bridge-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const sampleImageA = join(tempDirectory, "sample-a.png");
+    const sampleImageB = join(tempDirectory, "sample-b.png");
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    writeFileSync(sampleImageA, tinyPng);
+    writeFileSync(sampleImageB, tinyPng);
+
+    // 1) Unconfigured daemon
+    const unconfigured = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory, providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      planishServerSpec: null,
+    });
+    try {
+      const sessionResponse = await fetch(`${unconfigured.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${unconfigured.token}`, Origin: unconfigured.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const statusResponse = await fetch(`${unconfigured.url}/api/taste/status`, {
+        headers: { Cookie: cookie },
+      });
+      expect(statusResponse.status).toBe(200);
+      const statusJson = (await statusResponse.json()) as { configured: boolean; running: boolean };
+      expect(statusJson.configured).toBe(false);
+      expect(statusJson.running).toBe(false);
+
+      const pairResponse = await fetch(`${unconfigured.url}/api/taste/next-pair`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: unconfigured.url },
+        body: JSON.stringify({ workspaceId: "ws-demo" }),
+      });
+      expect(pairResponse.status).toBe(503);
+    } finally {
+      await unconfigured.close();
+    }
+
+    // 2) Configured daemon with lightweight stdio MCP fixture
+    const scriptPath = join(tempDirectory, "mock-planish.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        'import readline from "node:readline";',
+        'const reader = readline.createInterface({ input: process.stdin });',
+        'let picks = 0;',
+        'const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");',
+        'reader.on("line", (line) => {',
+        '  const trimmed = line.trim();',
+        '  if (!trimmed) return;',
+        '  const request = JSON.parse(trimmed);',
+        '  if (request.method === "initialize") {',
+        '    send({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2024-11-05", serverInfo: { name: "planish", version: "0.1.0" }, capabilities: { tools: {} } } });',
+        '    return;',
+        '  }',
+        '  if (request.method === "notifications/initialized") return;',
+        '  if (request.method === "tools/list") {',
+        '    send({ jsonrpc: "2.0", id: request.id, result: { tools: [',
+        '      { name: "taste_next_pair" }, { name: "taste_record_choice" }, { name: "taste_export_brief" }, { name: "taste_score_render" }',
+        '    ] } });',
+        '    return;',
+        '  }',
+        '  if (request.method === "tools/call") {',
+        '    const name = request.params?.name;',
+        '    const args = request.params?.arguments ?? {};',
+        '    if (name === "taste_next_pair") {',
+        '      send({ jsonrpc: "2.0", id: request.id, result: { structuredContent: {',
+        '        pairId: "pair-101",',
+        '        picks,',
+        `        optionA: { id: "a", label: "Quiet Gallery", imagePath: ${JSON.stringify(sampleImageA)} },`,
+        `        optionB: { id: "b", label: "Dense Console", imagePath: ${JSON.stringify(sampleImageB)} }`,
+        '      } } });',
+        '      return;',
+        '    }',
+        '    if (name === "taste_record_choice") {',
+        '      picks += 1;',
+        '      send({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { recorded: true, winner: args.winner, picks } } });',
+        '      return;',
+        '    }',
+        '    if (name === "taste_export_brief") {',
+        '      send({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { markdown: "Use #111114 / #ffffff, 12px radius.", dials: args.dials } } });',
+        '      return;',
+        '    }',
+        '    if (name === "taste_score_render") {',
+        '      send({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { craft: 0.91, taste: 0.84, maya: 0.72, total: 0.86, mode: args.mode, critique: [{ channel: "craft", message: "All contrast checks pass." }] } } });',
+        '    }',
+        '  }',
+        '});',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      providerDirectories: [providersDirectory, providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      planishServerSpec: {
+        name: "planish",
+        command: [process.execPath, scriptPath],
+        source: "mcp_json",
+      },
+      mcpIdleTimeoutMs: 60_000,
+    });
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const pairResponse = await fetch(`${daemon.url}/api/taste/next-pair`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ workspaceId: "ws-demo", context: "dashboard" }),
+      });
+      expect(pairResponse.status).toBe(200);
+      const pairJson = (await pairResponse.json()) as {
+        pair: { pairId: string; optionA: { imagePath: string }; optionB: { imagePath: string } };
+      };
+      expect(pairJson.pair.pairId).toBe("pair-101");
+      expect(pairJson.pair.optionA.imagePath.startsWith("/api/taste/asset?path=")).toBe(true);
+
+      const assetResponse = await fetch(`${daemon.url}${pairJson.pair.optionA.imagePath}`, {
+        headers: { Cookie: cookie },
+      });
+      expect(assetResponse.status).toBe(200);
+      expect(assetResponse.headers.get("content-type")).toBe("image/png");
+
+      const blockedAssetResponse = await fetch(
+        `${daemon.url}/api/taste/asset?path=${encodeURIComponent(join(tmpdir(), "outside-secret.png"))}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(blockedAssetResponse.status).toBe(403);
+
+      const choiceResponse = await fetch(`${daemon.url}/api/taste/choice`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ workspaceId: "ws-demo", pairId: "pair-101", winner: "a", note: "Cleaner spacing" }),
+      });
+      expect(choiceResponse.status).toBe(200);
+      const choiceJson = (await choiceResponse.json()) as { result: { recorded: boolean; picks: number } };
+      expect(choiceJson.result.recorded).toBe(true);
+      expect(choiceJson.result.picks).toBe(1);
+
+      const briefResponse = await fetch(`${daemon.url}/api/taste/brief`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ workspaceId: "ws-demo", dials: { density: 0.35, warmth: 0.4, kappa_u: 0.5, eta: 0.7 } }),
+      });
+      expect(briefResponse.status).toBe(200);
+      const briefJson = (await briefResponse.json()) as { brief: { markdown: string } };
+      expect(briefJson.brief.markdown).toContain("12px radius");
+
+      const scoreResponse = await fetch(`${daemon.url}/api/taste/score`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ workspaceId: "ws-demo", htmlOrUrl: "http://127.0.0.1:4710", mode: "fast" }),
+      });
+      expect(scoreResponse.status).toBe(200);
+      const scoreJson = (await scoreResponse.json()) as { score: { total: number; mode: string } };
+      expect(scoreJson.score.total).toBeCloseTo(0.86, 2);
+      expect(scoreJson.score.mode).toBe("fast");
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

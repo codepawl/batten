@@ -18,6 +18,15 @@ export {
   type JsonRpcServerRequest,
 } from "./json-rpc-stdio";
 export {
+  McpRuntimeManager,
+  McpStdioClient,
+  resolvePlanishLaunchSpec,
+  type McpServerLaunchSpec,
+  type McpServerRuntimeState,
+  type McpToolCallResult,
+  type McpToolDescriptor,
+} from "./mcp-runtime";
+export {
   HttpSseNativeLlmTransport,
   NativeLlmDriver,
   NativeLlmInstance,
