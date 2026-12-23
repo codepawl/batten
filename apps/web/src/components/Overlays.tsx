@@ -450,7 +450,7 @@ export function ModelEffortPopover(props: {
               type="button"
               aria-label="Select model"
               onClick={() => setPanel("models")}
-              class="flex-1 min-w-0 h-7 rounded-pill hover:bg-surface-2 px-2.5 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
+              class="batten-reveal-host flex-1 min-w-0 h-7 rounded-pill hover:bg-surface-2 px-2.5 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
             >
               <Show when={activeProfile()}>
                 {(profile) => (
@@ -459,7 +459,7 @@ export function ModelEffortPopover(props: {
               </Show>
               <span class="font-medium text-fg truncate">{activeModelLabel()}</span>
               <span class="text-muted shrink-0">{activeEffortLabel()}</span>
-              <ChevronRightIcon class="w-3 h-3 text-muted shrink-0" />
+              <ChevronRightIcon class="batten-hover-reveal w-3 h-3 text-muted shrink-0" />
             </button>
 
             <button

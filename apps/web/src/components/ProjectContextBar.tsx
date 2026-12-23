@@ -166,6 +166,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
           type="button"
           aria-label="Choose project"
           aria-expanded={projectMenuOpen()}
+          data-revealed={projectMenuOpen() ? "true" : "false"}
           onClick={() => {
             const next = !projectMenuOpen();
             setBranchMenuOpen(false);
@@ -175,7 +176,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
               void battenStore.refreshProjects();
             }
           }}
-          class={`h-7 rounded-pill px-2.5 text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+          class={`batten-reveal-host h-7 rounded-pill px-2.5 text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
             hasProject()
               ? "text-fg hover:bg-surface-hover"
               : "text-muted hover:text-fg hover:bg-surface-hover"
@@ -184,7 +185,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
           <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
           <span class="truncate max-w-[180px] sm:max-w-[240px]">{projectLabel()}</span>
           <ChevronDownIcon
-            class={`w-3 h-3 text-muted shrink-0 transition-transform duration-150 ${
+            class={`batten-hover-reveal w-3 h-3 text-muted shrink-0 transition-transform duration-150 ${
               projectMenuOpen() ? "rotate-180" : ""
             }`}
           />
@@ -328,13 +329,14 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
             type="button"
             aria-label="Branch and worktree"
             aria-expanded={branchMenuOpen()}
+            data-revealed={branchMenuOpen() ? "true" : "false"}
             onClick={() => {
               const next = !branchMenuOpen();
               setProjectMenuOpen(false);
               battenStore.closeAllPopovers();
               setBranchMenuOpen(next);
             }}
-            class="h-7 rounded-pill px-2.5 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-hover flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            class="batten-reveal-host h-7 rounded-pill px-2.5 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-hover flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Show
               when={battenStore.state.newThreadWorkspaceMode === "auto-worktree"}
@@ -344,7 +346,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
             </Show>
             <span class="truncate max-w-[140px]">{branchLabel()}</span>
             <ChevronDownIcon
-              class={`w-3 h-3 text-muted shrink-0 transition-transform duration-150 ${
+              class={`batten-hover-reveal w-3 h-3 text-muted shrink-0 transition-transform duration-150 ${
                 branchMenuOpen() ? "rotate-180" : ""
               }`}
             />

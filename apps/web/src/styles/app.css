@@ -464,6 +464,19 @@ dialog::backdrop {
   .batten-window-no-drag {
     -webkit-app-region: no-drag;
   }
+
+  @media (hover: hover) {
+    .batten-hover-reveal {
+      opacity: 0;
+      transition: opacity 140ms ease;
+    }
+
+    .batten-reveal-host:hover .batten-hover-reveal,
+    .batten-reveal-host:focus-within .batten-hover-reveal,
+    .batten-reveal-host[data-revealed="true"] .batten-hover-reveal {
+      opacity: 1;
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -472,7 +485,8 @@ dialog::backdrop {
   }
 
   .batten-select::picker(select),
-  .batten-select-chevron {
+  .batten-select-chevron,
+  .batten-hover-reveal {
     transition: none;
   }
 }

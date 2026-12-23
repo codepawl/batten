@@ -1017,13 +1017,14 @@ export function PromptComposer(props: {
               type="button"
               aria-label="Model and effort"
               aria-expanded={battenStore.state.modelPopoverOpen}
+              data-revealed={battenStore.state.modelPopoverOpen ? "true" : "false"}
               onClick={() => {
                 const next = !battenStore.state.modelPopoverOpen;
                 setActiveTrigger(null);
                 battenStore.closeAllPopovers(next ? "model" : undefined);
                 battenStore.setState("modelPopoverOpen", next);
               }}
-              class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
+              class="batten-reveal-host rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
             >
               <Show when={activeProfile()}>
                 {(profile) => (
@@ -1032,7 +1033,7 @@ export function PromptComposer(props: {
               </Show>
               <span class="font-medium text-fg">{activeModelLabel()}</span>
               <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
-              <ChevronDownIcon class="w-3.5 h-3.5" />
+              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
             </button>
 
             <div class="flex items-center gap-1.5">

@@ -405,18 +405,19 @@ export function ChatCanvas() {
       <div class="flex flex-col gap-1.5">
         <button
           type="button"
+          data-revealed={isExpanded() ? "true" : "false"}
           onClick={() =>
             setExpandedHandoffs((previous) => ({ ...previous, [node.id]: !previous[node.id] }))
           }
-          class="w-full rounded-card bg-surface-2 hover:bg-surface-hover px-3.5 py-2 flex items-center justify-between text-[12.5px] text-muted transition-colors"
+          class="batten-reveal-host w-full rounded-card bg-surface-2 hover:bg-surface-hover px-3.5 py-2 flex items-center justify-between text-[12.5px] text-muted transition-colors"
         >
           <span class="flex items-center gap-2">
-            <Show when={isExpanded()} fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}>
-              <ChevronDownIcon class="w-3.5 h-3.5" />
+            <Show when={isExpanded()} fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}>
+              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
             </Show>
             <span>Continued from {providerDisplayName(sourceId)}</span>
           </span>
-          <span class="text-[11.5px] text-subtle">Summary</span>
+          <span class="batten-hover-reveal text-[11.5px] text-subtle">Summary</span>
         </button>
         <Show when={isExpanded()}>
           <div class="rounded-card border border-line bg-code-bg p-3 text-[12px] flex flex-col gap-2">
@@ -570,7 +571,8 @@ export function ChatCanvas() {
                 toggleDetail();
               }
             }}
-            class={`w-full px-1 py-0.5 flex items-center gap-2 text-left text-[12.5px] transition-colors rounded-control ${
+            data-revealed={isExpanded() ? "true" : "false"}
+            class={`batten-reveal-host w-full px-1 py-0.5 flex items-center gap-2 text-left text-[12.5px] transition-colors rounded-control ${
               hasBody ? "hover:text-fg text-muted cursor-pointer" : "text-muted cursor-default"
             }`}
           >
@@ -615,8 +617,8 @@ export function ChatCanvas() {
               <span class="text-[11px] font-mono text-bad shrink-0">{tool.status}</span>
             </Show>
             <Show when={hasBody}>
-              <Show when={isExpanded()} fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-subtle shrink-0" />}>
-                <ChevronDownIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
+              <Show when={isExpanded()} fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />}>
+                <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
               </Show>
             </Show>
           </button>
@@ -774,7 +776,10 @@ export function ChatCanvas() {
         const isError = step.run.status === "failed";
         return (
           <div class="flex flex-col gap-1">
-            <div class="flex items-center gap-2 text-[12.5px]">
+            <div
+              data-revealed={isExpanded() ? "true" : "false"}
+              class="batten-reveal-host flex items-center gap-2 text-[12.5px]"
+            >
               <button
                 type="button"
                 aria-expanded={isExpanded()}
@@ -792,15 +797,15 @@ export function ChatCanvas() {
                 </span>
                 <Show
                   when={isExpanded()}
-                  fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-subtle" />}
+                  fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle" />}
                 >
-                  <ChevronDownIcon class="w-3.5 h-3.5 text-subtle" />
+                  <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle" />
                 </Show>
               </button>
               <button
                 type="button"
                 onClick={() => battenStore.openSubagentInspector(step.run.subagentId)}
-                class="text-[11.5px] text-info hover:underline transition-colors"
+                class="batten-hover-reveal text-[11.5px] text-info hover:underline transition-colors"
               >
                 Open
               </button>
@@ -835,21 +840,22 @@ export function ChatCanvas() {
           <button
             type="button"
             aria-expanded={isClusterExpanded()}
+            data-revealed={isClusterExpanded() ? "true" : "false"}
             onClick={() =>
               setExpandedTools((previous) => ({
                 ...previous,
                 [step.id]: !isClusterExpanded(),
               }))
             }
-            class="self-start flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg transition-colors"
+            class="batten-reveal-host self-start flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg transition-colors"
           >
             <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
             <span>{step.summary}</span>
             <Show
               when={isClusterExpanded()}
-              fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-subtle" />}
+              fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle" />}
             >
-              <ChevronDownIcon class="w-3.5 h-3.5 text-subtle" />
+              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle" />
             </Show>
           </button>
           <Show when={isClusterExpanded()}>
@@ -867,20 +873,21 @@ export function ChatCanvas() {
           <button
             type="button"
             aria-expanded={isWorkedExpanded()}
+            data-revealed={isWorkedExpanded() ? "true" : "false"}
             onClick={() =>
               setExpandedWorked((previous) => ({
                 ...previous,
                 [item.id]: !isWorkedExpanded(),
               }))
             }
-            class="self-start flex items-center gap-1 text-[12px] text-subtle hover:text-fg transition-colors"
+            class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-subtle hover:text-fg transition-colors"
           >
             <span>{workedLabel}</span>
             <Show
               when={isWorkedExpanded()}
-              fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+              fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}
             >
-              <ChevronDownIcon class="w-3.5 h-3.5" />
+              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
             </Show>
           </button>
         </Show>
@@ -889,14 +896,15 @@ export function ChatCanvas() {
           <div class="flex flex-col gap-1">
             <button
               type="button"
+              data-revealed={isReasonExpanded() ? "true" : "false"}
               onClick={() =>
                 setExpandedReasoning((previous) => ({ ...previous, [item.id]: !previous[item.id] }))
               }
-              class="self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
+              class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
             >
               <span>Thought process</span>
-              <Show when={isReasonExpanded()} fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}>
-                <ChevronDownIcon class="w-3.5 h-3.5" />
+              <Show when={isReasonExpanded()} fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}>
+                <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
               </Show>
             </button>
             <Show when={isReasonExpanded()}>
@@ -1011,7 +1019,10 @@ export function ChatCanvas() {
             const isExpanded = () => expandedChecks()[item.id] ?? !report().passed;
             return (
               <div class="rounded-card border border-line bg-surface overflow-hidden">
-                <div class="px-3.5 py-2 flex items-center justify-between gap-2 text-[12.5px]">
+                <div
+                  data-revealed={isExpanded() ? "true" : "false"}
+                  class="batten-reveal-host px-3.5 py-2 flex items-center justify-between gap-2 text-[12.5px]"
+                >
                   <button
                     type="button"
                     aria-expanded={isExpanded()}
@@ -1039,9 +1050,9 @@ export function ChatCanvas() {
                     </Show>
                     <Show
                       when={isExpanded()}
-                      fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                      fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-muted shrink-0" />}
                     >
-                      <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-muted shrink-0" />
                     </Show>
                   </button>
                   <div class="flex items-center gap-1 shrink-0">
@@ -1068,7 +1079,7 @@ export function ChatCanvas() {
                           void battenStore.triggerVerify(battenStore.state.activeThreadId);
                         }
                       }}
-                      class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 disabled:opacity-50 flex items-center justify-center transition-colors"
+                      class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 disabled:opacity-50 flex items-center justify-center transition-colors"
                     >
                       <RetryIcon class="w-3.5 h-3.5" />
                     </button>
@@ -1308,10 +1319,11 @@ export function ChatCanvas() {
                             >
                               <button
                                 type="button"
+                                data-revealed={isThinkingExpanded() ? "true" : "false"}
                                 onClick={() =>
                                   setStreamingReasoningOverride(!isThinkingExpanded())
                                 }
-                                class="self-start flex items-center gap-1.5 text-[12px] text-muted hover:text-fg transition-colors"
+                                class="batten-reveal-host self-start flex items-center gap-1.5 text-[12px] text-muted hover:text-fg transition-colors"
                               >
                                 <Show when={!hasText() || activeTool()}>
                                   <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
@@ -1319,9 +1331,9 @@ export function ChatCanvas() {
                                 <span>{statusLabel()}</span>
                                 <Show
                                   when={isThinkingExpanded()}
-                                  fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+                                  fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}
                                 >
-                                  <ChevronDownIcon class="w-3.5 h-3.5" />
+                                  <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
                                 </Show>
                               </button>
                             </Show>
