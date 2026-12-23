@@ -31,12 +31,15 @@ import {
   deleteUserProviderProfile,
   detectDefaultVerifyChecks,
   detectGitRepoRoot,
+  discoverOpenAiModels,
   forkThreadWithBridge,
   inspectProviderStatus,
   loadProviderCatalog,
   loadProviderProfiles,
+  loadSecretEnvFile,
   runCrossVendorCritic,
   runVerifyGate,
+  saveSecretEnvKey,
   saveUserProviderProfile,
   SqliteSessionStore,
   syncMcpTargets,
@@ -67,6 +70,7 @@ import {
   type AppSettings,
   type ContextBridgePacket,
   type RuntimeInstance,
+  type RuntimeProfile,
   type ThreadEvent,
 } from "@batten/protocol";
 import {
@@ -1172,6 +1176,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const staticDir =
     options.staticDir ?? (existsSync(join(defaultStaticDir, "index.html")) ? defaultStaticDir : "");
   const settingsPath = join(dataDirectory, "settings.json");
+  const secretsEnvPath = join(dataDirectory, "secrets.env");
+  loadSecretEnvFile(secretsEnvPath);
+  const discoveredModelsByProfileId = new Map<string, { models: string[]; fetchedAt: number }>();
+  const DISCOVERED_MODELS_TTL_MS = 5 * 60_000;
   const defaultScratchDirectory = resolve(join(dataDirectory, "workspaces", "default"));
   const scratchKey = normalizeProjectPathKey(defaultScratchDirectory);
   let currentSettings: AppSettings = loadAppSettings(settingsPath);
@@ -1573,22 +1581,99 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     }
   };
 
-  const loadProviderSnapshot = () => {
-    if (providerDirectories.length === 2) {
-      return loadProviderCatalog(
-        providerDirectories[0] as string,
-        providerDirectories[1] as string,
+  const mergeDiscoveredModels = (
+    profiles: RuntimeProfile[],
+    statuses: ProviderStatus[],
+  ): { profiles: RuntimeProfile[]; statuses: ProviderStatus[] } => {
+    const nowMs = Date.now();
+    const mergedById = new Map<string, RuntimeProfile>();
+    const nextProfiles = profiles.map((profile) => {
+      const cached = discoveredModelsByProfileId.get(profile.id);
+      if (!cached || nowMs - cached.fetchedAt >= DISCOVERED_MODELS_TTL_MS || cached.models.length === 0) {
+        mergedById.set(profile.id, profile);
+        return profile;
+      }
+      const combined = Array.from(
+        new Set([
+          ...cached.models,
+          ...(profile.defaultModel ? [profile.defaultModel] : []),
+          ...profile.models,
+        ]),
       );
-    }
-    const loaded = loadProviderProfiles(providerDirectories);
+      const updated = { ...profile, models: combined };
+      mergedById.set(profile.id, updated);
+      return updated;
+    });
+    const nextStatuses = statuses.map((status) => ({
+      ...status,
+      profile: mergedById.get(status.profile.id) ?? status.profile,
+    }));
+    return { profiles: nextProfiles, statuses: nextStatuses };
+  };
+
+  const loadProviderSnapshot = () => {
+    const baseSnapshot =
+      providerDirectories.length === 2
+        ? loadProviderCatalog(
+            providerDirectories[0] as string,
+            providerDirectories[1] as string,
+          )
+        : (() => {
+            const loaded = loadProviderProfiles(providerDirectories);
+            return {
+              templates: [],
+              profiles: loaded.profiles,
+              statuses: loaded.profiles.map((profile) =>
+                inspectProviderStatus(profile, "user"),
+              ),
+              errors: loaded.errors,
+            };
+          })();
+    const merged = mergeDiscoveredModels(baseSnapshot.profiles, baseSnapshot.statuses);
     return {
-      templates: [],
-      profiles: loaded.profiles,
-      statuses: loaded.profiles.map((profile) =>
-        inspectProviderStatus(profile, "user"),
-      ),
-      errors: loaded.errors,
+      ...baseSnapshot,
+      profiles: merged.profiles,
+      statuses: merged.statuses,
+      platformKeyConfigured: Boolean(process.env["OPENMATHOS_PLATFORM_KEY"]?.trim()),
     };
+  };
+
+  const loadProviderSnapshotWithDiscovery = async (forceRefresh = false) => {
+    const snapshot = loadProviderSnapshot();
+    const nowMs = Date.now();
+    const candidates = snapshot.statuses.filter((status) => {
+      if (status.profile.driver !== "native-llm" || !status.ready) {
+        return false;
+      }
+      if (status.profile.apiFormat === "anthropic" || !status.profile.baseUrl) {
+        return false;
+      }
+      const cached = discoveredModelsByProfileId.get(status.profile.id);
+      if (!forceRefresh && cached && nowMs - cached.fetchedAt < DISCOVERED_MODELS_TTL_MS) {
+        return false;
+      }
+      return true;
+    });
+    if (candidates.length === 0) {
+      return snapshot;
+    }
+    await Promise.all(
+      candidates.map(async (status) => {
+        const apiKey = status.profile.apiKeyEnv
+          ? process.env[status.profile.apiKeyEnv]
+          : undefined;
+        const result = await discoverOpenAiModels(status.profile.baseUrl as string, apiKey, {
+          timeoutMs: 2_500,
+        });
+        if (result.ok && result.models.length > 0) {
+          discoveredModelsByProfileId.set(status.profile.id, {
+            models: result.models,
+            fetchedAt: Date.now(),
+          });
+        }
+      }),
+    );
+    return loadProviderSnapshot();
   };
 
   const getOrCreateInstance = async (
@@ -1781,7 +1866,50 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/providers" && request.method === "GET") {
-        return reply(loadProviderSnapshot());
+        const forceRefresh = requestUrl.searchParams.get("refresh") === "true";
+        return reply(await loadProviderSnapshotWithDiscovery(forceRefresh));
+      }
+
+      if (pathname === "/api/providers/secret" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(
+          request,
+          z.object({ envKey: z.string().min(1), value: z.string() }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ ok: false, error: bodyResult.error }, 400);
+        }
+        try {
+          const cleanEnvKey = bodyResult.data.envKey.trim();
+          saveSecretEnvKey(secretsEnvPath, cleanEnvKey, bodyResult.data.value);
+          const catalogSnapshot = loadProviderSnapshot();
+          for (const profile of catalogSnapshot.profiles) {
+            if (
+              profile.apiKeyEnv === cleanEnvKey ||
+              profile.envKeys.includes(cleanEnvKey)
+            ) {
+              discoveredModelsByProfileId.delete(profile.id);
+            }
+          }
+          if (cleanEnvKey === "OPENMATHOS_PLATFORM_KEY") {
+            cachedQuotas = null;
+          }
+          return reply({
+            ok: true,
+            envKey: cleanEnvKey,
+            configured: bodyResult.data.value.trim().length > 0,
+          });
+        } catch (secretError) {
+          return reply(
+            {
+              ok: false,
+              error:
+                secretError instanceof Error
+                  ? secretError.message
+                  : String(secretError),
+            },
+            400,
+          );
+        }
       }
 
       if (pathname === "/api/usage" && request.method === "GET") {
@@ -1909,10 +2037,30 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           });
         }
         try {
+          const probeUrl = profile.baseUrl as string;
+          if (profile.apiFormat !== "anthropic") {
+            const apiKey = profile.apiKeyEnv ? process.env[profile.apiKeyEnv] : undefined;
+            const discovery = await discoverOpenAiModels(probeUrl, apiKey, {
+              timeoutMs: 4_500,
+            });
+            if (discovery.ok && discovery.models.length > 0) {
+              discoveredModelsByProfileId.set(profile.id, {
+                models: discovery.models,
+                fetchedAt: Date.now(),
+              });
+            }
+            return reply({
+              ok: discovery.ok,
+              ready: discovery.ok && status.ready,
+              message: discovery.message,
+              discoveredModels: discovery.models,
+              missingEnvKey: null,
+              binaryFound: null,
+            });
+          }
           const abortController = new AbortController();
           const timeoutHandle = setTimeout(() => abortController.abort(), 3000);
           try {
-            const probeUrl = profile.baseUrl as string;
             const probeResponse = await fetch(probeUrl, {
               method: "GET",
               signal: abortController.signal,
@@ -1924,6 +2072,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               message: reachable
                 ? `Endpoint responded with HTTP ${probeResponse.status}.`
                 : `Endpoint returned HTTP ${probeResponse.status}.`,
+              discoveredModels: [],
               missingEnvKey: null,
               binaryFound: null,
             });

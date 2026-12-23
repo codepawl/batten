@@ -404,12 +404,25 @@ export function formatModelDisplayName(modelId: string): string {
   if (known) {
     return known;
   }
-  return trimmed
+  const segments = trimmed
     .split(/[-_/]+/)
-    .filter((segment) => segment.length > 0)
+    .filter((segment) => segment.length > 0);
+  const deduped: string[] = [];
+  for (const segment of segments) {
+    const previous = deduped[deduped.length - 1];
+    if (previous && previous.toLowerCase() === segment.toLowerCase()) {
+      continue;
+    }
+    deduped.push(segment);
+  }
+  return deduped
     .map((segment) => {
-      if (segment.toLowerCase() === "gpt") {
+      const lower = segment.toLowerCase();
+      if (lower === "gpt") {
         return "GPT";
+      }
+      if (lower === "deepseek") {
+        return "DeepSeek";
       }
       if (/^v?\d+(\.\d+)*$/i.test(segment)) {
         return segment;

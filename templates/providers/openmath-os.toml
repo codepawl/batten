@@ -1,0 +1,22 @@
+id = "openmath-os"
+label = "Open Math OS"
+driver = "native-llm"
+apiFormat = "openai"
+baseUrl = "https://os.openmathmodel.org/v1"
+apiKeyEnv = "OPENMATHOS_API_KEY"
+envKeys = ["OPENMATHOS_API_KEY"]
+defaultModel = "deepseek/deepseek-v4.1-flash"
+models = ["deepseek/deepseek-v4.1-flash"]
+supportedEfforts = ["low", "medium", "high", "max"]
+defaultEffort = "medium"
+defaultMode = "auto"
+enabled = true
+
+[capabilities]
+streaming = true
+fork = true
+hooks = true
+mcpHttp = false
+images = true
+reasoningEffort = true
+resume = true

@@ -38,6 +38,7 @@ export interface ParsedQuotaResult {
 
 export interface ProbeQuotaOptions {
   timeoutMs?: number;
+  fetchImpl?: typeof fetch;
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -405,6 +406,101 @@ async function runCodexRateLimitsProbe(
   }
 }
 
+function isOpenMathOsProfile(profile: ProviderStatus["profile"]): boolean {
+  if (profile.id.toLowerCase().includes("openmath")) {
+    return true;
+  }
+  if (!profile.baseUrl) {
+    return false;
+  }
+  try {
+    return new URL(profile.baseUrl).hostname.toLowerCase() === "os.openmathmodel.org";
+  } catch {
+    return false;
+  }
+}
+
+export async function probeOpenMathOsQuota(
+  baseUrl: string,
+  platformKey: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ParsedQuotaResult | null> {
+  const root = baseUrl.replace(/\/+$/, "");
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${platformKey.trim()}`,
+    "content-type": "application/json",
+  };
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), timeoutMs);
+  try {
+    const orgsResponse = await fetchImpl(`${root}/orgs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ limit: 10 }),
+      signal: abortController.signal,
+    });
+    if (!orgsResponse.ok) {
+      return null;
+    }
+    const orgsJson = asRecord(await orgsResponse.json());
+    const orgList = Array.isArray(orgsJson["orgs"]) ? orgsJson["orgs"] : [];
+    const primaryTeam = asRecord(orgList[0]);
+    const teamId = typeof primaryTeam["id"] === "string" ? primaryTeam["id"].trim() : "";
+    if (!teamId) {
+      return null;
+    }
+    const usageResponse = await fetchImpl(`${root}/org_model_usage`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ team: teamId }),
+      signal: abortController.signal,
+    });
+    if (!usageResponse.ok) {
+      return null;
+    }
+    const usageJson = asRecord(await usageResponse.json());
+    const rawWindows = Array.isArray(usageJson["windows"]) ? usageJson["windows"] : [];
+    const buckets: QuotaBucket[] = [];
+    for (const rawWindow of rawWindows) {
+      const windowRecord = asRecord(rawWindow);
+      const windowKey = typeof windowRecord["window"] === "string" ? windowRecord["window"] : "";
+      const spentUsd = Number(windowRecord["spent_usd"] ?? 0);
+      const limitUsd =
+        typeof windowRecord["limit_usd"] === "number" ? windowRecord["limit_usd"] : null;
+      const resetAt =
+        typeof windowRecord["resets_at"] === "string" ? windowRecord["resets_at"] : null;
+      if (limitUsd === null || !Number.isFinite(limitUsd) || limitUsd <= 0) {
+        continue;
+      }
+      const remainingPercent = clampPercent((1 - spentUsd / limitUsd) * 100);
+      const label =
+        windowKey === "5h"
+          ? "5-hour limit"
+          : windowKey === "week"
+            ? "Weekly limit"
+            : windowKey || "Quota window";
+      buckets.push({
+        id: `openmath-${windowKey || buckets.length}`,
+        label,
+        remainingPercent,
+        resetAt,
+        disabled: false,
+        note: `$${spentUsd.toFixed(2)} / $${limitUsd.toFixed(2)}`,
+      });
+    }
+    const teamName = typeof primaryTeam["name"] === "string" ? primaryTeam["name"].trim() : "";
+    return {
+      planLabel: teamName || "Open Math OS",
+      buckets,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
 export async function probeProviderQuota(
   status: ProviderStatus,
   options: ProbeQuotaOptions = {},
@@ -440,6 +536,36 @@ export async function probeProviderQuota(
         ...baseSnapshot,
         status: "local",
         reason: "Local runtime (no plan limit)",
+      };
+    }
+    if (isOpenMathOsProfile(status.profile)) {
+      const platformKey = process.env["OPENMATHOS_PLATFORM_KEY"]?.trim();
+      if (!platformKey) {
+        return {
+          ...baseSnapshot,
+          status: "unsupported",
+          reason: "Set OPENMATHOS_PLATFORM_KEY (nuc_oc_) for team quota bars",
+        };
+      }
+      const parsed = await probeOpenMathOsQuota(
+        status.profile.baseUrl ?? "https://os.openmathmodel.org/v1",
+        platformKey,
+        timeoutMs,
+        options.fetchImpl,
+      );
+      if (!parsed || parsed.buckets.length === 0) {
+        return {
+          ...baseSnapshot,
+          status: "error",
+          reason: "Could not read Open Math OS team quota",
+        };
+      }
+      return {
+        ...baseSnapshot,
+        status: "available",
+        planLabel: parsed.planLabel,
+        reason: null,
+        buckets: parsed.buckets,
       };
     }
     return {

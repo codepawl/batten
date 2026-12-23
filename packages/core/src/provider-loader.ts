@@ -283,3 +283,183 @@ export function deleteUserProviderProfile(
   unlinkSync(filePath);
   return true;
 }
+
+export const SAFE_ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+function parseSecretEnvContent(rawText: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    const separatorIndex = line.indexOf("=");
+    if (separatorIndex <= 0) {
+      continue;
+    }
+    const key = line.slice(0, separatorIndex).trim();
+    if (!SAFE_ENV_KEY_PATTERN.test(key)) {
+      continue;
+    }
+    let value = line.slice(separatorIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+export function loadSecretEnvFile(secretsPath: string): Record<string, string> {
+  if (!existsSync(secretsPath)) {
+    return {};
+  }
+  try {
+    const parsed = parseSecretEnvContent(readFileSync(secretsPath, "utf8"));
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!process.env[key] || process.env[key]?.trim().length === 0) {
+        process.env[key] = value;
+      }
+    }
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSecretEnvKey(
+  secretsPath: string,
+  keyName: string,
+  secretValue: string,
+): void {
+  const cleanKey = keyName.trim();
+  if (!SAFE_ENV_KEY_PATTERN.test(cleanKey)) {
+    throw new Error(`Invalid environment variable name: ${keyName}`);
+  }
+  const existing = existsSync(secretsPath)
+    ? parseSecretEnvContent(readFileSync(secretsPath, "utf8"))
+    : {};
+  const trimmedValue = secretValue.trim();
+  if (trimmedValue.length === 0) {
+    delete existing[cleanKey];
+    delete process.env[cleanKey];
+  } else {
+    existing[cleanKey] = trimmedValue;
+    process.env[cleanKey] = trimmedValue;
+  }
+  mkdirSync(join(secretsPath, ".."), { recursive: true });
+  const lines = Object.keys(existing)
+    .sort()
+    .map((key) => `${key}=${JSON.stringify(existing[key] ?? "")}`);
+  writeFileSync(secretsPath, lines.length > 0 ? `${lines.join("\n")}\n` : "", {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+}
+
+export interface DiscoveredModelsResult {
+  ok: boolean;
+  status: number;
+  models: string[];
+  message: string;
+}
+
+export async function discoverOpenAiModels(
+  baseUrl: string,
+  apiKey?: string,
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {},
+): Promise<DiscoveredModelsResult> {
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const targetUrl = `${baseUrl.replace(/\/+$/, "")}/models`;
+  const headers: Record<string, string> = {};
+  if (apiKey && apiKey.trim().length > 0) {
+    headers["authorization"] = `Bearer ${apiKey.trim()}`;
+  }
+
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(targetUrl, {
+      method: "GET",
+      headers,
+      signal: abortController.signal,
+    });
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        status: response.status,
+        models: [],
+        message: `Authentication failed (HTTP ${response.status}). Check your API key.`,
+      };
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        models: [],
+        message: `Endpoint returned HTTP ${response.status}.`,
+      };
+    }
+    let payload: unknown = null;
+    try {
+      payload = await response.json();
+    } catch {
+      return {
+        ok: true,
+        status: response.status,
+        models: [],
+        message: `Endpoint responded with HTTP ${response.status}.`,
+      };
+    }
+    const record =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : {};
+    const rawList = Array.isArray(record["data"])
+      ? record["data"]
+      : Array.isArray(record["models"])
+        ? record["models"]
+        : [];
+    const seen = new Set<string>();
+    const models: string[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const entry = item as Record<string, unknown>;
+      const rawId =
+        typeof entry["id"] === "string"
+          ? entry["id"]
+          : typeof entry["name"] === "string"
+            ? entry["name"]
+            : "";
+      const cleanId = rawId.trim();
+      if (cleanId && !seen.has(cleanId)) {
+        seen.add(cleanId);
+        models.push(cleanId);
+      }
+    }
+    return {
+      ok: true,
+      status: response.status,
+      models,
+      message:
+        models.length > 0
+          ? `Connected. Discovered ${models.length} models.`
+          : `Endpoint responded with HTTP ${response.status}.`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      models: [],
+      message: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}

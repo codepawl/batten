@@ -152,6 +152,19 @@ export function testProvider(profile: Partial<RuntimeProfile> & { id: string; la
   });
 }
 
+export function saveProviderSecret(
+  envKey: string,
+  value: string,
+): Promise<{ ok: boolean; envKey: string; configured: boolean }> {
+  return requestJson<{ ok: boolean; envKey: string; configured: boolean }>(
+    "/api/providers/secret",
+    {
+      method: "POST",
+      body: JSON.stringify({ envKey, value }),
+    },
+  );
+}
+
 export function fetchMcpDrift(): Promise<McpDriftResponse> {
   return requestJson<McpDriftResponse>("/api/mcp/drift");
 }

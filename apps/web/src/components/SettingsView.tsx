@@ -1,6 +1,6 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
-import { syncMcp, testProvider } from "../lib/api";
+import { saveProviderSecret, syncMcp, testProvider } from "../lib/api";
 import { attachDialogBackdropDismiss } from "../lib/dismiss";
 import {
   captureKeyboardEvent,
@@ -36,7 +36,7 @@ import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import { ActivityPlot, MultiSeriesLinePlot, StackedBreakdownPlot } from "./UsageChart";
 
-type TemplateChoice = "antigravity" | "codex" | "claude" | "local";
+type TemplateChoice = "antigravity" | "codex" | "claude" | "openmath" | "local";
 
 const TEMPLATE_PRESETS: Record<
   TemplateChoice,
@@ -48,6 +48,7 @@ const TEMPLATE_PRESETS: Record<
     defaultDriver: RuntimeProfile["driver"];
     defaultTarget: string;
     defaultModel: string;
+    defaultApiKeyEnv?: string;
   }
 > = {
   antigravity: {
@@ -76,6 +77,16 @@ const TEMPLATE_PRESETS: Record<
     defaultDriver: "stream-cli",
     defaultTarget: "claude -p --output-format stream-json",
     defaultModel: "claude-sonnet-5-6",
+  },
+  openmath: {
+    label: "Open Math OS",
+    brand: "openmath",
+    defaultId: "openmath-os",
+    defaultName: "Open Math OS",
+    defaultDriver: "native-llm",
+    defaultTarget: "https://os.openmathmodel.org/v1",
+    defaultModel: "deepseek/deepseek-v4.1-flash",
+    defaultApiKeyEnv: "OPENMATHOS_API_KEY",
   },
   local: {
     label: "Ollama / OpenAI",
@@ -371,6 +382,11 @@ export function SettingsView() {
   const [formName, setFormName] = createSignal(TEMPLATE_PRESETS.local.defaultName);
   const [formModel, setFormModel] = createSignal(TEMPLATE_PRESETS.local.defaultModel);
   const [formTarget, setFormTarget] = createSignal(TEMPLATE_PRESETS.local.defaultTarget);
+  const [formApiKeyEnv, setFormApiKeyEnv] = createSignal("");
+  const [formApiKeySecret, setFormApiKeySecret] = createSignal("");
+  const [formPlatformKeySecret, setFormPlatformKeySecret] = createSignal("");
+  const [discoveredModels, setDiscoveredModels] = createSignal<string[]>([]);
+  const [editingProfileSnapshot, setEditingProfileSnapshot] = createSignal<RuntimeProfile | null>(null);
   const [validationError, setValidationError] = createSignal<string | null>(null);
   const [testResult, setTestResult] = createSignal<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = createSignal(false);
@@ -394,10 +410,15 @@ export function SettingsView() {
     const preset = TEMPLATE_PRESETS[choice];
     setEditingProviderId(null);
     setEditingProviderName("");
+    setEditingProfileSnapshot(null);
     setTemplateChoice(choice);
     setFormName(preset.defaultName);
     setFormModel(preset.defaultModel);
     setFormTarget(preset.defaultTarget);
+    setFormApiKeyEnv(preset.defaultApiKeyEnv ?? "");
+    setFormApiKeySecret("");
+    setFormPlatformKeySecret("");
+    setDiscoveredModels([]);
     setValidationError(null);
     setTestResult(null);
   };
@@ -468,9 +489,19 @@ export function SettingsView() {
 
   const buildProfilePayload = () => {
     const preset = TEMPLATE_PRESETS[templateChoice()];
+    const existing = editingProfileSnapshot();
     const cleanName = formName().trim();
     const cleanId =
       editingProviderId() ?? resolveUniqueProviderId(cleanName, preset.defaultId);
+    const cleanApiKeyEnv = formApiKeyEnv().trim();
+    const cleanModel = formModel().trim();
+    const mergedModels = Array.from(
+      new Set([
+        ...discoveredModels(),
+        ...(cleanModel ? [cleanModel] : []),
+        ...(existing?.models ?? []),
+      ]),
+    );
     return preset.defaultDriver === "native-llm"
       ? {
           id: cleanId,
@@ -478,8 +509,14 @@ export function SettingsView() {
           displayName: cleanName,
           driver: preset.defaultDriver,
           baseUrl: formTarget().trim(),
-          apiFormat: "openai" as const,
-          defaultModel: formModel().trim(),
+          apiFormat: existing?.apiFormat ?? ("openai" as const),
+          apiKeyEnv: cleanApiKeyEnv || undefined,
+          envKeys: cleanApiKeyEnv ? [cleanApiKeyEnv] : [],
+          defaultModel: cleanModel,
+          models: mergedModels,
+          supportedEfforts: existing?.supportedEfforts ?? ["low", "medium", "high", "max"],
+          capabilities: existing?.capabilities,
+          enabled: true,
         }
       : {
           id: cleanId,
@@ -487,7 +524,11 @@ export function SettingsView() {
           displayName: cleanName,
           driver: preset.defaultDriver,
           command: formTarget().trim().split(/\s+/).filter(Boolean),
-          defaultModel: formModel().trim(),
+          defaultModel: cleanModel,
+          models: existing?.models ?? [],
+          supportedEfforts: existing?.supportedEfforts ?? [],
+          capabilities: existing?.capabilities,
+          enabled: existing?.enabled ?? true,
         };
   };
 
@@ -501,7 +542,24 @@ export function SettingsView() {
     setTesting(true);
     setTestResult(null);
     try {
+      const cleanEnvKey = formApiKeyEnv().trim();
+      const pendingSecret = formApiKeySecret().trim();
+      if (cleanEnvKey && pendingSecret) {
+        await saveProviderSecret(cleanEnvKey, pendingSecret);
+        setFormApiKeySecret("");
+      }
+      const pendingPlatformKey = formPlatformKeySecret().trim();
+      if (templateChoice() === "openmath" && pendingPlatformKey) {
+        await saveProviderSecret("OPENMATHOS_PLATFORM_KEY", pendingPlatformKey);
+        setFormPlatformKeySecret("");
+      }
       const response = await testProvider(buildProfilePayload());
+      if (response.discoveredModels && response.discoveredModels.length > 0) {
+        setDiscoveredModels(response.discoveredModels);
+        if (!formModel().trim()) {
+          setFormModel(response.discoveredModels[0]!);
+        }
+      }
       setTestResult({ ok: response.ok, message: response.message });
     } catch (error) {
       setTestResult({
@@ -520,10 +578,32 @@ export function SettingsView() {
       return;
     }
     setValidationError(null);
+    const cleanEnvKey = formApiKeyEnv().trim();
+    const pendingSecret = formApiKeySecret().trim();
+    if (cleanEnvKey && pendingSecret) {
+      const ok = await battenStore.handleSaveProviderSecret(cleanEnvKey, pendingSecret);
+      if (!ok) {
+        return;
+      }
+      setFormApiKeySecret("");
+    }
+    const pendingPlatformKey = formPlatformKeySecret().trim();
+    if (templateChoice() === "openmath" && pendingPlatformKey) {
+      const ok = await battenStore.handleSaveProviderSecret(
+        "OPENMATHOS_PLATFORM_KEY",
+        pendingPlatformKey,
+      );
+      if (!ok) {
+        return;
+      }
+      setFormPlatformKeySecret("");
+    }
     const saved = await battenStore.handleSaveProvider(buildProfilePayload());
     if (saved) {
       setEditingProviderId(null);
       setEditingProviderName("");
+      setEditingProfileSnapshot(null);
+      setDiscoveredModels([]);
       setTestResult(null);
       setProviderModalOpen(false);
     }
@@ -531,13 +611,24 @@ export function SettingsView() {
 
   const editExistingProvider = (profile: RuntimeProfile) => {
     const readableName = formatProviderDisplayName(profile);
+    const isOpenMath =
+      profile.id.toLowerCase().includes("openmath") ||
+      (profile.baseUrl ?? "").toLowerCase().includes("os.openmathmodel.org");
     setEditingProviderId(profile.id);
     setEditingProviderName(readableName);
+    setEditingProfileSnapshot(profile);
     setFormName(readableName);
     setFormModel(profile.defaultModel);
+    setFormApiKeyEnv(profile.apiKeyEnv ?? profile.envKeys[0] ?? "");
+    setFormApiKeySecret("");
+    setFormPlatformKeySecret("");
+    setDiscoveredModels(profile.models ?? []);
     if (profile.driver === "native-llm") {
-      setTemplateChoice("local");
-      setFormTarget(profile.baseUrl ?? "http://127.0.0.1:11434/v1");
+      setTemplateChoice(isOpenMath ? "openmath" : "local");
+      setFormTarget(
+        profile.baseUrl ??
+          (isOpenMath ? "https://os.openmathmodel.org/v1" : "http://127.0.0.1:11434/v1"),
+      );
     } else if (profile.driver === "codex-rpc") {
       setTemplateChoice("codex");
       setFormTarget((profile.command ?? []).join(" "));
@@ -577,7 +668,7 @@ export function SettingsView() {
       return null;
     }
     if (status.missingEnvKey) {
-      return `Requires environment variable ${status.missingEnvKey} to connect.`;
+      return `Paste your key in API key above or set ${status.missingEnvKey} in your environment.`;
     }
     if (status.binaryFound === false) {
       return "CLI binary not found on PATH.";
@@ -2117,7 +2208,7 @@ export function SettingsView() {
         closedby="any"
         aria-labelledby="provider-modal-title"
         onClose={() => closeProviderModal()}
-        class="m-auto w-[520px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
+        class="m-auto w-[640px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
       >
         <div class="p-5 flex flex-col gap-4">
           <div class="flex items-center justify-between gap-3">
@@ -2136,8 +2227,8 @@ export function SettingsView() {
             </button>
           </div>
 
-          <div class="grid grid-cols-2 sm:flex sm:flex-nowrap sm:items-center gap-1.5">
-            {(["antigravity", "codex", "claude", "local"] as TemplateChoice[]).map((choice) => (
+          <div class="flex flex-wrap items-center gap-1.5">
+            {(["antigravity", "codex", "claude", "openmath", "local"] as TemplateChoice[]).map((choice) => (
               <button
                 type="button"
                 onClick={() => selectTemplate(choice)}
@@ -2184,7 +2275,9 @@ export function SettingsView() {
             </div>
             <div class="sm:col-span-2 flex flex-col gap-1.5">
               <label for="provider-target-input" class="text-[12px] font-medium text-muted">
-                {templateChoice() === "local" ? "API base URL" : "CLI command"}
+                {templateChoice() === "local" || templateChoice() === "openmath"
+                  ? "API base URL"
+                  : "CLI command"}
               </label>
               <input
                 id="provider-target-input"
@@ -2197,6 +2290,69 @@ export function SettingsView() {
                 class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
               />
             </div>
+            <Show when={templateChoice() === "local" || templateChoice() === "openmath"}>
+              <div class="flex flex-col gap-1.5">
+                <label for="provider-envkey-input" class="text-[12px] font-medium text-muted">
+                  API key env var
+                </label>
+                <input
+                  id="provider-envkey-input"
+                  type="text"
+                  value={formApiKeyEnv()}
+                  placeholder="Optional for local Ollama"
+                  onInput={(event) => setFormApiKeyEnv(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <label for="provider-secret-input" class="text-[12px] font-medium text-muted">
+                  API key (saved locally)
+                </label>
+                <input
+                  id="provider-secret-input"
+                  type="password"
+                  autocomplete="off"
+                  value={formApiKeySecret()}
+                  placeholder={(() => {
+                    const activeId = editingProviderId();
+                    const status = activeId
+                      ? (battenStore.state.providers?.statuses ?? []).find(
+                          (entry) => entry.profile.id === activeId,
+                        )
+                      : null;
+                    if (status && !status.missingEnvKey && formApiKeyEnv().trim()) {
+                      return "Saved locally (leave blank to keep)";
+                    }
+                    return templateChoice() === "openmath" ? "Paste nuc_ak_... key" : "Paste API key";
+                  })()}
+                  onInput={(event) => setFormApiKeySecret(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                />
+              </div>
+            </Show>
+            <Show when={templateChoice() === "openmath"}>
+              <div class="sm:col-span-2 flex flex-col gap-1.5">
+                <label for="provider-platform-key-input" class="text-[12px] font-medium text-muted">
+                  Platform key (optional, for team quota)
+                </label>
+                <input
+                  id="provider-platform-key-input"
+                  type="password"
+                  autocomplete="off"
+                  value={formPlatformKeySecret()}
+                  placeholder={
+                    battenStore.state.providers?.platformKeyConfigured
+                      ? "Saved locally (leave blank to keep)"
+                      : "Paste nuc_oc_... key"
+                  }
+                  onInput={(event) => setFormPlatformKeySecret(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                />
+                <p class="text-[11.5px] text-subtle">
+                  Create keys in os.openmathmodel.org -&gt; Settings -&gt; API keys. Keys stay local in ~/.batten/secrets.env.
+                </p>
+              </div>
+            </Show>
           </div>
 
           <Show when={editingProviderHint()}>

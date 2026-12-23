@@ -280,4 +280,86 @@ describe("NativeLlmDriver", () => {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
+
+  test("streams delta.reasoning fallback and retries once when reasoning_effort returns HTTP 400", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "batten-native-reason-"));
+    const requestBodies: Array<Record<string, unknown>> = [];
+    let attempt = 0;
+
+    const mockServer = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as Record<string, unknown>;
+        requestBodies.push(body);
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "Unsupported parameter: reasoning_effort" } }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        return sseResponse([
+          `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "Thinking via fallback." } }] })}`,
+          "",
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Answer ready." } }] })}`,
+          "",
+          "data: [DONE]",
+        ]);
+      },
+    });
+
+    const driver = new NativeLlmDriver({ approvalEngine: null });
+    try {
+      const profile: RuntimeProfile = {
+        id: "openmath-test",
+        label: "Open Math OS Test",
+        driver: "native-llm",
+        apiFormat: "openai",
+        baseUrl: `http://127.0.0.1:${mockServer.port}/v1`,
+        envKeys: [],
+        defaultModel: "deepseek/deepseek-v4.1-flash",
+        models: ["deepseek/deepseek-v4.1-flash"],
+        supportedEfforts: ["medium"],
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: true,
+          reasoningEffort: true,
+          resume: true,
+        },
+      };
+      const instance = await driver.createInstance(profile, { workingDirectory: workDir });
+      let reasoningText = "";
+      let answerText = "";
+      await instance.startTurn(
+        {
+          threadId: "t-reason",
+          branchId: "main",
+          prompt: "Explain briefly",
+          workingDirectory: workDir,
+          reasoningEffort: "medium",
+        },
+        (event) => {
+          if (event.type === "reasoning_delta") {
+            reasoningText += event.delta;
+          } else if (event.type === "text_delta") {
+            answerText += event.delta;
+          }
+        },
+      );
+      expect(attempt).toBe(2);
+      expect(requestBodies[0]?.["reasoning_effort"]).toBe("medium");
+      expect(requestBodies[1]?.["reasoning_effort"]).toBeUndefined();
+      expect(reasoningText).toBe("Thinking via fallback.");
+      expect(answerText).toBe("Answer ready.");
+      await instance.dispose();
+    } finally {
+      mockServer.stop(true);
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

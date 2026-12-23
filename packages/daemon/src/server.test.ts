@@ -125,7 +125,7 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
         drivers: string[];
       };
       expect(healthJson.ok).toBe(true);
-      expect(healthJson.providersCount).toBe(8);
+      expect(healthJson.providersCount).toBe(9);
       expect(healthJson.drivers).toContain("acp");
       expect(healthJson.drivers).toContain("codex-rpc");
 
@@ -164,7 +164,7 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
         templates: unknown[];
         statuses: Array<{ profile: { id: string }; ready: boolean }>;
       };
-      expect(providersJson.templates).toHaveLength(7);
+      expect(providersJson.templates).toHaveLength(8);
       expect(providersJson.statuses.some((entry) => entry.profile.id === "openai-api" && !entry.ready)).toBe(true);
 
       const ticketResponse = await fetch(`${daemon.url}/api/auth/ws-ticket`, {
@@ -2315,6 +2315,121 @@ for (const entry of events) {
       expect(initVerifyResponse.status).toBe(200);
       expect(existsSync(join(workDir, ".batten", "verify.toml"))).toBe(true);
     } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("saves local provider secrets without echoing values and discovers live /v1/models with Bearer auth", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-openmath-daemon-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+    const envKey = "BATTEN_TEST_OPENMATH_DAEMON_KEY";
+    const previousValue = process.env[envKey];
+    delete process.env[envKey];
+
+    let receivedAuth = "";
+    const mockOpenAiServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        receivedAuth = request.headers.get("authorization") ?? "";
+        const url = new URL(request.url);
+        if (url.pathname === "/v1/models") {
+          if (receivedAuth !== "Bearer nuc_ak_secret_test") {
+            return new Response(JSON.stringify({ error: { message: "Unauthorized" } }), {
+              status: 401,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: "deepseek/deepseek-v4.1-flash" },
+                { id: "moonshot/kimi-k2.5" },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const secretResponse = await fetch(`${daemon.url}/api/providers/secret`, {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: daemon.url,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ envKey, value: "nuc_ak_secret_test" }),
+      });
+      expect(secretResponse.status).toBe(200);
+      const secretText = await secretResponse.text();
+      expect(secretText).not.toContain("nuc_ak_secret_test");
+      expect(JSON.parse(secretText)).toEqual({
+        ok: true,
+        envKey,
+        configured: true,
+      });
+      expect(readFileSync(join(tempDirectory, "secrets.env"), "utf8")).toContain(
+        `${envKey}="nuc_ak_secret_test"`,
+      );
+
+      const testResponse = await fetch(`${daemon.url}/api/providers/test`, {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: daemon.url,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          id: "openmath-mock",
+          label: "Open Math OS Mock",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: `http://127.0.0.1:${mockOpenAiServer.port}/v1`,
+          apiKeyEnv: envKey,
+          envKeys: [envKey],
+          defaultModel: "deepseek/deepseek-v4.1-flash",
+          models: ["deepseek/deepseek-v4.1-flash"],
+        }),
+      });
+      expect(testResponse.status).toBe(200);
+      const testJson = (await testResponse.json()) as {
+        ok: boolean;
+        ready: boolean;
+        discoveredModels?: string[];
+      };
+      expect(receivedAuth).toBe("Bearer nuc_ak_secret_test");
+      expect(testJson.ok).toBe(true);
+      expect(testJson.ready).toBe(true);
+      expect(testJson.discoveredModels).toEqual([
+        "deepseek/deepseek-v4.1-flash",
+        "moonshot/kimi-k2.5",
+      ]);
+    } finally {
+      if (previousValue === undefined) {
+        delete process.env[envKey];
+      } else {
+        process.env[envKey] = previousValue;
+      }
+      mockOpenAiServer.stop(true);
       await daemon.close();
       rmSync(tempDirectory, { recursive: true, force: true });
     }

@@ -4,6 +4,8 @@ import {
   collectProviderQuotas,
   parseAgyUsageOutput,
   parseCodexRateLimitsResult,
+  probeOpenMathOsQuota,
+  probeProviderQuota,
 } from "./provider-quota";
 
 describe("provider-quota", () => {
@@ -228,5 +230,101 @@ describe("provider-quota", () => {
     expect(quotas[0]?.reason).toBe("Local runtime (no plan limit)");
     expect(quotas[1]?.reason).toBe("CLI not installed");
     expect(quotas[2]?.reason).toBe("Missing OPENAI_API_KEY");
+  });
+
+  test("probes Open Math OS team USD quota windows and reports missing platform key", async () => {
+    const calls: string[] = [];
+    const mockFetch = (async (url: string | URL | Request) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.endsWith("/orgs")) {
+        return new Response(
+          JSON.stringify({ orgs: [{ id: "team-1", name: "CodePawl Math" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (href.endsWith("/org_model_usage")) {
+        return new Response(
+          JSON.stringify({
+            windows: [
+              { window: "5h", spent_usd: 2.5, limit_usd: 10, resets_at: "2026-12-24T05:00:00Z" },
+              { window: "week", spent_usd: 20, limit_usd: 50, resets_at: "2026-12-30T00:00:00Z" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const quota = await probeOpenMathOsQuota(
+      "https://os.openmathmodel.org/v1",
+      "nuc_oc_test",
+      3000,
+      mockFetch,
+    );
+    expect(calls).toEqual([
+      "https://os.openmathmodel.org/v1/orgs",
+      "https://os.openmathmodel.org/v1/org_model_usage",
+    ]);
+    expect(quota?.planLabel).toBe("CodePawl Math");
+    expect(quota?.buckets[0]).toEqual({
+      id: "openmath-5h",
+      label: "5-hour limit",
+      remainingPercent: 75,
+      resetAt: "2026-12-24T05:00:00Z",
+      disabled: false,
+      note: "$2.50 / $10.00",
+    });
+    expect(quota?.buckets[1]).toEqual({
+      id: "openmath-week",
+      label: "Weekly limit",
+      remainingPercent: 60,
+      resetAt: "2026-12-30T00:00:00Z",
+      disabled: false,
+      note: "$20.00 / $50.00",
+    });
+
+    const previousPlatformKey = process.env["OPENMATHOS_PLATFORM_KEY"];
+    delete process.env["OPENMATHOS_PLATFORM_KEY"];
+    try {
+      const openMathStatus: ProviderStatus = {
+        profile: {
+          id: "openmath-os",
+          label: "Open Math OS",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "https://os.openmathmodel.org/v1",
+          apiKeyEnv: "OPENMATHOS_API_KEY",
+          envKeys: ["OPENMATHOS_API_KEY"],
+          defaultModel: "deepseek/deepseek-v4.1-flash",
+          models: ["deepseek/deepseek-v4.1-flash"],
+          supportedEfforts: ["low", "medium", "high", "max"],
+          defaultEffort: "medium",
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: true,
+            mcpHttp: false,
+            images: true,
+            reasoningEffort: true,
+            resume: true,
+          },
+        },
+        source: "template",
+        ready: true,
+        missingEnvKey: null,
+        binaryFound: null,
+      };
+      const missingKeyResult = await probeProviderQuota(openMathStatus);
+      expect(missingKeyResult.status).toBe("unsupported");
+      expect(missingKeyResult.reason).toContain("OPENMATHOS_PLATFORM_KEY");
+    } finally {
+      if (previousPlatformKey !== undefined) {
+        process.env["OPENMATHOS_PLATFORM_KEY"] = previousPlatformKey;
+      }
+    }
   });
 });

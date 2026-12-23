@@ -218,5 +218,6 @@ describe("@batten/protocol schemas", () => {
     expect(formatModelDisplayName("qwen3-coder")).toBe("Qwen 3 Coder");
     expect(formatModelDisplayName("qwen3-coder:latest")).toBe("Qwen 3 Coder");
     expect(formatModelDisplayName("custom-alpha-2")).toBe("Custom Alpha 2");
+    expect(formatModelDisplayName("deepseek/deepseek-v4.1-flash")).toBe("DeepSeek v4.1 Flash");
   });
 });

@@ -44,6 +44,7 @@ export interface ProviderCatalogResponse {
   profiles: RuntimeProfile[];
   statuses: ProviderStatus[];
   errors: Array<{ filePath: string; message: string }>;
+  platformKeyConfigured?: boolean;
 }
 
 export interface ProviderTestResponse {
@@ -52,6 +53,7 @@ export interface ProviderTestResponse {
   message: string;
   missingEnvKey: string | null;
   binaryFound: boolean | null;
+  discoveredModels?: string[];
 }
 
 export interface LiveDiffFile {

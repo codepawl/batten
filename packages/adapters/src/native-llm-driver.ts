@@ -336,16 +336,32 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
         },
       })),
     };
-    if (request.effort && request.profile.capabilities.reasoningEffort) {
+    const sentReasoningEffort = Boolean(request.effort && request.profile.capabilities.reasoningEffort);
+    if (sentReasoningEffort) {
       body["reasoning_effort"] = request.effort;
     }
 
-    const response = await this.fetchImpl(joinBaseUrl(baseUrl, "/chat/completions"), {
+    const endpoint = joinBaseUrl(baseUrl, "/chat/completions");
+    let response = await this.fetchImpl(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal: request.signal,
     });
+    if (!response.ok && response.status === 400 && sentReasoningEffort) {
+      const errorText = await response.text().catch(() => "");
+      if (errorText.toLowerCase().includes("reasoning_effort")) {
+        delete body["reasoning_effort"];
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: request.signal,
+        });
+      } else {
+        throw new Error(`OpenAI-compatible request failed (${response.status}): ${errorText.slice(0, 300)}`);
+      }
+    }
     if (!response.ok || !response.body) {
       const errorText = await response.text().catch(() => "");
       throw new Error(`OpenAI-compatible request failed (${response.status}): ${errorText.slice(0, 300)}`);
@@ -385,6 +401,9 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       if (typeof delta["reasoning_content"] === "string" && delta["reasoning_content"].length > 0) {
         reasoning += delta["reasoning_content"];
         request.onReasoningDelta(delta["reasoning_content"]);
+      } else if (typeof delta["reasoning"] === "string" && delta["reasoning"].length > 0) {
+        reasoning += delta["reasoning"];
+        request.onReasoningDelta(delta["reasoning"]);
       }
       const toolDeltas = delta["tool_calls"] as Array<Record<string, unknown>> | undefined;
       if (toolDeltas) {

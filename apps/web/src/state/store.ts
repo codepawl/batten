@@ -40,6 +40,7 @@ import {
   runCritic,
   runVerify,
   saveProvider,
+  saveProviderSecret,
   stageAttachment,
   startTurn,
   switchBranch,
@@ -2223,6 +2224,21 @@ function createBattenStore() {
     }
   };
 
+  const handleSaveProviderSecret = async (
+    envKey: string,
+    value: string,
+  ): Promise<boolean> => {
+    try {
+      await saveProviderSecret(envKey, value);
+      await refreshProviders();
+      void refreshUsage(state.usageWindow, true);
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to save API key");
+      return false;
+    }
+  };
+
   const handleSaveProvider = async (
     profile: Partial<RuntimeProfile> & {
       id: string;
@@ -2438,6 +2454,7 @@ function createBattenStore() {
     stopThreadTurn,
     archiveProjectThreads,
     handleSaveProvider,
+    handleSaveProviderSecret,
     handleDeleteProvider,
     requestConfirmation,
     confirmDeleteThread,
