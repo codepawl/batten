@@ -1542,7 +1542,9 @@ for (const entry of events) {
       const patchedJson = (await patchResponse.json()) as {
         thread: { workingDirectory: string };
       };
-      expect(patchedJson.thread.workingDirectory).toBe(targetProjectDir);
+      expect(realpathSync(patchedJson.thread.workingDirectory)).toBe(
+        realpathSync(targetProjectDir),
+      );
 
       const nodesResponse = await fetch(
         `${daemon.url}/api/threads/${createdJson.thread.id}/nodes`,

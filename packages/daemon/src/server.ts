@@ -4,11 +4,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
   AcpDriver,
@@ -378,8 +379,27 @@ interface ProjectInspection {
   canWorktree: boolean;
 }
 
+function resolveCanonicalPath(targetPath: string): string {
+  const absolute = resolve(targetPath);
+  const trailingParts: string[] = [];
+  let current = absolute;
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) {
+      return absolute;
+    }
+    trailingParts.unshift(basename(current));
+    current = parent;
+  }
+  try {
+    return join(realpathSync(current), ...trailingParts);
+  } catch {
+    return absolute;
+  }
+}
+
 function normalizeProjectPathKey(targetPath: string): string {
-  const resolvedPath = resolve(targetPath);
+  const resolvedPath = resolveCanonicalPath(targetPath);
   return process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath;
 }
 
