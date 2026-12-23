@@ -786,4 +786,121 @@ for await (const chunk of process.stdin) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("CodexRpcDriver maps real diff counts, webSearch, mcpToolCall, compaction, subagents, and token usage", async () => {
+    const codexRichScript = `
+const decoder = new TextDecoder();
+let remainder = "";
+function send(payload) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...payload }) + "\\n");
+}
+for await (const chunk of process.stdin) {
+  remainder += decoder.decode(chunk, { stream: true });
+  let newlineIndex = remainder.indexOf("\\n");
+  while (newlineIndex >= 0) {
+    const line = remainder.slice(0, newlineIndex).trim();
+    remainder = remainder.slice(newlineIndex + 1);
+    if (line) {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({ id: message.id, result: {} });
+      } else if (message.method === "model/list") {
+        send({ id: message.id, result: { data: [] } });
+      } else if (message.method === "thread/start") {
+        send({ id: message.id, result: { thread: { id: "codex-rich-1" } } });
+      } else if (message.method === "turn/start") {
+        send({ id: message.id, result: { turn: { id: "turn-1" } } });
+        send({ method: "item/started", params: { item: { type: "webSearch", id: "ws-1", query: "batten harness" } } });
+        send({ method: "item/completed", params: { item: { type: "webSearch", id: "ws-1", query: "batten harness", results: [{ title: "Example Docs", url: "https://example.com/docs" }] } } });
+        send({ method: "item/started", params: { item: { type: "mcpToolCall", id: "mcp-1", server: "gh-fast", tool: "list_prs", arguments: { repo: "codepawl/batten" } } } });
+        send({ method: "item/completed", params: { item: { type: "mcpToolCall", id: "mcp-1", server: "gh-fast", tool: "list_prs", status: "completed", result: { content: [{ type: "text", text: "ok: 2 PRs" }] } } } });
+        send({ method: "item/completed", params: { item: { type: "fileChange", id: "fc-1", changes: [{ path: "a.ts", diff: "--- a/a.ts\\n+++ b/a.ts\\n-old\\n+new1\\n+new2\\n" }] } } });
+        send({ method: "item/completed", params: { item: { type: "contextCompaction", id: "cc-1" } } });
+        send({ method: "item/started", params: { item: { type: "collabAgentToolCall", id: "sub-1", tool: "spawnAgent", model: "gpt-6.3-astra", reasoningEffort: "medium" } } });
+        send({ method: "item/completed", params: { item: { type: "collabAgentToolCall", id: "sub-1", tool: "spawnAgent", status: "completed", agentsStates: { a1: { status: "completed", message: "Found 2 insights." } } } } });
+        send({ method: "thread/tokenUsage/updated", params: { threadId: "codex-rich-1", turnId: "turn-1", tokenUsage: { total: { inputTokens: 320, outputTokens: 64, cachedInputTokens: 120, reasoningOutputTokens: 0, totalTokens: 384 }, last: { inputTokens: 320, outputTokens: 64, cachedInputTokens: 120, reasoningOutputTokens: 0, totalTokens: 384 } } } });
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+      }
+    }
+    newlineIndex = remainder.indexOf("\\n");
+  }
+}
+`;
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-codex-rich-"));
+    const scriptPath = join(tempDirectory, "fake-codex-rich.ts");
+    writeFileSync(scriptPath, codexRichScript, "utf8");
+    const driver = new CodexRpcDriver();
+    const instance = await driver.createInstance(
+      {
+        id: "codex-rich",
+        label: "Codex Rich",
+        driver: "codex-rpc",
+        command: [process.execPath, "run", scriptPath],
+        envKeys: [],
+        defaultModel: "gpt-6.3-astra",
+        models: [],
+        supportedEfforts: [],
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: false,
+          hooks: false,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: true,
+          resume: false,
+        },
+      },
+      { workingDirectory: tempDirectory },
+    );
+
+    try {
+      const events: ThreadEvent[] = [];
+      await instance.startTurn(
+        { threadId: "t-rich", branchId: "main", prompt: "inspect", workingDirectory: tempDirectory },
+        (event) => events.push(event),
+      );
+      const diffEvent = events.find((event) => event.type === "file_diff");
+      expect(diffEvent?.type).toBe("file_diff");
+      if (diffEvent?.type === "file_diff") {
+        expect(diffEvent.additions).toBe(2);
+        expect(diffEvent.deletions).toBe(1);
+      }
+      const webFinished = events.find(
+        (event) => event.type === "tool_finished" && event.callId === "ws-1",
+      );
+      expect(webFinished?.type).toBe("tool_finished");
+      if (webFinished?.type === "tool_finished") {
+        expect(webFinished.sources).toEqual([
+          { title: "Example Docs", url: "https://example.com/docs" },
+        ]);
+      }
+      const mcpFinished = events.find(
+        (event) => event.type === "tool_finished" && event.callId === "mcp-1",
+      );
+      if (mcpFinished?.type === "tool_finished") {
+        expect(mcpFinished.output).toBe("ok: 2 PRs");
+      }
+      expect(events.some((event) => event.type === "context_compacted")).toBe(true);
+      const subagentDone = events.find(
+        (event) => event.type === "subagent_event" && event.status === "completed",
+      );
+      expect(subagentDone?.type).toBe("subagent_event");
+      if (subagentDone?.type === "subagent_event") {
+        expect(subagentDone.finalText).toBe("Found 2 insights.");
+      }
+      const completed = events.find((event) => event.type === "turn_completed");
+      if (completed?.type === "turn_completed") {
+        expect(completed.usage).toEqual({
+          inputTokens: 320,
+          outputTokens: 64,
+          cachedTokens: 120,
+        });
+      }
+    } finally {
+      await instance.dispose();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

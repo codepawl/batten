@@ -1,16 +1,23 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { formatModelDisplayName } from "@batten/protocol";
+import { formatWorkedDuration } from "../lib/timeline-groups";
+import type { SubagentRunRecord } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
   ActivityIcon,
+  ArrowLeftIcon,
   CheckCircleIcon,
   CloseIcon,
   CollapseAllIcon,
   DiffIcon,
   FileIcon,
   FileOpenIcon,
+  RetryIcon,
   SparkleIcon,
+  SubagentIcon,
   UndoIcon,
 } from "./Icons";
+import { MarkdownBlock } from "./MarkdownBlock";
 import { TastePanel } from "./TastePanel";
 import { LatencyPlot } from "./UsageChart";
 
@@ -46,14 +53,50 @@ export function InspectorPane() {
   const isWorktree = () => diff()?.workspace?.mode === "auto-worktree";
   const snapshotCount = () => diff()?.workspace?.snapshotCount ?? 0;
 
+  const subagentRuns = createMemo<SubagentRunRecord[]>(() => {
+    const records: SubagentRunRecord[] = [];
+    for (const node of battenStore.state.nodes) {
+      if (node.kind === "system_note" && node.payload["subtype"] === "subagent_run") {
+        records.push({
+          subagentId: String(node.payload["subagentId"] ?? node.id),
+          role: String(node.payload["role"] ?? "Subagent"),
+          model: typeof node.payload["model"] === "string" ? node.payload["model"] : null,
+          effort: typeof node.payload["effort"] === "string" ? node.payload["effort"] : null,
+          status: node.payload["status"] === "failed" ? "failed" : "completed",
+          text: String(node.payload["text"] ?? ""),
+          durationMs: typeof node.payload["durationMs"] === "number" ? node.payload["durationMs"] : null,
+          createdAt: node.createdAt,
+        });
+      }
+    }
+    const streaming = battenStore.state.streamingTurn;
+    if (streaming && streaming.threadId === battenStore.state.activeThreadId) {
+      for (const liveRun of streaming.subagents) {
+        if (!records.some((entry) => entry.subagentId === liveRun.subagentId)) {
+          records.push(liveRun);
+        }
+      }
+    }
+    return records;
+  });
+
+  const selectedSubagent = createMemo<SubagentRunRecord | null>(() => {
+    const targetId = battenStore.state.activeSubagentId;
+    const runs = subagentRuns();
+    if (!targetId) {
+      return null;
+    }
+    return runs.find((entry) => entry.subagentId === targetId) ?? null;
+  });
+
   return (
     <Show when={battenStore.state.inspectorOpen}>
-      <aside class="flex-1 lg:flex-none lg:w-[412px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0">
-        <div class="px-2.5 sm:px-3 pt-1.5 bg-surface-2/40 flex items-center gap-1 sm:gap-2 text-[12.5px] sm:text-[13px] shrink-0">
+      <aside class="flex-1 lg:flex-none lg:w-[448px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0">
+        <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto">
           <button
             type="button"
             onClick={() => battenStore.setState("inspectorTab", "diff")}
-            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "diff"
                 ? "border-fg font-medium text-fg"
                 : "border-transparent text-muted hover:text-fg"
@@ -65,7 +108,7 @@ export function InspectorPane() {
           <button
             type="button"
             onClick={() => battenStore.setState("inspectorTab", "checks")}
-            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "checks"
                 ? "border-fg font-medium text-fg"
                 : battenStore.state.latestVerify?.passed
@@ -82,7 +125,7 @@ export function InspectorPane() {
               battenStore.setState("inspectorTab", "trace");
               void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
             }}
-            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "trace"
                 ? "border-fg font-medium text-fg"
                 : "border-transparent text-muted hover:text-fg"
@@ -94,7 +137,7 @@ export function InspectorPane() {
           <button
             type="button"
             onClick={() => battenStore.setState("inspectorTab", "taste")}
-            class={`px-2 pt-2 pb-2.5 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               battenStore.state.inspectorTab === "taste"
                 ? "border-fg font-medium text-fg"
                 : "border-transparent text-muted hover:text-fg"
@@ -103,6 +146,20 @@ export function InspectorPane() {
             <SparkleIcon class="w-3.5 h-3.5 shrink-0" />
             <span>Taste</span>
           </button>
+          <Show when={subagentRuns().length > 0 || battenStore.state.inspectorTab === "subagents"}>
+            <button
+              type="button"
+              onClick={() => battenStore.setState("inspectorTab", "subagents")}
+              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                battenStore.state.inspectorTab === "subagents"
+                  ? "border-fg font-medium text-fg"
+                  : "border-transparent text-muted hover:text-fg"
+              }`}
+            >
+              <SubagentIcon class="w-3.5 h-3.5 shrink-0 text-info" />
+              <span>Subagents</span>
+            </button>
+          </Show>
           <button
             type="button"
             aria-label="Close inspector"
@@ -288,16 +345,44 @@ export function InspectorPane() {
               when={battenStore.state.latestVerify}
               fallback={
                 <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle">
-                  Checks run automatically after edits when <span class="font-mono text-fg">.batten/verify.toml</span> exists.
+                  Click Run checks to auto-detect scripts or add <span class="font-mono text-fg">.batten/verify.toml</span>.
                 </div>
               }
             >
               {(report) => (
                 <div class="flex flex-col gap-2">
-                  <div class="text-[12px] font-medium text-muted">Latest check results</div>
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="text-[12px] font-medium text-muted">
+                      {report().source === "auto_detected"
+                        ? "Auto-detected check results"
+                        : "Latest check results"}
+                    </div>
+                    <Show
+                      when={
+                        report().source === "auto_detected" &&
+                        battenStore.state.activeThreadId
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (battenStore.state.activeThreadId) {
+                            void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
+                          }
+                        }}
+                        class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-1 text-[11px] font-medium text-fg transition-colors"
+                      >
+                        Save verify.toml
+                      </button>
+                    </Show>
+                  </div>
                   <Show
-                    when={report().configFound}
-                    fallback={<div class="text-[12px] text-subtle">No .batten/verify.toml found in this workspace.</div>}
+                    when={report().configFound || report().results.length > 0}
+                    fallback={
+                      <div class="text-[12px] text-subtle">
+                        Click <span class="font-medium text-fg">Run checks</span> to auto-detect scripts, or add <span class="font-mono text-fg">.batten/verify.toml</span>.
+                      </div>
+                    }
                   >
                     <For each={report().results}>
                       {(check) => (
@@ -348,7 +433,44 @@ export function InspectorPane() {
         </Show>
 
         <Show when={battenStore.state.inspectorTab === "trace"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0">
+            <div class="flex items-center justify-between gap-2 shrink-0">
+              <div class="flex items-center gap-0.5 p-0.5 rounded-pill bg-surface-2/80">
+                <button
+                  type="button"
+                  aria-pressed={battenStore.state.traceScope === "thread"}
+                  onClick={() => battenStore.setTraceScope("thread")}
+                  class={`px-2.5 py-1 rounded-pill text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                    battenStore.state.traceScope === "thread"
+                      ? "bg-surface text-fg shadow-viewport"
+                      : "text-muted hover:text-fg"
+                  }`}
+                >
+                  This thread
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={battenStore.state.traceScope === "all"}
+                  onClick={() => battenStore.setTraceScope("all")}
+                  class={`px-2.5 py-1 rounded-pill text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                    battenStore.state.traceScope === "all"
+                      ? "bg-surface text-fg shadow-viewport"
+                      : "text-muted hover:text-fg"
+                  }`}
+                >
+                  All
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="Refresh traces"
+                title="Refresh traces"
+                onClick={() => void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined)}
+                class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+              >
+                <RetryIcon class="w-3.5 h-3.5" />
+              </button>
+            </div>
             <LatencyPlot traces={battenStore.state.traces} />
             <Show
               when={battenStore.state.traces.length > 0}
@@ -379,7 +501,7 @@ export function InspectorPane() {
                         <Show when={entry.durationMs !== undefined && entry.durationMs > 0}>
                           <div class="h-1 w-full rounded-pill bg-surface-2 overflow-hidden">
                             <div
-                              class="h-full rounded-pill bg-fg/25"
+                              class="h-full rounded-pill bg-fg/35"
                               style={{
                                 width: `${Math.max(4, Math.min(100, (entry.durationMs! / maxTraceMs()) * 100))}%`,
                               }}
@@ -401,6 +523,84 @@ export function InspectorPane() {
         </Show>
         <Show when={battenStore.state.inspectorTab === "taste"}>
           <TastePanel />
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "subagents"}>
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3 batten-scroll-contain min-h-0">
+            <Show
+              when={selectedSubagent()}
+              fallback={
+                <Show
+                  when={subagentRuns().length > 0}
+                  fallback={
+                    <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
+                      No subagents ran in this thread yet.
+                    </div>
+                  }
+                >
+                  <For each={subagentRuns()}>
+                    {(run) => (
+                      <button
+                        type="button"
+                        onClick={() => battenStore.setState("activeSubagentId", run.subagentId)}
+                        class="w-full rounded-card border border-line bg-surface hover:border-fg/30 px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors"
+                      >
+                        <span class="flex items-center gap-2 min-w-0">
+                          <SubagentIcon class="w-4 h-4 text-info shrink-0" />
+                          <span class="text-[13px] font-medium text-fg truncate">{run.role}</span>
+                        </span>
+                        <span
+                          class={`text-[11.5px] font-mono shrink-0 ${
+                            run.status === "failed" ? "text-bad" : run.status === "started" ? "text-info" : "text-muted"
+                          }`}
+                        >
+                          {run.status === "started"
+                            ? "working"
+                            : run.status === "failed"
+                              ? "failed"
+                              : (formatWorkedDuration(run.durationMs)?.replace("Worked for ", "") ?? "done")}
+                        </span>
+                      </button>
+                    )}
+                  </For>
+                </Show>
+              }
+            >
+              {(run) => (
+                <div class="flex flex-col gap-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => battenStore.setState("activeSubagentId", null)}
+                      class="flex items-center gap-2 min-w-0 text-left text-fg hover:opacity-80 transition-opacity"
+                    >
+                      <ArrowLeftIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      <SubagentIcon class="w-4 h-4 text-info shrink-0" />
+                      <span class="text-[13.5px] font-medium truncate">{run().role}</span>
+                    </button>
+                    <Show when={run().model}>
+                      <span class="text-[11.5px] text-muted truncate shrink-0">
+                        {formatModelDisplayName(run().model!)}
+                        {run().effort ? `, ${run().effort}` : ""}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={formatWorkedDuration(run().durationMs)}>
+                    {(worked) => <span class="text-[12px] text-subtle">{worked()}</span>}
+                  </Show>
+                  <Show
+                    when={run().text.trim().length > 0}
+                    fallback={
+                      <div class="rounded-control bg-surface-2/60 px-3 py-2 text-[12px] text-muted">
+                        {run().status === "started" ? "Working..." : "No output returned."}
+                      </div>
+                    }
+                  >
+                    <MarkdownBlock markdown={run().text} />
+                  </Show>
+                </div>
+              )}
+            </Show>
+          </div>
         </Show>
       </aside>
     </Show>

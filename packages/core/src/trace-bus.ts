@@ -99,6 +99,25 @@ export class TraceBus {
     this.filePath = options.filePath ?? null;
     this.maxFileBytes = Math.max(1024, options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
     this.maxRotatedFiles = Math.max(1, options.maxRotatedFiles ?? DEFAULT_MAX_ROTATED_FILES);
+    if (this.filePath) {
+      this.hydrateFromFile(this.filePath);
+    }
+  }
+
+  private hydrateFromFile(targetPath: string): void {
+    try {
+      if (!existsSync(targetPath)) {
+        return;
+      }
+      const loaded = TraceBus.readFromFile(targetPath, { limit: this.maxEntries });
+      for (const event of loaded) {
+        this.buffer.push(event);
+        this.totalEmitted += 1;
+        this.countsByKind[event.kind] = (this.countsByKind[event.kind] ?? 0) + 1;
+      }
+    } catch {
+      // Never fail startup on an unreadable trace log.
+    }
   }
 
   subscribe(listener: TraceSubscriber): () => void {

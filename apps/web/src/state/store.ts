@@ -27,6 +27,7 @@ import {
   fetchTraces,
   fetchUsage,
   forkThread,
+  initVerifyConfig,
   inspectProject,
   killTerminalCommand,
   mergeWorktree,
@@ -119,6 +120,10 @@ export interface BattenState {
   verifyRunning: boolean;
   criticRunning: boolean;
   traces: TraceEvent[];
+  traceScope: "thread" | "all";
+  updateAvailable: boolean;
+  initialBuildId: string | null;
+  activeSubagentId: string | null;
   metrics: DaemonMetrics | null;
   health: HealthResponse | null;
   providers: ProviderCatalogResponse | null;
@@ -175,6 +180,9 @@ let themeSwitchFrameOne: number | null = null;
 let themeSwitchFrameTwo: number | null = null;
 
 export function suppressTransitionsDuringThemeSwitch(): void {
+  if (typeof document === "undefined" || document.hidden) {
+    return;
+  }
   const root = document.documentElement;
   if (themeSwitchFrameOne !== null) {
     cancelAnimationFrame(themeSwitchFrameOne);
@@ -185,11 +193,30 @@ export function suppressTransitionsDuringThemeSwitch(): void {
     themeSwitchFrameTwo = null;
   }
   root.classList.add("batten-theme-switching");
+  const clearFrames = () => {
+    if (themeSwitchFrameOne !== null) {
+      cancelAnimationFrame(themeSwitchFrameOne);
+      themeSwitchFrameOne = null;
+    }
+    if (themeSwitchFrameTwo !== null) {
+      cancelAnimationFrame(themeSwitchFrameTwo);
+      themeSwitchFrameTwo = null;
+    }
+    root.classList.remove("batten-theme-switching");
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      clearFrames();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange, { once: true });
   themeSwitchFrameOne = requestAnimationFrame(() => {
     themeSwitchFrameOne = null;
     themeSwitchFrameTwo = requestAnimationFrame(() => {
       themeSwitchFrameTwo = null;
       root.classList.remove("batten-theme-switching");
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     });
   });
 }
@@ -279,6 +306,10 @@ function createBattenStore() {
     verifyRunning: false,
     criticRunning: false,
     traces: [],
+    traceScope: "thread",
+    updateAvailable: false,
+    initialBuildId: null,
+    activeSubagentId: null,
     metrics: null,
     health: null,
     providers: null,
@@ -434,14 +465,37 @@ function createBattenStore() {
 
   const refreshTraces = async (threadId?: string): Promise<void> => {
     try {
+      const effectiveThreadId =
+        state.traceScope === "all" ? undefined : (threadId ?? state.activeThreadId ?? undefined);
       const [{ traces }, metrics] = await Promise.all([
-        fetchTraces(threadId, 100),
+        fetchTraces(effectiveThreadId, 150),
         fetchMetrics(),
       ]);
       setState("traces", traces);
       setState("metrics", metrics);
     } catch {
       // Ignore transient debug errors.
+    }
+  };
+
+  const setTraceScope = (scope: "thread" | "all"): void => {
+    setState("traceScope", scope);
+    void refreshTraces(state.activeThreadId ?? undefined);
+  };
+
+  const openSubagentInspector = (subagentId: string): void => {
+    setState("activeSubagentId", subagentId);
+    setState("inspectorOpen", true);
+    setState("inspectorTab", "subagents");
+  };
+
+  const saveDetectedVerifyConfig = async (threadId: string): Promise<void> => {
+    try {
+      await initVerifyConfig(threadId);
+      showToast("Saved .batten/verify.toml");
+      await triggerVerify(threadId);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not save verify.toml");
     }
   };
 
@@ -1137,7 +1191,67 @@ function createBattenStore() {
         text: "",
         reasoning: "",
         tools: [],
+        subagents: [],
+        compactedCount: 0,
       });
+      return;
+    }
+
+    if (eventType === "context_compacted" && state.streamingTurn) {
+      setState("streamingTurn", "compactedCount", (previous) => previous + 1);
+      return;
+    }
+
+    if (eventType === "subagent_event" && state.streamingTurn) {
+      const subagentId = String(event["subagentId"] ?? "");
+      const status = String(event["status"] ?? "started") as "started" | "delta" | "completed" | "failed";
+      setState(
+        produce((draft) => {
+          if (!draft.streamingTurn || !subagentId) {
+            return;
+          }
+          const existing = draft.streamingTurn.subagents.find(
+            (entry) => entry.subagentId === subagentId,
+          );
+          if (status === "started") {
+            if (!existing) {
+              draft.streamingTurn.subagents.push({
+                subagentId,
+                role: String(event["role"] ?? "Subagent"),
+                model: typeof event["model"] === "string" ? event["model"] : null,
+                effort: typeof event["effort"] === "string" ? event["effort"] : null,
+                status: "started",
+                text: "",
+                durationMs: null,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          } else if (status === "delta") {
+            if (existing && typeof event["textDelta"] === "string") {
+              existing.text = (existing.text + event["textDelta"]).slice(-16_384);
+            }
+          } else {
+            const finalText = typeof event["finalText"] === "string" ? event["finalText"] : existing?.text ?? "";
+            const durationMs = typeof event["durationMs"] === "number" ? event["durationMs"] : null;
+            if (existing) {
+              existing.status = status === "failed" ? "failed" : "completed";
+              existing.text = finalText;
+              existing.durationMs = durationMs;
+            } else {
+              draft.streamingTurn.subagents.push({
+                subagentId,
+                role: String(event["role"] ?? "Subagent"),
+                model: typeof event["model"] === "string" ? event["model"] : null,
+                effort: typeof event["effort"] === "string" ? event["effort"] : null,
+                status: status === "failed" ? "failed" : "completed",
+                text: finalText,
+                durationMs,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          }
+        }),
+      );
       return;
     }
 
@@ -1252,6 +1366,19 @@ function createBattenStore() {
           clearInterval(reconnectTickTimer);
           reconnectTickTimer = null;
         }
+        if (state.initialBuildId) {
+          void fetchHealth()
+            .then((nextHealth) => {
+              if (
+                nextHealth.buildId &&
+                state.initialBuildId &&
+                nextHealth.buildId !== state.initialBuildId
+              ) {
+                setState("updateAvailable", true);
+              }
+            })
+            .catch(() => {});
+        }
       },
       onEvent: handleWsEvent,
       onClose: () => {
@@ -1280,6 +1407,9 @@ function createBattenStore() {
       setState("authRequired", false);
       setState("authError", null);
       setState("health", health);
+      if (health.buildId && !state.initialBuildId) {
+        setState("initialBuildId", health.buildId);
+      }
       setState("settings", settingsRes.settings);
       applyThemePreference(settingsRes.settings.theme);
       setState("providers", providersRes);
@@ -1493,6 +1623,8 @@ function createBattenStore() {
           text: "",
           reasoning: "",
           tools: [],
+          subagents: [],
+          compactedCount: 0,
         });
         await startTurn(created.thread.id, {
           profileId: state.selectedProfileId,
@@ -1568,6 +1700,8 @@ function createBattenStore() {
       text: "",
       reasoning: "",
       tools: [],
+      subagents: [],
+      compactedCount: 0,
     });
     try {
       await startTurn(threadId, {
@@ -2147,6 +2281,9 @@ function createBattenStore() {
     isScratchDirectory,
     refreshDiff,
     refreshTraces,
+    setTraceScope,
+    openSubagentInspector,
+    saveDetectedVerifyConfig,
     refreshConnectionStatus,
     openThread,
     openNewThread,

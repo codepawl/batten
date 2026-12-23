@@ -143,6 +143,21 @@ export class StreamCliInstance implements RuntimeInstance {
         if (typeof message["session_id"] === "string" && message["session_id"].length > 0) {
           this.vendorSessionId = message["session_id"];
         }
+        if (message["subtype"] === "compact_boundary") {
+          const compactMetadata = asRecord(message["compact_metadata"]);
+          onEvent({
+            type: "context_compacted",
+            threadId: input.threadId,
+            branchId: input.branchId,
+            turnId,
+            summary: "Context automatically compacted",
+            tokensBefore:
+              typeof compactMetadata["pre_tokens"] === "number"
+                ? Math.max(0, Math.round(compactMetadata["pre_tokens"]))
+                : undefined,
+            timestamp: new Date().toISOString(),
+          });
+        }
         return;
       }
 
@@ -227,6 +242,20 @@ export class StreamCliInstance implements RuntimeInstance {
               typeof block["content"] === "string"
                 ? block["content"]
                 : JSON.stringify(block["content"] ?? "");
+            const truncated = contentText.length > 16_384;
+            const boundedOutput = truncated ? contentText.slice(-16_384) : contentText;
+            if (boundedOutput.length > 0) {
+              onEvent({
+                type: "tool_output",
+                threadId: input.threadId,
+                branchId: input.branchId,
+                turnId,
+                callId,
+                stream: isError ? "stderr" : "stdout",
+                chunk: boundedOutput,
+                timestamp: new Date().toISOString(),
+              });
+            }
             onEvent({
               type: "tool_finished",
               threadId: input.threadId,
@@ -235,6 +264,8 @@ export class StreamCliInstance implements RuntimeInstance {
               callId,
               status: isError ? "error" : "ok",
               summary: contentText.slice(0, 240),
+              output: boundedOutput || undefined,
+              outputTruncated: truncated || undefined,
               timestamp: new Date().toISOString(),
             });
           }

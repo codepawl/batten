@@ -348,3 +348,29 @@ export const QuestionMarkIcon = (props: IconProps) => (
     <path d="M12 19.5h.01" />
   </Svg>
 );
+
+export const CompactIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <path d="M4 12h16" />
+    <path d="M9 5 12 8l3-3" />
+    <path d="M9 19l3-3 3 3" />
+  </Svg>
+);
+
+export const SubagentIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <rect x="4" y="4" width="6.5" height="6.5" rx="2" />
+    <rect x="13.5" y="4" width="6.5" height="6.5" rx="2" />
+    <rect x="4" y="13.5" width="6.5" height="6.5" rx="2" />
+    <circle cx="16.75" cy="16.75" r="3.25" />
+  </Svg>
+);
+
+export const GlobeIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3 12h18" />
+    <path d="M12 3a14 14 0 0 1 0 18" />
+    <path d="M12 3a14 14 0 0 0 0 18" />
+  </Svg>
+);

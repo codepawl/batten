@@ -92,7 +92,12 @@ emit({ type: "result", subtype: "success", session_id: "claude-sess-123", usage:
       expect(firstText).toBe("BRIDGED");
       expect(firstEvents.some((event) => event.type === "reasoning_delta")).toBe(true);
       expect(firstEvents.some((event) => event.type === "tool_started")).toBe(true);
-      expect(firstEvents.some((event) => event.type === "tool_finished")).toBe(true);
+      expect(firstEvents.some((event) => event.type === "tool_output")).toBe(true);
+      const finished = firstEvents.find((event) => event.type === "tool_finished");
+      expect(finished?.type).toBe("tool_finished");
+      if (finished?.type === "tool_finished") {
+        expect(finished.output).toBe("# batten");
+      }
       const completed = firstEvents.find((event) => event.type === "turn_completed");
       expect(completed?.status).toBe("completed");
       expect(completed?.usage?.inputTokens).toBe(90);

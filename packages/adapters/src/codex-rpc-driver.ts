@@ -38,6 +38,72 @@ interface ActiveCodexTurn {
   additionalDirectories: string[];
   onEvent: (event: ThreadEvent) => void;
   resolveDone: () => void;
+  latestUsage: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+  } | null;
+  subagentStarts: Map<string, { role: string; model?: string; effort?: string; startedAtMs: number }>;
+}
+
+function countPatchDiffStats(patch: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of patch.split(/\r?\n/)) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      additions += 1;
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      deletions += 1;
+    }
+  }
+  return { additions, deletions };
+}
+
+function extractCodexWebSources(results: unknown): Array<{ title: string; url: string }> {
+  if (!Array.isArray(results)) {
+    return [];
+  }
+  const sources: Array<{ title: string; url: string }> = [];
+  const seen = new Set<string>();
+  for (const rawEntry of results) {
+    const entry = asRecord(rawEntry);
+    const url = typeof entry["url"] === "string" ? entry["url"].trim() : "";
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) {
+      continue;
+    }
+    seen.add(url);
+    const title =
+      typeof entry["title"] === "string" && entry["title"].trim().length > 0
+        ? entry["title"].trim()
+        : url;
+    sources.push({ title, url });
+    if (sources.length >= 16) {
+      break;
+    }
+  }
+  return sources;
+}
+
+function extractCodexMcpText(result: Record<string, unknown>): string {
+  const blocks = Array.isArray(result["content"]) ? result["content"] : [];
+  const parts: string[] = [];
+  for (const rawBlock of blocks) {
+    const block = asRecord(rawBlock);
+    if (typeof block["text"] === "string" && block["text"].length > 0) {
+      parts.push(block["text"]);
+    }
+  }
+  if (parts.length > 0) {
+    return parts.join("\n");
+  }
+  if (result["structuredContent"] !== undefined) {
+    try {
+      return JSON.stringify(result["structuredContent"], null, 2);
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }
 
 function mapExecutionModeToCodexPolicy(mode: ExecutionMode): string {
@@ -172,6 +238,8 @@ export class CodexRpcInstance implements RuntimeInstance {
       additionalDirectories,
       onEvent,
       resolveDone,
+      latestUsage: null,
+      subagentStarts: new Map(),
     };
 
     const chosenModel = input.model ?? this.profile.defaultModel;
@@ -300,6 +368,43 @@ export class CodexRpcInstance implements RuntimeInstance {
       return;
     }
 
+    if (notification.method === "thread/tokenUsage/updated") {
+      const tokenUsage = asRecord(params["tokenUsage"]);
+      const total = asRecord(tokenUsage["total"]);
+      const last = asRecord(tokenUsage["last"]);
+      const source = typeof total["inputTokens"] === "number" ? total : last;
+      const inputTokens =
+        typeof source["inputTokens"] === "number" ? Math.max(0, Math.round(source["inputTokens"])) : 0;
+      const outputTokens =
+        typeof source["outputTokens"] === "number" ? Math.max(0, Math.round(source["outputTokens"])) : 0;
+      const cachedTokens =
+        typeof source["cachedInputTokens"] === "number"
+          ? Math.max(0, Math.round(source["cachedInputTokens"]))
+          : 0;
+      if (inputTokens > 0 || outputTokens > 0 || cachedTokens > 0) {
+        turn.latestUsage = { inputTokens, outputTokens, cachedTokens };
+      }
+      return;
+    }
+
+    if (notification.method === "item/mcpToolCall/progress") {
+      const callId = typeof params["itemId"] === "string" ? params["itemId"] : "unknown";
+      const message = typeof params["message"] === "string" ? params["message"] : "";
+      if (message.length > 0) {
+        turn.onEvent({
+          type: "tool_output",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          callId,
+          stream: "stdout",
+          chunk: `${message}\n`,
+          timestamp,
+        });
+      }
+      return;
+    }
+
     if (notification.method === "item/commandExecution/outputDelta") {
       const delta = typeof params["delta"] === "string" ? params["delta"] : "";
       const callId =
@@ -347,6 +452,58 @@ export class CodexRpcInstance implements RuntimeInstance {
           arguments: {},
           timestamp,
         });
+      } else if (itemType === "webSearch") {
+        const action = asRecord(item["action"]);
+        const query =
+          typeof item["query"] === "string" && item["query"].trim().length > 0
+            ? item["query"].trim()
+            : typeof action["query"] === "string"
+              ? action["query"].trim()
+              : "";
+        turn.onEvent({
+          type: "tool_started",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          callId,
+          toolName: "web_search",
+          arguments: query ? { query } : {},
+          timestamp,
+        });
+      } else if (itemType === "mcpToolCall") {
+        const serverName = typeof item["server"] === "string" ? item["server"] : "mcp";
+        const toolName = typeof item["tool"] === "string" ? item["tool"] : "tool";
+        turn.onEvent({
+          type: "tool_started",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          callId,
+          toolName: `${serverName}.${toolName}`,
+          arguments: asRecord(item["arguments"]),
+          timestamp,
+        });
+      } else if (itemType === "collabAgentToolCall") {
+        const role =
+          typeof item["tool"] === "string" && item["tool"].length > 0
+            ? item["tool"]
+            : "Subagent";
+        const model = typeof item["model"] === "string" ? item["model"] : undefined;
+        const effort =
+          typeof item["reasoningEffort"] === "string" ? item["reasoningEffort"] : undefined;
+        turn.subagentStarts.set(callId, { role, model, effort, startedAtMs: Date.now() });
+        turn.onEvent({
+          type: "subagent_event",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          subagentId: callId,
+          role,
+          model,
+          effort,
+          status: "started",
+          timestamp,
+        });
       }
       return;
     }
@@ -379,6 +536,7 @@ export class CodexRpcInstance implements RuntimeInstance {
             typeof change["path"] === "string" ? change["path"] : "unknown";
           const patchText =
             typeof change["diff"] === "string" ? change["diff"] : "";
+          const { additions, deletions } = countPatchDiffStats(patchText);
           turn.onEvent({
             type: "file_diff",
             threadId: turn.threadId,
@@ -386,8 +544,8 @@ export class CodexRpcInstance implements RuntimeInstance {
             turnId: turn.turnId,
             filePath,
             patch: patchText,
-            additions: 0,
-            deletions: 0,
+            additions,
+            deletions,
             timestamp,
           });
         }
@@ -399,6 +557,84 @@ export class CodexRpcInstance implements RuntimeInstance {
           callId,
           status: "ok",
           summary: `${changes.length} file(s)`,
+          timestamp,
+        });
+      } else if (itemType === "webSearch") {
+        const query = typeof item["query"] === "string" ? item["query"] : "";
+        const sources = extractCodexWebSources(item["results"]);
+        turn.onEvent({
+          type: "tool_finished",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          callId,
+          status: "ok",
+          summary: query,
+          sources: sources.length > 0 ? sources : undefined,
+          timestamp,
+        });
+      } else if (itemType === "mcpToolCall") {
+        const statusText = typeof item["status"] === "string" ? item["status"] : "completed";
+        const errorRecord = asRecord(item["error"]);
+        const errorText = typeof errorRecord["message"] === "string" ? errorRecord["message"] : "";
+        const resultText = extractCodexMcpText(asRecord(item["result"]));
+        const outputText = errorText || resultText;
+        const truncated = outputText.length > 16_384;
+        const finalOutput = truncated ? outputText.slice(-16_384) : outputText;
+        turn.onEvent({
+          type: "tool_finished",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          callId,
+          status: statusText === "failed" ? "error" : "ok",
+          summary: errorText || finalOutput.slice(0, 200),
+          output: finalOutput || undefined,
+          outputTruncated: truncated || undefined,
+          timestamp,
+        });
+      } else if (itemType === "contextCompaction") {
+        turn.onEvent({
+          type: "context_compacted",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          summary: "Context automatically compacted",
+          timestamp,
+        });
+      } else if (itemType === "collabAgentToolCall") {
+        const started = turn.subagentStarts.get(callId);
+        turn.subagentStarts.delete(callId);
+        const role =
+          started?.role ??
+          (typeof item["tool"] === "string" && item["tool"].length > 0 ? item["tool"] : "Subagent");
+        const model = started?.model ?? (typeof item["model"] === "string" ? item["model"] : undefined);
+        const effort =
+          started?.effort ??
+          (typeof item["reasoningEffort"] === "string" ? item["reasoningEffort"] : undefined);
+        const statusText = typeof item["status"] === "string" ? item["status"] : "completed";
+        const statesRecord = asRecord(item["agentsStates"]);
+        const messages: string[] = [];
+        for (const stateValue of Object.values(statesRecord)) {
+          const stateRec = asRecord(stateValue);
+          if (typeof stateRec["message"] === "string" && stateRec["message"].trim().length > 0) {
+            messages.push(stateRec["message"].trim());
+          }
+        }
+        const finalText = messages.join("\n\n") || (typeof item["prompt"] === "string" ? item["prompt"] : "");
+        const durationMs = started ? Math.max(0, Date.now() - started.startedAtMs) : undefined;
+        turn.onEvent({
+          type: "subagent_event",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          subagentId: callId,
+          role,
+          model,
+          effort,
+          status: statusText === "failed" || statusText === "interrupted" ? "failed" : "completed",
+          finalText: finalText || undefined,
+          durationMs,
           timestamp,
         });
       }
@@ -427,6 +663,7 @@ export class CodexRpcInstance implements RuntimeInstance {
             : statusText === "failed"
               ? "failed"
               : "completed",
+        usage: turn.latestUsage ?? undefined,
         errorMessage,
         timestamp,
       });

@@ -3,23 +3,37 @@ import {
   formatProviderDisplayName,
 } from "@batten/protocol";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  buildTurnSteps,
+  classifyToolCategory,
+  extractWebSources,
+  formatWorkedDuration,
+  isQuotaLimitError,
+  type TimelineToolEntry,
+  type TurnStep,
+} from "../lib/timeline-groups";
 import type { SessionNode, StreamingTurnState } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
+  CompactIcon,
   CopyIcon,
   CornerDownRightIcon,
   EditIcon,
   FileIcon,
   ForkIcon,
+  GlobeIcon,
   MoreIcon,
   RetryIcon,
   SpinnerIcon,
+  SubagentIcon,
+  TerminalIcon,
   UndoIcon,
 } from "./Icons";
 import { AskingPanel } from "./AskingPanel";
@@ -42,14 +56,9 @@ type TimelineItem =
       kind: "assistant_group";
       anchorNode: SessionNode;
       assistantNode: SessionNode | null;
-      toolCalls: Array<{
-        callId: string;
-        toolName: string;
-        target: string;
-        status: string;
-        summary: string;
-      }>;
+      toolCalls: TimelineToolEntry[];
       diffs: SessionNode[];
+      steps: TurnStep[];
     }
   | { id: string; kind: "streaming"; streaming: StreamingTurnState };
 
@@ -69,6 +78,10 @@ function summarizeToolTarget(args: Record<string, unknown>): string {
       return value.trim();
     }
   }
+  const paths = args["paths"];
+  if (Array.isArray(paths) && typeof paths[0] === "string") {
+    return paths[0];
+  }
   return "";
 }
 
@@ -77,14 +90,9 @@ function groupNodesIntoTimeline(
   streaming: StreamingTurnState | null,
 ): TimelineItem[] {
   const items: TimelineItem[] = [];
-  let pendingTools: Array<{
-    callId: string;
-    toolName: string;
-    target: string;
-    status: string;
-    summary: string;
-  }> = [];
+  let pendingTools: TimelineToolEntry[] = [];
   let pendingDiffs: SessionNode[] = [];
+  let pendingStepNodes: SessionNode[] = [];
   let pendingAnchor: SessionNode | null = null;
 
   const flushPendingGroup = (assistantNode: SessionNode | null) => {
@@ -92,6 +100,7 @@ function groupNodesIntoTimeline(
     if (!anchor) {
       return;
     }
+    const steps = buildTurnSteps(pendingTools, pendingDiffs, pendingStepNodes);
     items.push({
       id: anchor.id,
       kind: "assistant_group",
@@ -99,9 +108,11 @@ function groupNodesIntoTimeline(
       assistantNode,
       toolCalls: pendingTools,
       diffs: pendingDiffs,
+      steps,
     });
     pendingTools = [];
     pendingDiffs = [];
+    pendingStepNodes = [];
     pendingAnchor = null;
   };
 
@@ -118,13 +129,19 @@ function groupNodesIntoTimeline(
     }
     if (node.kind === "tool_call") {
       pendingAnchor = pendingAnchor ?? node;
+      pendingStepNodes.push(node);
       const args = (node.payload["arguments"] as Record<string, unknown>) ?? {};
+      const toolName = String(node.payload["toolName"] ?? "tool");
       pendingTools.push({
         callId: String(node.payload["callId"] ?? node.id),
-        toolName: String(node.payload["toolName"] ?? "tool"),
+        toolName,
+        category: classifyToolCategory(toolName),
         target: summarizeToolTarget(args),
         status: "running",
         summary: "",
+        output: "",
+        outputTruncated: false,
+        sources: [],
       });
       continue;
     }
@@ -134,13 +151,36 @@ function groupNodesIntoTimeline(
       const matching = pendingTools.find((entry) => entry.callId === callId);
       if (matching) {
         matching.status = String(node.payload["status"] ?? "ok");
+        matching.exitCode =
+          typeof node.payload["exitCode"] === "number" ? node.payload["exitCode"] : undefined;
         matching.summary = String(node.payload["summary"] ?? "");
+        matching.output = typeof node.payload["output"] === "string" ? node.payload["output"] : "";
+        matching.outputTruncated = Boolean(node.payload["outputTruncated"]);
+        if (matching.category === "web_search") {
+          matching.sources = extractWebSources(
+            node.payload["sources"],
+            matching.output || matching.summary,
+          );
+        }
       }
       continue;
     }
     if (node.kind === "file_diff") {
       pendingAnchor = pendingAnchor ?? node;
       pendingDiffs.push(node);
+      pendingStepNodes.push(node);
+      continue;
+    }
+    if (node.kind === "system_note") {
+      const subtype = String(node.payload["subtype"] ?? "");
+      if (
+        subtype === "assistant_step" ||
+        subtype === "context_compacted" ||
+        subtype === "subagent_run"
+      ) {
+        pendingAnchor = pendingAnchor ?? node;
+        pendingStepNodes.push(node);
+      }
       continue;
     }
     if (node.kind === "assistant_message") {
@@ -161,6 +201,9 @@ export function ChatCanvas() {
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
+  const [expandedToolDetails, setExpandedToolDetails] = createSignal<Record<string, boolean>>({});
+  const [expandedSubagents, setExpandedSubagents] = createSignal<Record<string, boolean>>({});
+  const [expandedWorked, setExpandedWorked] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
   const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
     null,
@@ -446,6 +489,17 @@ export function ChatCanvas() {
     const assistant = item.assistantNode;
     const text = assistant ? String(assistant.payload["text"] ?? "") : "";
     const reasoning = assistant ? String(assistant.payload["reasoning"] ?? "") : "";
+    const errorMessage = assistant ? String(assistant.payload["errorMessage"] ?? "").trim() : "";
+    const assistantStatus = assistant ? String(assistant.payload["status"] ?? "completed") : "completed";
+    const isFailed = assistantStatus === "failed" || errorMessage.length > 0;
+    const isQuotaError = isQuotaLimitError(errorMessage);
+    const workedLabel = assistant
+      ? formatWorkedDuration(
+          typeof assistant.payload["durationMs"] === "number"
+            ? assistant.payload["durationMs"]
+            : null,
+        )
+      : null;
     const modelLabel = assistant?.model ? formatModelDisplayName(assistant.model) : providerDisplayName(assistant?.profileId ?? null);
     const matchedProfile = (battenStore.state.providers?.profiles ?? []).find(
       (entry) => entry.id === assistant?.profileId,
@@ -473,11 +527,353 @@ export function ChatCanvas() {
     };
     const totalAdds = item.diffs.reduce((sum, entry) => sum + Number(entry.payload["additions"] ?? 0), 0);
     const totalDels = item.diffs.reduce((sum, entry) => sum + Number(entry.payload["deletions"] ?? 0), 0);
-    const isToolsExpanded = () => expandedTools()[item.id] ?? true;
+    const hasSteps = item.steps.length > 0;
+    const defaultWorkedExpanded =
+      item.steps.length <= 2 && item.toolCalls.length <= 3;
+    const isWorkedExpanded = () => expandedWorked()[item.id] ?? defaultWorkedExpanded;
     const isReasonExpanded = () => Boolean(expandedReasoning()[item.id]);
+
+    const renderToolDetailCard = (tool: TimelineToolEntry) => {
+      const isExpanded = () => Boolean(expandedToolDetails()[tool.callId]);
+      const toggleDetail = () =>
+        setExpandedToolDetails((previous) => ({ ...previous, [tool.callId]: !previous[tool.callId] }));
+      const isCommand = tool.category === "command";
+      const isEdit = tool.category === "file_edit" && Boolean(tool.diff);
+      const isSearch = tool.category === "web_search";
+      const displayTarget =
+        tool.target || (isSearch ? tool.summary : tool.toolName);
+      const hasBody =
+        (isCommand && (tool.output.length > 0 || tool.target.length > 0)) ||
+        isEdit ||
+        (isSearch && tool.sources.length > 0) ||
+        tool.output.length > 0;
+
+      return (
+        <div class="flex flex-col gap-1.5">
+          <button
+            type="button"
+            disabled={!hasBody}
+            aria-expanded={hasBody ? isExpanded() : undefined}
+            onClick={() => {
+              if (hasBody) {
+                toggleDetail();
+              }
+            }}
+            class={`w-full px-1 py-0.5 flex items-center gap-2 text-left text-[12.5px] transition-colors rounded-control ${
+              hasBody ? "hover:text-fg text-muted cursor-pointer" : "text-muted cursor-default"
+            }`}
+          >
+            <Show when={isCommand}>
+              <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+            </Show>
+            <Show when={isEdit}>
+              <FileIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+            </Show>
+            <Show when={isSearch}>
+              <GlobeIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+            </Show>
+            <Show when={!isCommand && !isEdit && !isSearch}>
+              <span class="w-3.5 h-3.5 flex items-center justify-center font-mono text-[10px] text-subtle shrink-0">
+                •
+              </span>
+            </Show>
+            <span class="truncate flex-1 min-w-0 font-mono text-[12px]">
+              <Show when={isCommand}>
+                <span class={tool.status === "error" || tool.status === "blocked" ? "text-bad" : ""}>
+                  {tool.status === "error" || tool.status === "blocked" ? "Command failed " : "Ran "}
+                </span>
+              </Show>
+              <Show when={isEdit && tool.diff}>
+                <span>
+                  {tool.diff!.deletions === 0 && tool.diff!.additions > 0 ? "Created " : "Edited "}
+                  {tool.diff!.filePath}{" "}
+                  <span class="text-ok">+{tool.diff!.additions}</span>{" "}
+                  <span class="text-bad">-{tool.diff!.deletions}</span>
+                </span>
+              </Show>
+              <Show when={isSearch}>
+                <span class="font-sans text-[12.5px]">
+                  Searched the web for &ldquo;{displayTarget}&rdquo;
+                </span>
+              </Show>
+              <Show when={!isEdit && !isSearch}>
+                <span>{displayTarget}</span>
+              </Show>
+            </span>
+            <Show when={!isCommand && (tool.status === "error" || tool.status === "blocked")}>
+              <span class="text-[11px] font-mono text-bad shrink-0">{tool.status}</span>
+            </Show>
+            <Show when={hasBody}>
+              <Show when={isExpanded()} fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-subtle shrink-0" />}>
+                <ChevronDownIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
+              </Show>
+            </Show>
+          </button>
+
+          <Show when={hasBody && isExpanded()}>
+            <Show when={isCommand}>
+              <div class="rounded-card border border-line bg-surface-2/50 overflow-hidden flex flex-col">
+                <div class="px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted">
+                  <span>Shell</span>
+                  <button
+                    type="button"
+                    aria-label="Copy command output"
+                    onClick={() => copyText(tool.output ? `$ ${tool.target}\n${tool.output}` : tool.target)}
+                    class="w-6 h-6 rounded-control hover:bg-surface-hover hover:text-fg flex items-center justify-center transition-colors"
+                  >
+                    <CopyIcon class="w-3 h-3" />
+                  </button>
+                </div>
+                <pre class="px-3 pb-2.5 font-mono text-[11.5px] leading-relaxed text-fg overflow-auto max-h-60 whitespace-pre-wrap break-words batten-scroll-contain">
+                  <Show when={tool.target}>
+                    <span class="text-muted">$ {tool.target}{"\n"}</span>
+                  </Show>
+                  {tool.output || "(no output)"}
+                  <Show when={tool.outputTruncated}>
+                    <span class="text-subtle">{"\n"}... output truncated to last 16 KB</span>
+                  </Show>
+                </pre>
+                <div class="px-3 py-1.5 flex items-center justify-end gap-1.5 text-[11.5px] font-medium">
+                  <Show
+                    when={tool.status === "ok"}
+                    fallback={
+                      <span class="text-bad">
+                        {tool.status === "blocked"
+                          ? "Blocked by guard"
+                          : `Failed${tool.exitCode !== undefined ? ` (exit ${tool.exitCode})` : ""}`}
+                      </span>
+                    }
+                  >
+                    <CheckIcon class="w-3 h-3 text-ok" />
+                    <span class="text-muted">Success</span>
+                  </Show>
+                </div>
+              </div>
+            </Show>
+
+            <Show when={isEdit && tool.diff}>
+              <div class="rounded-card border border-line bg-surface overflow-hidden flex flex-col">
+                <div class="px-3 py-1.5 bg-surface-2/60 flex items-center justify-between gap-2 text-[11.5px]">
+                  <div class="flex items-center gap-2 font-mono min-w-0">
+                    <span class="font-medium text-fg truncate">{tool.diff!.filePath}</span>
+                    <span class="text-ok shrink-0">+{tool.diff!.additions}</span>
+                    <span class="text-bad shrink-0">-{tool.diff!.deletions}</span>
+                  </div>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        battenStore.setState("inspectorOpen", true);
+                        battenStore.setState("inspectorTab", "diff");
+                      }}
+                      class="rounded-pill px-2 py-0.5 text-[11px] font-medium text-muted hover:text-fg hover:bg-surface-hover transition-colors"
+                    >
+                      Diff pane
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Copy patch"
+                      onClick={() => copyText(tool.diff!.patch)}
+                      class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                    >
+                      <CopyIcon class="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                <div class="font-mono text-[11px] leading-relaxed bg-code-bg py-1.5 overflow-auto max-h-64 batten-scroll-contain">
+                  <For each={tool.diff!.patch.split(/\r?\n/).slice(0, 200)}>
+                    {(line) => {
+                      const isMeta =
+                        line.startsWith("diff ") ||
+                        line.startsWith("index ") ||
+                        line.startsWith("---") ||
+                        line.startsWith("+++");
+                      if (isMeta) {
+                        return null;
+                      }
+                      const isAdd = line.startsWith("+");
+                      const isDel = line.startsWith("-");
+                      const isHunk = line.startsWith("@@");
+                      return (
+                        <div
+                          class={`px-3 whitespace-pre ${
+                            isHunk
+                              ? "text-subtle"
+                              : isAdd
+                                ? "bg-ok/[0.08] text-fg"
+                                : isDel
+                                  ? "bg-bad/[0.08] text-bad"
+                                  : "text-muted"
+                          }`}
+                        >
+                          {line || " "}
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </div>
+            </Show>
+
+            <Show when={isSearch && tool.sources.length > 0}>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5">
+                <For each={tool.sources}>
+                  {(source) => (
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`${source.title} (${source.domain})`}
+                      class="rounded-control bg-surface-2/70 hover:bg-surface-hover px-2 py-1.5 flex items-center gap-1.5 text-[11.5px] text-fg transition-colors min-w-0"
+                    >
+                      <span class="w-4 h-4 rounded-[4px] bg-surface text-muted font-mono text-[10px] font-medium flex items-center justify-center shrink-0 uppercase">
+                        {source.domain.charAt(0)}
+                      </span>
+                      <span class="truncate">{source.title}</span>
+                    </a>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <Show when={!isCommand && !isEdit && !isSearch && tool.output.length > 0}>
+              <pre class="rounded-control bg-code-bg px-3 py-2 font-mono text-[11px] text-fg overflow-auto max-h-48 whitespace-pre-wrap break-words batten-scroll-contain">
+                {tool.output}
+              </pre>
+            </Show>
+          </Show>
+        </div>
+      );
+    };
+
+    const renderStep = (step: TurnStep) => {
+      if (step.kind === "narrative") {
+        return <MarkdownBlock markdown={step.text} />;
+      }
+      if (step.kind === "compaction") {
+        return (
+          <div class="flex items-center gap-2 text-[12px] text-subtle py-0.5">
+            <CompactIcon class="w-3.5 h-3.5 shrink-0" />
+            <span>{step.summary}</span>
+          </div>
+        );
+      }
+      if (step.kind === "subagent") {
+        const isExpanded = () => Boolean(expandedSubagents()[step.id]);
+        const isError = step.run.status === "failed";
+        return (
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center gap-2 text-[12.5px]">
+              <button
+                type="button"
+                aria-expanded={isExpanded()}
+                onClick={() =>
+                  setExpandedSubagents((previous) => ({
+                    ...previous,
+                    [step.id]: !previous[step.id],
+                  }))
+                }
+                class="flex items-center gap-1.5 text-muted hover:text-fg transition-colors"
+              >
+                <SubagentIcon class={`w-3.5 h-3.5 shrink-0 ${isError ? "text-bad" : "text-info"}`} />
+                <span class="font-medium">
+                  {step.run.role} {isError ? "failed" : "finished"}
+                </span>
+                <Show
+                  when={isExpanded()}
+                  fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-subtle" />}
+                >
+                  <ChevronDownIcon class="w-3.5 h-3.5 text-subtle" />
+                </Show>
+              </button>
+              <button
+                type="button"
+                onClick={() => battenStore.openSubagentInspector(step.run.subagentId)}
+                class="text-[11.5px] text-info hover:underline transition-colors"
+              >
+                Open
+              </button>
+            </div>
+            <Show when={isExpanded()}>
+              <div class="pl-5 flex flex-col gap-1 text-[12px] text-subtle">
+                <div class="flex items-center gap-2">
+                  <SubagentIcon class="w-3 h-3 text-info shrink-0" />
+                  <span>{step.run.role} started working</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => battenStore.openSubagentInspector(step.run.subagentId)}
+                  class="flex items-center gap-2 text-left hover:text-fg transition-colors"
+                >
+                  <SubagentIcon class={`w-3 h-3 shrink-0 ${isError ? "text-bad" : "text-info"}`} />
+                  <span>
+                    {step.run.role} {isError ? "failed" : "finished"}
+                    {step.run.durationMs
+                      ? ` (${formatWorkedDuration(step.run.durationMs)?.replace("Worked for ", "")})`
+                      : ""}
+                  </span>
+                </button>
+              </div>
+            </Show>
+          </div>
+        );
+      }
+      const isClusterExpanded = () => expandedTools()[step.id] ?? false;
+      return (
+        <div class="flex flex-col gap-1">
+          <button
+            type="button"
+            aria-expanded={isClusterExpanded()}
+            onClick={() =>
+              setExpandedTools((previous) => ({
+                ...previous,
+                [step.id]: !isClusterExpanded(),
+              }))
+            }
+            class="self-start flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg transition-colors"
+          >
+            <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
+            <span>{step.summary}</span>
+            <Show
+              when={isClusterExpanded()}
+              fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-subtle" />}
+            >
+              <ChevronDownIcon class="w-3.5 h-3.5 text-subtle" />
+            </Show>
+          </button>
+          <Show when={isClusterExpanded()}>
+            <div class="pl-4 flex flex-col gap-1.5">
+              <For each={step.entries}>{(entry) => renderToolDetailCard(entry)}</For>
+            </div>
+          </Show>
+        </div>
+      );
+    };
 
     return (
       <div class="group flex flex-col gap-2.5 w-full">
+        <Show when={workedLabel && hasSteps}>
+          <button
+            type="button"
+            aria-expanded={isWorkedExpanded()}
+            onClick={() =>
+              setExpandedWorked((previous) => ({
+                ...previous,
+                [item.id]: !isWorkedExpanded(),
+              }))
+            }
+            class="self-start flex items-center gap-1 text-[12px] text-subtle hover:text-fg transition-colors"
+          >
+            <span>{workedLabel}</span>
+            <Show
+              when={isWorkedExpanded()}
+              fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+            >
+              <ChevronDownIcon class="w-3.5 h-3.5" />
+            </Show>
+          </button>
+        </Show>
+
         <Show when={reasoning.trim().length > 0}>
           <div class="flex flex-col gap-1">
             <button
@@ -500,55 +896,63 @@ export function ChatCanvas() {
           </div>
         </Show>
 
-        <Show when={item.toolCalls.length > 0}>
-          <div class="flex flex-col gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                setExpandedTools((previous) => ({ ...previous, [item.id]: !isToolsExpanded() }))
-              }
-              class="self-start flex items-center gap-1.5 text-[12.5px] font-medium text-fg"
-            >
-              <Show when={isToolsExpanded()} fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted" />}>
-                <ChevronDownIcon class="w-3.5 h-3.5 text-muted" />
-              </Show>
-              <span>
-                {item.toolCalls.length} tool {item.toolCalls.length === 1 ? "call" : "calls"}
-              </span>
-              <span class="text-subtle font-normal">
-                ({Array.from(new Set(item.toolCalls.map((tool) => tool.toolName))).slice(0, 3).join(", ")})
-              </span>
-            </button>
-            <Show when={isToolsExpanded()}>
-              <div class="pl-4 flex flex-col gap-1">
-                <For each={item.toolCalls}>
-                  {(tool) => (
-                    <div class="rounded-control bg-code-bg px-3 py-1 flex items-center justify-between gap-2 font-mono text-[11.5px]">
-                      <span class="text-fg truncate">
-                        <span class="text-muted mr-2">{tool.toolName}</span>
-                        {tool.target || tool.summary}
-                      </span>
-                      <span
-                        class={`shrink-0 ${
-                          tool.status === "ok"
-                            ? "text-ok"
-                            : tool.status === "error" || tool.status === "blocked"
-                              ? "text-bad"
-                              : "text-warn"
-                        }`}
-                      >
-                        {tool.status}
-                      </span>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </Show>
+        <Show when={hasSteps && (!workedLabel || isWorkedExpanded())}>
+          <div class="flex flex-col gap-2">
+            <For each={item.steps}>{(step) => renderStep(step)}</For>
           </div>
         </Show>
 
         <Show when={text.trim().length > 0}>
           <MarkdownBlock markdown={text} />
+        </Show>
+
+        <Show when={isFailed}>
+          <div class="rounded-card border border-bad/30 bg-bad/[0.06] px-3.5 py-3 flex flex-col gap-2.5">
+            <div class="flex items-start gap-2.5 min-w-0">
+              <AlertTriangleIcon class="w-4 h-4 text-bad shrink-0 mt-0.5" />
+              <div class="flex flex-col gap-0.5 min-w-0 flex-1">
+                <span class="text-[13px] font-medium text-fg">
+                  {isQuotaError ? "Usage limit reached" : "Turn failed"}
+                </span>
+                <span class="text-[12.5px] text-muted break-words">
+                  {errorMessage || "The assistant stopped unexpectedly before completing this reply."}
+                </span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetUser = findPrecedingUserNode();
+                  if (targetUser) {
+                    void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""));
+                  }
+                }}
+                class="rounded-pill bg-action text-action-fg px-3 py-1 text-[12px] font-medium hover:opacity-90 transition-opacity"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  battenStore.closeAllPopovers("model");
+                  battenStore.setState("modelPopoverOpen", true);
+                }}
+                class="rounded-pill bg-surface border border-line text-fg px-3 py-1 text-[12px] font-medium hover:border-fg/35 transition-colors"
+              >
+                Switch model
+              </button>
+              <Show when={isQuotaError}>
+                <button
+                  type="button"
+                  onClick={() => battenStore.openSettings("usage")}
+                  class="rounded-pill bg-surface border border-line text-fg px-3 py-1 text-[12px] font-medium hover:border-fg/35 transition-colors"
+                >
+                  Open Usage
+                </button>
+              </Show>
+            </div>
+          </div>
         </Show>
 
         <Show when={item.diffs.length > 0}>
@@ -730,7 +1134,16 @@ export function ChatCanvas() {
               return (
                 <div
                   data-index={virtualRow.index}
-                  ref={(element) => queueMicrotask(() => virtualizer.measureElement(element))}
+                  ref={(element) => {
+                    queueMicrotask(() => virtualizer.measureElement(element));
+                    if (typeof ResizeObserver !== "undefined") {
+                      const observer = new ResizeObserver(() => {
+                        virtualizer.measureElement(element);
+                      });
+                      observer.observe(element);
+                      onCleanup(() => observer.disconnect());
+                    }
+                  }}
                   style={{
                     position: "absolute",
                     top: "0",
@@ -808,6 +1221,35 @@ export function ChatCanvas() {
                           <Show when={hasReasoning() && isThinkingExpanded()}>
                             <div class="rounded-card bg-surface-2/80 border border-line/60 px-3 py-2 text-[12px] leading-relaxed text-muted whitespace-pre-wrap max-h-48 overflow-y-auto">
                               {live()?.reasoning}
+                            </div>
+                          </Show>
+                          <Show when={(live()?.compactedCount ?? 0) > 0}>
+                            <div class="flex items-center gap-2 text-[12px] text-subtle">
+                              <CompactIcon class="w-3.5 h-3.5 shrink-0" />
+                              <span>Context automatically compacted</span>
+                            </div>
+                          </Show>
+                          <Show when={(live()?.subagents.length ?? 0) > 0}>
+                            <div class="flex flex-col gap-1">
+                              <For each={live()?.subagents ?? []}>
+                                {(run) => (
+                                  <button
+                                    type="button"
+                                    onClick={() => battenStore.openSubagentInspector(run.subagentId)}
+                                    class="self-start flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg transition-colors"
+                                  >
+                                    <SubagentIcon class={`w-3.5 h-3.5 shrink-0 ${run.status === "failed" ? "text-bad" : "text-info"}`} />
+                                    <span>
+                                      {run.role}{" "}
+                                      {run.status === "started"
+                                        ? "started working"
+                                        : run.status === "failed"
+                                          ? "failed"
+                                          : "finished"}
+                                    </span>
+                                  </button>
+                                )}
+                              </For>
                             </div>
                           </Show>
                           <Show when={live()?.tools.length}>

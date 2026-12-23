@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutoApprovalEngine, TraceBus } from "@batten/core";
+import type { RuntimeDriver } from "@batten/protocol";
 import { GuardClient } from "./guard-client";
 import {
   buildTurnSystemPromptAppend,
@@ -2106,6 +2107,215 @@ for (const entry of events) {
       expect(nativeAppend).not.toContain("Global skill body");
       expect(nativeAppend).toContain("Be concise.");
     } finally {
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("persists tool_output, interleaved assistant_step, compaction, subagent_run, health.buildId, and verify/init", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-rich-"));
+    const providerDir = join(tempDirectory, "providers");
+    const workDir = join(tempDirectory, "repo");
+    mkdirSync(providerDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    writeFileSync(join(workDir, "bun.lock"), "", "utf8");
+    writeFileSync(
+      join(workDir, "package.json"),
+      JSON.stringify({ name: "demo", scripts: { test: "bun -e \"console.log('ok')\"" } }),
+      "utf8",
+    );
+
+    const richDriver: RuntimeDriver = {
+      kind: "native-llm",
+      async createInstance(profile) {
+        return {
+          profile,
+          vendorSessionId: "rich-1",
+          async startTurn(input, onEvent) {
+            const turnId = "turn-rich";
+            const ts = () => new Date().toISOString();
+            onEvent({
+              type: "turn_started",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              profileId: profile.id,
+              model: "demo-model",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "text_delta",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              delta: "Step one narrative.",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "tool_started",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: "c1",
+              toolName: "bash",
+              arguments: { command: "echo hi" },
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "tool_output",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: "c1",
+              stream: "stdout",
+              chunk: "hi\nthere\n",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "tool_finished",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: "c1",
+              status: "ok",
+              exitCode: 0,
+              summary: "echo hi",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "context_compacted",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              summary: "Context automatically compacted",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "subagent_event",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              subagentId: "sub-93",
+              role: "V93",
+              model: "gpt-6.3-astra",
+              effort: "medium",
+              status: "started",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "subagent_event",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              subagentId: "sub-93",
+              role: "V93",
+              model: "gpt-6.3-astra",
+              effort: "medium",
+              status: "completed",
+              finalText: "Subagent report body.",
+              durationMs: 1200,
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "text_delta",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              delta: "Final answer.",
+              timestamp: ts(),
+            });
+            onEvent({
+              type: "turn_completed",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              status: "completed",
+              timestamp: ts(),
+            });
+          },
+          async resolveApproval() {},
+          async cancel() {},
+          async dispose() {},
+        };
+      },
+    };
+
+    writeFileSync(
+      join(providerDir, "rich.toml"),
+      `id = "rich-demo"\nlabel = "Rich Demo"\ndriver = "native-llm"\nbaseUrl = "http://127.0.0.1:11434/v1"\napiFormat = "openai"\ndefaultModel = "demo-model"\n`,
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      dataDirectory: tempDirectory,
+      providerDirectories: [providerDir],
+      port: 0,
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+    daemon.driverRegistry.register(richDriver);
+    try {
+      const healthResponse = await fetch(`${daemon.url}/api/health`);
+      const healthJson = (await healthResponse.json()) as { ok: boolean; buildId?: string };
+      expect(healthJson.ok).toBe(true);
+      expect(typeof healthJson.buildId).toBe("string");
+      expect((healthJson.buildId ?? "").length).toBeGreaterThan(0);
+
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const createResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ title: "Rich timeline test", workingDirectory: workDir }),
+      });
+      const { thread } = (await createResponse.json()) as { thread: { id: string } };
+
+      const turnResponse = await fetch(`${daemon.url}/api/threads/${thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({ profileId: "rich-demo", prompt: "run rich" }),
+      });
+      expect(turnResponse.status).toBe(200);
+
+      const nodesResponse = await fetch(`${daemon.url}/api/threads/${thread.id}/nodes`, {
+        headers: { Cookie: cookie },
+      });
+      const { nodes } = (await nodesResponse.json()) as {
+        nodes: Array<{ kind: string; payload: Record<string, unknown> }>;
+      };
+
+      const stepNode = nodes.find(
+        (node) => node.kind === "system_note" && node.payload["subtype"] === "assistant_step",
+      );
+      expect(stepNode?.payload["text"]).toBe("Step one narrative.");
+
+      const toolResult = nodes.find((node) => node.kind === "tool_result");
+      expect(toolResult?.payload["output"]).toBe("hi\nthere\n");
+
+      const compaction = nodes.find(
+        (node) => node.kind === "system_note" && node.payload["subtype"] === "context_compacted",
+      );
+      expect(Boolean(compaction)).toBe(true);
+
+      const subagent = nodes.find(
+        (node) => node.kind === "system_note" && node.payload["subtype"] === "subagent_run",
+      );
+      expect(subagent?.payload["role"]).toBe("V93");
+      expect(subagent?.payload["text"]).toBe("Subagent report body.");
+
+      const assistant = nodes.find((node) => node.kind === "assistant_message");
+      expect(assistant?.payload["text"]).toBe("Final answer.");
+
+      const initVerifyResponse = await fetch(`${daemon.url}/api/threads/${thread.id}/verify/init`, {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: daemon.url },
+      });
+      expect(initVerifyResponse.status).toBe(200);
+      expect(existsSync(join(workDir, ".batten", "verify.toml"))).toBe(true);
+    } finally {
+      await daemon.close();
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });

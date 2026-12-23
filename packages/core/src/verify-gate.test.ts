@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceBus } from "./trace-bus";
-import { runVerifyGate } from "./verify-gate";
+import {
+  detectDefaultVerifyChecks,
+  loadVerifyConfig,
+  runVerifyGate,
+  writeDefaultVerifyConfig,
+} from "./verify-gate";
 
 describe("VerifyGate", () => {
   test("skips cleanly when .batten/verify.toml is absent", async () => {
@@ -69,6 +74,56 @@ required = true
       expect(timeoutReport.passed).toBe(false);
       expect(timeoutReport.results[0]?.timedOut).toBe(true);
       expect(traceBus.query({ kind: "verify_gate" }).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("auto-detects package.json checks, runs them when enabled, and writes verify.toml", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-verify-autodetect-"));
+    const traceBus = new TraceBus();
+    try {
+      writeFileSync(join(tempDir, "bun.lock"), "", "utf8");
+      writeFileSync(
+        join(tempDir, "sample.test.ts"),
+        `import { expect, test } from "bun:test"; test("ok", () => expect(1).toBe(1));\n`,
+        "utf8",
+      );
+      writeFileSync(
+        join(tempDir, "package.json"),
+        JSON.stringify({
+          name: "sample",
+          scripts: {
+            typecheck: "bun -e \"console.log('tc ok')\"",
+            lint: "bun -e \"console.log('lint ok')\"",
+            test: "bun -e \"console.log('test ok')\"",
+          },
+        }),
+        "utf8",
+      );
+
+      const detected = detectDefaultVerifyChecks(tempDir);
+      expect(detected.map((item) => item.name)).toEqual(["typecheck", "lint", "test"]);
+
+      const report = await runVerifyGate({
+        workingDirectory: tempDir,
+        autoDetect: true,
+        traceBus,
+      });
+      expect(report.configFound).toBe(false);
+      expect(report.source).toBe("auto_detected");
+      expect(report.passed).toBe(true);
+      expect(report.results.length).toBeGreaterThanOrEqual(1);
+      expect(report.results[0]?.name).toBe("typecheck");
+      expect(traceBus.query({ kind: "verify_gate" })).toHaveLength(1);
+
+      const savedPath = writeDefaultVerifyConfig(tempDir, detected.slice(0, 1));
+      const loaded = loadVerifyConfig(tempDir, savedPath);
+      expect(loaded.found).toBe(true);
+      if (loaded.found) {
+        expect(loaded.config.checks).toHaveLength(1);
+        expect(loaded.config.checks[0]?.name).toBe("typecheck");
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

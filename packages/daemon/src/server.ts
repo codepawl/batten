@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -29,6 +29,7 @@ import {
   collectProviderQuotas,
   DEFAULT_CRITIC_OPTIONS,
   deleteUserProviderProfile,
+  detectDefaultVerifyChecks,
   detectGitRepoRoot,
   forkThreadWithBridge,
   inspectProviderStatus,
@@ -41,6 +42,7 @@ import {
   syncMcpTargets,
   TraceBus,
   WorkspaceManager,
+  writeDefaultVerifyConfig,
   type BranchRecord,
   type CriticExecutionAdapter,
   type FallbackClassifier,
@@ -1079,9 +1081,16 @@ function serveStaticAsset(staticDir: string, pathname: string): Response | null 
   }
   const contentType =
     MIME_BY_EXTENSION[extname(targetFile).toLowerCase()] ?? "application/octet-stream";
+  const isHashedAsset = pathname.startsWith("/assets/");
+  const cacheControl = isHashedAsset
+    ? "public, max-age=31536000, immutable"
+    : "no-store, no-cache, must-revalidate";
   return new Response(Bun.file(targetFile), {
     status: 200,
-    headers: { "content-type": contentType },
+    headers: {
+      "content-type": contentType,
+      "cache-control": cacheControl,
+    },
   });
 }
 
@@ -1255,6 +1264,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   };
 
   const startedAtMs = Date.now();
+  const buildId = (() => {
+    if (staticDir) {
+      const indexPath = join(staticDir, "index.html");
+      if (existsSync(indexPath)) {
+        try {
+          return createHash("sha256")
+            .update(readFileSync(indexPath))
+            .digest("hex")
+            .slice(0, 12);
+        } catch {
+          // Fall through to timestamp-based ID.
+        }
+      }
+    }
+    return startedAtMs.toString(36);
+  })();
   const auth = new DaemonAuthManager(token);
   const store = new SqliteSessionStore(databasePath);
   const traceBus =
@@ -1650,6 +1675,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({
           ok: true,
           version: "0.1.0",
+          buildId,
           guardAvailable: guardClient.isAvailable(),
           providersCount: loadedProviders.profiles.length,
           drivers: driverRegistry.listKinds(),
@@ -2887,6 +2913,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
       }
 
+      const verifyInitMatch = /^\/api\/threads\/([^/]+)\/verify\/init$/.exec(pathname);
+      if (verifyInitMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(verifyInitMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const detected = detectDefaultVerifyChecks(thread.workingDirectory);
+        if (detected.length === 0) {
+          return reply({ error: "no_checks_detected" }, 400);
+        }
+        const configPath = writeDefaultVerifyConfig(thread.workingDirectory, detected);
+        return reply({ ok: true, configPath, checks: detected });
+      }
+
       const verifyMatch = /^\/api\/threads\/([^/]+)\/verify$/.exec(pathname);
       if (verifyMatch && request.method === "POST") {
         const threadId = decodeURIComponent(verifyMatch[1] ?? "");
@@ -2900,7 +2941,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             traceBus,
             threadId,
             branchId: thread.activeBranchId,
+            autoDetect: true,
           });
+          if (report.results.length > 0) {
+            store.appendNode({
+              threadId,
+              branchId: thread.activeBranchId,
+              kind: "system_note",
+              profileId: null,
+              model: null,
+              searchText: report.passed ? "checks passed" : "checks failed",
+              payload: {
+                subtype: "verify_report",
+                report,
+              },
+            });
+          }
           broadcast({
             type: "verify_completed",
             threadId,
@@ -3269,6 +3325,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         const waitForCompletion = requestUrl.searchParams.get("wait") === "true";
         const collectedEvents: ThreadEvent[] = [];
         let assistantText = "";
+        let currentTextSegment = "";
+        let hasStepsInTurn = false;
         let reasoningText = "";
         let finalStatus: "completed" | "cancelled" | "failed" = "completed";
         let finalUsage:
@@ -3276,6 +3334,35 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           | undefined;
         let finalErrorMessage: string | undefined;
         let mutatedFilesInTurn = false;
+        let emittedFileDiffInTurn = false;
+        const toolOutputs = new Map<string, { text: string; truncated: boolean }>();
+        const activeSubagents = new Map<
+          string,
+          { role: string; model?: string; effort?: string; startedAtMs: number; text: string }
+        >();
+        const MAX_TOOL_OUTPUT_CHARS = 16_384;
+
+        const flushNarrativeStep = (turnId: string): void => {
+          const segment = currentTextSegment.trim();
+          if (segment.length === 0) {
+            return;
+          }
+          currentTextSegment = "";
+          hasStepsInTurn = true;
+          store.appendNode({
+            threadId,
+            branchId,
+            kind: "system_note",
+            profileId: bodyResult.data.profileId,
+            model: bodyResult.data.model ?? null,
+            searchText: segment.slice(0, 240),
+            payload: {
+              subtype: "assistant_step",
+              turnId,
+              text: segment,
+            },
+          });
+        };
 
         const turnStartedAt = performance.now();
         const turnPromise = instance
@@ -3304,9 +3391,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               collectedEvents.push(event);
               if (event.type === "text_delta") {
                 assistantText += event.delta;
+                currentTextSegment += event.delta;
               } else if (event.type === "reasoning_delta") {
                 reasoningText += event.delta;
               } else if (event.type === "tool_started") {
+                flushNarrativeStep(event.turnId);
+                hasStepsInTurn = true;
                 if (isFileMutationTool(event.toolName)) {
                   mutatedFilesInTurn = true;
                 }
@@ -3324,7 +3414,41 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                     arguments: event.arguments,
                   },
                 });
+              } else if (event.type === "tool_output") {
+                const previous = toolOutputs.get(event.callId) ?? { text: "", truncated: false };
+                const combined = previous.text + event.chunk;
+                if (combined.length > MAX_TOOL_OUTPUT_CHARS) {
+                  toolOutputs.set(event.callId, {
+                    text: combined.slice(-MAX_TOOL_OUTPUT_CHARS),
+                    truncated: true,
+                  });
+                } else {
+                  toolOutputs.set(event.callId, {
+                    text: combined,
+                    truncated: previous.truncated,
+                  });
+                }
               } else if (event.type === "tool_finished") {
+                const buffered = toolOutputs.get(event.callId);
+                toolOutputs.delete(event.callId);
+                const resolvedOutput = event.output ?? buffered?.text;
+                const resolvedTruncated = event.outputTruncated ?? buffered?.truncated ?? false;
+                const resultPayload: Record<string, unknown> = {
+                  turnId: event.turnId,
+                  callId: event.callId,
+                  status: event.status,
+                  exitCode: event.exitCode,
+                  summary: event.summary,
+                };
+                if (resolvedOutput && resolvedOutput.length > 0) {
+                  resultPayload["output"] = resolvedOutput;
+                }
+                if (resolvedTruncated) {
+                  resultPayload["outputTruncated"] = true;
+                }
+                if (event.sources && event.sources.length > 0) {
+                  resultPayload["sources"] = event.sources;
+                }
                 store.appendNode({
                   threadId,
                   branchId,
@@ -3332,16 +3456,71 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   profileId: bodyResult.data.profileId,
                   model: bodyResult.data.model ?? null,
                   searchText: event.summary,
+                  payload: resultPayload,
+                });
+              } else if (event.type === "context_compacted") {
+                flushNarrativeStep(event.turnId);
+                hasStepsInTurn = true;
+                store.appendNode({
+                  threadId,
+                  branchId,
+                  kind: "system_note",
+                  profileId: bodyResult.data.profileId,
+                  model: bodyResult.data.model ?? null,
+                  searchText: "Context automatically compacted",
                   payload: {
+                    subtype: "context_compacted",
                     turnId: event.turnId,
-                    callId: event.callId,
-                    status: event.status,
-                    exitCode: event.exitCode,
-                    summary: event.summary,
+                    summary: event.summary ?? "Context automatically compacted",
+                    tokensBefore: event.tokensBefore,
+                    tokensAfter: event.tokensAfter,
                   },
                 });
+              } else if (event.type === "subagent_event") {
+                if (event.status === "started") {
+                  flushNarrativeStep(event.turnId);
+                  hasStepsInTurn = true;
+                  activeSubagents.set(event.subagentId, {
+                    role: event.role,
+                    model: event.model,
+                    effort: event.effort,
+                    startedAtMs: Date.now(),
+                    text: "",
+                  });
+                } else if (event.status === "delta") {
+                  const existing = activeSubagents.get(event.subagentId);
+                  if (existing && event.textDelta) {
+                    existing.text = (existing.text + event.textDelta).slice(-MAX_TOOL_OUTPUT_CHARS);
+                  }
+                } else {
+                  const existing = activeSubagents.get(event.subagentId);
+                  activeSubagents.delete(event.subagentId);
+                  const finalText = event.finalText ?? existing?.text ?? "";
+                  const durationMs =
+                    event.durationMs ?? (existing ? Math.max(0, Date.now() - existing.startedAtMs) : 0);
+                  store.appendNode({
+                    threadId,
+                    branchId,
+                    kind: "system_note",
+                    profileId: bodyResult.data.profileId,
+                    model: event.model ?? existing?.model ?? bodyResult.data.model ?? null,
+                    searchText: `${event.role} ${event.status}`,
+                    payload: {
+                      subtype: "subagent_run",
+                      turnId: event.turnId,
+                      subagentId: event.subagentId,
+                      role: event.role,
+                      model: event.model ?? existing?.model ?? null,
+                      effort: event.effort ?? existing?.effort ?? null,
+                      status: event.status,
+                      text: finalText,
+                      durationMs,
+                    },
+                  });
+                }
               } else if (event.type === "file_diff") {
                 mutatedFilesInTurn = true;
+                emittedFileDiffInTurn = true;
                 store.appendNode({
                   threadId,
                   branchId,
@@ -3396,13 +3575,41 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               detail: `${bodyResult.data.profileId}${bodyResult.data.model ? `/${bodyResult.data.model}` : ""}`,
               error: finalErrorMessage,
             });
+            if (mutatedFilesInTurn && !emittedFileDiffInTurn) {
+              try {
+                const synthesized = collectLiveDiff(thread.workingDirectory);
+                for (const diffFile of synthesized.files.slice(0, 12)) {
+                  store.appendNode({
+                    threadId,
+                    branchId,
+                    kind: "file_diff",
+                    profileId: bodyResult.data.profileId,
+                    model: bodyResult.data.model ?? null,
+                    searchText: diffFile.filePath,
+                    payload: {
+                      filePath: diffFile.filePath,
+                      patch: diffFile.patch,
+                      additions: diffFile.additions,
+                      deletions: diffFile.deletions,
+                      synthesized: true,
+                    },
+                  });
+                }
+              } catch {
+                // Non-fatal diff synthesis failure.
+              }
+            }
             if (assistantText.length > 0 || reasoningText.length > 0 || finalErrorMessage) {
               const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
+              const finalText = hasStepsInTurn ? currentTextSegment.trim() : assistantText;
               const payload: Record<string, unknown> = {
-                text: assistantText,
+                text: finalText,
                 status: finalStatus,
                 durationMs: turnDurationMs,
               };
+              if (hasStepsInTurn) {
+                payload["fullText"] = assistantText;
+              }
               if (reasoningText.length > 0) {
                 payload["reasoning"] = reasoningText;
               }

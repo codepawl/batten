@@ -58,6 +58,28 @@ interface ActiveTurnState {
     outputTokens: number;
     cachedTokens: number;
   } | null;
+  subagents: Map<string, { role: string; model?: string; startedAtMs: number; output: string }>;
+  toolNamesByCallId: Map<string, string>;
+}
+
+function extractMarkdownLinks(text: string): Array<{ title: string; url: string }> {
+  const sources: Array<{ title: string; url: string }> = [];
+  const seen = new Set<string>();
+  const linkPattern = /\[([^\]]{1,120})\]\((https?:\/\/[^\s)]+)\)/g;
+  let match: RegExpExecArray | null = linkPattern.exec(text);
+  while (match !== null) {
+    const title = (match[1] ?? "").trim();
+    const url = (match[2] ?? "").trim();
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      sources.push({ title: title || url, url });
+      if (sources.length >= 16) {
+        break;
+      }
+    }
+    match = linkPattern.exec(text);
+  }
+  return sources;
 }
 
 function mapExecutionModeToAcp(mode: ExecutionMode): string {
@@ -339,6 +361,8 @@ export class AcpInstance implements RuntimeInstance {
       additionalDirectories,
       onEvent,
       latestUsage: null,
+      subagents: new Map(),
+      toolNamesByCallId: new Map(),
     };
 
     const requestedModel = input.model ?? this.profile.defaultModel;
@@ -607,6 +631,7 @@ export class AcpInstance implements RuntimeInstance {
       if (title.length > 0) {
         normalizedArguments["title"] = title;
       }
+      turn.toolNamesByCallId.set(callId, toolName);
       turn.onEvent({
         type: "tool_started",
         threadId: turn.threadId,
@@ -617,6 +642,27 @@ export class AcpInstance implements RuntimeInstance {
         arguments: normalizedArguments,
         timestamp,
       });
+      if (toolName === "invoke_subagent" || /subagent/i.test(toolName)) {
+        const rawRole = normalizedArguments["Role"] ?? normalizedArguments["role"] ?? title;
+        const role =
+          typeof rawRole === "string" && rawRole.trim().length > 0 ? rawRole.trim() : "Subagent";
+        const model =
+          typeof normalizedArguments["Model"] === "string"
+            ? normalizedArguments["Model"]
+            : undefined;
+        turn.subagents.set(callId, { role, model, startedAtMs: Date.now(), output: "" });
+        turn.onEvent({
+          type: "subagent_event",
+          threadId: turn.threadId,
+          branchId: turn.branchId,
+          turnId: turn.turnId,
+          subagentId: callId,
+          role,
+          model,
+          status: "started",
+          timestamp,
+        });
+      }
       return;
     }
 
@@ -625,6 +671,10 @@ export class AcpInstance implements RuntimeInstance {
         typeof update["toolCallId"] === "string" ? update["toolCallId"] : "unknown";
       const outputText = extractTextContent(update["content"]);
       if (outputText.length > 0) {
+        const trackedSubagent = turn.subagents.get(callId);
+        if (trackedSubagent) {
+          trackedSubagent.output = (trackedSubagent.output + outputText).slice(-16_384);
+        }
         turn.onEvent({
           type: "tool_output",
           threadId: turn.threadId,
@@ -638,6 +688,10 @@ export class AcpInstance implements RuntimeInstance {
       }
       const status = typeof update["status"] === "string" ? update["status"] : "";
       if (status === "completed" || status === "failed") {
+        const knownToolName = turn.toolNamesByCallId.get(callId) ?? "";
+        turn.toolNamesByCallId.delete(callId);
+        const isWebSearch = /search_web|web_search/i.test(knownToolName);
+        const sources = isWebSearch ? extractMarkdownLinks(outputText) : [];
         turn.onEvent({
           type: "tool_finished",
           threadId: turn.threadId,
@@ -646,8 +700,26 @@ export class AcpInstance implements RuntimeInstance {
           callId,
           status: status === "completed" ? "ok" : "error",
           summary: typeof update["title"] === "string" ? update["title"] : "",
+          sources: sources.length > 0 ? sources : undefined,
           timestamp,
         });
+        const trackedSubagent = turn.subagents.get(callId);
+        if (trackedSubagent) {
+          turn.subagents.delete(callId);
+          turn.onEvent({
+            type: "subagent_event",
+            threadId: turn.threadId,
+            branchId: turn.branchId,
+            turnId: turn.turnId,
+            subagentId: callId,
+            role: trackedSubagent.role,
+            model: trackedSubagent.model,
+            status: status === "completed" ? "completed" : "failed",
+            finalText: trackedSubagent.output || outputText || undefined,
+            durationMs: Math.max(0, Date.now() - trackedSubagent.startedAtMs),
+            timestamp,
+          });
+        }
       }
     }
   }

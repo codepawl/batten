@@ -303,6 +303,14 @@ export function runVerify(threadId: string): Promise<{ report: VerifyGateReport 
   });
 }
 
+export function initVerifyConfig(
+  threadId: string,
+): Promise<{ ok: boolean; configPath: string; checks: Array<{ name: string; command: string[]; required: boolean }> }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/verify/init`, {
+    method: "POST",
+  });
+}
+
 export function runCritic(threadId: string, goal?: string): Promise<{ review: CriticReviewResult }> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/critic`, {
     method: "POST",

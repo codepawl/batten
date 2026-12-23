@@ -167,8 +167,20 @@ export function App() {
           <MoveFolderModal />
           <ConfirmModal />
           <ContextMenus />
+          <Show when={battenStore.state.updateAvailable}>
+            <div class="fixed top-[52px] left-1/2 -translate-x-1/2 z-50 rounded-pill bg-surface border border-line shadow-glass px-3.5 py-1.5 flex items-center gap-2.5 text-[12.5px]">
+              <span class="text-fg font-medium">App updated</span>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                class="rounded-pill bg-action text-action-fg px-2.5 py-0.5 text-[11.5px] font-medium hover:opacity-90 transition-opacity"
+              >
+                Reload
+              </button>
+            </div>
+          </Show>
           <Show when={battenStore.state.toast}>
-            <div class="fixed top-[52px] left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none">
+            <div class="fixed bottom-4 right-4 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none">
               {battenStore.state.toast}
             </div>
           </Show>

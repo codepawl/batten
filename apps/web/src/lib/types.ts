@@ -100,6 +100,13 @@ export interface VerifyGateReport {
   passed: boolean;
   configFound: boolean;
   configPath: string;
+  source?: "config" | "auto_detected" | "none";
+  detectedChecks?: Array<{
+    name: string;
+    command: string[];
+    required: boolean;
+    timeoutMs?: number;
+  }>;
   results: VerifyCheckResult[];
   totalDurationMs: number;
 }
@@ -152,6 +159,7 @@ export interface DaemonMetrics {
 export interface HealthResponse {
   ok: boolean;
   version: string;
+  buildId?: string;
   guardAvailable: boolean;
   providersCount: number;
   drivers: string[];
@@ -214,6 +222,23 @@ export interface StreamingToolCall {
   outputTail: string;
 }
 
+export interface WebSearchSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+export interface SubagentRunRecord {
+  subagentId: string;
+  role: string;
+  model: string | null;
+  effort: string | null;
+  status: "started" | "completed" | "failed";
+  text: string;
+  durationMs: number | null;
+  createdAt: string;
+}
+
 export interface StreamingTurnState {
   threadId: string;
   branchId: string;
@@ -224,6 +249,8 @@ export interface StreamingTurnState {
   text: string;
   reasoning: string;
   tools: StreamingToolCall[];
+  subagents: SubagentRunRecord[];
+  compactedCount: number;
 }
 
 export type ActiveView = "new-thread" | "thread" | "settings";
@@ -359,7 +386,7 @@ export interface UsageReport {
   recent: RecentUsageItem[];
 }
 
-export type InspectorTab = "diff" | "checks" | "trace" | "taste";
+export type InspectorTab = "diff" | "checks" | "trace" | "taste" | "subagents";
 
 export type TasteScoringMode = "fast" | "deep";
 

@@ -71,4 +71,31 @@ describe("TraceBus", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("hydrates persisted traces from JSONL file on restart", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-trace-hydrate-"));
+    const tracePath = join(tempDir, "logs", "trace.jsonl");
+    try {
+      const firstBus = new TraceBus({ filePath: tracePath, maxEntries: 50 });
+      firstBus.emit({
+        kind: "driver_turn",
+        threadId: "thread-persisted",
+        outcome: "completed",
+        durationMs: 120,
+      });
+      firstBus.emit({
+        kind: "mcp_sync",
+        outcome: "ok",
+        durationMs: 2,
+      });
+
+      const restartedBus = new TraceBus({ filePath: tracePath, maxEntries: 50 });
+      expect(restartedBus.getStats().buffered).toBe(2);
+      expect(restartedBus.getStats().countsByKind.driver_turn).toBe(1);
+      expect(restartedBus.query({ threadId: "thread-persisted" })).toHaveLength(1);
+      expect(restartedBus.query()).toHaveLength(2);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -216,7 +216,7 @@ function SettingsRow(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class="py-3 px-3 -mx-3 rounded-card hover:bg-surface-2/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors">
+    <div class="py-3 px-3 -mx-3 rounded-card border border-transparent hover:border-line/70 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors">
       <div class="flex flex-col gap-0.5 min-w-0 flex-1">
         <span class="text-[13.5px] font-medium text-fg">{props.title}</span>
         <Show when={props.description}>

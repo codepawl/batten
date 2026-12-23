@@ -69,11 +69,13 @@ export {
   type RunCriticInput,
 } from "./critic-review";
 export {
+  detectDefaultVerifyChecks,
   loadVerifyConfig,
   runVerifyGate,
   VerifyCheckConfigSchema,
   VerifyConfigSchema,
   VerifyCriticConfigSchema,
+  writeDefaultVerifyConfig,
   type RunVerifyGateInput,
   type VerifyCheckConfig,
   type VerifyCheckResult,

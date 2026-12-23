@@ -420,7 +420,7 @@ export function Sidebar() {
                                           <button
                                             type="button"
                                             onClick={() => void battenStore.openThread(thread.id)}
-                                            class="flex-1 min-w-0 pl-[30px] pr-1.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
+                                            class="flex-1 min-w-0 pl-[30px] pr-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
                                           >
                                             <span class="truncate">{thread.title}</span>
                                             <span
