@@ -312,3 +312,22 @@ export const CodePawlMarkIcon = (props: IconProps) => (
     <path d="M 27.31 56.56 A 25.00 25.00 0 0 1 8.39 23.78 A 1.55 1.55 0 0 1 10.63 22.95 L 19.38 28.01 A 1.55 1.55 0 0 1 20.13 29.65 A 12.10 12.10 0 0 0 28.10 43.45 A 1.55 1.55 0 0 1 29.15 44.92 L 29.15 55.03 A 1.55 1.55 0 0 1 27.31 56.56 Z" />
   </svg>
 );
+
+export const SquareIcon = (props: IconProps) => (
+  <Svg class={props.class} strokeWidth={2}>
+    <rect x="4" y="4" width="16" height="16" rx="3" />
+  </Svg>
+);
+
+export const ShieldIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+  </Svg>
+);
+
+export const QuestionMarkIcon = (props: IconProps) => (
+  <Svg class={props.class} strokeWidth={2}>
+    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+    <path d="M12 17h.01" />
+  </Svg>
+);

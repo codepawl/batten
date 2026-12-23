@@ -25,11 +25,12 @@ import {
   MoveFolderIcon,
   PinIcon,
   PlusIcon,
+  QuestionMarkIcon,
   SearchIcon,
   SettingsIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
+  ShieldIcon,
   SlidersIcon,
+  SquareIcon,
   StopCircleIcon,
   TerminalIcon,
   TrashIcon,
@@ -369,10 +370,10 @@ export function ModelEffortPopover(props: {
         <EyeIcon class="w-3.5 h-3.5 shrink-0" />
       </Show>
       <Show when={mode === "ask"}>
-        <ShieldAlertIcon class="w-3.5 h-3.5 shrink-0" />
+        <QuestionMarkIcon class="w-3.5 h-3.5 shrink-0" />
       </Show>
       <Show when={mode === "auto"}>
-        <ShieldCheckIcon class="w-3.5 h-3.5 shrink-0" />
+        <CheckIcon class="w-3.5 h-3.5 shrink-0" />
       </Show>
       <Show when={mode === "accept-edits"}>
         <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0" />
@@ -406,20 +407,25 @@ export function ModelEffortPopover(props: {
                   autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
                 })
               }
-              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
+              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors hover:bg-surface-2 ${
                 battenStore.state.settings.autoVerifyAfterEdit
-                  ? "bg-action text-action-fg"
-                  : "text-muted hover:text-fg hover:bg-surface-2"
+                  ? "text-ok"
+                  : "text-muted hover:text-fg"
               }`}
             >
-              <ChecklistIcon class="w-3.5 h-3.5" />
+              <Show
+                when={battenStore.state.settings.autoVerifyAfterEdit}
+                fallback={<SquareIcon class="w-4 h-4" />}
+              >
+                <ChecklistIcon class="w-4 h-4" />
+              </Show>
             </button>
 
             <button
               type="button"
               aria-label="Select model"
               onClick={() => setPanel("models")}
-              class="flex-1 min-w-0 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
+              class="flex-1 min-w-0 h-7 rounded-pill hover:bg-surface-2 px-2.5 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
             >
               <Show when={activeProfile()}>
                 {(profile) => (
@@ -438,11 +444,13 @@ export function ModelEffortPopover(props: {
               onClick={() => setPanel("permissions")}
               class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
                 battenStore.state.selectedMode === "accept-edits"
-                  ? "text-warn bg-warn/10 hover:bg-warn/15"
-                  : "text-fg bg-surface-2 hover:bg-surface-hover"
+                  ? "text-warn hover:bg-warn/10"
+                  : battenStore.state.selectedMode === "plan"
+                    ? "text-info hover:bg-surface-2"
+                    : "text-muted hover:text-fg hover:bg-surface-2"
               }`}
             >
-              {renderPermissionIcon(battenStore.state.selectedMode)}
+              <ShieldIcon class="w-4 h-4" />
             </button>
           </div>
 
