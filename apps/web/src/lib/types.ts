@@ -330,6 +330,8 @@ export interface ContextMenuState {
   threadId?: string;
   projectKey?: string;
   projectDirectory?: string;
+  projectLabel?: string;
+  isGeneral?: boolean;
 }
 
 export interface ProjectListEntry {
@@ -347,6 +349,30 @@ export interface ProjectInspection {
   repoRoot: string | null;
   branch: string | null;
   canWorktree: boolean;
+}
+
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  kind: "file" | "folder";
+}
+
+export interface SkillEntry {
+  name: string;
+  description: string;
+  source: "Workspace" | "Global";
+}
+
+export interface ComposerAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  isImage: boolean;
+  previewUrl: string | null;
+  stagedPath: string | null;
+  staging: boolean;
+  error: string | null;
 }
 
 export interface ForkModalState {

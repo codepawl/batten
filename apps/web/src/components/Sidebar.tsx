@@ -3,6 +3,7 @@ import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
+  ArchiveIcon,
   BellIcon,
   ChatIcon,
   ChatOpenIcon,
@@ -13,6 +14,7 @@ import {
   FolderOpenIcon,
   GaugeIcon,
   KeyboardIcon,
+  MoreVerticalIcon,
   PinIcon,
   PlugIcon,
   PlusIcon,
@@ -103,7 +105,15 @@ export function Sidebar() {
         });
       }
     }
-    return Array.from(groups.values());
+    const pinnedSet = new Set(battenStore.state.pinnedProjectKeys);
+    return Array.from(groups.values()).sort((left, right) => {
+      const leftPinned = pinnedSet.has(left.key);
+      const rightPinned = pinnedSet.has(right.key);
+      if (leftPinned === rightPinned) {
+        return 0;
+      }
+      return leftPinned ? -1 : 1;
+    });
   });
 
   const toggleProject = (key: string) => {
@@ -283,12 +293,14 @@ export function Sidebar() {
                     <For each={projectGroups()}>
                       {(group) => {
                         const isCollapsed = () => Boolean(collapsedProjects()[group.key]);
+                        const isProjectPinned = () =>
+                          battenStore.state.pinnedProjectKeys.includes(group.key);
+                        const isProjectMenuOpen = () =>
+                          battenStore.state.contextMenu?.kind === "project" &&
+                          battenStore.state.contextMenu?.projectKey === group.key;
                         return (
                           <div class="flex flex-col gap-0.5">
-                            <button
-                              type="button"
-                              aria-expanded={!isCollapsed()}
-                              onClick={() => toggleProject(group.key)}
+                            <div
                               onContextMenu={(event) => {
                                 event.preventDefault();
                                 battenStore.setState("contextMenu", {
@@ -297,11 +309,22 @@ export function Sidebar() {
                                   y: event.clientY,
                                   projectKey: group.key,
                                   projectDirectory: group.directory,
+                                  projectLabel: group.label,
+                                  isGeneral: group.isGeneral,
                                 });
                               }}
-                              class="w-full px-2 py-1.5 rounded-control flex items-center justify-between text-[13px] font-medium text-fg hover:bg-surface-hover transition-colors"
+                              class={`group w-full rounded-control flex items-center justify-between transition-colors ${
+                                isProjectMenuOpen()
+                                  ? "bg-surface-hover"
+                                  : "hover:bg-surface-hover"
+                              }`}
                             >
-                              <span class="flex items-center gap-2 truncate">
+                              <button
+                                type="button"
+                                aria-expanded={!isCollapsed()}
+                                onClick={() => toggleProject(group.key)}
+                                class="flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[13px] font-medium text-fg text-left"
+                              >
                                 <Show
                                   when={group.isGeneral}
                                   fallback={
@@ -321,11 +344,65 @@ export function Sidebar() {
                                   </Show>
                                 </Show>
                                 <span class="truncate">{group.label}</span>
-                              </span>
+                                <Show when={isProjectPinned()}>
+                                  <PinIcon class="w-3 h-3 text-subtle shrink-0" />
+                                </Show>
+                              </button>
+
                               <Show when={isCollapsed()}>
-                                <span class="font-mono text-[11px] text-subtle">{group.threads.length}</span>
+                                <span
+                                  class={`font-mono text-[11px] text-subtle pr-2 shrink-0 ${
+                                    isProjectMenuOpen()
+                                      ? "hidden"
+                                      : "group-hover:hidden group-focus-within:hidden"
+                                  }`}
+                                >
+                                  {group.threads.length}
+                                </span>
                               </Show>
-                            </button>
+
+                              <div
+                                class={`items-center gap-0.5 pr-1 shrink-0 ${
+                                  isProjectMenuOpen()
+                                    ? "flex"
+                                    : "hidden group-hover:flex group-focus-within:flex"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  aria-label={`Project options for ${group.label}`}
+                                  title="Project options"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    const rect = event.currentTarget.getBoundingClientRect();
+                                    battenStore.setState("contextMenu", {
+                                      kind: "project",
+                                      x: rect.right + 4,
+                                      y: rect.top,
+                                      projectKey: group.key,
+                                      projectDirectory: group.directory,
+                                      projectLabel: group.label,
+                                      isGeneral: group.isGeneral,
+                                    });
+                                  }}
+                                  class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                >
+                                  <MoreVerticalIcon class="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`New thread in ${group.label}`}
+                                  title="New thread in project"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    battenStore.openNewThread(group.isGeneral ? "" : group.directory);
+                                  }}
+                                  class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                >
+                                  <PlusIcon class="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
 
                             <Show when={!isCollapsed()}>
                               <div class="flex flex-col gap-0.5">
@@ -342,12 +419,15 @@ export function Sidebar() {
                                       battenStore.state.activeThreadId === thread.id;
                                     const status = createMemo(() => threadStatus(thread.id));
                                     const isExpanded = () => Boolean(expandedThreads()[thread.id]);
+                                    const isThreadMenuOpen = () =>
+                                      battenStore.state.contextMenu?.kind === "thread" &&
+                                      battenStore.state.contextMenu?.threadId === thread.id;
 
                                     return (
                                       <>
                                         <div
-                                          class={`w-full rounded-control flex items-center justify-between transition-colors ${
-                                            isActive()
+                                          class={`group w-full rounded-control flex items-center justify-between transition-colors ${
+                                            isActive() || isThreadMenuOpen()
                                               ? "bg-surface-hover text-fg font-medium"
                                               : "text-fg hover:bg-surface-hover"
                                           }`}
@@ -359,16 +439,24 @@ export function Sidebar() {
                                               y: event.clientY,
                                               threadId: thread.id,
                                               projectDirectory: thread.workingDirectory,
+                                              projectLabel: group.label,
+                                              isGeneral: group.isGeneral,
                                             });
                                           }}
                                         >
                                           <button
                                             type="button"
                                             onClick={() => void battenStore.openThread(thread.id)}
-                                            class="flex-1 min-w-0 pl-[30px] pr-2 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
+                                            class="flex-1 min-w-0 pl-[30px] pr-1.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
                                           >
                                             <span class="truncate">{thread.title}</span>
-                                            <span class="flex items-center gap-1.5 shrink-0">
+                                            <span
+                                              class={`items-center gap-1.5 shrink-0 ${
+                                                isThreadMenuOpen()
+                                                  ? "hidden"
+                                                  : "flex group-hover:hidden group-focus-within:hidden"
+                                              }`}
+                                            >
                                               <Show when={thread.pinned}>
                                                 <PinIcon class="w-3 h-3 text-subtle shrink-0" />
                                               </Show>
@@ -398,6 +486,49 @@ export function Sidebar() {
                                               </Show>
                                             </span>
                                           </button>
+                                          <div
+                                            class={`items-center gap-0.5 pr-1 shrink-0 ${
+                                              isThreadMenuOpen()
+                                                ? "flex"
+                                                : "hidden group-hover:flex group-focus-within:flex"
+                                            }`}
+                                          >
+                                            <button
+                                              type="button"
+                                              aria-label={`Archive ${thread.title}`}
+                                              title="Archive"
+                                              onClick={(event) => {
+                                                event.stopPropagation();
+                                                void battenStore.handleThreadPatch(thread.id, {
+                                                  archived: true,
+                                                });
+                                              }}
+                                              class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                            >
+                                              <ArchiveIcon class="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-label={`Thread options for ${thread.title}`}
+                                              title="More options"
+                                              onClick={(event) => {
+                                                event.stopPropagation();
+                                                const rect = event.currentTarget.getBoundingClientRect();
+                                                battenStore.setState("contextMenu", {
+                                                  kind: "thread",
+                                                  x: rect.right + 4,
+                                                  y: rect.top,
+                                                  threadId: thread.id,
+                                                  projectDirectory: thread.workingDirectory,
+                                                  projectLabel: group.label,
+                                                  isGeneral: group.isGeneral,
+                                                });
+                                              }}
+                                              class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                            >
+                                              <MoreVerticalIcon class="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
                                           <Show when={childBranches().length > 0}>
                                             <button
                                               type="button"

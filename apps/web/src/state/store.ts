@@ -20,6 +20,7 @@ import {
   fetchProjects,
   fetchProviders,
   fetchSettings,
+  fetchSkills,
   fetchThreadNodes,
   fetchThreads,
   fetchTraces,
@@ -37,6 +38,7 @@ import {
   runCritic,
   runVerify,
   saveProvider,
+  stageAttachment,
   startTurn,
   switchBranch,
   undoChanges,
@@ -47,6 +49,7 @@ import type {
   ApprovalDecisionAction,
   ApprovalRequest,
   BranchRecord,
+  ComposerAttachment,
   ConnectionState,
   ContextMenuState,
   CriticReviewResult,
@@ -64,6 +67,7 @@ import type {
   RuntimeProfile,
   SessionNode,
   SettingsTab,
+  SkillEntry,
   StreamingTurnState,
   TerminalLine,
   ThemePreference,
@@ -131,6 +135,9 @@ export interface BattenState {
   newThreadWorkspaceMode: "default" | "auto-worktree";
   newThreadProjectInfo: ProjectInspection | null;
   knownProjects: ProjectListEntry[];
+  installedSkills: SkillEntry[];
+  composerAttachments: ComposerAttachment[];
+  pinnedProjectKeys: string[];
   cmdkOpen: boolean;
   recordingShortcut: boolean;
   modelPopoverOpen: boolean;
@@ -258,6 +265,22 @@ function createBattenStore() {
     newThreadWorkspaceMode: "default",
     newThreadProjectInfo: null,
     knownProjects: [],
+    installedSkills: [],
+    composerAttachments: [],
+    pinnedProjectKeys: (() => {
+      try {
+        const raw = localStorage.getItem("batten-pinned-projects");
+        if (!raw) {
+          return [];
+        }
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter((entry): entry is string => typeof entry === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    })(),
     cmdkOpen: false,
     recordingShortcut: false,
     modelPopoverOpen: false,
@@ -480,6 +503,181 @@ function createBattenStore() {
     return merged;
   };
 
+  const refreshSkills = async (directory?: string): Promise<void> => {
+    try {
+      const response = await fetchSkills(directory ?? (state.newThreadDirectory.trim() || undefined));
+      setState("installedSkills", response.skills);
+    } catch {
+      // Keep existing skills list on transient errors.
+    }
+  };
+
+  const fileToBase64 = (file: File): Promise<string> =>
+    new Promise((resolvePromise, rejectPromise) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const resultText = typeof reader.result === "string" ? reader.result : "";
+        const commaIndex = resultText.indexOf(",");
+        resolvePromise(commaIndex >= 0 ? resultText.slice(commaIndex + 1) : resultText);
+      };
+      reader.onerror = () => rejectPromise(reader.error ?? new Error("Failed to read file"));
+      reader.readAsDataURL(file);
+    });
+
+  const addComposerFiles = async (files: FileList | File[]): Promise<void> => {
+    const fileArray = Array.from(files);
+    for (const file of fileArray) {
+      const isImage = file.type.startsWith("image/");
+      const attachmentId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl = isImage ? URL.createObjectURL(file) : null;
+      const mimeType = file.type || "application/octet-stream";
+      setState("composerAttachments", (previous) => [
+        ...previous,
+        {
+          id: attachmentId,
+          name: file.name || (isImage ? "pasted-image.png" : "attachment"),
+          mimeType,
+          sizeBytes: file.size,
+          isImage,
+          previewUrl,
+          stagedPath: null,
+          staging: true,
+          error: null,
+        },
+      ]);
+      try {
+        const dataBase64 = await fileToBase64(file);
+        const staged = await stageAttachment({
+          name: file.name || (isImage ? "pasted-image.png" : "attachment"),
+          mimeType,
+          dataBase64,
+        });
+        setState(
+          "composerAttachments",
+          (entry) => entry.id === attachmentId,
+          produce((draft) => {
+            draft.stagedPath = staged.path;
+            draft.sizeBytes = staged.sizeBytes;
+            draft.staging = false;
+            draft.error = null;
+          }),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Upload failed";
+        setState(
+          "composerAttachments",
+          (entry) => entry.id === attachmentId,
+          produce((draft) => {
+            draft.staging = false;
+            draft.error = message;
+          }),
+        );
+        showToast(`Attachment failed: ${message}`);
+      }
+    }
+  };
+
+  const removeComposerAttachment = (attachmentId: string): void => {
+    const target = state.composerAttachments.find((entry) => entry.id === attachmentId);
+    if (target?.previewUrl) {
+      URL.revokeObjectURL(target.previewUrl);
+    }
+    setState("composerAttachments", (previous) =>
+      previous.filter((entry) => entry.id !== attachmentId),
+    );
+  };
+
+  const clearComposerAttachments = (revokeUrls = true): void => {
+    if (revokeUrls) {
+      for (const entry of state.composerAttachments) {
+        if (entry.previewUrl) {
+          URL.revokeObjectURL(entry.previewUrl);
+        }
+      }
+    }
+    setState("composerAttachments", []);
+  };
+
+  const togglePinProject = (projectKey: string): void => {
+    const isPinned = state.pinnedProjectKeys.includes(projectKey);
+    const next = isPinned
+      ? state.pinnedProjectKeys.filter((entry) => entry !== projectKey)
+      : [projectKey, ...state.pinnedProjectKeys];
+    setState("pinnedProjectKeys", next);
+    try {
+      localStorage.setItem("batten-pinned-projects", JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors.
+    }
+    showToast(isPinned ? "Unpinned project" : "Pinned project");
+  };
+
+  const toggleThreadUnread = (threadId: string): void => {
+    const isMarked = state.threadStatusById[threadId] === "done";
+    setState(
+      produce((draft) => {
+        if (isMarked) {
+          delete draft.threadStatusById[threadId];
+        } else {
+          draft.threadStatusById[threadId] = "done";
+        }
+      }),
+    );
+    showToast(isMarked ? "Marked read" : "Marked unread");
+  };
+
+  const stopThreadTurn = async (threadId: string): Promise<void> => {
+    try {
+      await cancelTurn(threadId);
+    } catch {
+      // Continue clearing local running indicator cleanly.
+    }
+    setState(
+      produce((draft) => {
+        delete draft.runningThreadIds[threadId];
+        if (draft.streamingTurn?.threadId === threadId) {
+          draft.streamingTurn = null;
+        }
+      }),
+    );
+    showToast("Turn stopped");
+  };
+
+  const archiveProjectThreads = async (
+    projectKey: string,
+    projectLabel: string,
+  ): Promise<void> => {
+    const targets = state.threads.filter((thread) => {
+      if (thread.archived) {
+        return false;
+      }
+      if (projectKey === "__general__") {
+        return isScratchDirectory(thread.workingDirectory);
+      }
+      return (
+        !isScratchDirectory(thread.workingDirectory) &&
+        normalizePathForCompare(thread.workingDirectory) === normalizePathForCompare(projectKey)
+      );
+    });
+    if (targets.length === 0) {
+      return;
+    }
+    try {
+      await Promise.all(
+        targets.map((thread) => patchThread(thread.id, { archived: true })),
+      );
+      if (state.activeThreadId && targets.some((entry) => entry.id === state.activeThreadId)) {
+        openNewThread();
+      }
+      await refreshThreads();
+      showToast(
+        `Archived ${targets.length} thread${targets.length === 1 ? "" : "s"} from ${projectLabel}`,
+      );
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to archive project threads");
+    }
+  };
+
   const refreshProjects = async (): Promise<void> => {
     try {
       const response = await fetchProjects();
@@ -495,8 +693,10 @@ function createBattenStore() {
     setState("newThreadWorkspaceMode", "default");
     if (!trimmed) {
       setState("newThreadProjectInfo", null);
+      void refreshSkills(undefined);
       return;
     }
+    void refreshSkills(trimmed);
     saveRecentProjectPath(trimmed);
     setState("knownProjects", (previous) =>
       mergeProjects([
@@ -1009,6 +1209,7 @@ function createBattenStore() {
           .catch(() => {});
       }
       void refreshProjects();
+      void refreshSkills(state.newThreadDirectory.trim() || undefined);
       void refreshMcp();
       void refreshMetrics();
       startSocket();
@@ -1055,11 +1256,36 @@ function createBattenStore() {
   };
 
   const submitPrompt = async (explicitText?: string): Promise<void> => {
-    const promptText = (explicitText ?? state.composerDraft).trim();
-    if (!promptText) {
+    const rawDraftText = (explicitText ?? state.composerDraft).trim();
+    const pendingAttachments = explicitText ? [] : state.composerAttachments;
+    if (!rawDraftText && pendingAttachments.length === 0) {
       return;
     }
-    if (promptText === "/checks") {
+    if (pendingAttachments.some((entry) => entry.staging)) {
+      showToast("Waiting for attachments to finish staging...");
+      return;
+    }
+    const failedAttachment = pendingAttachments.find((entry) => entry.error || !entry.stagedPath);
+    if (failedAttachment) {
+      showToast(`Remove failed attachment: ${failedAttachment.name}`);
+      return;
+    }
+    if (rawDraftText === "/clear") {
+      setState("composerDraft", "");
+      clearComposerAttachments();
+      return;
+    }
+    if (rawDraftText === "/new") {
+      setState("composerDraft", "");
+      openNewThread();
+      return;
+    }
+    if (rawDraftText === "/settings") {
+      setState("composerDraft", "");
+      openSettings("general");
+      return;
+    }
+    if (rawDraftText === "/checks") {
       setState("composerDraft", "");
       if (state.activeThreadId) {
         setState("inspectorOpen", true);
@@ -1068,7 +1294,7 @@ function createBattenStore() {
       }
       return;
     }
-    if (promptText === "/review") {
+    if (rawDraftText === "/review") {
       setState("composerDraft", "");
       if (state.activeThreadId) {
         setState("inspectorOpen", true);
@@ -1077,7 +1303,7 @@ function createBattenStore() {
       }
       return;
     }
-    if (promptText === "/fork") {
+    if (rawDraftText === "/fork") {
       setState("composerDraft", "");
       const lastNode = state.nodes[state.nodes.length - 1];
       if (state.activeThreadId && lastNode) {
@@ -1090,6 +1316,15 @@ function createBattenStore() {
       return;
     }
 
+    const attachmentRefs = pendingAttachments
+      .filter((entry) => Boolean(entry.stagedPath))
+      .map((entry) =>
+        entry.isImage
+          ? `[Attached image: ${entry.stagedPath}]`
+          : `[Attached file: ${entry.stagedPath}]`,
+      );
+    const promptText = [rawDraftText, ...attachmentRefs].filter(Boolean).join("\n\n");
+
     if (!state.selectedProfileId) {
       showToast("Connect an AI provider in Settings first");
       return;
@@ -1098,10 +1333,13 @@ function createBattenStore() {
     if (state.streamingTurn && state.view === "thread") {
       setState("queuedPrompts", (previous) => [...previous, promptText]);
       setState("composerDraft", "");
+      clearComposerAttachments();
       return;
     }
 
+    const savedAttachments = [...pendingAttachments];
     setState("composerDraft", "");
+    clearComposerAttachments(false);
 
     if (state.view === "new-thread" || !state.activeThreadId) {
       const targetDir = state.newThreadDirectory.trim();
@@ -1186,7 +1424,10 @@ function createBattenStore() {
           );
         }
         setState("streamingTurn", null);
-        setState("composerDraft", promptText);
+        setState("composerDraft", rawDraftText);
+        if (savedAttachments.length > 0) {
+          setState("composerAttachments", savedAttachments);
+        }
         showToast(error instanceof Error ? error.message : "Failed to start thread");
       }
       return;
@@ -1674,7 +1915,11 @@ function createBattenStore() {
     refreshUsage,
     refreshThreads,
     refreshProjects,
+    refreshSkills,
     selectNewThreadProject,
+    addComposerFiles,
+    removeComposerAttachment,
+    clearComposerAttachments,
     isScratchDirectory,
     refreshDiff,
     refreshTraces,
@@ -1709,6 +1954,10 @@ function createBattenStore() {
     handleSwitchBranch,
     handleThreadPatch,
     handleThreadDelete,
+    togglePinProject,
+    toggleThreadUnread,
+    stopThreadTurn,
+    archiveProjectThreads,
     handleSaveProvider,
     handleDeleteProvider,
     closeAllPopovers,

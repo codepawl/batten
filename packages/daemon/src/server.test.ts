@@ -1752,4 +1752,89 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("lists workspace entries, parses workspace skills, and stages attachments", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-composer-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    const projectDirectory = join(tempDirectory, "demo-project");
+    const skillDirectory = join(projectDirectory, ".agents", "skills", "custom-audit");
+    mkdirSync(providersDirectory, { recursive: true });
+    mkdirSync(join(projectDirectory, "src", "components"), { recursive: true });
+    mkdirSync(skillDirectory, { recursive: true });
+    writeFileSync(join(projectDirectory, "src", "components", "Button.tsx"), "export {};\n", "utf8");
+    writeFileSync(join(projectDirectory, "README.md"), "# Demo\n", "utf8");
+    writeFileSync(
+      join(skillDirectory, "SKILL.md"),
+      [
+        "---",
+        "name: custom-audit",
+        "description: Run a focused UI audit in the demo project.",
+        "---",
+        "# Custom Audit",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const entriesResponse = await fetch(
+        `${daemon.url}/api/fs/entries?directory=${encodeURIComponent(projectDirectory)}&q=comp`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(entriesResponse.status).toBe(200);
+      const entriesJson = (await entriesResponse.json()) as {
+        entries: Array<{ path: string; name: string; kind: string }>;
+      };
+      expect(entriesJson.entries.some((entry) => entry.kind === "folder" && entry.path === "src/components")).toBe(true);
+      expect(entriesJson.entries.some((entry) => entry.kind === "file" && entry.path === "src/components/Button.tsx")).toBe(true);
+
+      const skillsResponse = await fetch(
+        `${daemon.url}/api/skills?directory=${encodeURIComponent(projectDirectory)}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(skillsResponse.status).toBe(200);
+      const skillsJson = (await skillsResponse.json()) as {
+        skills: Array<{ name: string; description: string; source: string }>;
+      };
+      const customSkill = skillsJson.skills.find((entry) => entry.name === "custom-audit");
+      expect(customSkill?.source).toBe("Workspace");
+      expect(customSkill?.description).toBe("Run a focused UI audit in the demo project.");
+
+      const payloadBytes = Buffer.from("hello-attachment", "utf8");
+      const stageResponse = await fetch(`${daemon.url}/api/fs/stage-attachment`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
+        body: JSON.stringify({
+          name: "notes sample.txt",
+          mimeType: "text/plain",
+          dataBase64: payloadBytes.toString("base64"),
+        }),
+      });
+      expect(stageResponse.status).toBe(201);
+      const staged = (await stageResponse.json()) as {
+        path: string;
+        sizeBytes: number;
+      };
+      expect(staged.sizeBytes).toBe(payloadBytes.byteLength);
+      expect(readFileSync(staged.path, "utf8")).toBe("hello-attachment");
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

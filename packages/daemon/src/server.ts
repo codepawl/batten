@@ -196,6 +196,15 @@ const ResolveApprovalBodySchema = z.object({
   note: z.string().optional(),
 });
 
+const StageAttachmentBodySchema = z.object({
+  name: z.string().min(1).max(200),
+  mimeType: z.string().min(1).max(120),
+  dataBase64: z.string().min(1),
+});
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_INSTALLED_SKILLS = 80;
+
 export interface DaemonOptions {
   port?: number;
   hostname?: string;
@@ -412,6 +421,194 @@ function isProjectDirectory(directory: string): boolean {
   } catch {
     return false;
   }
+}
+
+function listWorkspaceEntries(
+  rootDirectory: string,
+  query: string,
+  maxResults = 40,
+): Array<{ path: string; name: string; kind: "file" | "folder" }> {
+  const canonicalRoot = resolve(rootDirectory);
+  if (!existsSync(canonicalRoot)) {
+    return [];
+  }
+  const normalizedQuery = query.trim().toLowerCase();
+  const collected: Array<{ path: string; name: string; kind: "file" | "folder"; score: number }> = [];
+  const stack: string[] = [canonicalRoot];
+  let visited = 0;
+
+  while (stack.length > 0 && visited < 4000) {
+    const currentDirectory = stack.pop() as string;
+    let directoryEntries;
+    try {
+      directoryEntries = readdirSync(currentDirectory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of directoryEntries) {
+      visited += 1;
+      if (visited >= 4000) {
+        break;
+      }
+      if (entry.isDirectory()) {
+        if (SKIPPED_FILE_DIRS.has(entry.name)) {
+          continue;
+        }
+        const fullDirectoryPath = join(currentDirectory, entry.name);
+        stack.push(fullDirectoryPath);
+        const relativePath = relative(canonicalRoot, fullDirectoryPath).replaceAll("\\", "/");
+        const loweredName = entry.name.toLowerCase();
+        const loweredPath = relativePath.toLowerCase();
+        if (!normalizedQuery || loweredPath.includes(normalizedQuery)) {
+          const score = !normalizedQuery
+            ? 2
+            : loweredName === normalizedQuery
+              ? 0
+              : loweredName.startsWith(normalizedQuery)
+                ? 1
+                : loweredPath.includes(normalizedQuery)
+                  ? 3
+                  : 4;
+          collected.push({ path: relativePath, name: entry.name, kind: "folder", score });
+        }
+        continue;
+      }
+      if (!entry.isFile()) {
+        continue;
+      }
+      const relativePath = relative(canonicalRoot, join(currentDirectory, entry.name)).replaceAll(
+        "\\",
+        "/",
+      );
+      const loweredName = entry.name.toLowerCase();
+      const loweredPath = relativePath.toLowerCase();
+      if (!normalizedQuery || loweredPath.includes(normalizedQuery)) {
+        const score = !normalizedQuery
+          ? 3
+          : loweredName === normalizedQuery
+            ? 0
+            : loweredName.startsWith(normalizedQuery)
+              ? 1
+              : loweredPath.includes(normalizedQuery)
+                ? 3
+                : 4;
+        collected.push({ path: relativePath, name: entry.name, kind: "file", score });
+      }
+    }
+  }
+
+  return collected
+    .sort((left, right) => {
+      if (left.score !== right.score) {
+        return left.score - right.score;
+      }
+      if (left.kind !== right.kind) {
+        return left.kind === "folder" ? -1 : 1;
+      }
+      return left.path.localeCompare(right.path);
+    })
+    .slice(0, maxResults)
+    .map(({ path: entryPath, name, kind }) => ({ path: entryPath, name, kind }));
+}
+
+function parseSkillFrontmatter(rawText: string, fallbackName: string): {
+  name: string;
+  description: string;
+} {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(rawText);
+  if (!match) {
+    return { name: fallbackName, description: "" };
+  }
+  const block = match[1] ?? "";
+  let parsedName = fallbackName;
+  let parsedDescription = "";
+  const lines = block.split(/\r?\n/);
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const nameMatch = /^name:\s*(.+)$/.exec(line);
+    if (nameMatch) {
+      const value = (nameMatch[1] ?? "").trim().replace(/^["']|["']$/g, "");
+      if (value) {
+        parsedName = value;
+      }
+      continue;
+    }
+    const descriptionMatch = /^description:\s*(.*)$/.exec(line);
+    if (descriptionMatch) {
+      const rawValue = (descriptionMatch[1] ?? "").trim();
+      if (rawValue === ">-" || rawValue === ">" || rawValue === "|-" || rawValue === "|") {
+        const foldedLines: string[] = [];
+        for (let nextIndex = index + 1; nextIndex < lines.length; nextIndex += 1) {
+          const nextLine = lines[nextIndex] ?? "";
+          if (/^\s+/.test(nextLine)) {
+            foldedLines.push(nextLine.trim());
+          } else {
+            break;
+          }
+        }
+        parsedDescription = foldedLines.join(" ").trim();
+      } else {
+        parsedDescription = rawValue.replace(/^["']|["']$/g, "");
+      }
+    }
+  }
+
+  return {
+    name: parsedName,
+    description: parsedDescription.slice(0, 200),
+  };
+}
+
+function listInstalledSkills(
+  projectDirectory?: string,
+): Array<{ name: string; description: string; source: "Workspace" | "Global" }> {
+  const skillsByKey = new Map<
+    string,
+    { name: string; description: string; source: "Workspace" | "Global" }
+  >();
+  const scanRoot = (rootPath: string, source: "Workspace" | "Global") => {
+    try {
+      if (!existsSync(rootPath) || !statSync(rootPath).isDirectory()) {
+        return;
+      }
+      const entries = readdirSync(rootPath, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) {
+          continue;
+        }
+        const skillFilePath = join(rootPath, entry.name, "SKILL.md");
+        if (!existsSync(skillFilePath)) {
+          continue;
+        }
+        try {
+          const snippet = readFileSync(skillFilePath, "utf8").slice(0, 1536);
+          const parsed = parseSkillFrontmatter(snippet, entry.name);
+          const key = parsed.name.toLowerCase();
+          if (source === "Workspace" || !skillsByKey.has(key)) {
+            skillsByKey.set(key, {
+              name: parsed.name,
+              description: parsed.description,
+              source,
+            });
+          }
+        } catch {
+          // Skip unreadable skill files.
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable skills directory.
+    }
+  };
+
+  if (projectDirectory && projectDirectory.trim()) {
+    scanRoot(join(resolve(projectDirectory.trim()), ".agents", "skills"), "Workspace");
+  }
+  scanRoot(join(homedir(), ".agents", "skills"), "Global");
+
+  return Array.from(skillsByKey.values())
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .slice(0, MAX_INSTALLED_SKILLS);
 }
 
 function listWorkspaceFiles(
@@ -1993,6 +2190,56 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             500,
           );
         }
+      }
+
+      if (pathname === "/api/fs/entries" && request.method === "GET") {
+        const directory = requestUrl.searchParams.get("directory") ?? "";
+        if (!directory.trim()) {
+          return reply({ error: "missing_directory" }, 400);
+        }
+        const query = requestUrl.searchParams.get("q") ?? "";
+        return reply({ entries: listWorkspaceEntries(directory, query) });
+      }
+
+      if (pathname === "/api/skills" && request.method === "GET") {
+        const directory = requestUrl.searchParams.get("directory") ?? undefined;
+        return reply({ skills: listInstalledSkills(directory) });
+      }
+
+      if (pathname === "/api/fs/stage-attachment" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, StageAttachmentBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        let decodedBuffer: Buffer;
+        try {
+          decodedBuffer = Buffer.from(bodyResult.data.dataBase64, "base64");
+        } catch {
+          return reply({ error: "invalid_base64" }, 400);
+        }
+        if (decodedBuffer.byteLength > MAX_ATTACHMENT_BYTES) {
+          return reply({ error: "attachment_too_large" }, 413);
+        }
+        const sanitizedName = bodyResult.data.name
+          .replace(/[^a-zA-Z0-9._-]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 120) || "attachment";
+        const attachmentsDirectory = join(dataDirectory, "attachments");
+        mkdirSync(attachmentsDirectory, { recursive: true });
+        const stagedPath = join(
+          attachmentsDirectory,
+          `${randomUUID().slice(0, 8)}-${sanitizedName}`,
+        );
+        writeFileSync(stagedPath, decodedBuffer);
+        return reply(
+          {
+            path: stagedPath,
+            name: bodyResult.data.name,
+            mimeType: bodyResult.data.mimeType,
+            sizeBytes: decodedBuffer.byteLength,
+          },
+          201,
+        );
       }
 
       if (pathname === "/api/projects" && request.method === "GET") {

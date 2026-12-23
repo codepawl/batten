@@ -318,6 +318,83 @@ dialog::backdrop {
       font-size: 11px;
     }
   }
+
+  .batten-prompt-editor {
+    min-height: 24px;
+    max-height: 180px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .batten-prompt-editor:empty::before {
+    content: attr(data-placeholder);
+    color: var(--subtle);
+    pointer-events: none;
+  }
+
+  .batten-token {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    margin: 0 1px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    line-height: 1.35;
+    font-weight: 500;
+    vertical-align: baseline;
+    user-select: all;
+    max-width: 100%;
+    white-space: nowrap;
+  }
+
+  .batten-token svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+
+  .batten-token-file {
+    color: var(--info);
+    background: color-mix(in srgb, var(--info) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--info) 24%, transparent);
+  }
+
+  .batten-token-folder {
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warn) 24%, transparent);
+  }
+
+  .batten-token-command {
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .batten-token-mention {
+    color: var(--info);
+    background: color-mix(in srgb, var(--info) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--info) 20%, transparent);
+  }
+
+  .batten-token-url {
+    color: var(--info);
+    background: color-mix(in srgb, var(--info) 9%, transparent);
+    border: 1px solid color-mix(in srgb, var(--info) 20%, transparent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .batten-match {
+    background: transparent;
+    color: var(--info);
+    font-weight: 600;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -17,11 +17,13 @@ import type {
   RuntimeProfile,
   SearchHit,
   SessionNode,
+  SkillEntry,
   ThreadRecord,
   TraceEvent,
   UsageReport,
   UsageWindow,
   VerifyGateReport,
+  WorkspaceEntry,
   WorkspaceLease,
   WorkspaceMode,
 } from "./types";
@@ -368,6 +370,35 @@ export function inspectProject(directory: string): Promise<ProjectInspection> {
   return requestJson<ProjectInspection>(
     `/api/fs/inspect-project?directory=${encodeURIComponent(directory)}`,
   );
+}
+
+export function fetchWorkspaceEntries(
+  directory: string,
+  query: string,
+): Promise<{ entries: WorkspaceEntry[] }> {
+  const params = new URLSearchParams({ directory });
+  if (query.trim()) {
+    params.set("q", query.trim());
+  }
+  return requestJson<{ entries: WorkspaceEntry[] }>(`/api/fs/entries?${params.toString()}`);
+}
+
+export function fetchSkills(directory?: string): Promise<{ skills: SkillEntry[] }> {
+  const suffix = directory && directory.trim()
+    ? `?directory=${encodeURIComponent(directory.trim())}`
+    : "";
+  return requestJson<{ skills: SkillEntry[] }>(`/api/skills${suffix}`);
+}
+
+export function stageAttachment(input: {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+}): Promise<{ path: string; name: string; mimeType: string; sizeBytes: number }> {
+  return requestJson("/api/fs/stage-attachment", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export function openFolder(

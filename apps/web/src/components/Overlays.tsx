@@ -10,6 +10,7 @@ import { SelectControl } from "./SelectControl";
 import {
   AlertTriangleIcon,
   ArchiveIcon,
+  ChatIcon,
   CheckIcon,
   ChecklistIcon,
   ChevronLeftIcon,
@@ -29,6 +30,7 @@ import {
   ShieldAlertIcon,
   ShieldCheckIcon,
   SlidersIcon,
+  StopCircleIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
@@ -109,13 +111,36 @@ export function ModelEffortPopover(props: {
   const [filterReasoning, setFilterReasoning] = createSignal(false);
   const [filterImages, setFilterImages] = createSignal(false);
   const [filterLocal, setFilterLocal] = createSignal(false);
+  const [maxPopoverHeight, setMaxPopoverHeight] = createSignal<number>(420);
+
+  const updateMaxPopoverHeight = () => {
+    const anchorRect = props.anchorEl?.()?.getBoundingClientRect();
+    if (!anchorRect) {
+      return;
+    }
+    const boundaryRect = popoverRef?.closest("main")?.getBoundingClientRect();
+    if (props.placement === "bottom") {
+      const popoverTop = popoverRef?.getBoundingClientRect().top ?? anchorRect.bottom + 19;
+      const bottomLimit = (boundaryRect?.bottom ?? window.innerHeight) - 16;
+      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(bottomLimit - popoverTop))));
+    } else {
+      const popoverBottom = popoverRef?.getBoundingClientRect().bottom ?? anchorRect.top - 19;
+      const topLimit = (boundaryRect?.top ?? 44) + 16;
+      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(popoverBottom - topLimit))));
+    }
+  };
 
   onMount(() => {
+    queueMicrotask(updateMaxPopoverHeight);
+    window.addEventListener("resize", updateMaxPopoverHeight);
     const cleanup = attachDismissHandlers(
       () => [popoverRef, props.anchorEl?.()],
       () => battenStore.setState("modelPopoverOpen", false),
     );
-    onCleanup(cleanup);
+    onCleanup(() => {
+      window.removeEventListener("resize", updateMaxPopoverHeight);
+      cleanup();
+    });
   });
 
   createEffect(() => {
@@ -153,6 +178,11 @@ export function ModelEffortPopover(props: {
       (filterReasoning() ? 1 : 0) +
       (filterImages() ? 1 : 0) +
       (filterLocal() ? 1 : 0),
+  );
+
+  const activeFilterCount = createMemo(
+    () =>
+      (selectedProviderFilter() !== "all" ? 1 : 0) + activeCapabilityCount(),
   );
 
   const hasActiveModelFilter = createMemo(
@@ -354,7 +384,8 @@ export function ModelEffortPopover(props: {
     <div
       ref={popoverRef}
       data-popover="model-effort"
-      class={`absolute right-0 z-40 rounded-plate bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] overflow-hidden transition-[width] ${
+      style={{ "max-height": `${maxPopoverHeight()}px` }}
+      class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] overflow-hidden flex flex-col transition-[width] ${
         panel() === "main" ? "w-[316px]" : "w-[324px]"
       } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
     >
@@ -454,7 +485,7 @@ export function ModelEffortPopover(props: {
       </Show>
 
       <Show when={panel() === "models"}>
-        <div class="p-2 flex flex-col gap-2">
+        <div class="p-2 flex flex-col gap-2 flex-1 min-h-0 overflow-hidden">
           <div class="flex items-center justify-between px-1">
             <button
               type="button"
@@ -530,102 +561,130 @@ export function ModelEffortPopover(props: {
                 type="button"
                 aria-label="Filter models"
                 aria-expanded={filtersOpen()}
-                title="Filter capabilities"
+                title="Filter models"
                 onClick={() => setFiltersOpen(!filtersOpen())}
-                class={`w-8 h-8 rounded-control flex items-center justify-center shrink-0 transition-colors ${
-                  filtersOpen() || activeCapabilityCount() > 0
+                class={`h-8 rounded-control flex items-center justify-center shrink-0 transition-colors ${
+                  activeFilterCount() > 0 ? "px-2 gap-1" : "w-8"
+                } ${
+                  filtersOpen() || activeFilterCount() > 0
                     ? "bg-action text-action-fg"
                     : "bg-surface-2 hover:bg-surface-hover text-fg"
                 }`}
               >
                 <SlidersIcon class="w-3.5 h-3.5" />
+                <Show when={activeFilterCount() > 0}>
+                  <span class="font-mono text-[11px] font-medium leading-none tabular-nums">
+                    {activeFilterCount()}
+                  </span>
+                </Show>
               </button>
             </div>
 
-            <Show when={providerFilterOptions().length > 1}>
-              <div class="flex items-center gap-1 overflow-x-auto pb-0.5 [mask-image:linear-gradient(to_right,black_92%,transparent)]">
-                <button
-                  type="button"
-                  aria-pressed={selectedProviderFilter() === "all"}
-                  onClick={() => setSelectedProviderFilter("all")}
-                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    selectedProviderFilter() === "all"
-                      ? "bg-action text-action-fg"
-                      : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
-                  }`}
-                >
-                  All
-                </button>
-                <For each={providerFilterOptions()}>
-                  {(provider) => {
-                    const isActive = () => selectedProviderFilter() === provider.id;
-                    return (
+            <Show when={filtersOpen()}>
+              <div class="rounded-control bg-surface-2/60 p-2 flex flex-col gap-2">
+                <Show when={providerFilterOptions().length > 1}>
+                  <div class="flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between px-0.5">
+                      <span class="text-[11px] font-medium text-subtle">Provider</span>
+                      <Show when={hasActiveModelFilter()}>
+                        <button
+                          type="button"
+                          onClick={resetModelFilters}
+                          class="text-[11px] font-medium text-muted hover:text-fg transition-colors"
+                        >
+                          Reset
+                        </button>
+                      </Show>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
-                        aria-pressed={isActive()}
-                        onClick={() => setSelectedProviderFilter(provider.id)}
-                        class={`h-6 px-2 rounded-pill text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                          isActive()
+                        aria-pressed={selectedProviderFilter() === "all"}
+                        onClick={() => setSelectedProviderFilter("all")}
+                        class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          selectedProviderFilter() === "all"
                             ? "bg-action text-action-fg"
-                            : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                            : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
                         }`}
                       >
-                        <ProviderLogo profile={provider.profile} class="w-3 h-3 shrink-0" />
-                        <span>{provider.name}</span>
+                        All
                       </button>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-
-            <Show when={filtersOpen()}>
-              <div class="flex flex-wrap items-center gap-1.5 px-0.5">
-                <button
-                  type="button"
-                  aria-pressed={filterReasoning()}
-                  onClick={() => setFilterReasoning(!filterReasoning())}
-                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    filterReasoning()
-                      ? "bg-surface-hover text-fg ring-1 ring-fg/25"
-                      : "bg-surface-2 text-muted hover:text-fg"
-                  }`}
-                >
-                  Reasoning
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={filterImages()}
-                  onClick={() => setFilterImages(!filterImages())}
-                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    filterImages()
-                      ? "bg-surface-hover text-fg ring-1 ring-fg/25"
-                      : "bg-surface-2 text-muted hover:text-fg"
-                  }`}
-                >
-                  Images
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={filterLocal()}
-                  onClick={() => setFilterLocal(!filterLocal())}
-                  class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    filterLocal()
-                      ? "bg-surface-hover text-fg ring-1 ring-fg/25"
-                      : "bg-surface-2 text-muted hover:text-fg"
-                  }`}
-                >
-                  Local
-                </button>
-                <Show when={hasActiveModelFilter()}>
-                  <button
-                    type="button"
-                    onClick={resetModelFilters}
-                    class="ml-auto text-[11px] font-medium text-muted hover:text-fg px-1.5 py-0.5 transition-colors"
-                  >
-                    Reset
-                  </button>
+                      <For each={providerFilterOptions()}>
+                        {(provider) => {
+                          const isActive = () => selectedProviderFilter() === provider.id;
+                          return (
+                            <button
+                              type="button"
+                              aria-pressed={isActive()}
+                              onClick={() => setSelectedProviderFilter(provider.id)}
+                              class={`h-6 px-2 rounded-pill text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+                                isActive()
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
+                              }`}
+                            >
+                              <ProviderLogo profile={provider.profile} class="w-3 h-3 shrink-0" />
+                              <span>{provider.name}</span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
                 </Show>
+
+                <div class="flex flex-col gap-1.5">
+                  <div class="flex items-center justify-between px-0.5">
+                    <span class="text-[11px] font-medium text-subtle">Capabilities</span>
+                    <Show when={providerFilterOptions().length <= 1 && hasActiveModelFilter()}>
+                      <button
+                        type="button"
+                        onClick={resetModelFilters}
+                        class="text-[11px] font-medium text-muted hover:text-fg transition-colors"
+                      >
+                        Reset
+                      </button>
+                    </Show>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      aria-pressed={filterReasoning()}
+                      onClick={() => setFilterReasoning(!filterReasoning())}
+                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        filterReasoning()
+                          ? "bg-surface-hover text-fg ring-1 ring-fg/25"
+                          : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
+                      }`}
+                    >
+                      Reasoning
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={filterImages()}
+                      onClick={() => setFilterImages(!filterImages())}
+                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        filterImages()
+                          ? "bg-surface-hover text-fg ring-1 ring-fg/25"
+                          : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
+                      }`}
+                    >
+                      Images
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={filterLocal()}
+                      onClick={() => setFilterLocal(!filterLocal())}
+                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        filterLocal()
+                          ? "bg-surface-hover text-fg ring-1 ring-fg/25"
+                          : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
+                      }`}
+                    >
+                      Local
+                    </button>
+                  </div>
+                </div>
               </div>
             </Show>
 
@@ -644,7 +703,7 @@ export function ModelEffortPopover(props: {
                 </div>
               }
             >
-              <div class="max-h-[196px] sm:max-h-[260px] overflow-y-auto flex flex-col gap-2 pt-0.5">
+              <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pt-0.5">
                 <For each={filteredModelGroups()}>
                   {(group) => (
                     <div data-provider-group={group.profileId} class="flex flex-col gap-0.5">
@@ -752,86 +811,6 @@ export function ModelEffortPopover(props: {
           </For>
         </div>
       </Show>
-    </div>
-  );
-}
-
-export function QuickAddMcpPopover(props: {
-  anchorEl?: () => HTMLElement | undefined;
-  placement?: "top" | "bottom";
-}) {
-  let popoverRef: HTMLDivElement | undefined;
-
-  onMount(() => {
-    const cleanup = attachDismissHandlers(
-      () => [popoverRef, props.anchorEl?.()],
-      () => battenStore.setState("quickAddOpen", false),
-    );
-    onCleanup(cleanup);
-  });
-
-  const mcpNames = createMemo(() => {
-    const report = battenStore.state.mcpDrift;
-    if (!report || report.targets.length === 0) {
-      return ["workspace-fast", "chrome-devtools", "crucible"];
-    }
-    const collected = new Set<string>();
-    for (const target of report.targets) {
-      for (const name of [...target.missing, ...target.extra, ...target.mismatched]) {
-        collected.add(name);
-      }
-    }
-    return collected.size > 0 ? Array.from(collected).slice(0, 5) : ["workspace-fast", "chrome-devtools"];
-  });
-
-  const isEnabled = (name: string) =>
-    !battenStore.state.settings.disabledMcpServers.includes(name);
-
-  return (
-    <div
-      ref={popoverRef}
-      class={`absolute left-0 z-40 w-[240px] rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 overflow-y-auto ${
-        props.placement === "bottom"
-          ? "top-[calc(100%+8px)] max-h-[calc(50dvh-56px)]"
-          : "bottom-[calc(100%+8px)] max-h-[calc(100dvh-160px)]"
-      }`}
-    >
-      <div class="px-2.5 py-0.5 text-[11px] font-medium text-subtle">Add</div>
-      <button
-        type="button"
-        onClick={() => {
-          battenStore.setState("quickAddOpen", false);
-          battenStore.setState("composerDraft", (previous) => `${previous}@`);
-          queueMicrotask(() => {
-            document.querySelector<HTMLTextAreaElement>("main textarea")?.focus();
-          });
-        }}
-        class="w-full px-2.5 py-1 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors"
-      >
-        <FileIcon class="w-3.5 h-3.5 text-muted" />
-        <span>Files and folders</span>
-      </button>
-
-      <div class="px-2.5 pt-1.5 pb-0.5 text-[11px] font-medium text-subtle">MCP &amp; Tools</div>
-      <For each={mcpNames()}>
-        {(name) => (
-          <div class="px-2.5 py-1 rounded-control flex items-center justify-between text-[12px]">
-            <span class={`font-mono ${isEnabled(name) ? "text-fg" : "text-muted"}`}>{name}</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isEnabled(name)}
-              aria-label={`Toggle ${name}`}
-              onClick={() => void battenStore.toggleMcpServer(name)}
-              class={`w-7 h-4 rounded-pill p-0.5 flex items-center transition-colors shrink-0 ${
-                isEnabled(name) ? "bg-action justify-end" : "bg-line justify-start"
-              }`}
-            >
-              <span class="w-3 h-3 rounded-pill bg-surface shadow-viewport" />
-            </button>
-          </div>
-        )}
-      </For>
     </div>
   );
 }
@@ -1430,10 +1409,15 @@ export function MoveFolderModal() {
 
 export function ContextMenus() {
   const menu = () => battenStore.state.contextMenu;
-  const closeMenu = () => battenStore.setState("contextMenu", null);
+  const [copySubmenuOpen, setCopySubmenuOpen] = createSignal(false);
+  const closeMenu = () => {
+    setCopySubmenuOpen(false);
+    battenStore.setState("contextMenu", null);
+  };
 
   createEffect(() => {
     const activeMenu = menu();
+    setCopySubmenuOpen(false);
     if (!activeMenu) {
       return;
     }
@@ -1470,7 +1454,7 @@ export function ContextMenus() {
           event.preventDefault();
           closeMenu();
           battenStore.openSettings("general");
-        } else if (lowered === "o" && activeMenu.projectDirectory) {
+        } else if (lowered === "o" && !activeMenu.isGeneral && activeMenu.projectDirectory) {
           event.preventDefault();
           closeMenu();
           void battenStore.triggerOpenFolderPath(activeMenu.projectDirectory);
@@ -1489,192 +1473,359 @@ export function ContextMenus() {
   return (
     <Show when={menu()}>
       {(current) => {
+        const menuLeft = () => Math.max(8, Math.min(current().x, window.innerWidth - 236));
+        const menuTop = () => Math.max(8, Math.min(current().y, window.innerHeight - 360));
         const positionStyle = () => ({
-          left: `${Math.min(current().x, window.innerWidth - 220)}px`,
-          top: `${Math.min(current().y, window.innerHeight - 300)}px`,
+          left: `${menuLeft()}px`,
+          top: `${menuTop()}px`,
         });
+        const submenuFlipLeft = () => menuLeft() + 220 + 196 > window.innerWidth - 8;
+        const copyText = (value: string, toastLabel: string) => {
+          closeMenu();
+          void navigator.clipboard?.writeText(value);
+          battenStore.showToast(toastLabel);
+        };
 
         return (
-          <div class="fixed inset-0 z-50" onClick={() => closeMenu()} onContextMenu={(event) => { event.preventDefault(); closeMenu(); }}>
+          <div
+            class="fixed inset-0 z-50"
+            onClick={() => closeMenu()}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              closeMenu();
+            }}
+          >
             <div
               style={positionStyle()}
               onClick={(event) => event.stopPropagation()}
-              class="fixed w-[200px] rounded-card bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+              class="fixed w-[220px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-1 text-[12.5px]"
             >
               <Show when={current().kind === "thread" && current().threadId}>
                 {(() => {
                   const threadId = current().threadId!;
                   const thread = battenStore.state.threads.find((entry) => entry.id === threadId);
+                  const isGeneral = thread
+                    ? battenStore.isScratchDirectory(thread.workingDirectory)
+                    : Boolean(current().isGeneral);
+                  const projectKey = isGeneral
+                    ? "__general__"
+                    : thread?.workingDirectory ?? current().projectDirectory ?? "";
+                  const projectLabel = isGeneral
+                    ? "General"
+                    : thread
+                      ? basenameOfPath(thread.workingDirectory)
+                      : current().projectLabel ?? "";
+                  const isProjectPinned = () =>
+                    projectKey.length > 0 && battenStore.state.pinnedProjectKeys.includes(projectKey);
+                  const isMarkedUnread = () =>
+                    battenStore.state.threadStatusById[threadId] === "done";
+                  const isRunning = () =>
+                    battenStore.state.streamingTurn?.threadId === threadId ||
+                    Boolean(battenStore.state.runningThreadIds[threadId]);
+
                   return (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void battenStore.handleThreadPatch(threadId, { pinned: !thread?.pinned });
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
-                      >
-                        <span class="flex items-center gap-2.5">
-                          <PinIcon class="w-4 h-4 text-muted" />
-                          <span>{thread?.pinned ? "Unpin" : "Pin"}</span>
-                        </span>
-                        <span class="font-mono text-[11px] text-subtle">P</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          battenStore.setState("renameModal", {
-                            threadId,
-                            currentTitle: thread?.title ?? "",
-                          });
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
-                      >
-                        <span class="flex items-center gap-2.5">
-                          <EditIcon class="w-4 h-4 text-muted" />
-                          <span>Rename</span>
-                        </span>
-                        <span class="font-mono text-[11px] text-subtle">R</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void navigator.clipboard?.writeText(thread?.title ?? "");
-                          battenStore.showToast("Copied title");
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                      >
-                        <CopyIcon class="w-4 h-4 text-muted" />
-                        <span>Copy</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void battenStore.openThread(threadId).then(() => {
-                            const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-                            if (lastNode) {
-                              battenStore.setState("forkModal", {
-                                threadId,
-                                fromNodeId: lastNode.id,
-                                defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
-                              });
+                      <div class="flex flex-col gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            battenStore.setState("renameModal", {
+                              threadId,
+                              currentTitle: thread?.title ?? "",
+                            });
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                        >
+                          <span class="flex items-center gap-2.5">
+                            <EditIcon class="w-4 h-4 text-muted" />
+                            <span>Rename</span>
+                          </span>
+                          <span class="font-mono text-[11px] text-subtle">R</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            void battenStore.handleThreadPatch(threadId, { pinned: !thread?.pinned });
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                        >
+                          <span class="flex items-center gap-2.5">
+                            <PinIcon class="w-4 h-4 text-muted" />
+                            <span>{thread?.pinned ? "Unpin Conversation" : "Pin Conversation"}</span>
+                          </span>
+                          <span class="font-mono text-[11px] text-subtle">P</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            if (projectKey) {
+                              battenStore.togglePinProject(projectKey);
                             }
-                          });
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                      >
-                        <ForkIcon class="w-4 h-4 text-muted" />
-                        <span>Fork</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void battenStore.triggerOpenExternal("folder", threadId);
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                      >
-                        <FolderIcon class="w-4 h-4 text-muted" />
-                        <span>Open folder</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void battenStore.moveThreadToPickedFolder(threadId);
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                      >
-                        <MoveFolderIcon class="w-4 h-4 text-muted" />
-                        <span>Move to project</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void battenStore.handleThreadPatch(threadId, { archived: true });
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
-                      >
-                        <span class="flex items-center gap-2.5">
-                          <ArchiveIcon class="w-4 h-4 text-muted" />
-                          <span>Archive</span>
-                        </span>
-                        <span class="font-mono text-[11px] text-subtle">A</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          void battenStore.handleThreadDelete(threadId);
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-bad/5 flex items-center gap-2.5 text-left text-bad font-medium"
-                      >
-                        <TrashIcon class="w-4 h-4" />
-                        <span>Delete</span>
-                      </button>
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <PinIcon class="w-4 h-4 text-muted" />
+                          <span>{isProjectPinned() ? "Unpin Project" : "Pin Entire Project"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            battenStore.toggleThreadUnread(threadId);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <ChatIcon class="w-4 h-4 text-muted" />
+                          <span>{isMarkedUnread() ? "Mark Read" : "Mark Unread"}</span>
+                        </button>
+                      </div>
+
+                      <div class="flex flex-col gap-0.5 pt-0.5">
+                        <div
+                          class="relative"
+                          onMouseEnter={() => setCopySubmenuOpen(true)}
+                          onMouseLeave={() => setCopySubmenuOpen(false)}
+                        >
+                          <button
+                            type="button"
+                            aria-haspopup="menu"
+                            aria-expanded={copySubmenuOpen()}
+                            onClick={() => setCopySubmenuOpen(!copySubmenuOpen())}
+                            class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
+                              copySubmenuOpen() ? "bg-surface-2" : "hover:bg-surface-2"
+                            }`}
+                          >
+                            <span class="flex items-center gap-2.5">
+                              <CopyIcon class="w-4 h-4 text-muted" />
+                              <span>Copy</span>
+                            </span>
+                            <ChevronRightIcon class="w-3.5 h-3.5 text-muted" />
+                          </button>
+                          <Show when={copySubmenuOpen()}>
+                            <div
+                              class={`absolute top-0 z-10 ${
+                                submenuFlipLeft() ? "right-full pr-3" : "left-full pl-3"
+                              }`}
+                            >
+                              <div
+                                role="menu"
+                                class="w-[192px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => copyText(thread?.title ?? "", "Copied conversation name")}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                >
+                                  Conversation Name
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => copyText(threadId, "Copied conversation ID")}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                >
+                                  Conversation ID
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => copyText(projectLabel, "Copied project name")}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                >
+                                  Project Name
+                                </button>
+                                <Show when={!isGeneral && thread?.workingDirectory}>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => copyText(thread!.workingDirectory, "Copied project path")}
+                                    class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                  >
+                                    Project Path
+                                  </button>
+                                </Show>
+                              </div>
+                            </div>
+                          </Show>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            void battenStore.openThread(threadId).then(() => {
+                              const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
+                              if (lastNode) {
+                                battenStore.setState("forkModal", {
+                                  threadId,
+                                  fromNodeId: lastNode.id,
+                                  defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+                                });
+                              }
+                            });
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <ForkIcon class="w-4 h-4 text-muted" />
+                          <span>Fork</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            void battenStore.moveThreadToPickedFolder(threadId);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <MoveFolderIcon class="w-4 h-4 text-muted" />
+                          <span>Move to Project</span>
+                        </button>
+                      </div>
+
+                      <div class="bg-surface-2/45 rounded-control p-0.5 flex flex-col gap-0.5 mt-0.5">
+                        <Show when={isRunning()}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              closeMenu();
+                              void battenStore.stopThreadTurn(threadId);
+                            }}
+                            class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-left text-fg"
+                          >
+                            <StopCircleIcon class="w-4 h-4 text-muted" />
+                            <span>Stop</span>
+                          </button>
+                        </Show>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            void battenStore.handleThreadPatch(threadId, { archived: true });
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between text-left text-fg"
+                        >
+                          <span class="flex items-center gap-2.5">
+                            <ArchiveIcon class="w-4 h-4 text-muted" />
+                            <span>Archive</span>
+                          </span>
+                          <span class="font-mono text-[11px] text-subtle">A</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            void battenStore.handleThreadDelete(threadId);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-bad/10 flex items-center gap-2.5 text-left text-bad font-medium"
+                        >
+                          <TrashIcon class="w-4 h-4" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </>
                   );
                 })()}
               </Show>
 
               <Show when={current().kind === "project"}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeMenu();
-                    battenStore.openNewThread(current().projectDirectory);
-                  }}
-                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                >
-                  <PlusIcon class="w-4 h-4 text-muted" />
-                  <span>New thread here</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeMenu();
-                    battenStore.openSettings("general");
-                  }}
-                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
-                >
-                  <span class="flex items-center gap-2.5">
-                    <SettingsIcon class="w-4 h-4 text-muted" />
-                    <span>Project settings</span>
-                  </span>
-                  <span class="font-mono text-[11px] text-subtle">E</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeMenu();
-                    if (current().projectDirectory) {
-                      void battenStore.triggerOpenFolderPath(current().projectDirectory!);
-                    }
-                  }}
-                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
-                >
-                  <span class="flex items-center gap-2.5">
-                    <FolderIcon class="w-4 h-4 text-muted" />
-                    <span>Open in Explorer</span>
-                  </span>
-                  <span class="font-mono text-[11px] text-subtle">O</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeMenu();
-                    battenStore.setState("terminalOpen", true);
-                  }}
-                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                >
-                  <TerminalIcon class="w-4 h-4 text-muted" />
-                  <span>Open terminal</span>
-                </button>
+                {(() => {
+                  const projectKey = current().projectKey ?? "";
+                  const projectLabel =
+                    current().projectLabel ??
+                    (current().isGeneral
+                      ? "General"
+                      : current().projectDirectory
+                        ? basenameOfPath(current().projectDirectory!)
+                        : "Project");
+                  const isPinned = () =>
+                    projectKey.length > 0 && battenStore.state.pinnedProjectKeys.includes(projectKey);
+
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMenu();
+                          if (projectKey) {
+                            battenStore.togglePinProject(projectKey);
+                          }
+                        }}
+                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                      >
+                        <PinIcon class="w-4 h-4 text-muted" />
+                        <span>{isPinned() ? "Unpin Project" : "Pin Project"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyText(projectLabel, "Copied project name")}
+                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                      >
+                        <CopyIcon class="w-4 h-4 text-muted" />
+                        <span>Copy Project Name</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMenu();
+                          battenStore.openSettings("general");
+                        }}
+                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                      >
+                        <span class="flex items-center gap-2.5">
+                          <SettingsIcon class="w-4 h-4 text-muted" />
+                          <span>Project Settings</span>
+                        </span>
+                        <span class="font-mono text-[11px] text-subtle">E</span>
+                      </button>
+                      <Show when={!current().isGeneral && current().projectDirectory}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            void battenStore.triggerOpenFolderPath(current().projectDirectory!);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                        >
+                          <span class="flex items-center gap-2.5">
+                            <FolderIcon class="w-4 h-4 text-muted" />
+                            <span>Show in File Explorer</span>
+                          </span>
+                          <span class="font-mono text-[11px] text-subtle">O</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            battenStore.setState("terminalOpen", true);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <TerminalIcon class="w-4 h-4 text-muted" />
+                          <span>Open Terminal</span>
+                        </button>
+                      </Show>
+                      <div class="bg-surface-2/45 rounded-control p-0.5 mt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            if (projectKey) {
+                              void battenStore.archiveProjectThreads(projectKey, projectLabel);
+                            }
+                          }}
+                          class="w-full px-2.5 py-1.5 rounded-control hover:bg-bad/10 flex items-center gap-2.5 text-left text-bad font-medium"
+                        >
+                          <TrashIcon class="w-4 h-4" />
+                          <span>Archive Project</span>
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
               </Show>
             </div>
           </div>

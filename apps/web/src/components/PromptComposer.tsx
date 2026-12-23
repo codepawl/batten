@@ -1,0 +1,1148 @@
+import { formatModelDisplayName } from "@batten/protocol";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import { fetchWorkspaceEntries, pickFolder } from "../lib/api";
+import { attachDismissHandlers } from "../lib/dismiss";
+import {
+  buildHighlightParts,
+  type PromptTokenKind,
+  tokenizePastedText,
+} from "../lib/prompt-tokens";
+import type { WorkspaceEntry } from "../lib/types";
+import { basenameOfPath, battenStore } from "../state/store";
+import {
+  ArrowUpIcon,
+  AtSignIcon,
+  ChatIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  FileIcon,
+  FolderIcon,
+  PaperclipIcon,
+  PlugIcon,
+  PlusIcon,
+  SlashSquareIcon,
+} from "./Icons";
+import { ModelEffortPopover } from "./Overlays";
+import { ProviderLogo } from "./ProviderLogo";
+
+const EFFORT_LABELS: Record<string, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Max",
+  max: "Max",
+  ultra: "Max",
+  persistent: "Max",
+};
+
+interface BuiltinActionItem {
+  command: string;
+  name: string;
+  description: string;
+  source: "Action";
+  immediate: boolean;
+}
+
+const BUILTIN_ACTIONS: BuiltinActionItem[] = [
+  { command: "/checks", name: "checks", description: "Run workspace verification checks", source: "Action", immediate: true },
+  { command: "/review", name: "review", description: "Run cross-vendor code review on diff", source: "Action", immediate: true },
+  { command: "/fork", name: "fork", description: "Branch conversation from latest turn", source: "Action", immediate: true },
+  { command: "/new", name: "new", description: "Start a new conversation", source: "Action", immediate: true },
+  { command: "/settings", name: "settings", description: "Open Settings view", source: "Action", immediate: true },
+  { command: "/clear", name: "clear", description: "Clear draft and attachments", source: "Action", immediate: true },
+];
+
+interface SlashMenuItem {
+  key: string;
+  command: string;
+  name: string;
+  description: string;
+  source: "Action" | "Workspace" | "Global";
+  immediate: boolean;
+}
+
+interface MentionMenuItem {
+  key: string;
+  group: "Files & Folders" | "Conversations" | "MCP Servers";
+  kind: PromptTokenKind;
+  value: string;
+  label: string;
+  subtitle: string;
+}
+
+interface ActiveTrigger {
+  kind: "/" | "@";
+  query: string;
+  textNode: Text;
+  startOffset: number;
+  endOffset: number;
+}
+
+const TOKEN_ICON_PATHS: Record<PromptTokenKind, string> = {
+  file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/>',
+  folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
+  command: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m15 9-6 6"/>',
+  mention: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+  url: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+};
+
+function createTokenElement(kind: PromptTokenKind, value: string, label: string): HTMLSpanElement {
+  const chip = document.createElement("span");
+  chip.contentEditable = "false";
+  chip.className = `batten-token batten-token-${kind}`;
+  chip.dataset.tokenKind = kind;
+  chip.dataset.tokenValue = value;
+  chip.title = value;
+
+  const iconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  iconSvg.setAttribute("viewBox", "0 0 24 24");
+  iconSvg.setAttribute("fill", "none");
+  iconSvg.setAttribute("stroke", "currentColor");
+  iconSvg.setAttribute("stroke-width", "1.9");
+  iconSvg.setAttribute("stroke-linecap", "round");
+  iconSvg.setAttribute("stroke-linejoin", "round");
+  iconSvg.setAttribute("aria-hidden", "true");
+  iconSvg.innerHTML = TOKEN_ICON_PATHS[kind];
+
+  const labelNode = document.createElement("span");
+  labelNode.textContent = label;
+
+  chip.appendChild(iconSvg);
+  chip.appendChild(labelNode);
+  return chip;
+}
+
+function serializeNode(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.nodeValue ?? "").replaceAll("\u00A0", " ");
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return "";
+  }
+  const element = node as HTMLElement;
+  const tokenValue = element.dataset.tokenValue;
+  if (tokenValue !== undefined) {
+    return tokenValue;
+  }
+  if (element.tagName === "BR") {
+    return "\n";
+  }
+  let output = "";
+  const children = element.childNodes;
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index];
+    if (!child) {
+      continue;
+    }
+    if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      ((child as HTMLElement).tagName === "DIV" || (child as HTMLElement).tagName === "P") &&
+      output.length > 0 &&
+      !output.endsWith("\n")
+    ) {
+      output += "\n";
+    }
+    output += serializeNode(child);
+  }
+  return output;
+}
+
+function serializeEditor(editor: HTMLElement): string {
+  return serializeNode(editor).replace(/\u200B/g, "");
+}
+
+function HighlightedText(props: { text: string; query: string }) {
+  const parts = createMemo(() => buildHighlightParts(props.text, props.query));
+  return (
+    <For each={parts()}>
+      {(part) =>
+        part.matched ? <span class="batten-match">{part.text}</span> : <span>{part.text}</span>
+      }
+    </For>
+  );
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function PromptComposer(props: {
+  placement: "top" | "bottom";
+  workingDirectory: () => string;
+  placeholder?: string;
+  autoFocus?: boolean;
+  isStreaming?: () => boolean;
+  topBanner?: JSX.Element;
+}) {
+  let composerRef: HTMLDivElement | undefined;
+  let editorRef: HTMLDivElement | undefined;
+  let fileInputRef: HTMLInputElement | undefined;
+  let quickAddButtonRef: HTMLButtonElement | undefined;
+  let quickAddMenuRef: HTMLDivElement | undefined;
+  let modelButtonRef: HTMLButtonElement | undefined;
+  let menuContainerRef: HTMLDivElement | undefined;
+
+  let isComposing = false;
+  let lastSyncedDraft = "";
+  let fetchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeFetchId = 0;
+
+  const [activeTrigger, setActiveTrigger] = createSignal<ActiveTrigger | null>(null);
+  const [activeIndex, setActiveIndex] = createSignal(0);
+  const [workspaceEntries, setWorkspaceEntries] = createSignal<WorkspaceEntry[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = createSignal(false);
+
+  const isStreaming = () => Boolean(props.isStreaming?.());
+  const hasDraftOrAttachments = createMemo(
+    () =>
+      battenStore.state.composerDraft.trim().length > 0 ||
+      battenStore.state.composerAttachments.length > 0,
+  );
+
+  const placeholderText = () =>
+    props.placeholder ?? "Ask anything, @ to mention, / for actions";
+
+  const activeProfile = createMemo(
+    () =>
+      (battenStore.state.providers?.profiles ?? []).find(
+        (entry) => entry.id === battenStore.state.selectedProfileId,
+      ) ?? null,
+  );
+
+  const activeModelLabel = createMemo(() => {
+    const model = battenStore.state.selectedModel;
+    if (model) {
+      return formatModelDisplayName(model);
+    }
+    return "Select AI";
+  });
+
+  const mcpNames = createMemo(() => {
+    const report = battenStore.state.mcpDrift;
+    if (!report || report.targets.length === 0) {
+      return ["workspace-fast", "chrome-devtools", "crucible"];
+    }
+    const collected = new Set<string>();
+    for (const target of report.targets) {
+      for (const name of [...target.missing, ...target.extra, ...target.mismatched]) {
+        collected.add(name);
+      }
+    }
+    return collected.size > 0
+      ? Array.from(collected).slice(0, 6)
+      : ["workspace-fast", "chrome-devtools"];
+  });
+
+  const isMcpEnabled = (name: string) =>
+    !battenStore.state.settings.disabledMcpServers.includes(name);
+
+  const slashItems = createMemo<SlashMenuItem[]>(() => {
+    const trigger = activeTrigger();
+    if (!trigger || trigger.kind !== "/") {
+      return [];
+    }
+    const query = trigger.query.trim().toLowerCase();
+    const combined: SlashMenuItem[] = [
+      ...BUILTIN_ACTIONS.map((entry) => ({
+        key: `action:${entry.command}`,
+        command: entry.command,
+        name: entry.name,
+        description: entry.description,
+        source: entry.source,
+        immediate: entry.immediate,
+      })),
+      ...battenStore.state.installedSkills.map((skill) => ({
+        key: `skill:${skill.source}:${skill.name}`,
+        command: `/${skill.name}`,
+        name: skill.name,
+        description: skill.description || "Installed skill",
+        source: skill.source,
+        immediate: false,
+      })),
+    ];
+    if (!query) {
+      return combined.slice(0, 24);
+    }
+    return combined
+      .filter(
+        (entry) =>
+          entry.name.toLowerCase().includes(query) ||
+          entry.description.toLowerCase().includes(query),
+      )
+      .sort((left, right) => {
+        const leftPrefix = left.name.toLowerCase().startsWith(query) ? 0 : 1;
+        const rightPrefix = right.name.toLowerCase().startsWith(query) ? 0 : 1;
+        if (leftPrefix !== rightPrefix) {
+          return leftPrefix - rightPrefix;
+        }
+        return left.name.localeCompare(right.name);
+      })
+      .slice(0, 24);
+  });
+
+  const mentionItems = createMemo<MentionMenuItem[]>(() => {
+    const trigger = activeTrigger();
+    if (!trigger || trigger.kind !== "@") {
+      return [];
+    }
+    const query = trigger.query.trim().toLowerCase();
+    const items: MentionMenuItem[] = [];
+
+    for (const entry of workspaceEntries().slice(0, 12)) {
+      items.push({
+        key: `fs:${entry.kind}:${entry.path}`,
+        group: "Files & Folders",
+        kind: entry.kind,
+        value: entry.path,
+        label: entry.name,
+        subtitle: entry.path,
+      });
+    }
+
+    const matchingThreads = battenStore.state.threads
+      .filter((thread) => !thread.archived)
+      .filter((thread) => !query || thread.title.toLowerCase().includes(query))
+      .slice(0, 4);
+    for (const thread of matchingThreads) {
+      const folderLabel = battenStore.isScratchDirectory(thread.workingDirectory)
+        ? "General"
+        : basenameOfPath(thread.workingDirectory);
+      items.push({
+        key: `thread:${thread.id}`,
+        group: "Conversations",
+        kind: "mention",
+        value: `@${thread.title}`,
+        label: thread.title,
+        subtitle: folderLabel,
+      });
+    }
+
+    const matchingMcp = mcpNames()
+      .filter((name) => !query || name.toLowerCase().includes(query))
+      .slice(0, 5);
+    for (const serverName of matchingMcp) {
+      items.push({
+        key: `mcp:${serverName}`,
+        group: "MCP Servers",
+        kind: "mention",
+        value: `@${serverName}`,
+        label: serverName,
+        subtitle: isMcpEnabled(serverName) ? "Enabled" : "Disabled",
+      });
+    }
+
+    return items;
+  });
+
+  const mentionGroups = createMemo(() => {
+    const items = mentionItems();
+    const order: Array<MentionMenuItem["group"]> = [
+      "Files & Folders",
+      "Conversations",
+      "MCP Servers",
+    ];
+    let runningIndex = 0;
+    return order
+      .map((groupName) => {
+        const groupEntries = items
+          .filter((entry) => entry.group === groupName)
+          .map((entry) => {
+            const flatIndex = runningIndex;
+            runningIndex += 1;
+            return { ...entry, flatIndex };
+          });
+        return { name: groupName, entries: groupEntries };
+      })
+      .filter((group) => group.entries.length > 0);
+  });
+
+  const syncDraftFromDom = () => {
+    if (!editorRef) {
+      return;
+    }
+    const serialized = serializeEditor(editorRef);
+    lastSyncedDraft = serialized;
+    battenStore.setState("composerDraft", serialized);
+  };
+
+  const resetEditorDom = (value: string) => {
+    if (!editorRef) {
+      return;
+    }
+    editorRef.innerHTML = "";
+    if (value) {
+      editorRef.appendChild(document.createTextNode(value));
+    }
+    lastSyncedDraft = value;
+  };
+
+  const detectActiveTrigger = () => {
+    if (!editorRef || isComposing) {
+      return;
+    }
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+      setActiveTrigger(null);
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    if (!editorRef.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) {
+      setActiveTrigger(null);
+      return;
+    }
+    const textNode = range.startContainer as Text;
+    const caretOffset = range.startOffset;
+    const textBeforeCaret = (textNode.nodeValue ?? "").slice(0, caretOffset);
+    const slashMatch = /(?:^|[\s\u00A0])(\/)([a-z0-9-]*)$/i.exec(textBeforeCaret);
+    if (slashMatch) {
+      const symbolIndex = textBeforeCaret.lastIndexOf("/");
+      const query = slashMatch[2] ?? "";
+      setActiveTrigger({
+        kind: "/",
+        query,
+        textNode,
+        startOffset: symbolIndex,
+        endOffset: caretOffset,
+      });
+      setActiveIndex(0);
+      return;
+    }
+    const mentionMatch = /(?:^|[\s\u00A0])(@)([^\s\u00A0]*)$/.exec(textBeforeCaret);
+    if (mentionMatch) {
+      const symbolIndex = textBeforeCaret.lastIndexOf("@");
+      const query = mentionMatch[2] ?? "";
+      setActiveTrigger({
+        kind: "@",
+        query,
+        textNode,
+        startOffset: symbolIndex,
+        endOffset: caretOffset,
+      });
+      setActiveIndex(0);
+      return;
+    }
+    setActiveTrigger(null);
+  };
+
+  createEffect(() => {
+    const trigger = activeTrigger();
+    if (!trigger || trigger.kind !== "@") {
+      if (fetchDebounceTimer) {
+        clearTimeout(fetchDebounceTimer);
+        fetchDebounceTimer = null;
+      }
+      return;
+    }
+    const directory = props.workingDirectory().trim();
+    if (!directory) {
+      setWorkspaceEntries([]);
+      return;
+    }
+    const query = trigger.query;
+    const requestId = ++activeFetchId;
+    if (fetchDebounceTimer) {
+      clearTimeout(fetchDebounceTimer);
+    }
+    fetchDebounceTimer = setTimeout(() => {
+      void fetchWorkspaceEntries(directory, query)
+        .then((response) => {
+          if (requestId === activeFetchId) {
+            setWorkspaceEntries(response.entries);
+          }
+        })
+        .catch(() => {
+          if (requestId === activeFetchId) {
+            setWorkspaceEntries([]);
+          }
+        });
+    }, 100);
+  });
+
+  createEffect(() => {
+    const currentDraft = battenStore.state.composerDraft;
+    if (!editorRef || isComposing || currentDraft === lastSyncedDraft) {
+      return;
+    }
+    resetEditorDom(currentDraft);
+    if (!currentDraft) {
+      setActiveTrigger(null);
+    }
+  });
+
+  createEffect(() => {
+    if (!battenStore.state.quickAddOpen) {
+      return;
+    }
+    const cleanup = attachDismissHandlers(
+      () => [quickAddButtonRef, quickAddMenuRef],
+      () => battenStore.setState("quickAddOpen", false),
+    );
+    onCleanup(cleanup);
+  });
+
+  createEffect(() => {
+    if (!activeTrigger()) {
+      return;
+    }
+    const cleanup = attachDismissHandlers(
+      () => [editorRef, menuContainerRef],
+      () => setActiveTrigger(null),
+    );
+    onCleanup(cleanup);
+  });
+
+  createEffect(() => {
+    const index = activeIndex();
+    if (!menuContainerRef) {
+      return;
+    }
+    const targetRow = menuContainerRef.querySelector<HTMLElement>(`[data-menu-index="${index}"]`);
+    targetRow?.scrollIntoView({ block: "nearest" });
+  });
+
+  onMount(() => {
+    if (battenStore.state.composerDraft) {
+      resetEditorDom(battenStore.state.composerDraft);
+    }
+    if (props.autoFocus) {
+      queueMicrotask(() => {
+        editorRef?.focus();
+      });
+    }
+  });
+
+  onCleanup(() => {
+    if (fetchDebounceTimer) {
+      clearTimeout(fetchDebounceTimer);
+    }
+  });
+
+  const placeCaretAfterNode = (targetNode: Node) => {
+    const selection = window.getSelection();
+    if (!selection) {
+      return;
+    }
+    const nextRange = document.createRange();
+    nextRange.setStartAfter(targetNode);
+    nextRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(nextRange);
+  };
+
+  const replaceTriggerWithToken = (kind: PromptTokenKind, value: string, label: string) => {
+    const trigger = activeTrigger();
+    if (!editorRef || !trigger) {
+      return;
+    }
+    const range = document.createRange();
+    range.setStart(trigger.textNode, trigger.startOffset);
+    range.setEnd(trigger.textNode, trigger.endOffset);
+    range.deleteContents();
+
+    const chip = createTokenElement(kind, value, label);
+    const trailingSpace = document.createTextNode(" ");
+    range.insertNode(trailingSpace);
+    range.insertNode(chip);
+    placeCaretAfterNode(trailingSpace);
+
+    setActiveTrigger(null);
+    editorRef.focus();
+    syncDraftFromDom();
+  };
+
+  const insertTokenAtCaret = (kind: PromptTokenKind, value: string, label: string) => {
+    if (!editorRef) {
+      return;
+    }
+    editorRef.focus();
+    const selection = window.getSelection();
+    let range: Range;
+    if (selection && selection.rangeCount > 0 && editorRef.contains(selection.getRangeAt(0).startContainer)) {
+      range = selection.getRangeAt(0);
+      range.deleteContents();
+    } else {
+      range = document.createRange();
+      range.selectNodeContents(editorRef);
+      range.collapse(false);
+    }
+    const chip = createTokenElement(kind, value, label);
+    const trailingSpace = document.createTextNode(" ");
+    range.insertNode(trailingSpace);
+    range.insertNode(chip);
+    placeCaretAfterNode(trailingSpace);
+    syncDraftFromDom();
+  };
+
+  const insertTriggerChar = (symbol: "@" | "/") => {
+    battenStore.setState("quickAddOpen", false);
+    if (!editorRef) {
+      return;
+    }
+    editorRef.focus();
+    const currentText = serializeEditor(editorRef);
+    const needsLeadingSpace = currentText.length > 0 && !/\s$/.test(currentText);
+    const insertion = needsLeadingSpace ? ` ${symbol}` : symbol;
+    const selection = window.getSelection();
+    let range: Range;
+    if (selection && selection.rangeCount > 0 && editorRef.contains(selection.getRangeAt(0).startContainer)) {
+      range = selection.getRangeAt(0);
+      range.deleteContents();
+    } else {
+      range = document.createRange();
+      range.selectNodeContents(editorRef);
+      range.collapse(false);
+    }
+    const textNode = document.createTextNode(insertion);
+    range.insertNode(textNode);
+    placeCaretAfterNode(textNode);
+    syncDraftFromDom();
+    detectActiveTrigger();
+  };
+
+  const applySlashItem = (item: SlashMenuItem) => {
+    const editorEmptyExceptSlash =
+      editorRef !== undefined &&
+      serializeEditor(editorRef).trim() === `/${activeTrigger()?.query ?? ""}`.trim();
+    if (item.immediate && editorEmptyExceptSlash) {
+      setActiveTrigger(null);
+      resetEditorDom("");
+      void battenStore.submitPrompt(item.command);
+      return;
+    }
+    replaceTriggerWithToken("command", item.command, item.command);
+  };
+
+  const applyMentionItem = (item: MentionMenuItem) => {
+    replaceTriggerWithToken(item.kind, item.value, item.label);
+  };
+
+  const handlePaste = (event: ClipboardEvent) => {
+    const files = event.clipboardData?.files;
+    if (files && files.length > 0) {
+      event.preventDefault();
+      void battenStore.addComposerFiles(files);
+      return;
+    }
+    const pastedText = event.clipboardData?.getData("text/plain") ?? "";
+    if (!pastedText) {
+      return;
+    }
+    const segments = tokenizePastedText(pastedText);
+    const hasTokens = segments.some((segment) => segment.type === "token");
+    if (!hasTokens || !editorRef) {
+      return;
+    }
+    event.preventDefault();
+    const selection = window.getSelection();
+    let range: Range;
+    if (selection && selection.rangeCount > 0 && editorRef.contains(selection.getRangeAt(0).startContainer)) {
+      range = selection.getRangeAt(0);
+      range.deleteContents();
+    } else {
+      range = document.createRange();
+      range.selectNodeContents(editorRef);
+      range.collapse(false);
+    }
+    const fragment = document.createDocumentFragment();
+    let lastNode: Node | null = null;
+    for (const segment of segments) {
+      if (segment.type === "text") {
+        const textNode = document.createTextNode(segment.text);
+        fragment.appendChild(textNode);
+        lastNode = textNode;
+      } else {
+        const chip = createTokenElement(segment.kind, segment.value, segment.label);
+        fragment.appendChild(chip);
+        lastNode = chip;
+      }
+    }
+    range.insertNode(fragment);
+    if (lastNode) {
+      placeCaretAfterNode(lastNode);
+    }
+    syncDraftFromDom();
+    detectActiveTrigger();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (isComposing || event.isComposing) {
+      return;
+    }
+    const trigger = activeTrigger();
+    if (trigger) {
+      const itemCount = trigger.kind === "/" ? slashItems().length : mentionItems().length;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setActiveTrigger(null);
+        return;
+      }
+      if (itemCount > 0) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setActiveIndex((previous) => (previous + 1) % itemCount);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setActiveIndex((previous) => (previous - 1 + itemCount) % itemCount);
+          return;
+        }
+        if (event.key === "Enter" || event.key === "Tab") {
+          event.preventDefault();
+          if (trigger.kind === "/") {
+            const chosen = slashItems()[activeIndex()];
+            if (chosen) {
+              applySlashItem(chosen);
+            }
+          } else {
+            const chosen = mentionItems()[activeIndex()];
+            if (chosen) {
+              applyMentionItem(chosen);
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      setActiveTrigger(null);
+      syncDraftFromDom();
+      void battenStore.submitPrompt();
+    }
+  };
+
+  const handlePickFolderContext = async () => {
+    battenStore.setState("quickAddOpen", false);
+    try {
+      const result = await pickFolder(props.workingDirectory().trim() || undefined);
+      if (!result.cancelled && result.path) {
+        insertTokenAtCaret("folder", result.path, basenameOfPath(result.path));
+      }
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to pick folder");
+    }
+  };
+
+  const popoverPlacementClass = () =>
+    props.placement === "bottom"
+      ? "top-[calc(100%+8px)]"
+      : "bottom-[calc(100%+8px)]";
+
+  return (
+    <div
+      ref={composerRef}
+      onDragOver={(event) => {
+        if (event.dataTransfer?.types.includes("Files")) {
+          event.preventDefault();
+          setIsDraggingFiles(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget === event.target) {
+          setIsDraggingFiles(false);
+        }
+      }}
+      onDrop={(event) => {
+        setIsDraggingFiles(false);
+        const files = event.dataTransfer?.files;
+        if (files && files.length > 0) {
+          event.preventDefault();
+          void battenStore.addComposerFiles(files);
+        }
+      }}
+      class={`w-full rounded-composer border bg-surface flex flex-col relative transition-colors ${
+        props.placement === "bottom" ? "border-line/70" : "border-line shadow-viewport"
+      } ${isDraggingFiles() ? "ring-2 ring-info border-info" : ""}`}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        class="hidden"
+        onChange={(event) => {
+          const files = event.currentTarget.files;
+          if (files && files.length > 0) {
+            void battenStore.addComposerFiles(files);
+          }
+          event.currentTarget.value = "";
+        }}
+      />
+
+      {props.topBanner}
+
+      <Show when={battenStore.state.composerAttachments.length > 0}>
+        <div class="px-3.5 pt-3 pb-1 flex flex-wrap items-center gap-2">
+          <For each={battenStore.state.composerAttachments}>
+            {(attachment) => (
+              <Show
+                when={attachment.isImage && attachment.previewUrl}
+                fallback={
+                  <div
+                    title={attachment.error ?? attachment.name}
+                    class={`relative h-11 rounded-control border px-2.5 pr-6 flex items-center gap-2 text-[12px] max-w-[200px] ${
+                      attachment.error
+                        ? "border-bad/50 bg-bad/10 text-bad"
+                        : "border-line bg-surface-2 text-fg"
+                    }`}
+                  >
+                    <FileIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                    <div class="flex flex-col min-w-0 leading-tight">
+                      <span class="truncate font-medium">{attachment.name}</span>
+                      <span class="text-[11px] text-subtle">
+                        {attachment.staging ? "Staging..." : formatFileSize(attachment.sizeBytes)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${attachment.name}`}
+                      onClick={() => battenStore.removeComposerAttachment(attachment.id)}
+                      class="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-pill bg-fg text-bg flex items-center justify-center hover:opacity-85 transition-opacity"
+                    >
+                      <CloseIcon class="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                }
+              >
+                <div
+                  title={attachment.error ?? attachment.name}
+                  class={`relative w-11 h-11 rounded-control border shrink-0 ${
+                    attachment.error ? "border-bad" : "border-line"
+                  }`}
+                >
+                  <img
+                    src={attachment.previewUrl!}
+                    alt={attachment.name}
+                    class="w-full h-full object-cover rounded-[inherit]"
+                  />
+                  <Show when={attachment.staging}>
+                    <div class="absolute inset-0 rounded-[inherit] bg-bg/55 flex items-center justify-center text-[10px] font-medium text-fg">
+                      ...
+                    </div>
+                  </Show>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${attachment.name}`}
+                    onClick={() => battenStore.removeComposerAttachment(attachment.id)}
+                    class="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-pill bg-fg text-bg flex items-center justify-center hover:opacity-85 transition-opacity"
+                  >
+                    <CloseIcon class="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              </Show>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div class="px-4 pt-3 pb-2.5 flex flex-col gap-2">
+        <div
+          ref={editorRef}
+          contentEditable={true}
+          role="textbox"
+          aria-multiline="true"
+          aria-label="Message prompt"
+          tabIndex={0}
+          data-placeholder={placeholderText()}
+          onCompositionStart={() => {
+            isComposing = true;
+          }}
+          onCompositionEnd={() => {
+            isComposing = false;
+            syncDraftFromDom();
+            detectActiveTrigger();
+          }}
+          onInput={() => {
+            if (!isComposing) {
+              syncDraftFromDom();
+              detectActiveTrigger();
+            }
+          }}
+          onKeyUp={(event) => {
+            if (
+              event.key === "ArrowLeft" ||
+              event.key === "ArrowRight" ||
+              event.key === "Home" ||
+              event.key === "End"
+            ) {
+              detectActiveTrigger();
+            }
+          }}
+          onClick={() => detectActiveTrigger()}
+          onPaste={handlePaste}
+          onKeyDown={handleKeyDown}
+          class="batten-prompt-editor w-full bg-transparent text-[13.5px] leading-relaxed text-fg focus:outline-none"
+        />
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 relative">
+            <button
+              ref={quickAddButtonRef}
+              type="button"
+              aria-label="Add context"
+              aria-expanded={battenStore.state.quickAddOpen}
+              onClick={() => {
+                const next = !battenStore.state.quickAddOpen;
+                setActiveTrigger(null);
+                battenStore.closeAllPopovers(next ? "quickAdd" : undefined);
+                battenStore.setState("quickAddOpen", next);
+              }}
+              class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
+            >
+              <PlusIcon class="w-4 h-4" />
+            </button>
+
+            <Show when={battenStore.state.quickAddOpen}>
+              <div
+                ref={quickAddMenuRef}
+                class={`absolute left-0 z-40 w-[236px] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 overflow-y-auto max-h-[calc(60dvh-56px)] ${popoverPlacementClass()}`}
+              >
+                <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Add Context</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    battenStore.setState("quickAddOpen", false);
+                    fileInputRef?.click();
+                  }}
+                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                >
+                  <PaperclipIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>Files</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePickFolderContext()}
+                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                >
+                  <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertTriggerChar("@")}
+                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                >
+                  <AtSignIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>Mentions</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertTriggerChar("/")}
+                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                >
+                  <SlashSquareIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span>Actions</span>
+                </button>
+
+                <div class="px-2.5 pt-2 pb-0.5 text-[11px] font-medium text-subtle">MCP &amp; Tools</div>
+                <For each={mcpNames()}>
+                  {(name) => (
+                    <div class="px-2.5 py-1 rounded-control flex items-center justify-between gap-2 text-[12px]">
+                      <span class={`font-mono truncate ${isMcpEnabled(name) ? "text-fg" : "text-muted"}`}>
+                        {name}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isMcpEnabled(name)}
+                        aria-label={`Toggle ${name}`}
+                        onClick={() => void battenStore.toggleMcpServer(name)}
+                        class={`w-7 h-4 rounded-pill p-0.5 flex items-center transition-colors shrink-0 ${
+                          isMcpEnabled(name) ? "bg-action justify-end" : "bg-line justify-start"
+                        }`}
+                      >
+                        <span class="w-3 h-3 rounded-pill bg-surface shadow-viewport" />
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button
+              ref={modelButtonRef}
+              type="button"
+              aria-label="Model and effort"
+              aria-expanded={battenStore.state.modelPopoverOpen}
+              onClick={() => {
+                const next = !battenStore.state.modelPopoverOpen;
+                setActiveTrigger(null);
+                battenStore.closeAllPopovers(next ? "model" : undefined);
+                battenStore.setState("modelPopoverOpen", next);
+              }}
+              class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
+            >
+              <Show when={activeProfile()}>
+                {(profile) => (
+                  <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
+                )}
+              </Show>
+              <span class="font-medium text-fg">{activeModelLabel()}</span>
+              <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
+              <ChevronDownIcon class="w-3.5 h-3.5" />
+            </button>
+
+            <div class="flex items-center gap-1.5">
+              <Show when={isStreaming() && hasDraftOrAttachments()}>
+                <button
+                  type="button"
+                  aria-label="Stop streaming"
+                  title="Stop generating"
+                  onClick={() => void battenStore.stopActiveTurn()}
+                  class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
+                >
+                  <span class="w-2.5 h-2.5 bg-fg rounded-[2px]" />
+                </button>
+              </Show>
+              <Show
+                when={isStreaming() && !hasDraftOrAttachments()}
+                fallback={
+                  <button
+                    type="button"
+                    aria-label={isStreaming() ? "Queue message" : "Send message"}
+                    title={isStreaming() ? "Queue follow-up" : "Send message"}
+                    onClick={() => {
+                      setActiveTrigger(null);
+                      syncDraftFromDom();
+                      void battenStore.submitPrompt();
+                    }}
+                    class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-opacity"
+                  >
+                    <ArrowUpIcon class="w-3.5 h-3.5" />
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  aria-label="Stop streaming"
+                  title="Stop generating"
+                  onClick={() => void battenStore.stopActiveTurn()}
+                  class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-all"
+                >
+                  <span class="w-2.5 h-2.5 bg-action-fg rounded-[2px]" />
+                </button>
+              </Show>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <Show when={activeTrigger()?.kind === "/" && slashItems().length > 0}>
+        <div
+          ref={menuContainerRef}
+          role="listbox"
+          aria-label="Actions and skills"
+          class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-0.5 ${popoverPlacementClass()}`}
+        >
+          <For each={slashItems()}>
+            {(item, index) => (
+              <button
+                type="button"
+                role="option"
+                aria-selected={index() === activeIndex()}
+                data-menu-index={index()}
+                onMouseEnter={() => setActiveIndex(index())}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applySlashItem(item);
+                }}
+                class={`w-full px-2.5 py-1.5 rounded-control flex items-center gap-2.5 text-left transition-colors ${
+                  index() === activeIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
+                }`}
+              >
+                <SlashSquareIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                <span class="text-[12.5px] font-medium text-fg shrink-0 whitespace-nowrap">
+                  <HighlightedText text={item.name} query={activeTrigger()?.query ?? ""} />
+                </span>
+                <span class="text-[12px] text-subtle truncate flex-1 min-w-0">
+                  <HighlightedText text={item.description} query={activeTrigger()?.query ?? ""} />
+                </span>
+                <span class="text-[11px] text-muted shrink-0 whitespace-nowrap">
+                  {item.source}
+                </span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={activeTrigger()?.kind === "@" && mentionItems().length > 0}>
+        <div
+          ref={menuContainerRef}
+          role="listbox"
+          aria-label="Mentions"
+          class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-1.5 ${popoverPlacementClass()}`}
+        >
+          <For each={mentionGroups()}>
+            {(group) => (
+              <div class="flex flex-col gap-0.5">
+                <div class="px-2.5 py-0.5 text-[11px] font-medium text-subtle">
+                  {group.name}
+                </div>
+                <For each={group.entries}>
+                  {(item) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={item.flatIndex === activeIndex()}
+                      data-menu-index={item.flatIndex}
+                      onMouseEnter={() => setActiveIndex(item.flatIndex)}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        applyMentionItem(item);
+                      }}
+                      class={`w-full px-2.5 py-1.5 rounded-control flex items-center gap-2.5 text-left transition-colors ${
+                        item.flatIndex === activeIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
+                      }`}
+                    >
+                      <Show when={item.group === "Files & Folders" && item.kind === "folder"}>
+                        <FolderIcon class="w-3.5 h-3.5 text-warn shrink-0" />
+                      </Show>
+                      <Show when={item.group === "Files & Folders" && item.kind === "file"}>
+                        <FileIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                      </Show>
+                      <Show when={item.group === "Conversations"}>
+                        <ChatIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      </Show>
+                      <Show when={item.group === "MCP Servers"}>
+                        <PlugIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      </Show>
+                      <span class="text-[12.5px] font-medium text-fg shrink-0 max-w-[45%] truncate">
+                        <HighlightedText text={item.label} query={activeTrigger()?.query ?? ""} />
+                      </span>
+                      <span class="text-[11.5px] text-subtle truncate flex-1 min-w-0 font-mono">
+                        <HighlightedText text={item.subtitle} query={activeTrigger()?.query ?? ""} />
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={battenStore.state.modelPopoverOpen}>
+        <ModelEffortPopover anchorEl={() => modelButtonRef} placement={props.placement} />
+      </Show>
+    </div>
+  );
+}

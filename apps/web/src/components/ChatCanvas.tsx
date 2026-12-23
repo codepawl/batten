@@ -3,15 +3,12 @@ import {
   formatProviderDisplayName,
 } from "@batten/protocol";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { searchFiles } from "../lib/api";
-import { attachDismissHandlers } from "../lib/dismiss";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { SessionNode, StreamingTurnState } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
-  ArrowUpIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -20,14 +17,12 @@ import {
   FileIcon,
   ForkIcon,
   MoreIcon,
-  PlusIcon,
   RetryIcon,
   SpinnerIcon,
   UndoIcon,
 } from "./Icons";
 import { MarkdownBlock } from "./MarkdownBlock";
-import { ModelEffortPopover, QuickAddMcpPopover } from "./Overlays";
-import { ProviderLogo } from "./ProviderLogo";
+import { PromptComposer } from "./PromptComposer";
 import { TerminalDrawer } from "./TerminalDrawer";
 
 type TimelineItem =
@@ -48,16 +43,6 @@ type TimelineItem =
       diffs: SessionNode[];
     }
   | { id: string; kind: "streaming"; streaming: StreamingTurnState };
-
-const EFFORT_LABELS: Record<string, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Max",
-  max: "Max",
-  ultra: "Max",
-  persistent: "Max",
-};
 
 function formatTimeShort(iso: string): string {
   try {
@@ -164,35 +149,13 @@ function groupNodesIntoTimeline(
 
 export function ChatCanvas() {
   let scrollElementRef: HTMLDivElement | undefined;
-  let composerBoxRef: HTMLDivElement | undefined;
-  let slashMenuRef: HTMLDivElement | undefined;
-  let fileMenuRef: HTMLDivElement | undefined;
-  let quickAddButtonRef: HTMLButtonElement | undefined;
-  let modelButtonRef: HTMLButtonElement | undefined;
-  let composerTextareaRef: HTMLTextAreaElement | undefined;
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
-
-  const autoResizeComposer = () => {
-    if (!composerTextareaRef) {
-      return;
-    }
-    composerTextareaRef.style.height = "auto";
-    composerTextareaRef.style.height = `${Math.min(160, composerTextareaRef.scrollHeight)}px`;
-  };
-
-  createEffect(() => {
-    if (battenStore.state.composerDraft === "" && composerTextareaRef) {
-      composerTextareaRef.style.height = "auto";
-    }
-  });
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
   const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
     null,
   );
-  const [fileSuggestions, setFileSuggestions] = createSignal<string[]>([]);
-  const [slashOpen, setSlashOpen] = createSignal(false);
 
   createEffect(() => {
     void battenStore.state.streamingTurn?.turnId;
@@ -200,21 +163,11 @@ export function ChatCanvas() {
   });
 
   const isStreaming = createMemo(() => Boolean(battenStore.state.streamingTurn));
-  const hasDraft = createMemo(() => battenStore.state.composerDraft.trim().length > 0);
-
-  createEffect(() => {
-    if (!slashOpen() && fileSuggestions().length === 0) {
-      return;
-    }
-    const cleanup = attachDismissHandlers(
-      () => [composerBoxRef, slashMenuRef, fileMenuRef],
-      () => {
-        setSlashOpen(false);
-        setFileSuggestions([]);
-      },
-    );
-    onCleanup(cleanup);
-  });
+  const activeThread = createMemo(
+    () =>
+      battenStore.state.threads.find((entry) => entry.id === battenStore.state.activeThreadId) ??
+      null,
+  );
 
   const timelineItems = createMemo(() =>
     groupNodesIntoTimeline(battenStore.state.nodes, battenStore.state.streamingTurn),
@@ -234,18 +187,6 @@ export function ChatCanvas() {
       (entry) => entry.threadId === battenStore.state.activeThreadId,
     ),
   );
-
-  const activeProfile = createMemo(
-    () =>
-      (battenStore.state.providers?.profiles ?? []).find(
-        (entry) => entry.id === battenStore.state.selectedProfileId,
-      ) ?? null,
-  );
-
-  const activeModelLabel = createMemo(() => {
-    const model = battenStore.state.selectedModel;
-    return model ? formatModelDisplayName(model) : "Select AI";
-  });
 
   const providerDisplayName = (profileId: string | null): string => {
     if (!profileId) {
@@ -273,25 +214,6 @@ export function ChatCanvas() {
     const distance =
       scrollElementRef.scrollHeight - scrollElementRef.scrollTop - scrollElementRef.clientHeight;
     setShowJumpToBottom(distance > 120);
-  };
-
-  const handleComposerInput = (value: string) => {
-    battenStore.setState("composerDraft", value);
-    setSlashOpen(value.startsWith("/") && !value.includes(" "));
-    const atMatch = /@([^\s]*)$/.exec(value);
-    if (atMatch && battenStore.state.activeThreadId) {
-      void searchFiles(battenStore.state.activeThreadId, atMatch[1] ?? "")
-        .then((response) => setFileSuggestions(response.files.slice(0, 6)))
-        .catch(() => setFileSuggestions([]));
-    } else {
-      setFileSuggestions([]);
-    }
-  };
-
-  const insertFileSuggestion = (filePath: string) => {
-    const next = battenStore.state.composerDraft.replace(/@([^\s]*)$/, `@${filePath} `);
-    battenStore.setState("composerDraft", next);
-    setFileSuggestions([]);
   };
 
   const copyText = (text: string) => {
@@ -779,199 +701,52 @@ export function ChatCanvas() {
       <TerminalDrawer />
 
       <div class="px-6 pb-3.5 pt-1 flex flex-col gap-2 shrink-0 relative">
-        <Show when={fileSuggestions().length > 0}>
-          <div
-            ref={fileMenuRef}
-            class="absolute bottom-[98px] left-6 z-30 w-80 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5"
-          >
-            <For each={fileSuggestions()}>
-              {(filePath) => (
-                <button
-                  type="button"
-                  onClick={() => insertFileSuggestion(filePath)}
-                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left font-mono text-[12px] text-fg truncate"
-                >
-                  {filePath}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-
-        <Show when={slashOpen()}>
-          <div
-            ref={slashMenuRef}
-            class="absolute bottom-[98px] left-6 z-30 w-60 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
-          >
-            {[
-              { cmd: "/checks", desc: "Run workspace checks" },
-              { cmd: "/review", desc: "Run code review" },
-              { cmd: "/fork", desc: "Fork thread" },
-            ].map((entry) => (
-              <button
-                type="button"
-                onClick={() => {
-                  setSlashOpen(false);
-                  void battenStore.submitPrompt(entry.cmd);
-                }}
-                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left"
-              >
-                <span class="font-mono text-fg">{entry.cmd}</span>
-                <span class="text-[11px] text-subtle">{entry.desc}</span>
-              </button>
-            ))}
-          </div>
-        </Show>
-
-        <div
-          ref={composerBoxRef}
-          class="w-full rounded-composer border border-line bg-surface shadow-viewport flex flex-col relative"
-        >
-          <Show when={battenStore.state.connectionState !== "connected"}>
-            <div class="rounded-t-[inherit] bg-warn/[0.08] px-4 py-2 flex items-center gap-2 text-[12px] text-fg">
-              <AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />
-              <span>
-                Disconnected from host | Reconnecting ({battenStore.state.reconnectSeconds}s)...
-              </span>
-            </div>
-          </Show>
-
-          <Show when={battenStore.state.queuedPrompts.length > 0}>
-            <div
-              class={`bg-surface-2/70 px-4 py-1.5 flex items-center justify-between gap-2 text-[12px] ${
-                battenStore.state.connectionState === "connected" ? "rounded-t-[inherit]" : ""
-              }`}
-            >
-              <span class="text-muted truncate">
-                Queued: {battenStore.state.queuedPrompts[0]}
-                <Show when={battenStore.state.queuedPrompts.length > 1}>
-                  <span class="text-subtle">
-                    {" "}
-                    (+{battenStore.state.queuedPrompts.length - 1})
+        <PromptComposer
+          placement="top"
+          workingDirectory={() => activeThread()?.workingDirectory ?? ""}
+          isStreaming={isStreaming}
+          topBanner={
+            <>
+              <Show when={battenStore.state.connectionState !== "connected"}>
+                <div class="rounded-t-[inherit] bg-warn/[0.08] px-4 py-2 flex items-center gap-2 text-[12px] text-fg">
+                  <AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />
+                  <span>
+                    Disconnected from host | Reconnecting ({battenStore.state.reconnectSeconds}s)...
                   </span>
-                </Show>
-              </span>
-              <button
-                type="button"
-                aria-label="Remove queued message"
-                title="Remove queued message"
-                onClick={() =>
-                  battenStore.setState("queuedPrompts", (previous) => previous.slice(1))
-                }
-                class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
-              >
-                <CloseIcon class="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </Show>
-
-          <div class="px-4 pt-3 pb-2.5 flex flex-col gap-2">
-            <textarea
-              ref={composerTextareaRef}
-              rows={1}
-              aria-label="Message prompt"
-              value={battenStore.state.composerDraft}
-              onInput={(event) => {
-                handleComposerInput(event.currentTarget.value);
-                autoResizeComposer();
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  setSlashOpen(false);
-                  setFileSuggestions([]);
-                  void battenStore.submitPrompt();
-                }
-              }}
-              placeholder="Message batten...  (/checks, /review, @file)"
-              class="w-full resize-none bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none min-h-6"
-            />
-            <div class="flex items-center justify-between">
-              <div class="flex items-center gap-2">
-                <button
-                  ref={quickAddButtonRef}
-                  type="button"
-                  aria-label="Add context"
-                  aria-expanded={battenStore.state.quickAddOpen}
-                  onClick={() => {
-                    const next = !battenStore.state.quickAddOpen;
-                    battenStore.closeAllPopovers(next ? "quickAdd" : undefined);
-                    battenStore.setState("quickAddOpen", next);
-                  }}
-                  class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
-                >
-                  <PlusIcon class="w-4 h-4" />
-                </button>
-              </div>
-              <div class="flex items-center gap-2">
-                <button
-                  ref={modelButtonRef}
-                  type="button"
-                  aria-label="Model and effort"
-                  aria-expanded={battenStore.state.modelPopoverOpen}
-                  onClick={() => {
-                    const next = !battenStore.state.modelPopoverOpen;
-                    battenStore.closeAllPopovers(next ? "model" : undefined);
-                    battenStore.setState("modelPopoverOpen", next);
-                  }}
-                  class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
-                >
-                  <Show when={activeProfile()}>
-                    {(profile) => (
-                      <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
-                    )}
-                  </Show>
-                  <span class="font-medium text-fg">{activeModelLabel()}</span>
-                  <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
-                  <ChevronDownIcon class="w-3.5 h-3.5" />
-                </button>
-                <div class="flex items-center gap-1.5">
-                  <Show when={isStreaming() && hasDraft()}>
-                    <button
-                      type="button"
-                      aria-label="Stop streaming"
-                      title="Stop generating"
-                      onClick={() => void battenStore.stopActiveTurn()}
-                      class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
-                    >
-                      <span class="w-2.5 h-2.5 bg-fg rounded-[2px]" />
-                    </button>
-                  </Show>
-                  <Show
-                    when={isStreaming() && !hasDraft()}
-                    fallback={
-                      <button
-                        type="button"
-                        aria-label={isStreaming() ? "Queue message" : "Send message"}
-                        title={isStreaming() ? "Queue follow-up" : "Send message"}
-                        onClick={() => void battenStore.submitPrompt()}
-                        class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-opacity"
-                      >
-                        <ArrowUpIcon class="w-3.5 h-3.5" />
-                      </button>
-                    }
-                  >
-                    <button
-                      type="button"
-                      aria-label="Stop streaming"
-                      title="Stop generating"
-                      onClick={() => void battenStore.stopActiveTurn()}
-                      class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-all"
-                    >
-                      <span class="w-2.5 h-2.5 bg-action-fg rounded-[2px]" />
-                    </button>
-                  </Show>
                 </div>
-              </div>
-            </div>
-          </div>
-          <Show when={battenStore.state.quickAddOpen}>
-            <QuickAddMcpPopover anchorEl={() => quickAddButtonRef} />
-          </Show>
-          <Show when={battenStore.state.modelPopoverOpen}>
-            <ModelEffortPopover anchorEl={() => modelButtonRef} />
-          </Show>
-        </div>
+              </Show>
+
+              <Show when={battenStore.state.queuedPrompts.length > 0}>
+                <div
+                  class={`bg-surface-2/70 px-4 py-1.5 flex items-center justify-between gap-2 text-[12px] ${
+                    battenStore.state.connectionState === "connected" ? "rounded-t-[inherit]" : ""
+                  }`}
+                >
+                  <span class="text-muted truncate">
+                    Queued: {battenStore.state.queuedPrompts[0]}
+                    <Show when={battenStore.state.queuedPrompts.length > 1}>
+                      <span class="text-subtle">
+                        {" "}
+                        (+{battenStore.state.queuedPrompts.length - 1})
+                      </span>
+                    </Show>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove queued message"
+                    title="Remove queued message"
+                    onClick={() =>
+                      battenStore.setState("queuedPrompts", (previous) => previous.slice(1))
+                    }
+                    class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
+                  >
+                    <CloseIcon class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </Show>
+            </>
+          }
+        />
       </div>
     </main>
   );
