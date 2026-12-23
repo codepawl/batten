@@ -11,7 +11,7 @@ import {
 } from "solid-js";
 import { fetchWorkspaceEntries, pickFolder } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
-import { getFileTokenSvgInner } from "../lib/file-icons";
+import { getFileTokenSvgSpec } from "../lib/file-icons";
 import {
   buildHighlightParts,
   type PromptTokenKind,
@@ -106,14 +106,31 @@ function createTokenElement(kind: PromptTokenKind, value: string, label: string)
   chip.title = value;
 
   const iconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  iconSvg.setAttribute("viewBox", "0 0 24 24");
-  iconSvg.setAttribute("fill", "none");
-  iconSvg.setAttribute("stroke", "currentColor");
-  iconSvg.setAttribute("stroke-width", "1.9");
-  iconSvg.setAttribute("stroke-linecap", "round");
-  iconSvg.setAttribute("stroke-linejoin", "round");
-  iconSvg.setAttribute("aria-hidden", "true");
-  iconSvg.innerHTML = kind === "file" ? getFileTokenSvgInner(value || label) : TOKEN_ICON_PATHS[kind];
+  if (kind === "file") {
+    const spec = getFileTokenSvgSpec(value || label);
+    iconSvg.setAttribute("viewBox", spec.viewBox);
+    if (spec.mode === "fill") {
+      iconSvg.setAttribute("fill", "currentColor");
+      iconSvg.setAttribute("stroke", "none");
+    } else {
+      iconSvg.setAttribute("fill", "none");
+      iconSvg.setAttribute("stroke", "currentColor");
+      iconSvg.setAttribute("stroke-width", "1.9");
+      iconSvg.setAttribute("stroke-linecap", "round");
+      iconSvg.setAttribute("stroke-linejoin", "round");
+    }
+    iconSvg.setAttribute("aria-hidden", "true");
+    iconSvg.innerHTML = spec.inner;
+  } else {
+    iconSvg.setAttribute("viewBox", "0 0 24 24");
+    iconSvg.setAttribute("fill", "none");
+    iconSvg.setAttribute("stroke", "currentColor");
+    iconSvg.setAttribute("stroke-width", "1.9");
+    iconSvg.setAttribute("stroke-linecap", "round");
+    iconSvg.setAttribute("stroke-linejoin", "round");
+    iconSvg.setAttribute("aria-hidden", "true");
+    iconSvg.innerHTML = TOKEN_ICON_PATHS[kind];
+  }
 
   const labelNode = document.createElement("span");
   labelNode.textContent = label;

@@ -1,14 +1,8 @@
-export type FileIconKind =
-  | "typescript"
-  | "react_ts"
-  | "javascript"
-  | "react_js"
-  | "json"
-  | "markdown"
+import { FILE_BRAND_PATHS, type FileBrandKind } from "./file-brand-paths";
+
+export type FileStrokeKind =
   | "rust"
-  | "python"
-  | "css"
-  | "html"
+  | "json"
   | "shell"
   | "config"
   | "database"
@@ -19,29 +13,43 @@ export type FileIconKind =
   | "code"
   | "generic";
 
+export type FileIconKind = FileBrandKind | FileStrokeKind;
+
 export interface FileIconMeta {
   kind: FileIconKind;
+  mode: "fill" | "stroke";
   toneClass: string;
   label: string;
 }
 
+export interface FileTokenSvgSpec {
+  mode: "fill" | "stroke";
+  viewBox: string;
+  inner: string;
+}
+
 const SPECIAL_BASENAMES: Record<string, FileIconKind> = {
-  "package.json": "json",
+  "package.json": "nodejs",
+  "package-lock.json": "nodejs",
+  ".nvmrc": "nodejs",
+  ".node-version": "nodejs",
   "tsconfig.json": "json",
   "jsconfig.json": "json",
-  "bun.lock": "lock",
-  "bun.lockb": "lock",
-  "package-lock.json": "lock",
+  "bun.lock": "bun",
+  "bun.lockb": "bun",
+  "bunfig.toml": "bun",
   "pnpm-lock.yaml": "lock",
   "yarn.lock": "lock",
   "cargo.lock": "lock",
   "uv.lock": "lock",
   "poetry.lock": "lock",
-  dockerfile: "config",
-  "docker-compose.yml": "config",
-  "docker-compose.yaml": "config",
-  ".gitignore": "config",
-  ".gitattributes": "config",
+  dockerfile: "docker",
+  "docker-compose.yml": "docker",
+  "docker-compose.yaml": "docker",
+  ".dockerignore": "docker",
+  ".gitignore": "git",
+  ".gitattributes": "git",
+  ".gitmodules": "git",
   ".editorconfig": "config",
   ".env": "config",
   ".env.local": "config",
@@ -64,8 +72,6 @@ const EXTENSION_KINDS: Record<string, FileIconKind> = {
   md: "markdown",
   mdx: "markdown",
   markdown: "markdown",
-  txt: "markdown",
-  rst: "markdown",
   rs: "rust",
   py: "python",
   pyi: "python",
@@ -79,9 +85,23 @@ const EXTENSION_KINDS: Record<string, FileIconKind> = {
   htm: "html",
   xml: "html",
   xhtml: "html",
-  astro: "html",
-  vue: "html",
-  svelte: "html",
+  vue: "vue",
+  svelte: "svelte",
+  astro: "astro",
+  go: "go",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  hh: "cpp",
+  swift: "swift",
+  zig: "zig",
+  toml: "toml",
+  yaml: "yaml",
+  yml: "yaml",
+  sqlite: "sqlite",
+  sqlite3: "sqlite",
+  db: "sqlite",
   sh: "shell",
   bash: "shell",
   zsh: "shell",
@@ -90,18 +110,12 @@ const EXTENSION_KINDS: Record<string, FileIconKind> = {
   psm1: "shell",
   bat: "shell",
   cmd: "shell",
-  toml: "config",
-  yaml: "config",
-  yml: "config",
   ini: "config",
   cfg: "config",
   conf: "config",
   env: "config",
   properties: "config",
   sql: "database",
-  sqlite: "database",
-  sqlite3: "database",
-  db: "database",
   prisma: "database",
   graphql: "database",
   gql: "database",
@@ -134,20 +148,14 @@ const EXTENSION_KINDS: Record<string, FileIconKind> = {
   dmg: "archive",
   wasm: "archive",
   lock: "lock",
-  go: "code",
   c: "code",
   h: "code",
-  cpp: "code",
-  cc: "code",
-  hpp: "code",
   cs: "code",
   java: "code",
   kt: "code",
-  swift: "code",
   rb: "code",
   php: "code",
   lua: "code",
-  zig: "code",
   dart: "code",
   ex: "code",
   exs: "code",
@@ -158,12 +166,26 @@ const ICON_LABELS: Record<FileIconKind, string> = {
   react_ts: "TSX",
   javascript: "JavaScript",
   react_js: "JSX",
+  nodejs: "Node.js",
+  bun: "Bun",
   json: "JSON",
   markdown: "Markdown",
   rust: "Rust",
   python: "Python",
   css: "Stylesheet",
-  html: "Markup",
+  html: "HTML",
+  vue: "Vue",
+  svelte: "Svelte",
+  astro: "Astro",
+  docker: "Docker",
+  git: "Git",
+  go: "Go",
+  cpp: "C++",
+  swift: "Swift",
+  zig: "Zig",
+  toml: "TOML",
+  yaml: "YAML",
+  sqlite: "SQLite",
   shell: "Shell",
   config: "Config",
   database: "Database",
@@ -175,27 +197,11 @@ const ICON_LABELS: Record<FileIconKind, string> = {
   generic: "File",
 };
 
-export const FILE_ICON_SVG_INNER: Record<FileIconKind, string> = {
-  typescript:
-    '<path d="M4 7h7M7.5 7v11"/><path d="M19.5 9.2c-.5-1.1-1.5-1.7-2.8-1.7-1.6 0-2.7.9-2.7 2.2 0 3.2 5.6 1.9 5.6 5.2 0 1.6-1.3 2.6-3.1 2.6-1.4 0-2.5-.6-3-1.8"/>',
-  react_ts:
-    '<circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(35 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-35 12 12)"/>',
-  javascript:
-    '<path d="M9.5 7v8a2.5 2.5 0 0 1-5 0"/><path d="M19.5 9.2c-.5-1.1-1.5-1.7-2.8-1.7-1.6 0-2.7.9-2.7 2.2 0 3.2 5.6 1.9 5.6 5.2 0 1.6-1.3 2.6-3.1 2.6-1.4 0-2.5-.6-3-1.8"/>',
-  react_js:
-    '<circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(35 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-35 12 12)"/>',
+export const STROKE_ICON_SVG_INNER: Record<FileStrokeKind, string> = {
+  rust:
+    '<circle cx="12" cy="12" r="7.2"/><path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/><path d="M9.6 15.5v-7h2.9a2 2 0 0 1 0 4H9.6m2.5 0 2.5 3"/>',
   json:
     '<path d="M8 4H6a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/>',
-  markdown:
-    '<path d="M3 17V7l4.5 5L12 7v10"/><path d="M18 7v10m-3-3 3 3 3-3"/>',
-  rust:
-    '<circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v3M12 18.5v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M4.2 16.5l2.6-1.5M17.2 9l2.6-1.5"/>',
-  python:
-    '<path d="M12 3c-2.5 0-4 1-4 3v2h5v2H7c-2 0-3 1.5-3 4s1 4 3 4h1.5v-2a3 3 0 0 1 3-3H15"/><path d="M12 21c2.5 0 4-1 4-3v-2h-5v-2h6c2 0 3-1.5 3-4s-1-4-3-4h-1.5v2a3 3 0 0 1-3 3H9"/><circle cx="10.2" cy="5.8" r="0.8" fill="currentColor" stroke="none"/><circle cx="13.8" cy="18.2" r="0.8" fill="currentColor" stroke="none"/>',
-  css:
-    '<path d="M10 3 8 21M16 3l-2 18M4 9h17M3 15h17"/>',
-  html:
-    '<path d="m7 8-4 4 4 4m10-8 4 4-4 4m-3-12-4 16"/>',
   shell:
     '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
   config:
@@ -216,11 +222,17 @@ export const FILE_ICON_SVG_INNER: Record<FileIconKind, string> = {
     '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/>',
 };
 
+function isBrandKind(kind: FileIconKind): kind is FileBrandKind {
+  return Object.prototype.hasOwnProperty.call(FILE_BRAND_PATHS, kind);
+}
+
 function cleanFilePath(filePath: string): string {
-  return filePath
-    .trim()
-    .replace(/\\/g, "/")
-    .split(/[?#]/)[0] ?? "";
+  return (
+    filePath
+      .trim()
+      .replace(/\\/g, "/")
+      .split(/[?#]/)[0] ?? ""
+  );
 }
 
 export function resolveFileIconKind(filePath: string): FileIconKind {
@@ -251,11 +263,24 @@ export function getFileIconMeta(filePath: string): FileIconMeta {
   const kind = resolveFileIconKind(filePath);
   return {
     kind,
+    mode: isBrandKind(kind) ? "fill" : "stroke",
     toneClass: `batten-file-tone-${kind}`,
     label: ICON_LABELS[kind],
   };
 }
 
-export function getFileTokenSvgInner(filePath: string): string {
-  return FILE_ICON_SVG_INNER[resolveFileIconKind(filePath)];
+export function getFileTokenSvgSpec(filePath: string): FileTokenSvgSpec {
+  const kind = resolveFileIconKind(filePath);
+  if (isBrandKind(kind)) {
+    return {
+      mode: "fill",
+      viewBox: "-2 -2 28 28",
+      inner: `<path d="${FILE_BRAND_PATHS[kind]}" />`,
+    };
+  }
+  return {
+    mode: "stroke",
+    viewBox: "0 0 24 24",
+    inner: STROKE_ICON_SVG_INNER[kind],
+  };
 }
