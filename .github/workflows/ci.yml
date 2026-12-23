@@ -8,6 +8,8 @@ on:
 jobs:
   bun-checks:
     runs-on: ${{ matrix.os }}
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +21,7 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: bun run web:build
+      - run: bun run desktop:build
 
   rust-exec:
     runs-on: ${{ matrix.os }}

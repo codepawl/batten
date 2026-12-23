@@ -137,14 +137,14 @@ export function InspectorPane() {
               <Show when={isWorktree() && battenStore.state.activeThreadId}>
                 <button
                   type="button"
-                  onClick={() => void battenStore.handleMergeWorktree(battenStore.state.activeThreadId!)}
+                  onClick={() => battenStore.confirmMergeWorktree(battenStore.state.activeThreadId!)}
                   class="rounded-pill bg-action text-action-fg px-3 py-1 text-[12px] font-medium hover:opacity-90 transition-opacity"
                 >
                   Merge
                 </button>
                 <button
                   type="button"
-                  onClick={() => void battenStore.handleDiscardWorktree(battenStore.state.activeThreadId!)}
+                  onClick={() => battenStore.confirmDiscardWorktree(battenStore.state.activeThreadId!)}
                   class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-1 text-[12px] font-medium text-bad transition-colors"
                 >
                   Discard
@@ -153,7 +153,7 @@ export function InspectorPane() {
               <Show when={!isWorktree() && snapshotCount() > 0 && battenStore.state.activeThreadId}>
                 <button
                   type="button"
-                  onClick={() => void battenStore.undoThreadOrFile(battenStore.state.activeThreadId!)}
+                  onClick={() => battenStore.confirmUndoChanges(battenStore.state.activeThreadId!)}
                   class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
                 >
                   Undo ({snapshotCount()})
@@ -208,7 +208,7 @@ export function InspectorPane() {
                             aria-label={`Undo ${file.filePath}`}
                             onClick={() => {
                               if (battenStore.state.activeThreadId) {
-                                void battenStore.undoThreadOrFile(battenStore.state.activeThreadId, file.filePath);
+                                battenStore.confirmUndoChanges(battenStore.state.activeThreadId, file.filePath);
                               }
                             }}
                             class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"

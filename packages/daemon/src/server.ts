@@ -1008,13 +1008,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     options.token ?? loadOrCreateDaemonToken(join(dataDirectory, "daemon.token"));
   const databasePath =
     options.databasePath ?? join(dataDirectory, "sessions.sqlite");
-  const templateDirectory = join(import.meta.dir, "../../../templates/providers");
+  const templateDirectory =
+    process.env["BATTEN_TEMPLATES_DIR"]?.trim() ||
+    join(import.meta.dir, "../../../templates/providers");
   const userProvidersDirectory = join(dataDirectory, "providers");
   const providerDirectories = options.providerDirectories ?? [
     templateDirectory,
     userProvidersDirectory,
   ];
-  const guardBinaryPath = options.guardBinaryPath ?? defaultGuardBinaryPath();
+  const guardBinaryPath =
+    options.guardBinaryPath ??
+    (process.env["BATTEN_GUARD_BIN"]?.trim() || defaultGuardBinaryPath());
   const explicitAllowedOrigins = options.allowedOrigins ?? [];
   const defaultStaticDir = join(import.meta.dir, "../../../apps/web/dist");
   const staticDir =

@@ -912,7 +912,9 @@ export function SettingsView() {
                             type="button"
                             aria-label={`Remove ${entry.profile.label}`}
                             title="Remove provider"
-                            onClick={() => void battenStore.handleDeleteProvider(entry.profile.id)}
+                            onClick={() =>
+                              battenStore.confirmDeleteProvider(entry.profile.id, entry.profile.label)
+                            }
                             class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
                           >
                             <TrashIcon class="w-3.5 h-3.5" />
@@ -1827,7 +1829,7 @@ export function SettingsView() {
                 type="button"
                 onClick={() => {
                   setRecordingActionId(null);
-                  void battenStore.resetAllKeybindings();
+                  battenStore.confirmResetAllKeybindings();
                 }}
                 class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 py-2 text-[12.5px] font-medium text-fg transition-colors shrink-0"
               >
@@ -1969,7 +1971,7 @@ export function SettingsView() {
                     <button
                       type="button"
                       aria-label={`Delete ${thread.title}`}
-                      onClick={() => void battenStore.handleThreadDelete(thread.id)}
+                      onClick={() => battenStore.confirmDeleteThread(thread.id)}
                       class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
                     >
                       <TrashIcon class="w-3.5 h-3.5" />

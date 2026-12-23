@@ -520,6 +520,15 @@ export interface ForkModalState {
   defaultLabel: string;
 }
 
+export interface ConfirmModalState {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  tone?: "danger" | "default";
+  onConfirm: () => Promise<void> | void;
+}
+
 export type {
   AppSettings,
   ApprovalDecisionAction,

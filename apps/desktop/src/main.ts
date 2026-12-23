@@ -1,0 +1,315 @@
+import { existsSync } from "node:fs";
+import * as nodeModule from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  shell,
+  Tray,
+} from "electron";
+import {
+  applyChromiumPerformanceSwitches,
+  isAllowedNavigationUrl,
+  parseDesktopLaunchConfig,
+} from "./config";
+import { ensureDaemonRunning, type DaemonHandle } from "./daemon-launcher";
+import { HiddenMemoryReleaser } from "./memory";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const bootStartedAt = Date.now();
+const MEMORY_RELEASE_CHANNEL = "batten:release-memory";
+const REQUEST_MEMORY_RELEASE_CHANNEL = "batten:request-memory-release";
+
+try {
+  const enableCache = (
+    nodeModule as unknown as {
+      enableCompileCache?: (cacheDirectory: string) => unknown;
+    }
+  ).enableCompileCache;
+  if (typeof enableCache === "function") {
+    enableCache(join(app.getPath("userData"), "v8-compile-cache"));
+  }
+} catch {
+  // V8 compile cache is an optimization and should never block launch.
+}
+
+const config = parseDesktopLaunchConfig(process.env, process.argv.slice(1));
+applyChromiumPerformanceSwitches(app.commandLine);
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let daemonHandle: DaemonHandle | null = null;
+let isQuitting = false;
+
+function resolveAssetPath(filename: string): string {
+  return join(__dirname, "..", "assets", filename);
+}
+
+function getTotalWorkingSetKb(): number {
+  let totalKb = 0;
+  for (const metric of app.getAppMetrics()) {
+    totalKb += metric.memory.workingSetSize;
+  }
+  return Math.round(totalKb);
+}
+
+function focusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+async function releaseRendererMemory(): Promise<void> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  mainWindow.webContents.send(MEMORY_RELEASE_CHANNEL);
+  try {
+    await mainWindow.webContents.session.clearCache();
+  } catch {
+    // Ignore cache clear failure during shutdown.
+  }
+}
+
+const memoryReleaser = new HiddenMemoryReleaser({
+  delayMs: config.hideFlushDelayMs,
+  onFlush: () => {
+    void releaseRendererMemory();
+  },
+});
+
+function createTray(): void {
+  const iconFile =
+    process.platform === "darwin" ? "trayTemplate.png" : "tray-icon.png";
+  const iconPath = resolveAssetPath(iconFile);
+  if (!existsSync(iconPath)) {
+    return;
+  }
+  const image = nativeImage.createFromPath(iconPath);
+  if (process.platform === "darwin") {
+    image.setTemplateImage(true);
+  }
+  tray = new Tray(image);
+  tray.setToolTip("batten");
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: "Open batten",
+      click: () => focusMainWindow(),
+    },
+    {
+      label: "Release memory now",
+      click: () => memoryReleaser.flushNow(),
+    },
+    { type: "separator" },
+    {
+      label: "Quit batten",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+  tray.on("click", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    if (mainWindow.isVisible()) {
+      mainWindow.hide();
+    } else {
+      focusMainWindow();
+    }
+  });
+}
+
+function createMainWindow(handle: DaemonHandle): BrowserWindow {
+  const windowIconPath = resolveAssetPath(
+    process.platform === "win32" ? "icon.ico" : "icon.png",
+  );
+  const window = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    title: "batten",
+    icon: existsSync(windowIconPath) ? windowIconPath : undefined,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#111114" : "#f6f6f7",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: true,
+      spellcheck: false,
+      preload: join(__dirname, "preload.cjs"),
+    },
+  });
+
+  window.setMenuBarVisibility(false);
+
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        void shell.openExternal(url);
+      }
+    } catch {
+      // Ignore invalid external URLs.
+    }
+    return { action: "deny" };
+  });
+
+  window.webContents.on("will-navigate", (event, targetUrl) => {
+    if (!isAllowedNavigationUrl(targetUrl, handle.daemonOrigin)) {
+      event.preventDefault();
+    }
+  });
+
+  window.on("ready-to-show", () => {
+    if (!config.smokeTest) {
+      window.show();
+    }
+  });
+
+  window.on("hide", () => memoryReleaser.onHidden());
+  window.on("minimize", () => memoryReleaser.onHidden());
+  window.on("show", () => memoryReleaser.onShown());
+  window.on("restore", () => memoryReleaser.onShown());
+
+  window.on("close", (event) => {
+    if (!isQuitting && !config.quitOnClose && tray !== null) {
+      event.preventDefault();
+      window.hide();
+    }
+  });
+
+  window.on("closed", () => {
+    mainWindow = null;
+  });
+
+  return window;
+}
+
+async function runSmokeSequence(
+  window: BrowserWindow,
+  handle: DaemonHandle,
+): Promise<void> {
+  const loadMs = Date.now() - bootStartedAt;
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 1500));
+  const title = await window.webContents.executeJavaScript("document.title");
+  const hasDesktopBridge = await window.webContents.executeJavaScript(
+    "Boolean(window.battenDesktop && window.battenDesktop.isDesktop)",
+  );
+  const beforeKb = getTotalWorkingSetKb();
+  const flushPromise = new Promise<void>((resolvePromise) => {
+    setTimeout(resolvePromise, config.hideFlushDelayMs + 900);
+  });
+  window.hide();
+  await flushPromise;
+  const afterKb = getTotalWorkingSetKb();
+  const processCount = app.getAppMetrics().length;
+
+  console.log(
+    `[batten-desktop-smoke] ${JSON.stringify({
+      ok: true,
+      loadMs,
+      title,
+      hasDesktopBridge,
+      daemonOrigin: handle.daemonOrigin,
+      spawnedDaemon: handle.spawned,
+      processCount,
+      beforeKb,
+      afterKb,
+      deltaKb: afterKb - beforeKb,
+    })}`,
+  );
+  isQuitting = true;
+  app.quit();
+}
+
+const hasLock = config.smokeTest ? true : app.requestSingleInstanceLock();
+if (!hasLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    focusMainWindow();
+  });
+
+  ipcMain.handle(REQUEST_MEMORY_RELEASE_CHANNEL, async () => {
+    await releaseRendererMemory();
+  });
+
+  app.on("before-quit", (event) => {
+    if (isQuitting && daemonHandle === null) {
+      return;
+    }
+    if (!isQuitting) {
+      isQuitting = true;
+    }
+    memoryReleaser.dispose();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+    if (daemonHandle) {
+      const handleToStop = daemonHandle;
+      daemonHandle = null;
+      if (handleToStop.spawned) {
+        event.preventDefault();
+        void handleToStop.stop().finally(() => {
+          app.quit();
+        });
+      }
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin" || isQuitting || config.quitOnClose) {
+      app.quit();
+    }
+  });
+
+  app.on("activate", () => {
+    focusMainWindow();
+  });
+
+  void app
+    .whenReady()
+    .then(async () => {
+      daemonHandle = await ensureDaemonRunning({
+        config,
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appDir: __dirname,
+      });
+      createTray();
+      mainWindow = createMainWindow(daemonHandle);
+
+      if (config.smokeTest) {
+        mainWindow.webContents.once("did-finish-load", () => {
+          if (mainWindow && daemonHandle) {
+            void runSmokeSequence(mainWindow, daemonHandle);
+          }
+        });
+      }
+
+      await mainWindow.loadURL(daemonHandle.bootstrapUrl);
+    })
+    .catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[batten-desktop] startup failed: ${message}`);
+      process.exitCode = 1;
+      isQuitting = true;
+      app.quit();
+    });
+}

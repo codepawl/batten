@@ -1,6 +1,7 @@
 import type { ShortcutActionId } from "@batten/protocol";
 import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
+import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
 import {
   ApiError,
   cancelTurn,
@@ -50,6 +51,7 @@ import type {
   ApprovalRequest,
   BranchRecord,
   ComposerAttachment,
+  ConfirmModalState,
   ConnectionState,
   ContextMenuState,
   CriticReviewResult,
@@ -149,6 +151,7 @@ export interface BattenState {
   forkModal: ForkModalState | null;
   renameModal: { threadId: string; currentTitle: string } | null;
   moveFolderModal: { threadId: string; currentDirectory: string } | null;
+  confirmModal: ConfirmModalState | null;
   contextMenu: ContextMenuState | null;
   toast: string | null;
 }
@@ -340,6 +343,7 @@ function createBattenStore() {
     forkModal: null,
     renameModal: null,
     moveFolderModal: null,
+    confirmModal: null,
     contextMenu: null,
     toast: null,
   });
@@ -1989,10 +1993,125 @@ function createBattenStore() {
     }
   };
 
+  const requestConfirmation = (modal: ConfirmModalState): void => {
+    setState("confirmModal", modal);
+  };
+
+  const confirmDeleteThread = (threadId: string): void => {
+    const thread = state.threads.find((entry) => entry.id === threadId);
+    const label = thread?.title ?? "this conversation";
+    requestConfirmation({
+      title: "Delete conversation?",
+      description: `Permanently delete "${label}" and its entire message history. This cannot be undone.`,
+      confirmLabel: "Delete conversation",
+      tone: "danger",
+      onConfirm: () => handleThreadDelete(threadId),
+    });
+  };
+
+  const confirmDeleteProvider = (providerId: string, label?: string): void => {
+    const displayLabel = label ?? providerId;
+    requestConfirmation({
+      title: "Delete provider?",
+      description: `Remove "${displayLabel}" from your saved provider profiles. Existing threads will keep their history.`,
+      confirmLabel: "Delete provider",
+      tone: "danger",
+      onConfirm: () => handleDeleteProvider(providerId),
+    });
+  };
+
+  const confirmDiscardWorktree = (threadId: string): void => {
+    requestConfirmation({
+      title: "Discard worktree?",
+      description:
+        "Permanently delete this isolated git worktree and all uncommitted changes inside it. This cannot be undone.",
+      confirmLabel: "Discard worktree",
+      tone: "danger",
+      onConfirm: () => handleDiscardWorktree(threadId),
+    });
+  };
+
+  const confirmMergeWorktree = (threadId: string): void => {
+    requestConfirmation({
+      title: "Merge worktree into main repo?",
+      description:
+        "Apply changes from this isolated worktree onto the primary repository working tree.",
+      confirmLabel: "Merge changes",
+      tone: "default",
+      onConfirm: () => handleMergeWorktree(threadId),
+    });
+  };
+
+  const confirmUndoChanges = (threadId: string, filePath?: string): void => {
+    if (filePath) {
+      requestConfirmation({
+        title: "Revert file changes?",
+        description: `Restore "${filePath}" to its pre-edit snapshot, overwriting current edits on disk.`,
+        confirmLabel: "Revert file",
+        tone: "danger",
+        onConfirm: () => undoThreadOrFile(threadId, filePath),
+      });
+      return;
+    }
+    requestConfirmation({
+      title: "Revert thread edits?",
+      description:
+        "Restore all tracked files in this thread to their pre-edit snapshots, overwriting current changes on disk.",
+      confirmLabel: "Revert files",
+      tone: "danger",
+      onConfirm: () => undoThreadOrFile(threadId),
+    });
+  };
+
+  const confirmArchiveProject = (projectKey: string, projectLabel: string): void => {
+    const count = state.threads.filter((thread) => {
+      if (thread.archived) {
+        return false;
+      }
+      if (projectKey === "__general__") {
+        return isScratchDirectory(thread.workingDirectory);
+      }
+      return (
+        !isScratchDirectory(thread.workingDirectory) &&
+        normalizePathForCompare(thread.workingDirectory) === normalizePathForCompare(projectKey)
+      );
+    }).length;
+    if (count === 0) {
+      return;
+    }
+    requestConfirmation({
+      title: "Archive all conversations?",
+      description: `Archive ${count} conversation${count === 1 ? "" : "s"} in "${projectLabel}". You can restore them later from Settings.`,
+      confirmLabel: "Archive all",
+      tone: "danger",
+      onConfirm: () => archiveProjectThreads(projectKey, projectLabel),
+    });
+  };
+
+  const confirmResetAllKeybindings = (): void => {
+    requestConfirmation({
+      title: "Reset all shortcuts?",
+      description:
+        "Restore every keyboard shortcut to its default binding. Custom shortcuts will be lost.",
+      confirmLabel: "Reset all",
+      tone: "danger",
+      onConfirm: () => resetAllKeybindings(),
+    });
+  };
+
+  const releaseTransientMemory = (): void => {
+    releaseMarkdownWorkerCache();
+    if (document.hidden) {
+      setState("traces", []);
+      setState("liveDiff", null);
+    }
+  };
+
   return {
     state,
     setState,
     showToast,
+    releaseTransientMemory,
     bootstrap,
     unlockWithToken,
     refreshProviders,
@@ -2048,6 +2167,14 @@ function createBattenStore() {
     archiveProjectThreads,
     handleSaveProvider,
     handleDeleteProvider,
+    requestConfirmation,
+    confirmDeleteThread,
+    confirmDeleteProvider,
+    confirmDiscardWorktree,
+    confirmMergeWorktree,
+    confirmUndoChanges,
+    confirmArchiveProject,
+    confirmResetAllKeybindings,
     closeAllPopovers,
   };
 }

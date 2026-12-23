@@ -496,7 +496,7 @@ export function ChatCanvas() {
                 type="button"
                 onClick={() => {
                   if (battenStore.state.activeThreadId) {
-                    void battenStore.undoThreadOrFile(battenStore.state.activeThreadId);
+                    battenStore.confirmUndoChanges(battenStore.state.activeThreadId);
                   }
                 }}
                 class="rounded-pill px-3 py-1 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"

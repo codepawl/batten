@@ -74,9 +74,20 @@ export function Sidebar() {
   const [nowMs, setNowMs] = createSignal(Date.now());
 
   const relativeTimeTimer = setInterval(() => {
-    setNowMs(Date.now());
+    if (!document.hidden) {
+      setNowMs(Date.now());
+    }
   }, 60_000);
-  onCleanup(() => clearInterval(relativeTimeTimer));
+  const handleVisibilityChange = () => {
+    if (!document.hidden) {
+      setNowMs(Date.now());
+    }
+  };
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  onCleanup(() => {
+    clearInterval(relativeTimeTimer);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
+  });
 
   const visibleThreads = createMemo(() =>
     battenStore.state.threads.filter((thread) => !thread.archived),

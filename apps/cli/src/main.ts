@@ -74,7 +74,7 @@ function printHelp(): void {
 
 Usage:
   batten doctor [--json]
-  batten up [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten] [--no-open]
+  batten up [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten] [--static-dir <dir>] [--no-open]
   batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
   batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
   batten threads [--db <path>]
@@ -629,7 +629,10 @@ async function main(): Promise<void> {
     const bindHost = readFlagValue(args, "--bind") ?? "127.0.0.1";
     const dataDirectory = readFlagValue(args, "--data-dir") ?? join(homedir(), ".batten");
     const noOpen = args.includes("--no-open");
-    const webDistDir = join(import.meta.dir, "../../web/dist");
+    const explicitStaticDir = readFlagValue(args, "--static-dir");
+    const webDistDir = explicitStaticDir
+      ? resolve(explicitStaticDir)
+      : join(import.meta.dir, "../../web/dist");
     const daemon = startBattenDaemon({
       port: Number.isFinite(port) && port > 0 ? port : 4710,
       hostname: bindHost,

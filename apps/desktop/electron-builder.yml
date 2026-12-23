@@ -1,0 +1,38 @@
+appId: com.codepawl.batten
+productName: batten
+copyright: Copyright (c) 2026 CodePawl
+asar: true
+directories:
+  output: release
+files:
+  - dist/**/*
+  - assets/**/*
+  - package.json
+extraResources:
+  - from: resources
+    to: .
+win:
+  icon: assets/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  artifactName: batten-setup-${version}-win-x64.exe
+portable:
+  artifactName: batten-portable-${version}-win-x64.exe
+mac:
+  icon: assets/icon.png
+  identity: null
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [arm64]
+  artifactName: batten-${version}-mac-arm64.dmg
+dmg:
+  title: batten

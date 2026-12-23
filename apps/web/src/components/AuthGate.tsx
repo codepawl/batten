@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { battenStore } from "../state/store";
-import { CodePawlMarkIcon } from "./Icons";
+import { BattenMarkIcon } from "./Icons";
 
 export function AuthGate() {
   const [tokenInput, setTokenInput] = createSignal("");
@@ -26,7 +26,7 @@ export function AuthGate() {
         class="w-full max-w-[400px] rounded-plate bg-surface border border-line shadow-viewport p-6 flex flex-col gap-4"
       >
         <div class="flex items-center gap-2.5">
-          <CodePawlMarkIcon class="w-5 h-5 shrink-0 text-fg" />
+          <BattenMarkIcon class="w-5 h-5 shrink-0 text-fg" />
           <span class="font-wordmark font-semibold text-[17px] tracking-tight text-fg">batten</span>
         </div>
         <div class="flex flex-col gap-1">

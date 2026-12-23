@@ -8,7 +8,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CodePawlMarkIcon,
+  BattenMarkIcon,
   FolderIcon,
   InspectorIcon,
   MoreIcon,
@@ -231,7 +231,7 @@ export function Topbar() {
                 closeAppMenu();
                 const currentThreadId = battenStore.state.activeThreadId;
                 if (currentThreadId) {
-                  void battenStore.undoThreadOrFile(currentThreadId);
+                  battenStore.confirmUndoChanges(currentThreadId);
                 }
               },
             },
@@ -381,7 +381,7 @@ export function Topbar() {
               : "text-fg hover:bg-surface-hover"
           }`}
         >
-          <CodePawlMarkIcon class="w-4 h-4 shrink-0" />
+          <BattenMarkIcon class="w-4 h-4 shrink-0" />
         </button>
 
         <Show when={battenStore.state.appMenuOpen}>

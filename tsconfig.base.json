@@ -20,6 +20,7 @@
     "benchmarks/**/*.ts"
   ],
   "exclude": [
-    "apps/web/**"
+    "apps/web/**",
+    "apps/desktop/**"
   ]
 }

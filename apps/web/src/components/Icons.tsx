@@ -300,6 +300,19 @@ export const BookmarkIcon = (props: IconProps & { filled?: boolean }) => (
   </svg>
 );
 
+export const BattenMarkIcon = (props: IconProps) => (
+  <svg
+    class={props.class ?? "w-4 h-4 shrink-0"}
+    viewBox="0 0 64 64"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    <path d="M 14.00 10.60 A 3.40 3.40 0 0 1 19.30 7.80 C 27.04 10.41 34.35 14.79 39.99 20.46 L 14.00 25.04 Z" />
+    <path d="M 14.00 29.51 L 43.41 24.32 C 45.71 27.26 47.58 30.47 48.89 33.89 L 14.00 40.04 Z" />
+    <path d="M 14.00 44.51 L 50.19 38.13 C 50.72 40.41 51.00 42.77 51.00 45.20 C 51.00 51.60 46.20 56.50 39.40 56.50 L 17.60 56.50 A 3.60 3.60 0 0 1 14.00 52.90 Z" />
+  </svg>
+);
+
 export const CodePawlMarkIcon = (props: IconProps) => (
   <svg
     class={props.class ?? "w-4 h-4 shrink-0"}

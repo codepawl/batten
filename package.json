@@ -9,9 +9,13 @@
   ],
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.base.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.base.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit && tsc -p apps/desktop/tsconfig.json --noEmit",
     "web:dev": "bun run --cwd apps/web dev",
     "web:build": "bun run --cwd apps/web build",
+    "desktop:build": "bun run --cwd apps/desktop build",
+    "desktop:dev": "bun run --cwd apps/desktop dev",
+    "desktop:pack:win": "bun run --cwd apps/desktop pack:win",
+    "desktop:pack:mac": "bun run --cwd apps/desktop pack:mac",
     "doctor": "bun run apps/cli/src/main.ts doctor",
     "daemon": "bun run apps/cli/src/main.ts daemon start"
   },
@@ -21,5 +25,8 @@
   "devDependencies": {
     "@types/bun": "latest",
     "typescript": "^5.8.3"
-  }
+  },
+  "trustedDependencies": [
+    "electron"
+  ]
 }

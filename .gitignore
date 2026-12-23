@@ -1,6 +1,8 @@
 node_modules/
 dist/
 target/
+apps/desktop/release/
+apps/desktop/resources/
 *.log
 *.err
 *.sqlite

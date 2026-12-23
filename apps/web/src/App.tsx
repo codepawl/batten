@@ -5,6 +5,7 @@ import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
 import {
   CommandPalette,
+  ConfirmModal,
   ContextMenus,
   ForkModal,
   MoveFolderModal,
@@ -15,6 +16,17 @@ import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { matchesKeyboardEvent, resolveShortcut } from "./lib/shortcuts";
 import { battenStore, suppressTransitionsDuringThemeSwitch } from "./state/store";
+
+declare global {
+  interface Window {
+    battenDesktop?: {
+      isDesktop: boolean;
+      platform: string;
+      onMemoryRelease: (callback: () => void) => () => void;
+      requestMemoryRelease: () => Promise<void>;
+    };
+  }
+}
 
 export function App() {
   onMount(() => {
@@ -101,12 +113,16 @@ export function App() {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
+    const disposeMemoryRelease = window.battenDesktop?.onMemoryRelease(() => {
+      battenStore.releaseTransientMemory();
+    });
 
     onCleanup(() => {
       window.removeEventListener("keydown", handleKeyDown);
       mobileQuery.removeEventListener("change", handleViewportChange);
       colorSchemeQuery.removeEventListener("change", handleThemeTransition);
       themeObserver.disconnect();
+      disposeMemoryRelease?.();
     });
   });
 
@@ -145,6 +161,7 @@ export function App() {
           <ForkModal />
           <RenameThreadModal />
           <MoveFolderModal />
+          <ConfirmModal />
           <ContextMenus />
           <Show when={battenStore.state.toast}>
             <div class="fixed top-[52px] left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none">

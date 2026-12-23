@@ -30,6 +30,17 @@ export function renderMarkdownInWorker(markdown: string): Promise<string> {
     const id = nextRequestId;
     nextRequestId += 1;
     pending.set(id, { resolve });
-    getWorker().postMessage({ id, markdown });
+    getWorker().postMessage({ type: "render", id, markdown });
   });
+}
+
+export function releaseMarkdownWorkerCache(): void {
+  if (!sharedWorker) {
+    return;
+  }
+  sharedWorker.postMessage({ type: "clear_cache" });
+  if (pending.size === 0) {
+    sharedWorker.terminate();
+    sharedWorker = null;
+  }
 }

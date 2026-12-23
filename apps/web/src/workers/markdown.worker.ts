@@ -2,10 +2,15 @@ import { Marked } from "marked";
 import { createCssVariablesTheme, createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 
-interface WorkerRequest {
-  id: number;
-  markdown: string;
-}
+type WorkerRequest =
+  | {
+      type?: "render";
+      id: number;
+      markdown: string;
+    }
+  | {
+      type: "clear_cache";
+    };
 
 interface WorkerResponse {
   id: number;
@@ -155,7 +160,25 @@ function splitStableBlocks(markdown: string): { frozen: string[]; tail: string }
 }
 
 self.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
-  const { id, markdown } = event.data;
+  const payload = event.data;
+  if (payload.type === "clear_cache") {
+    blockCache.clear();
+    const activePromise = highlighterPromise;
+    highlighterPromise = null;
+    if (activePromise) {
+      void activePromise
+        .then((highlighter) => {
+          try {
+            highlighter.dispose();
+          } catch {
+            // Ignore dispose errors on already-closed highlighter.
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+  const { id, markdown } = payload;
   void (async () => {
     let highlighter: HighlighterCore | null = null;
     try {
