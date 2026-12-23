@@ -197,6 +197,10 @@ export const StopCircleIcon = (props: IconProps) => (
   <Svg class={props.class}><circle cx="12" cy="12" r="9" /><rect x="9" y="9" width="6" height="6" rx="1" /></Svg>
 );
 
+export const HelpCircleIcon = (props: IconProps) => (
+  <Svg class={props.class}><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><path d="M12 17h.01" /></Svg>
+);
+
 export const DatabaseIcon = (props: IconProps) => (
   <Svg class={props.class}><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" /></Svg>
 );

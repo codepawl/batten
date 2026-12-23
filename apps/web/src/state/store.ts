@@ -138,6 +138,7 @@ export interface BattenState {
   installedSkills: SkillEntry[];
   composerAttachments: ComposerAttachment[];
   pinnedProjectKeys: string[];
+  dismissedQuestionNodeIds: Record<string, boolean>;
   cmdkOpen: boolean;
   recordingShortcut: boolean;
   modelPopoverOpen: boolean;
@@ -281,6 +282,7 @@ function createBattenStore() {
         return [];
       }
     })(),
+    dismissedQuestionNodeIds: {},
     cmdkOpen: false,
     recordingShortcut: false,
     modelPopoverOpen: false,
@@ -596,6 +598,10 @@ function createBattenStore() {
       }
     }
     setState("composerAttachments", []);
+  };
+
+  const dismissQuestionNode = (nodeId: string): void => {
+    setState("dismissedQuestionNodeIds", nodeId, true);
   };
 
   const togglePinProject = (projectKey: string): void => {
@@ -1955,6 +1961,7 @@ function createBattenStore() {
     handleThreadPatch,
     handleThreadDelete,
     togglePinProject,
+    dismissQuestionNode,
     toggleThreadUnread,
     stopThreadTurn,
     archiveProjectThreads,

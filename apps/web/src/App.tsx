@@ -84,6 +84,7 @@ export function App() {
     const handleViewportChange = (event: MediaQueryListEvent) => {
       if (event.matches) {
         battenStore.setState("sidebarOpen", false);
+        battenStore.setState("inspectorOpen", false);
       }
     };
     mobileQuery.addEventListener("change", handleViewportChange);

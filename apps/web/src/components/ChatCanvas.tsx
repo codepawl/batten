@@ -21,9 +21,15 @@ import {
   SpinnerIcon,
   UndoIcon,
 } from "./Icons";
+import { AskingPanel } from "./AskingPanel";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PromptComposer } from "./PromptComposer";
 import { TerminalDrawer } from "./TerminalDrawer";
+import { TurnRail, type TurnRailEntry } from "./TurnRail";
+import {
+  parseAssistantQuestion,
+  type ParsedQuestionPrompt,
+} from "../lib/question-parser";
 
 type TimelineItem =
   | { id: string; kind: "handoff"; node: SessionNode }
@@ -156,6 +162,9 @@ export function ChatCanvas() {
   const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
     null,
   );
+  const [activeTurnIndex, setActiveTurnIndex] = createSignal(0);
+  const [highlightedNodeId, setHighlightedNodeId] = createSignal<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   createEffect(() => {
     void battenStore.state.streamingTurn?.turnId;
@@ -173,6 +182,33 @@ export function ChatCanvas() {
     groupNodesIntoTimeline(battenStore.state.nodes, battenStore.state.streamingTurn),
   );
 
+  const turnRailEntries = createMemo<TurnRailEntry[]>(() => {
+    const items = timelineItems();
+    const entries: TurnRailEntry[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const current = items[index];
+      if (!current || current.kind !== "user") {
+        continue;
+      }
+      const nextItem = items[index + 1];
+      const diffCount =
+        nextItem && nextItem.kind === "assistant_group" ? nextItem.diffs.length : 0;
+      const toolCount =
+        nextItem && nextItem.kind === "assistant_group" ? nextItem.toolCalls.length : 0;
+      const rawText = String(current.node.payload["text"] ?? "").trim().replace(/\s+/g, " ");
+      entries.push({
+        turnNumber: entries.length + 1,
+        timelineIndex: index,
+        nodeId: current.node.id,
+        preview: rawText,
+        hasDiff: diffCount > 0,
+        diffCount,
+        toolCount,
+      });
+    }
+    return entries;
+  });
+
   const virtualizer = createVirtualizer({
     get count() {
       return timelineItems().length;
@@ -188,6 +224,22 @@ export function ChatCanvas() {
     ),
   );
 
+  const activeQuestionPrompt = createMemo<ParsedQuestionPrompt | null>(() => {
+    if (isStreaming() || activeApprovals().length > 0) {
+      return null;
+    }
+    const items = timelineItems();
+    const lastItem = items[items.length - 1];
+    if (!lastItem || lastItem.kind !== "assistant_group" || !lastItem.assistantNode) {
+      return null;
+    }
+    if (battenStore.state.dismissedQuestionNodeIds[lastItem.assistantNode.id]) {
+      return null;
+    }
+    const markdown = String(lastItem.assistantNode.payload["text"] ?? "");
+    return parseAssistantQuestion(lastItem.assistantNode.id, markdown);
+  });
+
   const providerDisplayName = (profileId: string | null): string => {
     if (!profileId) {
       return "Assistant";
@@ -196,12 +248,30 @@ export function ChatCanvas() {
     return found ? formatProviderDisplayName(found) : profileId;
   };
 
+  const updateActiveTurnFromScroll = () => {
+    const entries = turnRailEntries();
+    if (entries.length === 0) {
+      setActiveTurnIndex(0);
+      return;
+    }
+    const visible = virtualizer.getVirtualItems();
+    const topIndex = visible[0]?.index ?? 0;
+    let activePosition = 0;
+    for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+      if (entries[entryIndex]!.timelineIndex <= topIndex) {
+        activePosition = entryIndex;
+      }
+    }
+    setActiveTurnIndex(activePosition);
+  };
+
   createEffect(() => {
     const itemCount = timelineItems().length;
     if (itemCount > 0 && scrollElementRef && !showJumpToBottom()) {
       queueMicrotask(() => {
         if (scrollElementRef) {
           scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
+          updateActiveTurnFromScroll();
         }
       });
     }
@@ -214,6 +284,22 @@ export function ChatCanvas() {
     const distance =
       scrollElementRef.scrollHeight - scrollElementRef.scrollTop - scrollElementRef.clientHeight;
     setShowJumpToBottom(distance > 120);
+    updateActiveTurnFromScroll();
+  };
+
+  const handleJumpToTurn = (timelineIndex: number, nodeId: string) => {
+    virtualizer.scrollToIndex(timelineIndex, { align: "start", behavior: "smooth" });
+    setHighlightedNodeId(nodeId);
+    if (highlightTimer) {
+      clearTimeout(highlightTimer);
+    }
+    highlightTimer = setTimeout(() => {
+      setHighlightedNodeId(null);
+    }, 900);
+    const matchingIndex = turnRailEntries().findIndex((entry) => entry.nodeId === nodeId);
+    if (matchingIndex >= 0) {
+      setActiveTurnIndex(matchingIndex);
+    }
   };
 
   const copyText = (text: string) => {
@@ -490,29 +576,28 @@ export function ChatCanvas() {
 
   return (
     <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col overflow-hidden shadow-viewport min-w-0">
-      <div
-        aria-hidden="true"
-        class="absolute left-2 top-5 bottom-36 w-2 flex flex-col gap-2 pointer-events-none"
-      >
-        <For each={timelineItems().slice(0, 12)}>
-          {(_entry, index) => (
-            <div
-              class={`h-1 rounded-pill ${
-                index() === timelineItems().slice(0, 12).length - 1
-                  ? "w-2.5 bg-fg/40"
-                  : index() % 2 === 0
-                    ? "w-1.5 bg-line"
-                    : "w-2 bg-line"
-              }`}
-            />
-          )}
-        </For>
-      </div>
+      <div class="relative flex-1 min-h-0 flex flex-col">
+        <TurnRail
+          entries={turnRailEntries}
+          activeTurnIndex={activeTurnIndex}
+          onJumpToTurn={handleJumpToTurn}
+          onJumpTop={() => {
+            if (scrollElementRef) {
+              scrollElementRef.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }}
+          onJumpBottom={() => {
+            if (scrollElementRef) {
+              scrollElementRef.scrollTo({ top: scrollElementRef.scrollHeight, behavior: "smooth" });
+              setShowJumpToBottom(false);
+            }
+          }}
+        />
 
       <div
         ref={scrollElementRef}
         onScroll={handleScroll}
-        class="flex-1 overflow-y-auto px-12 pt-4 pb-10 batten-scroll-contain min-h-0"
+        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-10 batten-scroll-contain min-h-0"
       >
         <div
           style={{
@@ -539,7 +624,11 @@ export function ChatCanvas() {
                     width: "100%",
                     transform: `translateY(${virtualRow.start}px)`,
                   }}
-                  class="pb-3.5"
+                  class={`pb-3.5 transition-all duration-300 ${
+                    highlightedNodeId() && item()?.id === highlightedNodeId()
+                      ? "rounded-card ring-2 ring-info/35 bg-info/[0.04]"
+                      : ""
+                  }`}
                 >
                   <Show when={rowKey()} keyed>
                     {(_key) => {
@@ -681,8 +770,9 @@ export function ChatCanvas() {
           )}
         </For>
       </div>
+      </div>
 
-      <Show when={showJumpToBottom()}>
+      <Show when={showJumpToBottom() && !activeQuestionPrompt()}>
         <button
           type="button"
           aria-label="Jump to bottom"
@@ -700,7 +790,20 @@ export function ChatCanvas() {
 
       <TerminalDrawer />
 
-      <div class="px-6 pb-3.5 pt-1 flex flex-col gap-2 shrink-0 relative">
+      <div class="px-4 sm:px-6 pb-3.5 pt-1 flex flex-col gap-2 shrink-0 relative">
+        <Show when={activeQuestionPrompt()}>
+          {(prompt) => (
+            <AskingPanel
+              prompt={prompt()}
+              onSubmit={(formattedAnswer) => {
+                battenStore.dismissQuestionNode(prompt().id);
+                void battenStore.submitPrompt(formattedAnswer);
+              }}
+              onSkip={() => battenStore.dismissQuestionNode(prompt().id)}
+              onDismiss={() => battenStore.dismissQuestionNode(prompt().id)}
+            />
+          )}
+        </Show>
         <PromptComposer
           placement="top"
           workingDirectory={() => activeThread()?.workingDirectory ?? ""}
