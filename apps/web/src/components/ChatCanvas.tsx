@@ -8,8 +8,13 @@ import {
   buildTurnSteps,
   classifyToolCategory,
   extractWebSources,
+  formatDisplayPath,
   formatWorkedDuration,
+  inferCodeFenceLang,
   isQuotaLimitError,
+  parseFileReadOutput,
+  parseShellOutput,
+  tokenizeShellLine,
   type TimelineToolEntry,
   type TurnStep,
 } from "../lib/timeline-groups";
@@ -73,7 +78,7 @@ function formatTimeShort(iso: string): string {
 }
 
 function summarizeToolTarget(args: Record<string, unknown>): string {
-  const candidates = ["command", "file_path", "path", "Path", "Target", "query", "url"];
+  const candidates = ["command", "CommandLine", "file_path", "path", "Path", "Target", "query", "url"];
   for (const key of candidates) {
     const value = args[key];
     if (typeof value === "string" && value.trim().length > 0) {
@@ -551,9 +556,23 @@ export function ChatCanvas() {
         setExpandedToolDetails((previous) => ({ ...previous, [tool.callId]: !previous[tool.callId] }));
       const isCommand = tool.category === "command";
       const isEdit = tool.category === "file_edit" && Boolean(tool.diff);
+      const isRead = tool.category === "file_read";
       const isSearch = tool.category === "web_search";
       const displayTarget =
         tool.target || (isSearch ? tool.summary : tool.toolName);
+      const shortTarget =
+        isRead || isEdit
+          ? formatDisplayPath(displayTarget, activeThread()?.workingDirectory)
+          : displayTarget;
+      const isErrorStatus = tool.status === "error" || tool.status === "blocked";
+      const parsedShell = isCommand ? parseShellOutput(tool.output, tool.exitCode) : null;
+      const parsedRead = isRead ? parseFileReadOutput(tool.output) : null;
+      const buildReadMarkdown = (body: string) => {
+        const snippet = body.slice(0, 12000);
+        const longestRun = Math.max(0, ...(snippet.match(/`+/g) ?? []).map((run) => run.length));
+        const fence = "`".repeat(Math.max(3, longestRun + 1));
+        return `${fence}${inferCodeFenceLang(tool.target)}\n${snippet}\n${fence}`;
+      };
       const hasBody =
         (isCommand && (tool.output.length > 0 || tool.target.length > 0)) ||
         isEdit ||
@@ -572,48 +591,65 @@ export function ChatCanvas() {
               }
             }}
             data-revealed={isExpanded() ? "true" : "false"}
-            class={`batten-reveal-host w-full px-1 py-0.5 flex items-center gap-2 text-left text-[12.5px] transition-colors rounded-control ${
+            class={`batten-reveal-host w-fit max-w-full px-1 py-0.5 flex items-center gap-2 text-left text-[12.5px] transition-colors rounded-control ${
               hasBody ? "hover:text-fg text-muted cursor-pointer" : "text-muted cursor-default"
             }`}
           >
             <Show when={isCommand}>
-              <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+              <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${isErrorStatus ? "text-bad" : "text-info"}`} />
             </Show>
             <Show when={isEdit}>
-              <FileIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+              <EditIcon class="w-3.5 h-3.5 shrink-0 text-ok" />
+            </Show>
+            <Show when={isRead}>
+              <FileIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
             </Show>
             <Show when={isSearch}>
-              <GlobeIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
+              <GlobeIcon class="w-3.5 h-3.5 shrink-0 text-info" />
             </Show>
-            <Show when={!isCommand && !isEdit && !isSearch}>
-              <span class="w-3.5 h-3.5 flex items-center justify-center font-mono text-[10px] text-subtle shrink-0">
-                •
-              </span>
+            <Show when={!isCommand && !isEdit && !isRead && !isSearch}>
+              <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
             </Show>
-            <span class="truncate flex-1 min-w-0 font-mono text-[12px]">
+            <span class="truncate min-w-0 flex items-center gap-1.5">
               <Show when={isCommand}>
-                <span class={tool.status === "error" || tool.status === "blocked" ? "text-bad" : ""}>
-                  {tool.status === "error" || tool.status === "blocked" ? "Command failed " : "Ran "}
+                <span class={`font-sans text-[12.5px] shrink-0 ${isErrorStatus ? "text-bad" : "text-muted"}`}>
+                  {isErrorStatus ? "Command failed" : "Ran"}
+                </span>
+                <span class="font-mono text-[12px] text-fg/85 truncate" title={displayTarget}>
+                  {displayTarget}
+                </span>
+              </Show>
+              <Show when={isRead}>
+                <span class="font-sans text-[12.5px] text-muted shrink-0">Read</span>
+                <span class="font-mono text-[12px] text-fg/85 truncate" title={displayTarget}>
+                  {shortTarget}
                 </span>
               </Show>
               <Show when={isEdit && tool.diff}>
-                <span>
-                  {tool.diff!.deletions === 0 && tool.diff!.additions > 0 ? "Created " : "Edited "}
-                  {tool.diff!.filePath}{" "}
-                  <span class="text-ok">+{tool.diff!.additions}</span>{" "}
-                  <span class="text-bad">-{tool.diff!.deletions}</span>
+                <span class="font-sans text-[12.5px] text-muted shrink-0">
+                  {tool.diff!.deletions === 0 && tool.diff!.additions > 0 ? "Created" : "Edited"}
                 </span>
+                <span
+                  class="font-mono text-[12px] text-fg/85 truncate"
+                  title={tool.diff!.filePath}
+                >
+                  {formatDisplayPath(tool.diff!.filePath, activeThread()?.workingDirectory)}
+                </span>
+                <span class="font-mono text-[11.5px] text-ok shrink-0">+{tool.diff!.additions}</span>
+                <span class="font-mono text-[11.5px] text-bad shrink-0">-{tool.diff!.deletions}</span>
               </Show>
               <Show when={isSearch}>
-                <span class="font-sans text-[12.5px]">
+                <span class="font-sans text-[12.5px] truncate">
                   Searched the web for &ldquo;{displayTarget}&rdquo;
                 </span>
               </Show>
-              <Show when={!isEdit && !isSearch}>
-                <span>{displayTarget}</span>
+              <Show when={!isCommand && !isRead && !isEdit && !isSearch}>
+                <span class="font-mono text-[12px] text-fg/85 truncate" title={displayTarget}>
+                  {displayTarget}
+                </span>
               </Show>
             </span>
-            <Show when={!isCommand && (tool.status === "error" || tool.status === "blocked")}>
+            <Show when={!isCommand && isErrorStatus}>
               <span class="text-[11px] font-mono text-bad shrink-0">{tool.status}</span>
             </Show>
             <Show when={hasBody}>
@@ -624,51 +660,115 @@ export function ChatCanvas() {
           </button>
 
           <Show when={hasBody && isExpanded()}>
-            <Show when={isCommand}>
-              <div class="rounded-card border border-line bg-surface-2/50 overflow-hidden flex flex-col">
-                <div class="px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted">
-                  <span>Shell</span>
+            <Show when={isCommand && parsedShell}>
+              <div class="batten-reveal-host batten-thinking-guide pl-3.5 ml-1.5 py-0.5 flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-3 text-[11.5px] min-w-0">
+                  <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span class="font-mono text-[11.5px] text-info shrink-0">$</span>
+                    <span class="font-mono text-[11.5px] text-muted truncate" title={tool.target}>
+                      {tool.target}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label="Copy command output"
+                      title="Copy command output"
+                      onClick={() =>
+                        copyText(
+                          parsedShell!.text
+                            ? `$ ${tool.target}\n${parsedShell!.text}`
+                            : tool.target,
+                        )
+                      }
+                      class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:bg-surface-hover hover:text-fg flex items-center justify-center transition-colors"
+                    >
+                      <CopyIcon class="w-3 h-3" />
+                    </button>
+                    <Show
+                      when={tool.status === "ok"}
+                      fallback={
+                        <span class="text-bad font-medium">
+                          {tool.status === "blocked"
+                            ? "Blocked by guard"
+                            : `Failed${parsedShell!.exitCode !== undefined ? ` (exit ${parsedShell!.exitCode})` : ""}`}
+                        </span>
+                      }
+                    >
+                      <span class="inline-flex items-center gap-1 text-ok font-medium">
+                        <CheckIcon class="w-3 h-3 shrink-0" />
+                        <span>Success</span>
+                      </span>
+                    </Show>
+                  </div>
+                </div>
+                <Show
+                  when={!parsedShell!.isEmpty}
+                  fallback={
+                    <div class="font-mono text-[11.5px] text-subtle italic">(no output)</div>
+                  }
+                >
+                  <div class="font-mono text-[11.5px] leading-[1.6] overflow-y-auto overflow-x-hidden max-h-60 whitespace-pre-wrap break-words batten-scroll-contain">
+                    <For each={parsedShell!.text.split(/\r?\n/)}>
+                      {(line) => {
+                        const tokens = tokenizeShellLine(line);
+                        const isHashLine = tokens[0]?.tone === "hash";
+                        return (
+                          <div class={isHashLine ? "pl-[8ch] -indent-[8ch]" : undefined}>
+                            <For each={tokens}>
+                              {(token) => (
+                                <span class={`batten-shell-tone-${token.tone}`}>{token.text}</span>
+                              )}
+                            </For>
+                          </div>
+                        );
+                      }}
+                    </For>
+                    <Show when={tool.outputTruncated}>
+                      <div class="text-subtle">... output truncated to last 16 KB</div>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={isRead && parsedRead}>
+              <div class="batten-reveal-host batten-thinking-guide pl-3.5 ml-1.5 py-0.5 flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-3 text-[11.5px] min-w-0">
+                  <div class="flex items-center gap-2 min-w-0 flex-1">
+                    <span class="font-mono text-[11.5px] text-muted truncate" title={displayTarget}>
+                      {shortTarget}
+                    </span>
+                    <Show when={parsedRead!.rangeLabel}>
+                      <span class="text-[11px] text-subtle tabular-nums shrink-0">
+                        {parsedRead!.rangeLabel}
+                      </span>
+                    </Show>
+                  </div>
                   <button
                     type="button"
-                    aria-label="Copy command output"
-                    onClick={() => copyText(tool.output ? `$ ${tool.target}\n${tool.output}` : tool.target)}
-                    class="w-6 h-6 rounded-control hover:bg-surface-hover hover:text-fg flex items-center justify-center transition-colors"
+                    aria-label="Copy file content"
+                    title="Copy file content"
+                    onClick={() => copyText(parsedRead!.body)}
+                    class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:bg-surface-hover hover:text-fg flex items-center justify-center shrink-0 transition-colors"
                   >
                     <CopyIcon class="w-3 h-3" />
                   </button>
                 </div>
-                <pre class="px-3 pb-2.5 font-mono text-[11.5px] leading-relaxed text-fg overflow-auto max-h-60 whitespace-pre-wrap break-words batten-scroll-contain">
-                  <Show when={tool.target}>
-                    <span class="text-muted">$ {tool.target}{"\n"}</span>
-                  </Show>
-                  {tool.output || "(no output)"}
-                  <Show when={tool.outputTruncated}>
-                    <span class="text-subtle">{"\n"}... output truncated to last 16 KB</span>
-                  </Show>
-                </pre>
-                <div class="px-3 py-1.5 flex items-center justify-end gap-1.5 text-[11.5px] font-medium">
-                  <Show
-                    when={tool.status === "ok"}
-                    fallback={
-                      <span class="text-bad">
-                        {tool.status === "blocked"
-                          ? "Blocked by guard"
-                          : `Failed${tool.exitCode !== undefined ? ` (exit ${tool.exitCode})` : ""}`}
-                      </span>
-                    }
-                  >
-                    <CheckIcon class="w-3 h-3 text-ok" />
-                    <span class="text-muted">Success</span>
-                  </Show>
-                </div>
+                <MarkdownBlock
+                  markdown={buildReadMarkdown(parsedRead!.body)}
+                  class="batten-tool-code batten-scroll-contain"
+                />
               </div>
             </Show>
 
             <Show when={isEdit && tool.diff}>
-              <div class="rounded-card border border-line bg-surface overflow-hidden flex flex-col">
-                <div class="px-3 py-1.5 bg-surface-2/60 flex items-center justify-between gap-2 text-[11.5px]">
+              <div class="batten-reveal-host batten-thinking-guide pl-3.5 ml-1.5 py-0.5 flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-2 text-[11.5px]">
                   <div class="flex items-center gap-2 font-mono min-w-0">
-                    <span class="font-medium text-fg truncate">{tool.diff!.filePath}</span>
+                    <span class="font-medium text-fg truncate" title={tool.diff!.filePath}>
+                      {formatDisplayPath(tool.diff!.filePath, activeThread()?.workingDirectory)}
+                    </span>
                     <span class="text-ok shrink-0">+{tool.diff!.additions}</span>
                     <span class="text-bad shrink-0">-{tool.diff!.deletions}</span>
                   </div>
@@ -686,14 +786,15 @@ export function ChatCanvas() {
                     <button
                       type="button"
                       aria-label="Copy patch"
+                      title="Copy patch"
                       onClick={() => copyText(tool.diff!.patch)}
-                      class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                      class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
                     >
                       <CopyIcon class="w-3 h-3" />
                     </button>
                   </div>
                 </div>
-                <div class="font-mono text-[11px] leading-relaxed bg-code-bg py-1.5 overflow-auto max-h-64 batten-scroll-contain">
+                <div class="font-mono text-[11.5px] leading-relaxed overflow-x-auto max-h-64 whitespace-pre batten-scroll-contain">
                   <For each={tool.diff!.patch.split(/\r?\n/).slice(0, 200)}>
                     {(line) => {
                       const isMeta =
@@ -709,9 +810,9 @@ export function ChatCanvas() {
                       const isHunk = line.startsWith("@@");
                       return (
                         <div
-                          class={`px-3 whitespace-pre ${
+                          class={`px-2 ${
                             isHunk
-                              ? "text-subtle"
+                              ? "text-info"
                               : isAdd
                                 ? "bg-ok/[0.08] text-fg"
                                 : isDel
@@ -749,10 +850,12 @@ export function ChatCanvas() {
               </div>
             </Show>
 
-            <Show when={!isCommand && !isEdit && !isSearch && tool.output.length > 0}>
-              <pre class="rounded-control bg-code-bg px-3 py-2 font-mono text-[11px] text-fg overflow-auto max-h-48 whitespace-pre-wrap break-words batten-scroll-contain">
-                {tool.output}
-              </pre>
+            <Show when={!isCommand && !isEdit && !isRead && !isSearch && tool.output.length > 0}>
+              <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5">
+                <pre class="font-mono text-[11.5px] leading-[1.6] text-fg/85 overflow-x-auto max-h-48 whitespace-pre batten-scroll-contain">
+                  {tool.output}
+                </pre>
+              </div>
             </Show>
           </Show>
         </div>

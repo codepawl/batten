@@ -307,3 +307,210 @@ export function buildTurnSteps(
   flushCluster();
   return steps;
 }
+
+export interface ParsedShellOutput {
+  text: string;
+  exitCode?: number;
+  isEmpty: boolean;
+}
+
+export function parseShellOutput(
+  rawOutput: string,
+  fallbackExitCode?: number,
+): ParsedShellOutput {
+  let exitCode = fallbackExitCode;
+  let cleaned = rawOutput ?? "";
+
+  const exitMatch = /^Command exited with code (\d+)\.?\r?\n+/.exec(cleaned);
+  if (exitMatch) {
+    if (exitCode === undefined) {
+      exitCode = Number(exitMatch[1]);
+    }
+    cleaned = cleaned.slice(exitMatch[0].length);
+  }
+
+  const headerMatch = /^(?:Command output|Stdout):\r?\n/.exec(cleaned);
+  if (headerMatch) {
+    cleaned = cleaned.slice(headerMatch[0].length);
+  }
+
+  const trimmedCheck = cleaned.trim();
+  if (!trimmedCheck || /^no output from the command\.?$/i.test(trimmedCheck)) {
+    return { text: "", exitCode, isEmpty: true };
+  }
+
+  const withoutTrailingBlanks = cleaned.replace(/(?:\r?\n[ \t]*)+$/, "");
+  return {
+    text: withoutTrailingBlanks,
+    exitCode,
+    isEmpty: withoutTrailingBlanks.length === 0,
+  };
+}
+
+export interface ParsedFileReadOutput {
+  rangeLabel: string | null;
+  body: string;
+}
+
+export function parseFileReadOutput(rawOutput: string): ParsedFileReadOutput {
+  const source = rawOutput ?? "";
+  const headerMatch = /^Showing lines (\d+)-(\d+) of (\d+)\r?\n/.exec(source);
+  if (!headerMatch) {
+    return { rangeLabel: null, body: source };
+  }
+  return {
+    rangeLabel: `L${headerMatch[1]}-${headerMatch[2]} / ${headerMatch[3]}`,
+    body: source.slice(headerMatch[0].length),
+  };
+}
+
+export function formatDisplayPath(
+  rawPath: string,
+  workingDirectory?: string | null,
+): string {
+  const normalizedPath = rawPath.replace(/\\/g, "/").trim();
+  if (!normalizedPath) {
+    return "";
+  }
+  const cleanRoot = (workingDirectory ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (cleanRoot) {
+    const isWindowsDrive = /^[A-Za-z]:\//.test(cleanRoot) || /^[A-Za-z]:$/.test(cleanRoot);
+    const left = isWindowsDrive ? normalizedPath.toLowerCase() : normalizedPath;
+    const right = isWindowsDrive ? cleanRoot.toLowerCase() : cleanRoot;
+    if (left === right) {
+      return ".";
+    }
+    if (left.startsWith(`${right}/`)) {
+      return normalizedPath.slice(cleanRoot.length + 1);
+    }
+  }
+  const isAbsolute = normalizedPath.startsWith("/") || /^[A-Za-z]:\//.test(normalizedPath);
+  if (isAbsolute) {
+    const segments = normalizedPath.split("/").filter(Boolean);
+    if (segments.length > 3) {
+      return segments.slice(-3).join("/");
+    }
+  }
+  return normalizedPath;
+}
+
+const CODE_FENCE_LANG_BY_EXT: Record<string, string> = {
+  ts: "typescript",
+  tsx: "tsx",
+  js: "javascript",
+  jsx: "jsx",
+  json: "json",
+  rs: "rust",
+  py: "python",
+  toml: "toml",
+  css: "css",
+  html: "html",
+  md: "markdown",
+  sh: "bash",
+  bash: "bash",
+  diff: "diff",
+};
+
+export function inferCodeFenceLang(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/").trim();
+  const baseName = normalized.split("/").pop() ?? normalized;
+  const dotIndex = baseName.lastIndexOf(".");
+  if (dotIndex < 0 || dotIndex === baseName.length - 1) {
+    return "text";
+  }
+  const ext = baseName.slice(dotIndex + 1).toLowerCase();
+  return CODE_FENCE_LANG_BY_EXT[ext] ?? "text";
+}
+
+export type ShellTokenTone =
+  | "plain"
+  | "hash"
+  | "keyword"
+  | "scope"
+  | "punct"
+  | "ok"
+  | "bad"
+  | "warn"
+  | "info"
+  | "muted";
+
+export interface ShellToken {
+  text: string;
+  tone: ShellTokenTone;
+}
+
+const CONVENTIONAL_LOG_PATTERN =
+  /^([0-9a-f]{7,12})(\s+)([a-z]+)(\([^)]+\))?(!?:)(\s+)(.*)$/;
+const PLAIN_LOG_PATTERN = /^([0-9a-f]{7,12})(\s+)(.*)$/;
+const PROMPT_LINE_PATTERN = /^(\$|>)(\s+)(.*)$/;
+const FAIL_LINE_PATTERN = /\b(FAIL|FAILED|ERROR|ERR!|Exception|Traceback)\b/;
+const ZERO_FAIL_PATTERN = /\b0\s+(?:fail|failed|error|errors)\b/i;
+const WARN_LINE_PATTERN = /\b(WARN|WARNING)\b|^warning:/i;
+const OK_LINE_PATTERN = /^(PASS|✓|ok\b|clean\b)|\b0 fail\b/i;
+
+export function tokenizeShellLine(line: string): ShellToken[] {
+  if (!line) {
+    return [{ text: " ", tone: "plain" }];
+  }
+
+  const conventionalMatch = CONVENTIONAL_LOG_PATTERN.exec(line);
+  if (conventionalMatch) {
+    const [, hash, sp1, commitType, scope, colon, sp2, subject] = conventionalMatch;
+    const typeTone: ShellTokenTone =
+      commitType === "feat" ? "ok" : commitType === "fix" ? "info" : "keyword";
+    const tokens: ShellToken[] = [
+      { text: hash!, tone: "hash" },
+      { text: sp1!, tone: "plain" },
+      { text: commitType!, tone: typeTone },
+    ];
+    if (scope) {
+      tokens.push({ text: scope, tone: "scope" });
+    }
+    tokens.push({ text: colon!, tone: "punct" });
+    tokens.push({ text: sp2!, tone: "plain" });
+    tokens.push({ text: subject!, tone: "plain" });
+    return tokens;
+  }
+
+  const plainLogMatch = PLAIN_LOG_PATTERN.exec(line);
+  if (plainLogMatch) {
+    const [, hash, sp, subject] = plainLogMatch;
+    return [
+      { text: hash!, tone: "hash" },
+      { text: sp!, tone: "plain" },
+      { text: subject!, tone: "plain" },
+    ];
+  }
+
+  if (/^@@.*@@/.test(line)) {
+    return [{ text: line, tone: "scope" }];
+  }
+  if (/^\+(?!\+\+)/.test(line)) {
+    return [{ text: line, tone: "ok" }];
+  }
+  if (/^-(?!--)/.test(line)) {
+    return [{ text: line, tone: "bad" }];
+  }
+
+  const promptMatch = PROMPT_LINE_PATTERN.exec(line);
+  if (promptMatch) {
+    const [, prompt, sp, cmd] = promptMatch;
+    return [
+      { text: prompt!, tone: "info" },
+      { text: sp!, tone: "plain" },
+      { text: cmd!, tone: "plain" },
+    ];
+  }
+
+  if (FAIL_LINE_PATTERN.test(line) && !ZERO_FAIL_PATTERN.test(line)) {
+    return [{ text: line, tone: "bad" }];
+  }
+  if (WARN_LINE_PATTERN.test(line)) {
+    return [{ text: line, tone: "warn" }];
+  }
+  if (OK_LINE_PATTERN.test(line)) {
+    return [{ text: line, tone: "ok" }];
+  }
+
+  return [{ text: line, tone: "plain" }];
+}
