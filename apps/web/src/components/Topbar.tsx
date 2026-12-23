@@ -12,6 +12,7 @@ import {
   FolderIcon,
   InspectorIcon,
   MoreIcon,
+  SearchIcon,
   SidebarIcon,
   TerminalIcon,
 } from "./Icons";
@@ -31,17 +32,6 @@ interface AppMenuCategory {
   label: string;
   groups: AppMenuAction[][];
 }
-
-const SETTINGS_TAB_LABELS: Record<string, string> = {
-  providers: "Providers",
-  usage: "Usage",
-  mcp: "MCP & Tools",
-  general: "General",
-  appearance: "Appearance",
-  notifications: "Notifications",
-  shortcuts: "Keyboard shortcuts",
-  storage: "Data & Storage",
-};
 
 export function Topbar() {
   const [activeSubmenu, setActiveSubmenu] = createSignal<AppMenuCategoryId | null>(null);
@@ -85,28 +75,16 @@ export function Topbar() {
   const canGoBack = () => battenStore.state.navIndex > 0;
   const canGoForward = () => battenStore.state.navIndex < battenStore.state.navHistory.length - 1;
 
-  const omniboxLeft = createMemo(() => {
-    if (battenStore.state.view === "settings") {
-      return "Settings";
-    }
+  const searchPlaceholder = createMemo(() => {
     const thread = activeThread();
-    if (thread) {
-      if (battenStore.isScratchDirectory(thread.workingDirectory)) {
-        return "General";
-      }
-      const base = basenameOfPath(thread.workingDirectory);
-      return thread.workspaceMode === "auto-worktree" ? `${base} / worktree` : base;
+    if (
+      battenStore.state.view === "thread" &&
+      thread &&
+      !battenStore.isScratchDirectory(thread.workingDirectory)
+    ) {
+      return `Search in ${basenameOfPath(thread.workingDirectory)} or commands...`;
     }
-    return battenStore.state.newThreadDirectory
-      ? basenameOfPath(battenStore.state.newThreadDirectory)
-      : "batten";
-  });
-
-  const omniboxRight = createMemo(() => {
-    if (battenStore.state.view === "settings") {
-      return SETTINGS_TAB_LABELS[battenStore.state.settingsTab] ?? "Settings";
-    }
-    return activeThread()?.title ?? "New thread";
+    return "Search threads, files, or commands...";
   });
 
   const handleExport = async (format: "md" | "jsonl") => {
@@ -523,15 +501,17 @@ export function Topbar() {
 
       <button
         type="button"
+        aria-label="Search threads, files, or commands"
+        title={searchPlaceholder()}
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class="h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-2.5 sm:px-3.5 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
+        class="h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
       >
-        <div class="flex items-center gap-1.5 sm:gap-2 text-[12px] truncate min-w-0">
-          <span class="hidden sm:inline font-mono text-muted shrink-0">{omniboxLeft()}</span>
-          <span class="hidden sm:inline text-line shrink-0">|</span>
-          <span class="text-fg font-medium truncate">{omniboxRight()}</span>
+        <div class="flex items-center gap-2 text-[12.5px] text-muted truncate min-w-0">
+          <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+          <span class="sm:hidden truncate">Search...</span>
+          <span class="hidden sm:inline truncate">{searchPlaceholder()}</span>
         </div>
-        <span class="hidden sm:inline font-mono text-[11px] text-subtle shrink-0 pl-2">
+        <span class="hidden sm:inline font-mono text-[11px] text-muted shrink-0 pl-2">
           {formatBindingForDisplay(resolveShortcut("commandPalette", battenStore.state.settings.keybindings))}
         </span>
       </button>
