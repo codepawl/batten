@@ -240,6 +240,7 @@ export class AcpInstance implements RuntimeInstance {
   >();
   private activeTurn: ActiveTurnState | null = null;
   private currentModelId: string | null = null;
+  private lastSystemPromptAppend = "";
   private readonly unsubscribeNotifications: () => void;
 
   constructor(
@@ -464,9 +465,18 @@ export class AcpInstance implements RuntimeInstance {
     });
 
     const timeoutMs = input.timeoutMs ?? 180000;
-    const effectivePrompt = input.bridgePacket
+    const bridgedPrompt = input.bridgePacket
       ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
       : input.prompt;
+    const normalizedAppend = input.systemPromptAppend?.trim() ?? "";
+    const shouldPrependNote =
+      normalizedAppend.length > 0 && normalizedAppend !== this.lastSystemPromptAppend;
+    const effectivePrompt = shouldPrependNote
+      ? `[System note]\n${normalizedAppend}\n\n${bridgedPrompt}`
+      : bridgedPrompt;
+    if (shouldPrependNote) {
+      this.lastSystemPromptAppend = normalizedAppend;
+    }
     const promptParams: Record<string, unknown> = {
       sessionId: this.vendorSessionId,
       prompt: [{ type: "text", text: effectivePrompt }],

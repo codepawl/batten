@@ -157,7 +157,12 @@ export function Sidebar() {
     if (!report) {
       return 0;
     }
-    return report.targets.filter((target) => !target.inSync).length;
+    const conflictCount = (report.unifiedServers ?? []).filter((entry) => entry.hasConflict).length;
+    const writableDriftCount =
+      report.canonicalCount > 0
+        ? report.targets.filter((target) => !target.readOnly && !target.inSync).length
+        : 0;
+    return conflictCount + writableDriftCount;
   });
 
   const settingsGroups: SettingsNavGroup[] = [

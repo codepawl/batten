@@ -287,24 +287,28 @@ function SwitchPill(props: {
 
 function summarizeTargetDrift(target: {
   inSync: boolean;
-  missing: string[];
-  extra: string[];
-  mismatched: string[];
+  readOnly?: boolean;
+  servers?: Array<{ status: string }>;
 }): string {
+  const entries = target.servers ?? [];
   if (target.inSync) {
-    return "In sync";
+    return target.readOnly ? "Read-only" : "In sync";
   }
+  const missingCount = entries.filter((entry) => entry.status === "missing_in_target").length;
+  const mismatchCount = entries.filter((entry) => entry.status === "config_mismatch").length;
+  const extraCount = entries.filter((entry) => entry.status === "extra_in_target").length;
   const parts: string[] = [];
-  if (target.missing.length > 0) {
-    parts.push(`${target.missing.length} missing`);
+  if (missingCount > 0) {
+    parts.push(`${missingCount} missing`);
   }
-  if (target.mismatched.length > 0) {
-    parts.push(`${target.mismatched.length} modified`);
+  if (mismatchCount > 0) {
+    parts.push(`${mismatchCount} modified`);
   }
-  if (target.extra.length > 0) {
-    parts.push(`${target.extra.length} extra`);
+  if (extraCount > 0) {
+    parts.push(`${extraCount} extra`);
   }
-  return parts.length > 0 ? parts.join(", ") : "Drift detected";
+  const summary = parts.length > 0 ? parts.join(", ") : "Drift detected";
+  return target.readOnly ? `${summary} (read-only)` : summary;
 }
 
 function formatResetCountdown(iso: string | null): string {
@@ -1527,33 +1531,37 @@ export function SettingsView() {
                 <RetryIcon class="w-3.5 h-3.5" />
                 <span>Refresh</span>
               </button>
-              <button
-                type="button"
-                disabled={
-                  syncingMcp() ||
-                  !battenStore.state.mcpDrift ||
-                  battenStore.state.mcpDrift.targets.length === 0
+              <Show
+                when={
+                  battenStore.state.mcpDrift &&
+                  battenStore.state.mcpDrift.canonicalCount > 0 &&
+                  battenStore.state.mcpDrift.targets.some((target) => !target.readOnly)
                 }
-                onClick={() => void handleSyncMcp()}
-                class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-2 text-[13px] font-medium hover:opacity-90 transition-opacity"
               >
-                {syncingMcp() ? "Syncing..." : "Sync all"}
-              </button>
+                <button
+                  type="button"
+                  disabled={syncingMcp()}
+                  onClick={() => void handleSyncMcp()}
+                  class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-2 text-[13px] font-medium hover:opacity-90 transition-opacity"
+                >
+                  {syncingMcp() ? "Syncing..." : "Sync all"}
+                </button>
+              </Show>
             </div>
           </div>
           <Show
             when={battenStore.state.mcpDrift}
             fallback={
-              <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
+              <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-muted">
                 No MCP config found yet.
               </div>
             }
           >
             {(report) => (
-              <div class="flex flex-col gap-4">
+              <div class="flex flex-col gap-5">
                 <SettingsRow
                   title="Canonical config"
-                  description="Source file synced across your installed AI clients."
+                  description="Codex TOML is read-only. Plugins stay per harness."
                 >
                   <button
                     type="button"
@@ -1569,27 +1577,86 @@ export function SettingsView() {
                     <CopyIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
                   </button>
                 </SettingsRow>
-                <Show
-                  when={report().targets.length > 0}
-                  fallback={
-                    <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
-                      No MCP client targets configured yet.
-                    </div>
-                  }
+
+                <SettingsSection
+                  title="Unified servers"
+                  subtitle="Deduplicated across batten and installed AI clients."
                 >
-                  <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
-                    <For each={report().targets}>
-                      {(target) => (
-                        <div class="px-3 py-2.5 rounded-control flex items-center justify-between gap-3 text-[13px]">
-                          <span class="font-medium text-fg truncate">{target.id}</span>
-                          <span class={`shrink-0 text-[12.5px] ${target.inSync ? "text-ok" : "text-warn"}`}>
-                            {summarizeTargetDrift(target)}
-                          </span>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
+                  <Show
+                    when={(report().unifiedServers ?? []).length > 0}
+                    fallback={
+                      <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-muted">
+                        No MCP servers detected yet.
+                      </div>
+                    }
+                  >
+                    <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
+                      <For each={report().unifiedServers ?? []}>
+                        {(entry) => (
+                          <div class="px-3 py-2.5 rounded-control flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[13px]">
+                            <div class="flex flex-col gap-0.5 min-w-0 flex-1">
+                              <span class="font-medium text-fg truncate">{entry.serverName}</span>
+                              <div class="flex items-center gap-2 text-[11.5px] font-mono text-muted min-w-0">
+                                <span class="shrink-0">{entry.sources.join(", ")}</span>
+                                <Show when={entry.commandPreview}>
+                                  <span class="truncate text-subtle" title={entry.commandPreview!}>
+                                    {entry.commandPreview}
+                                  </span>
+                                </Show>
+                              </div>
+                            </div>
+                            <span
+                              class={`shrink-0 text-[12px] font-medium ${
+                                entry.hasConflict
+                                  ? "text-warn"
+                                  : entry.scope === "shared"
+                                    ? "text-ok"
+                                    : "text-muted"
+                              }`}
+                            >
+                              {entry.hasConflict
+                                ? `Conflict (${entry.changedKeys.join(", ")})`
+                                : entry.scope === "shared"
+                                  ? "Shared"
+                                  : entry.scope === "canonical_only"
+                                    ? "batten only"
+                                    : `${entry.sources[0] ?? "Harness"} only`}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </SettingsSection>
+
+                <SettingsSection
+                  title="Connected clients"
+                  subtitle="Writable JSON clients can sync from the canonical config."
+                >
+                  <Show
+                    when={report().targets.length > 0}
+                    fallback={
+                      <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-muted">
+                        No MCP client targets detected on this machine.
+                      </div>
+                    }
+                  >
+                    <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
+                      <For each={report().targets}>
+                        {(target) => (
+                          <div class="px-3 py-2.5 rounded-control flex items-center justify-between gap-3 text-[13px]">
+                            <span class="font-medium text-fg truncate">
+                              {target.label ?? target.id}
+                            </span>
+                            <span class={`shrink-0 text-[12.5px] ${target.inSync ? "text-ok" : "text-warn"}`}>
+                              {summarizeTargetDrift(target)}
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </SettingsSection>
               </div>
             )}
           </Show>

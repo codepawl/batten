@@ -87,9 +87,13 @@ export class StreamCliInstance implements RuntimeInstance {
       argv.push("--resume", this.vendorSessionId);
     }
 
-    const effectivePrompt = input.bridgePacket
+    const bridgedPrompt = input.bridgePacket
       ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
       : input.prompt;
+    const effectivePrompt =
+      input.systemPromptAppend && input.systemPromptAppend.trim().length > 0
+        ? `[System note]\n${input.systemPromptAppend.trim()}\n\n${bridgedPrompt}`
+        : bridgedPrompt;
 
     const wrappedArgv = buildWrappedCommand(argv, this.guardBinaryPath);
     const subprocess = Bun.spawn(wrappedArgv, {

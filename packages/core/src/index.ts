@@ -108,6 +108,7 @@ export {
   type McpTargetDriftReport,
   type McpTargetSpec,
   type McpTargetSyncResult,
+  type McpUnifiedServerEntry,
 } from "./mcp-hub";
 export {
   collectProviderQuotas,

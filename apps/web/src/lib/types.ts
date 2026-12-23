@@ -158,6 +158,15 @@ export interface HealthResponse {
   defaultScratchDirectory?: string;
 }
 
+export interface McpUnifiedServerEntry {
+  serverName: string;
+  sources: string[];
+  scope: "shared" | "single_harness" | "canonical_only";
+  hasConflict: boolean;
+  changedKeys: string[];
+  commandPreview: string | null;
+}
+
 export interface McpDriftResponse {
   report: {
     canonicalPath: string;
@@ -165,12 +174,18 @@ export interface McpDriftResponse {
     allInSync: boolean;
     targets: Array<{
       id: string;
+      label?: string;
       filePath: string;
+      exists?: boolean;
+      readOnly?: boolean;
       inSync: boolean;
-      missing: string[];
-      extra: string[];
-      mismatched: string[];
+      servers: Array<{
+        serverName: string;
+        status: "in_sync" | "missing_in_target" | "extra_in_target" | "config_mismatch";
+        changedKeys: string[];
+      }>;
     }>;
+    unifiedServers?: McpUnifiedServerEntry[];
   };
 }
 
@@ -463,7 +478,7 @@ export interface TasteScoreResponse {
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
 
 export interface ContextMenuState {
-  kind: "thread" | "project";
+  kind: "thread" | "project" | "message";
   x: number;
   y: number;
   threadId?: string;
@@ -471,6 +486,9 @@ export interface ContextMenuState {
   projectDirectory?: string;
   projectLabel?: string;
   isGeneral?: boolean;
+  messageNodeId?: string;
+  messageText?: string;
+  turnUserNodeId?: string;
 }
 
 export interface ProjectListEntry {

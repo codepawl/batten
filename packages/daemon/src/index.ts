@@ -12,6 +12,8 @@ export {
   type GuardMetrics,
 } from "./guard-client";
 export {
+  buildTurnSystemPromptAppend,
+  resolvePromptSkillDirectives,
   startBattenDaemon,
   type DaemonOptions,
   type RunningDaemon,

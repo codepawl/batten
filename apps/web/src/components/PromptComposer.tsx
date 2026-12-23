@@ -232,24 +232,36 @@ export function PromptComposer(props: {
     return "Select AI";
   });
 
-  const mcpNames = createMemo(() => {
+  const mcpServers = createMemo(() => {
     const report = battenStore.state.mcpDrift;
-    if (!report || report.targets.length === 0) {
-      return ["workspace-fast", "chrome-devtools", "crucible"];
+    if (!report) {
+      return [] as Array<{ serverName: string; scopeLabel: string }>;
     }
-    const collected = new Set<string>();
+    const unified = report.unifiedServers ?? [];
+    if (unified.length > 0) {
+      return unified.slice(0, 12).map((entry) => ({
+        serverName: entry.serverName,
+        scopeLabel: entry.hasConflict
+          ? "Conflict"
+          : entry.scope === "shared"
+            ? "Shared"
+            : entry.scope === "canonical_only"
+              ? "batten only"
+              : `${entry.sources[0] ?? "Harness"} only`,
+      }));
+    }
+    const fallback = new Map<string, string>();
     for (const target of report.targets) {
-      for (const name of [...target.missing, ...target.extra, ...target.mismatched]) {
-        collected.add(name);
+      for (const server of target.servers ?? []) {
+        if (!fallback.has(server.serverName)) {
+          fallback.set(server.serverName, `${target.label ?? target.id} only`);
+        }
       }
     }
-    return collected.size > 0
-      ? Array.from(collected).slice(0, 6)
-      : ["workspace-fast", "chrome-devtools"];
+    return Array.from(fallback.entries())
+      .slice(0, 12)
+      .map(([serverName, scopeLabel]) => ({ serverName, scopeLabel }));
   });
-
-  const isMcpEnabled = (name: string) =>
-    !battenStore.state.settings.disabledMcpServers.includes(name);
 
   const slashItems = createMemo<SlashMenuItem[]>(() => {
     const trigger = activeTrigger();
@@ -332,17 +344,17 @@ export function PromptComposer(props: {
       });
     }
 
-    const matchingMcp = mcpNames()
-      .filter((name) => !query || name.toLowerCase().includes(query))
+    const matchingMcp = mcpServers()
+      .filter((entry) => !query || entry.serverName.toLowerCase().includes(query))
       .slice(0, 5);
-    for (const serverName of matchingMcp) {
+    for (const server of matchingMcp) {
       items.push({
-        key: `mcp:${serverName}`,
+        key: `mcp:${server.serverName}`,
         group: "MCP Servers",
         kind: "mention",
-        value: `@${serverName}`,
-        label: serverName,
-        subtitle: isMcpEnabled(serverName) ? "Enabled" : "Disabled",
+        value: `@${server.serverName}`,
+        label: server.serverName,
+        subtitle: server.scopeLabel,
       });
     }
 
@@ -911,7 +923,9 @@ export function PromptComposer(props: {
             <Show when={battenStore.state.quickAddOpen}>
               <div
                 ref={quickAddMenuRef}
-                class={`absolute left-0 z-40 w-[236px] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 overflow-y-auto max-h-[calc(60dvh-56px)] ${popoverPlacementClass()}`}
+                class={`absolute left-0 z-40 w-[236px] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 overflow-y-auto ${
+                  props.placement === "bottom" ? "max-h-[240px]" : "max-h-[min(360px,calc(60dvh-56px))]"
+                } ${popoverPlacementClass()}`}
               >
                 <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Add Context</div>
                 <button
@@ -950,28 +964,26 @@ export function PromptComposer(props: {
                   <span>Actions</span>
                 </button>
 
-                <div class="px-2.5 pt-2 pb-0.5 text-[11px] font-medium text-subtle">MCP &amp; Tools</div>
-                <For each={mcpNames()}>
-                  {(name) => (
-                    <div class="px-2.5 py-1 rounded-control flex items-center justify-between gap-2 text-[12px]">
-                      <span class={`font-mono truncate ${isMcpEnabled(name) ? "text-fg" : "text-muted"}`}>
-                        {name}
+                <div class="pt-1 mt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      battenStore.setState("quickAddOpen", false);
+                      battenStore.openSettings("mcp");
+                    }}
+                    class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between gap-2 text-[12.5px] text-fg transition-colors text-left"
+                  >
+                    <span class="flex items-center gap-2.5 min-w-0">
+                      <PlugIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      <span>MCP &amp; Tools</span>
+                    </span>
+                    <Show when={mcpServers().length > 0}>
+                      <span class="font-mono text-[11px] text-subtle tabular-nums">
+                        {mcpServers().length}
                       </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={isMcpEnabled(name)}
-                        aria-label={`Toggle ${name}`}
-                        onClick={() => void battenStore.toggleMcpServer(name)}
-                        class={`w-7 h-4 rounded-pill p-0.5 flex items-center transition-colors shrink-0 ${
-                          isMcpEnabled(name) ? "bg-action justify-end" : "bg-line justify-start"
-                        }`}
-                      >
-                        <span class="w-3 h-3 rounded-pill bg-surface shadow-viewport" />
-                      </button>
-                    </div>
-                  )}
-                </For>
+                    </Show>
+                  </button>
+                </div>
               </div>
             </Show>
           </div>

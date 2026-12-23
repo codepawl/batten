@@ -631,6 +631,144 @@ function parseSkillFrontmatter(rawText: string, fallbackName: string): {
   };
 }
 
+const MAX_SKILL_DIRECTIVES_PER_TURN = 3;
+const MAX_SKILL_CONTENT_CHARS = 12_000;
+const SKILL_TOKEN_PATTERN = /(?:^|\s)\/([a-z0-9][a-z0-9_-]{1,63})(?=$|[\s.,;:!?()[\]{}])/g;
+const INLINE_SKILL_DRIVERS = new Set(["native-llm", "stream-cli"]);
+
+export function resolvePromptSkillDirectives(
+  prompt: string,
+  workingDirectory: string,
+  options: { driver?: string; globalSkillsDir?: string } = {},
+): {
+  matchedSkills: Array<{ name: string; path: string; source: "Workspace" | "Global" }>;
+  injectedBlock: string;
+} {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  SKILL_TOKEN_PATTERN.lastIndex = 0;
+  let match = SKILL_TOKEN_PATTERN.exec(prompt);
+  while (match !== null && candidates.length < MAX_SKILL_DIRECTIVES_PER_TURN) {
+    const skillName = (match[1] ?? "").toLowerCase();
+    if (skillName && !seen.has(skillName)) {
+      seen.add(skillName);
+      candidates.push(skillName);
+    }
+    match = SKILL_TOKEN_PATTERN.exec(prompt);
+  }
+  if (candidates.length === 0) {
+    return { matchedSkills: [], injectedBlock: "" };
+  }
+
+  const workspaceRoot = workingDirectory.trim()
+    ? join(resolve(workingDirectory.trim()), ".agents", "skills")
+    : null;
+  const globalRoot = options.globalSkillsDir ?? join(homedir(), ".agents", "skills");
+  const shouldInline = INLINE_SKILL_DRIVERS.has(options.driver ?? "");
+  const matchedSkills: Array<{ name: string; path: string; source: "Workspace" | "Global" }> = [];
+  const blocks: string[] = [];
+
+  for (const name of candidates) {
+    const workspaceFile = workspaceRoot ? join(workspaceRoot, name, "SKILL.md") : null;
+    const globalFile = join(globalRoot, name, "SKILL.md");
+    let resolvedPath: string | null = null;
+    let source: "Workspace" | "Global" = "Global";
+    if (workspaceFile && existsSync(workspaceFile)) {
+      resolvedPath = workspaceFile;
+      source = "Workspace";
+    } else if (existsSync(globalFile)) {
+      resolvedPath = globalFile;
+      source = "Global";
+    }
+    if (!resolvedPath) {
+      continue;
+    }
+    matchedSkills.push({ name, path: resolvedPath, source });
+    if (shouldInline) {
+      try {
+        const rawContent = readFileSync(resolvedPath, "utf8").trim();
+        const trimmedContent =
+          rawContent.length > MAX_SKILL_CONTENT_CHARS
+            ? `${rawContent.slice(0, MAX_SKILL_CONTENT_CHARS)}\n[...truncated]`
+            : rawContent;
+        blocks.push(`[Batten Skill: ${name} (${resolvedPath})]\n${trimmedContent}`);
+      } catch {
+        blocks.push(`[Batten Skill: ${name}] Follow the skill instructions at ${resolvedPath}.`);
+      }
+    } else {
+      blocks.push(`[Batten Skill: ${name}] Follow the skill instructions at ${resolvedPath}.`);
+    }
+  }
+
+  return {
+    matchedSkills,
+    injectedBlock: blocks.join("\n\n"),
+  };
+}
+
+export function buildTurnSystemPromptAppend(input: {
+  profileId: string;
+  driver: string;
+  prompt: string;
+  workingDirectory: string;
+  userSystemPromptAppend?: string;
+  globalSkillsDir?: string;
+}): string {
+  const parts: string[] = [
+    `Runtime context: You are running inside batten (CodePawl multi-harness orchestrator) via driver "${input.driver}" (profile "${input.profileId}"). batten manages session storage, 3-layer auto-approval/Rust guards, workspace isolation, and cross-provider handoffs.`,
+  ];
+  const resolvedSkills = resolvePromptSkillDirectives(input.prompt, input.workingDirectory, {
+    driver: input.driver,
+    globalSkillsDir: input.globalSkillsDir,
+  });
+  if (resolvedSkills.injectedBlock) {
+    parts.push(resolvedSkills.injectedBlock);
+  }
+  if (input.userSystemPromptAppend && input.userSystemPromptAppend.trim().length > 0) {
+    parts.push(input.userSystemPromptAppend.trim());
+  }
+  return parts.join("\n\n");
+}
+
+function detectDefaultMcpTargets(canonicalPath: string): McpTargetSpec[] {
+  const resolvedCanonical = resolve(canonicalPath);
+  const candidates: McpTargetSpec[] = [
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      filePath: join(homedir(), ".gemini", "config", "mcp_config.json"),
+    },
+    {
+      id: "antigravity-legacy",
+      label: "Antigravity (Legacy)",
+      filePath: join(homedir(), ".gemini", "antigravity", "mcp_config.json"),
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      filePath: join(homedir(), ".codex", "config.toml"),
+      readOnly: true,
+    },
+    {
+      id: "claude-code",
+      label: "Claude Code",
+      filePath: join(homedir(), ".claude.json"),
+    },
+  ];
+  const detected: McpTargetSpec[] = [];
+  const seen = new Set<string>([resolvedCanonical.toLowerCase()]);
+  for (const candidate of candidates) {
+    const resolvedTarget = resolve(candidate.filePath);
+    const key = resolvedTarget.toLowerCase();
+    if (seen.has(key) || !existsSync(resolvedTarget)) {
+      continue;
+    }
+    seen.add(key);
+    detected.push({ ...candidate, filePath: resolvedTarget });
+  }
+  return detected;
+}
+
 function listInstalledSkills(
   projectDirectory?: string,
 ): Array<{ name: string; description: string; source: "Workspace" | "Global" }> {
@@ -1144,7 +1282,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     },
   });
   const mcpCanonicalPath = options.mcpCanonicalPath ?? join(dataDirectory, "mcp.json");
-  const mcpTargets = options.mcpTargets ?? [];
+  const isDefaultDataDir =
+    resolve(dataDirectory).toLowerCase() === resolve(join(homedir(), ".batten")).toLowerCase();
+  const mcpTargets =
+    options.mcpTargets ?? (isDefaultDataDir ? detectDefaultMcpTargets(mcpCanonicalPath) : []);
   const mcpRuntime = new McpRuntimeManager({ idleTimeoutMs: options.mcpIdleTimeoutMs });
   const resolveActivePlanishSpec = (): McpServerLaunchSpec | null =>
     resolvePlanishLaunchSpec({
@@ -3146,7 +3287,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               model: bodyResult.data.model,
               reasoningEffort: bodyResult.data.reasoningEffort,
               mode: bodyResult.data.mode,
-              systemPromptAppend: bodyResult.data.systemPromptAppend,
+              systemPromptAppend: buildTurnSystemPromptAppend({
+                profileId: bodyResult.data.profileId,
+                driver: instance.profile.driver,
+                prompt: bodyResult.data.prompt,
+                workingDirectory: thread.workingDirectory,
+                userSystemPromptAppend: bodyResult.data.systemPromptAppend,
+              }),
               additionalDirectories: bodyResult.data.additionalDirectories,
               timeoutMs: bodyResult.data.timeoutMs,
               vendorOptions: bodyResult.data.vendorOptions,

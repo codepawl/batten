@@ -8,8 +8,10 @@ import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import {
+  ActivityIcon,
   AlertTriangleIcon,
   ArchiveIcon,
+  BookmarkIcon,
   ChatIcon,
   CheckIcon,
   ChecklistIcon,
@@ -1606,11 +1608,7 @@ export function ContextMenus() {
         return;
       }
       if (activeMenu.kind === "project") {
-        if (lowered === "e") {
-          event.preventDefault();
-          closeMenu();
-          battenStore.openSettings("general");
-        } else if (lowered === "o" && !activeMenu.isGeneral && activeMenu.projectDirectory) {
+        if (lowered === "o" && !activeMenu.isGeneral && activeMenu.projectDirectory) {
           event.preventDefault();
           closeMenu();
           void battenStore.triggerOpenFolderPath(activeMenu.projectDirectory);
@@ -1821,6 +1819,8 @@ export function ContextMenus() {
                                   fromNodeId: lastNode.id,
                                   defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
                                 });
+                              } else {
+                                battenStore.showToast("Send a message before forking");
                               }
                             });
                           }}
@@ -1899,6 +1899,20 @@ export function ContextMenus() {
                         : "Project");
                   const isPinned = () =>
                     projectKey.length > 0 && battenStore.state.pinnedProjectKeys.includes(projectKey);
+                  const latestProjectThread = () =>
+                    battenStore.state.threads.find((thread) => {
+                      if (thread.archived) {
+                        return false;
+                      }
+                      if (current().isGeneral || projectKey === "__general__") {
+                        return battenStore.isScratchDirectory(thread.workingDirectory);
+                      }
+                      return (
+                        !battenStore.isScratchDirectory(thread.workingDirectory) &&
+                        thread.workingDirectory.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() ===
+                          projectKey.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()
+                      );
+                    }) ?? null;
 
                   return (
                     <>
@@ -1923,20 +1937,6 @@ export function ContextMenus() {
                         <CopyIcon class="w-4 h-4 text-muted" />
                         <span>Copy Project Name</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeMenu();
-                          battenStore.openSettings("general");
-                        }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
-                      >
-                        <span class="flex items-center gap-2.5">
-                          <SettingsIcon class="w-4 h-4 text-muted" />
-                          <span>Project Settings</span>
-                        </span>
-                        <span class="font-mono text-[11px] text-subtle">E</span>
-                      </button>
                       <Show when={!current().isGeneral && current().projectDirectory}>
                         <button
                           type="button"
@@ -1952,17 +1952,23 @@ export function ContextMenus() {
                           </span>
                           <span class="font-mono text-[11px] text-subtle">O</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            closeMenu();
-                            battenStore.setState("terminalOpen", true);
-                          }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
-                        >
-                          <TerminalIcon class="w-4 h-4 text-muted" />
-                          <span>Open Terminal</span>
-                        </button>
+                        <Show when={latestProjectThread()}>
+                          {(targetThread) => (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                closeMenu();
+                                void battenStore.openThread(targetThread().id).then(() => {
+                                  battenStore.setState("terminalOpen", true);
+                                });
+                              }}
+                              class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                            >
+                              <TerminalIcon class="w-4 h-4 text-muted" />
+                              <span>Open Terminal</span>
+                            </button>
+                          )}
+                        </Show>
                       </Show>
                       <div class="bg-surface-2/45 rounded-control p-0.5 mt-0.5">
                         <button
@@ -1979,6 +1985,108 @@ export function ContextMenus() {
                           <span>Archive Project</span>
                         </button>
                       </div>
+                    </>
+                  );
+                })()}
+              </Show>
+
+              <Show when={current().kind === "message" && current().messageNodeId}>
+                {(() => {
+                  const messageNodeId = current().messageNodeId!;
+                  const threadId = current().threadId ?? battenStore.state.activeThreadId ?? "";
+                  const turnUserNodeId = current().turnUserNodeId;
+                  const messageText = current().messageText ?? "";
+                  const isBookmarked = () =>
+                    Boolean(
+                      threadId &&
+                        turnUserNodeId &&
+                        battenStore.getThreadTurnBookmarks(threadId).includes(turnUserNodeId),
+                    );
+
+                  const quoteInReply = () => {
+                    closeMenu();
+                    const snippet = messageText.trim().slice(0, 240);
+                    if (!snippet) {
+                      return;
+                    }
+                    const quoteBlock = snippet
+                      .split(/\r?\n/)
+                      .map((line) => `> ${line}`)
+                      .join("\n");
+                    const existing = battenStore.state.composerDraft.trim();
+                    battenStore.setState(
+                      "composerDraft",
+                      existing ? `${existing}\n\n${quoteBlock}\n\n` : `${quoteBlock}\n\n`,
+                    );
+                    queueMicrotask(() => {
+                      const editor = document.querySelector<HTMLElement>(
+                        '[contenteditable="true"][role="textbox"]',
+                      );
+                      if (!editor) {
+                        return;
+                      }
+                      editor.focus();
+                      const selection = window.getSelection();
+                      if (!selection) {
+                        return;
+                      }
+                      const range = document.createRange();
+                      range.selectNodeContents(editor);
+                      range.collapse(false);
+                      selection.removeAllRanges();
+                      selection.addRange(range);
+                    });
+                  };
+
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={!messageText.trim()}
+                        onClick={quoteInReply}
+                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-left text-fg"
+                      >
+                        <ChatIcon class="w-4 h-4 text-muted" />
+                        <span>Quote in reply</span>
+                      </button>
+                      <Show when={threadId && turnUserNodeId}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            closeMenu();
+                            battenStore.toggleTurnBookmark(threadId, turnUserNodeId!);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <BookmarkIcon filled={isBookmarked()} class="w-4 h-4 text-muted" />
+                          <span>{isBookmarked() ? "Remove bookmark" : "Bookmark turn"}</span>
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => copyText(messageNodeId, "Copied message ID")}
+                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                      >
+                        <CopyIcon class="w-4 h-4 text-muted" />
+                        <span>Copy message ID</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeMenu();
+                          battenStore.setState("inspectorOpen", true);
+                          battenStore.setState("inspectorTab", "trace");
+                          void battenStore.refreshTraces(threadId || undefined);
+                        }}
+                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                      >
+                        <ActivityIcon class="w-4 h-4 text-muted" />
+                        <span>View trace</span>
+                      </button>
                     </>
                   );
                 })()}

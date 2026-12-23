@@ -17,7 +17,18 @@ export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 
 export interface McpTargetSpec {
   id: string;
+  label?: string;
   filePath: string;
+  readOnly?: boolean;
+}
+
+export interface McpUnifiedServerEntry {
+  serverName: string;
+  sources: string[];
+  scope: "shared" | "single_harness" | "canonical_only";
+  hasConflict: boolean;
+  changedKeys: string[];
+  commandPreview: string | null;
 }
 
 export type McpServerDriftStatus =
@@ -34,8 +45,10 @@ export interface McpServerDriftEntry {
 
 export interface McpTargetDriftReport {
   id: string;
+  label?: string;
   filePath: string;
   exists: boolean;
+  readOnly?: boolean;
   inSync: boolean;
   servers: McpServerDriftEntry[];
 }
@@ -45,6 +58,7 @@ export interface McpDriftReport {
   canonicalCount: number;
   allInSync: boolean;
   targets: McpTargetDriftReport[];
+  unifiedServers: McpUnifiedServerEntry[];
 }
 
 export interface McpTargetSyncResult {
@@ -68,6 +82,54 @@ function readJsonObjectSafe(filePath: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+function parseTomlServers(rawText: string): {
+  root: Record<string, unknown>;
+  servers: Record<string, McpServerConfig>;
+} {
+  const parsed = Bun.TOML.parse(rawText) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { root: {}, servers: {} };
+  }
+  const root = parsed as Record<string, unknown>;
+  const rawServers = root["mcp_servers"];
+  const servers: Record<string, McpServerConfig> = {};
+  if (rawServers && typeof rawServers === "object" && !Array.isArray(rawServers)) {
+    for (const [name, rawEntry] of Object.entries(rawServers as Record<string, unknown>)) {
+      if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+        continue;
+      }
+      const record = rawEntry as Record<string, unknown>;
+      const candidate: Record<string, unknown> = {};
+      if (typeof record["command"] === "string" && record["command"].length > 0) {
+        candidate["command"] = record["command"];
+      }
+      if (Array.isArray(record["args"]) && record["args"].every((item) => typeof item === "string")) {
+        candidate["args"] = record["args"];
+      }
+      if (typeof record["url"] === "string" && record["url"].length > 0) {
+        candidate["url"] = record["url"];
+      }
+      if (record["env"] && typeof record["env"] === "object" && !Array.isArray(record["env"])) {
+        const stringEnv: Record<string, string> = {};
+        for (const [envKey, envValue] of Object.entries(record["env"] as Record<string, unknown>)) {
+          if (typeof envValue === "string") {
+            stringEnv[envKey] = envValue;
+          }
+        }
+        candidate["env"] = stringEnv;
+      }
+      if (typeof record["enabled"] === "boolean") {
+        candidate["enabled"] = record["enabled"];
+      }
+      const parsedEntry = McpServerConfigSchema.safeParse(candidate);
+      if (parsedEntry.success) {
+        servers[name] = parsedEntry.data;
+      }
+    }
+  }
+  return { root, servers };
+}
+
 export function loadMcpConfigFile(filePath: string): {
   exists: boolean;
   root: Record<string, unknown>;
@@ -75,6 +137,15 @@ export function loadMcpConfigFile(filePath: string): {
 } {
   if (!existsSync(filePath)) {
     return { exists: false, root: {}, servers: {} };
+  }
+  if (filePath.toLowerCase().endsWith(".toml")) {
+    try {
+      const rawText = readFileSync(filePath, "utf8");
+      const parsedToml = parseTomlServers(rawText);
+      return { exists: true, root: parsedToml.root, servers: parsedToml.servers };
+    } catch {
+      return { exists: true, root: {}, servers: {} };
+    }
   }
   const root = readJsonObjectSafe(filePath);
   const rawServers = root["mcpServers"];
@@ -111,6 +182,31 @@ function diffServerKeys(canonical: McpServerConfig, target: McpServerConfig): st
   return changed;
 }
 
+function formatServerCommandPreview(server: McpServerConfig): string | null {
+  if (server.url) {
+    return server.url.slice(0, 96);
+  }
+  if (server.command) {
+    const joined = [server.command, ...(server.args ?? [])].join(" ").trim();
+    return joined.length > 96 ? `${joined.slice(0, 93)}...` : joined;
+  }
+  return null;
+}
+
+function diffUnifiedEndpointKeys(left: McpServerConfig, right: McpServerConfig): string[] {
+  const changed: string[] = [];
+  if ((left.command ?? "") !== (right.command ?? "")) {
+    changed.push("command");
+  }
+  if (stableJson(left.args ?? []) !== stableJson(right.args ?? [])) {
+    changed.push("args");
+  }
+  if ((left.url ?? "") !== (right.url ?? "")) {
+    changed.push("url");
+  }
+  return changed;
+}
+
 export function checkMcpDrift(input: {
   canonicalPath: string;
   targets: McpTargetSpec[];
@@ -120,9 +216,36 @@ export function checkMcpDrift(input: {
   const canonicalLoaded = loadMcpConfigFile(input.canonicalPath);
   const canonicalNames = Object.keys(canonicalLoaded.servers).sort();
   const targets: McpTargetDriftReport[] = [];
+  const unifiedByName = new Map<
+    string,
+    Array<{ sourceLabel: string; isCanonical: boolean; config: McpServerConfig }>
+  >();
+
+  const registerUnified = (
+    serverName: string,
+    sourceLabel: string,
+    isCanonical: boolean,
+    config: McpServerConfig,
+  ): void => {
+    const existing = unifiedByName.get(serverName);
+    if (existing) {
+      existing.push({ sourceLabel, isCanonical, config });
+    } else {
+      unifiedByName.set(serverName, [{ sourceLabel, isCanonical, config }]);
+    }
+  };
+
+  for (const name of canonicalNames) {
+    const config = canonicalLoaded.servers[name];
+    if (config) {
+      registerUnified(name, "batten", true, config);
+    }
+  }
 
   for (const target of input.targets) {
     const targetLoaded = loadMcpConfigFile(target.filePath);
+    const sourceLabel = target.label ?? target.id;
+    const isReadOnly = Boolean(target.readOnly) || target.filePath.toLowerCase().endsWith(".toml");
     const allNames = Array.from(
       new Set([...canonicalNames, ...Object.keys(targetLoaded.servers)]),
     ).sort();
@@ -131,6 +254,9 @@ export function checkMcpDrift(input: {
     for (const serverName of allNames) {
       const canonicalServer = canonicalLoaded.servers[serverName];
       const targetServer = targetLoaded.servers[serverName];
+      if (targetServer) {
+        registerUnified(serverName, sourceLabel, false, targetServer);
+      }
       if (canonicalServer && !targetServer) {
         servers.push({ serverName, status: "missing_in_target", changedKeys: ["*"] });
       } else if (!canonicalServer && targetServer) {
@@ -147,19 +273,48 @@ export function checkMcpDrift(input: {
 
     targets.push({
       id: target.id,
+      label: sourceLabel,
       filePath: target.filePath,
       exists: targetLoaded.exists,
+      readOnly: isReadOnly,
       inSync: servers.every((entry) => entry.status === "in_sync"),
       servers,
     });
   }
+
+  const unifiedServers: McpUnifiedServerEntry[] = Array.from(unifiedByName.entries())
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([serverName, entries]) => {
+      const sources = Array.from(new Set(entries.map((item) => item.sourceLabel)));
+      const baseline = entries[0]!;
+      const conflictKeys = new Set<string>();
+      for (const candidate of entries.slice(1)) {
+        for (const key of diffUnifiedEndpointKeys(baseline.config, candidate.config)) {
+          conflictKeys.add(key);
+        }
+      }
+      const hasOnlyCanonical = entries.every((item) => item.isCanonical);
+      const scope: McpUnifiedServerEntry["scope"] = hasOnlyCanonical
+        ? "canonical_only"
+        : sources.length >= 2
+          ? "shared"
+          : "single_harness";
+      return {
+        serverName,
+        sources,
+        scope,
+        hasConflict: conflictKeys.size > 0,
+        changedKeys: Array.from(conflictKeys).sort(),
+        commandPreview: formatServerCommandPreview(baseline.config),
+      };
+    });
 
   const allInSync = targets.every((target) => target.inSync);
   input.traceBus?.emit({
     kind: "mcp_sync",
     durationMs: Number((performance.now() - startedAt).toFixed(3)),
     outcome: allInSync ? "in_sync" : "drift",
-    detail: `check targets=${targets.length} canonical=${canonicalNames.length}`,
+    detail: `check targets=${targets.length} canonical=${canonicalNames.length} unified=${unifiedServers.length}`,
   });
 
   return {
@@ -167,6 +322,7 @@ export function checkMcpDrift(input: {
     canonicalCount: canonicalNames.length,
     allInSync,
     targets,
+    unifiedServers,
   };
 }
 
@@ -184,6 +340,19 @@ export function syncMcpTargets(input: {
   const results: McpTargetSyncResult[] = [];
 
   for (const target of input.targets) {
+    const isReadOnly = Boolean(target.readOnly) || target.filePath.toLowerCase().endsWith(".toml");
+    if (isReadOnly) {
+      results.push({
+        id: target.id,
+        filePath: target.filePath,
+        applied: false,
+        added: [],
+        updated: [],
+        pruned: [],
+        unchanged: [],
+      });
+      continue;
+    }
     const targetLoaded = loadMcpConfigFile(target.filePath);
     const nextServers: Record<string, McpServerConfig> = { ...targetLoaded.servers };
     const added: string[] = [];

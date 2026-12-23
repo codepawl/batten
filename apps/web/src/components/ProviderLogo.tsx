@@ -72,6 +72,29 @@ export function resolveProviderBrand(profile?: ProfileHint): ProviderBrand {
   return "generic";
 }
 
+export function resolveModelBrand(
+  model: string | null | undefined,
+  profile?: ProfileHint,
+): ProviderBrand {
+  const lowered = (model ?? "").toLowerCase();
+  if (lowered.includes("gemini")) {
+    return "gemini";
+  }
+  if (lowered.includes("claude")) {
+    return "claude";
+  }
+  if (lowered.includes("gpt") || lowered.includes("codex") || /\bo[134]\b/.test(lowered)) {
+    return "openai";
+  }
+  if (lowered.includes("llama")) {
+    return "meta";
+  }
+  if (lowered.includes("ollama")) {
+    return "ollama";
+  }
+  return resolveProviderBrand(profile);
+}
+
 export function ProviderLogo(props: {
   profile?: ProfileHint;
   brand?: ProviderBrand;

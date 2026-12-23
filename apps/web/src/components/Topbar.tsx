@@ -71,6 +71,7 @@ export function Topbar() {
   const activeThread = createMemo(() =>
     battenStore.state.threads.find((entry) => entry.id === battenStore.state.activeThreadId) ?? null,
   );
+  const canUseTerminal = () => battenStore.state.view === "thread" && Boolean(activeThread());
 
   const canGoBack = () => battenStore.state.navIndex > 0;
   const canGoForward = () => battenStore.state.navIndex < battenStore.state.navHistory.length - 1;
@@ -268,9 +269,14 @@ export function Topbar() {
             {
               label: "Terminal",
               shortcut: shortcutText("toggleTerminal"),
-              checked: battenStore.state.terminalOpen,
+              checked: canUseTerminal() && battenStore.state.terminalOpen,
+              disabled: !canUseTerminal(),
               onSelect: () => {
                 closeAppMenu();
+                if (!canUseTerminal()) {
+                  battenStore.showToast("Open a thread to use terminal");
+                  return;
+                }
                 battenStore.setState("terminalOpen", (previous) => !previous);
               },
             },
@@ -529,10 +535,11 @@ export function Topbar() {
         <button
           type="button"
           aria-label="Toggle terminal"
-          title="Terminal"
+          title={canUseTerminal() ? "Terminal" : "Open a thread to use terminal"}
+          disabled={!canUseTerminal()}
           onClick={() => battenStore.setState("terminalOpen", (previous) => !previous)}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-            battenStore.state.terminalOpen
+          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+            canUseTerminal() && battenStore.state.terminalOpen
               ? "bg-surface-hover text-fg"
               : "text-muted hover:text-fg hover:bg-surface-hover"
           }`}

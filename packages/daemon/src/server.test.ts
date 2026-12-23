@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutoApprovalEngine, TraceBus } from "@batten/core";
 import { GuardClient } from "./guard-client";
-import { startBattenDaemon } from "./server";
+import {
+  buildTurnSystemPromptAppend,
+  resolvePromptSkillDirectives,
+  startBattenDaemon,
+} from "./server";
 
 const MOCK_DAEMON_ACP = `
 const decoder = new TextDecoder();
@@ -2044,6 +2048,64 @@ for (const entry of events) {
       expect(scoreJson.score.mode).toBe("fast");
     } finally {
       await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("routes /skill-name directives cleanly by driver with workspace precedence", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-skills-routing-"));
+    const workspaceDir = join(tempDirectory, "project");
+    const globalSkillsDir = join(tempDirectory, "global-skills");
+
+    try {
+      mkdirSync(join(workspaceDir, ".agents", "skills", "shared-skill"), { recursive: true });
+      mkdirSync(join(globalSkillsDir, "shared-skill"), { recursive: true });
+      mkdirSync(join(globalSkillsDir, "global-only"), { recursive: true });
+
+      writeFileSync(
+        join(workspaceDir, ".agents", "skills", "shared-skill", "SKILL.md"),
+        "Workspace skill body",
+        "utf8",
+      );
+      writeFileSync(
+        join(globalSkillsDir, "shared-skill", "SKILL.md"),
+        "Global skill body",
+        "utf8",
+      );
+      writeFileSync(
+        join(globalSkillsDir, "global-only", "SKILL.md"),
+        "Global only body",
+        "utf8",
+      );
+
+      // ACP / Codex already mount ~/.agents/skills -> compact pointer only (no duplicate dump).
+      const acpResolved = resolvePromptSkillDirectives(
+        "Use /shared-skill and /global-only plus /nonexistent",
+        workspaceDir,
+        { driver: "acp", globalSkillsDir },
+      );
+      expect(acpResolved.matchedSkills.map((entry) => `${entry.name}:${entry.source}`)).toEqual([
+        "shared-skill:Workspace",
+        "global-only:Global",
+      ]);
+      expect(acpResolved.injectedBlock).toContain("Follow the skill instructions at");
+      expect(acpResolved.injectedBlock).not.toContain("Workspace skill body");
+
+      // Native LLM / Stream CLI inline the skill body directly.
+      const nativeAppend = buildTurnSystemPromptAppend({
+        profileId: "ollama-local",
+        driver: "native-llm",
+        prompt: "Run /shared-skill",
+        workingDirectory: workspaceDir,
+        userSystemPromptAppend: "Be concise.",
+        globalSkillsDir,
+      });
+      expect(nativeAppend).toContain('running inside batten');
+      expect(nativeAppend).toContain('driver "native-llm"');
+      expect(nativeAppend).toContain("Workspace skill body");
+      expect(nativeAppend).not.toContain("Global skill body");
+      expect(nativeAppend).toContain("Be concise.");
+    } finally {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });

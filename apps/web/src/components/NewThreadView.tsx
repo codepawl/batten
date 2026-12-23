@@ -3,7 +3,6 @@ import { battenStore } from "../state/store";
 import { PlugIcon } from "./Icons";
 import { ProjectContextBar } from "./ProjectContextBar";
 import { PromptComposer } from "./PromptComposer";
-import { TerminalDrawer } from "./TerminalDrawer";
 
 export function NewThreadView() {
   const readyCount = createMemo(
@@ -49,7 +48,6 @@ export function NewThreadView() {
           </Show>
         </div>
       </div>
-      <TerminalDrawer />
     </main>
   );
 }
