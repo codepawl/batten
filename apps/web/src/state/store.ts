@@ -898,6 +898,7 @@ function createBattenStore() {
 
     if (state.view === "new-thread" || !state.activeThreadId) {
       const targetDir = state.newThreadDirectory.trim();
+      let optimisticId = "";
       try {
         const title = promptText.slice(0, 64);
         const created = await createThread({
@@ -906,6 +907,22 @@ function createBattenStore() {
         });
         await refreshThreads();
         await openThread(created.thread.id);
+        optimisticId = `optimistic-user-${Date.now()}`;
+        setState("nodes", (previous) => [
+          ...previous,
+          {
+            id: optimisticId,
+            threadId: created.thread.id,
+            branchId: created.thread.activeBranchId,
+            parentId: previous[previous.length - 1]?.id ?? null,
+            kind: "user_message",
+            profileId: state.selectedProfileId,
+            model: state.selectedModel || null,
+            createdAt: new Date().toISOString(),
+            searchText: promptText,
+            payload: { text: promptText },
+          },
+        ]);
         setState("streamingTurn", {
           threadId: created.thread.id,
           branchId: created.thread.activeBranchId,
@@ -931,6 +948,11 @@ function createBattenStore() {
         );
         setState("nodes", nodeResponse.nodes);
       } catch (error) {
+        if (optimisticId) {
+          setState("nodes", (previous) =>
+            previous.filter((entry) => entry.id !== optimisticId),
+          );
+        }
         setState("streamingTurn", null);
         setState("composerDraft", promptText);
         showToast(error instanceof Error ? error.message : "Failed to start thread");
@@ -939,6 +961,22 @@ function createBattenStore() {
     }
 
     const threadId = state.activeThreadId;
+    const optimisticId = `optimistic-user-${Date.now()}`;
+    setState("nodes", (previous) => [
+      ...previous,
+      {
+        id: optimisticId,
+        threadId,
+        branchId: state.activeBranchId ?? "",
+        parentId: previous[previous.length - 1]?.id ?? null,
+        kind: "user_message",
+        profileId: state.selectedProfileId,
+        model: state.selectedModel || null,
+        createdAt: new Date().toISOString(),
+        searchText: promptText,
+        payload: { text: promptText },
+      },
+    ]);
     setState("streamingTurn", {
       threadId,
       branchId: state.activeBranchId ?? "",
@@ -962,6 +1000,9 @@ function createBattenStore() {
       const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
       setState("nodes", nodeResponse.nodes);
     } catch (error) {
+      setState("nodes", (previous) =>
+        previous.filter((entry) => entry.id !== optimisticId),
+      );
       if (error instanceof ApiError && error.status === 409) {
         setState("queuedPrompts", (previous) => [...previous, promptText]);
         return;

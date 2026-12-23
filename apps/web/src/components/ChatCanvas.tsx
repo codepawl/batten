@@ -14,6 +14,7 @@ import {
   ArrowUpIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloseIcon,
   CopyIcon,
   EditIcon,
   FileIcon,
@@ -21,6 +22,7 @@ import {
   MoreIcon,
   PlusIcon,
   RetryIcon,
+  SpinnerIcon,
   UndoIcon,
 } from "./Icons";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -185,8 +187,19 @@ export function ChatCanvas() {
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
+  const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
+    null,
+  );
   const [fileSuggestions, setFileSuggestions] = createSignal<string[]>([]);
   const [slashOpen, setSlashOpen] = createSignal(false);
+
+  createEffect(() => {
+    void battenStore.state.streamingTurn?.turnId;
+    setStreamingReasoningOverride(null);
+  });
+
+  const isStreaming = createMemo(() => Boolean(battenStore.state.streamingTurn));
+  const hasDraft = createMemo(() => battenStore.state.composerDraft.trim().length > 0);
 
   createEffect(() => {
     if (!slashOpen() && fileSuggestions().length === 0) {
@@ -605,12 +618,68 @@ export function ChatCanvas() {
                       if (entry.kind === "handoff") return renderHandoff(entry.node);
                       if (entry.kind === "user") return renderUser(entry.node);
                       if (entry.kind === "assistant_group") return renderAssistantGroup(entry);
+                      const live = () => battenStore.state.streamingTurn;
+                      const activeTool = () =>
+                        live()?.tools.find((tool) => tool.status === "running") ?? null;
+                      const hasReasoning = () => (live()?.reasoning.trim().length ?? 0) > 0;
+                      const hasText = () => (live()?.text.length ?? 0) > 0;
+                      const isThinkingExpanded = () => {
+                        const override = streamingReasoningOverride();
+                        if (override !== null) {
+                          return override;
+                        }
+                        return hasReasoning() && !hasText();
+                      };
+                      const statusLabel = () => {
+                        const tool = activeTool();
+                        if (tool) {
+                          return `Running ${tool.toolName}...`;
+                        }
+                        if (hasText()) {
+                          return "Thought process";
+                        }
+                        return "Thinking...";
+                      };
                       return (
                         <div class="flex flex-col gap-2 max-w-[660px]">
-                          <div class="text-[12px] text-muted">Working...</div>
-                          <Show when={battenStore.state.streamingTurn?.tools.length}>
+                          <Show when={!hasText() || hasReasoning() || activeTool()}>
+                            <Show
+                              when={hasReasoning()}
+                              fallback={
+                                <div class="flex items-center gap-1.5 text-[12.5px] text-muted">
+                                  <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                  <span>{statusLabel()}</span>
+                                </div>
+                              }
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStreamingReasoningOverride(!isThinkingExpanded())
+                                }
+                                class="self-start flex items-center gap-1.5 text-[12px] text-muted hover:text-fg transition-colors"
+                              >
+                                <Show when={!hasText() || activeTool()}>
+                                  <SpinnerIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                </Show>
+                                <span>{statusLabel()}</span>
+                                <Show
+                                  when={isThinkingExpanded()}
+                                  fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+                                >
+                                  <ChevronDownIcon class="w-3.5 h-3.5" />
+                                </Show>
+                              </button>
+                            </Show>
+                          </Show>
+                          <Show when={hasReasoning() && isThinkingExpanded()}>
+                            <div class="rounded-card bg-surface-2/80 border border-line/60 px-3 py-2 text-[12px] leading-relaxed text-muted whitespace-pre-wrap max-h-48 overflow-y-auto">
+                              {live()?.reasoning}
+                            </div>
+                          </Show>
+                          <Show when={live()?.tools.length}>
                             <div class="pl-4 flex flex-col gap-1">
-                              <For each={battenStore.state.streamingTurn?.tools ?? []}>
+                              <For each={live()?.tools ?? []}>
                                 {(tool) => (
                                   <div class="rounded-control bg-code-bg px-3 py-1 flex items-center justify-between font-mono text-[11.5px]">
                                     <span class="text-fg truncate">
@@ -625,7 +694,7 @@ export function ChatCanvas() {
                               </For>
                             </div>
                           </Show>
-                          <Show when={battenStore.state.streamingTurn?.text}>
+                          <Show when={live()?.text}>
                             {(streamingText) => <MarkdownBlock markdown={streamingText()} />}
                           </Show>
                         </div>
@@ -702,33 +771,6 @@ export function ChatCanvas() {
       <TerminalDrawer />
 
       <div class="px-6 pb-3.5 pt-1 flex flex-col gap-2 shrink-0 relative">
-        <Show when={battenStore.state.connectionState !== "connected"}>
-          <div class="rounded-card bg-warn/[0.08] border border-warn/25 px-3 py-2 flex items-center gap-2 text-[12px] text-fg">
-            <AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />
-            <span>
-              Disconnected from host | Reconnecting ({battenStore.state.reconnectSeconds}s)...
-            </span>
-          </div>
-        </Show>
-
-        <Show when={battenStore.state.queuedPrompts.length > 0 || battenStore.state.streamingTurn}>
-          <div class="rounded-card bg-surface border border-line px-3 py-1.5 flex items-center justify-between text-[12.5px]">
-            <span class="text-muted truncate">
-              {battenStore.state.queuedPrompts.length > 0
-                ? `Queued: ${battenStore.state.queuedPrompts[0]}`
-                : "Generating response..."}
-            </span>
-            <button
-              type="button"
-              aria-label="Stop streaming"
-              onClick={() => void battenStore.stopActiveTurn()}
-              class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity"
-            >
-              <span class="w-2.5 h-2.5 bg-action-fg rounded-sm" />
-            </button>
-          </div>
-        </Show>
-
         <Show when={fileSuggestions().length > 0}>
           <div
             ref={fileMenuRef}
@@ -775,70 +817,139 @@ export function ChatCanvas() {
 
         <div
           ref={composerBoxRef}
-          class="w-full rounded-composer border border-line bg-surface px-4 pt-3 pb-2.5 shadow-viewport flex flex-col gap-2 relative"
+          class="w-full rounded-composer border border-line bg-surface shadow-viewport flex flex-col relative"
         >
-          <textarea
-            ref={composerTextareaRef}
-            rows={1}
-            aria-label="Message prompt"
-            value={battenStore.state.composerDraft}
-            onInput={(event) => {
-              handleComposerInput(event.currentTarget.value);
-              autoResizeComposer();
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                setSlashOpen(false);
-                setFileSuggestions([]);
-                void battenStore.submitPrompt();
-              }
-            }}
-            placeholder="Message batten...  (/checks, /review, @file)"
-            class="w-full resize-none bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none min-h-6"
-          />
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
+          <Show when={battenStore.state.connectionState !== "connected"}>
+            <div class="rounded-t-[inherit] bg-warn/[0.08] px-4 py-2 flex items-center gap-2 text-[12px] text-fg">
+              <AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />
+              <span>
+                Disconnected from host | Reconnecting ({battenStore.state.reconnectSeconds}s)...
+              </span>
+            </div>
+          </Show>
+
+          <Show when={battenStore.state.queuedPrompts.length > 0}>
+            <div
+              class={`bg-surface-2/70 px-4 py-1.5 flex items-center justify-between gap-2 text-[12px] ${
+                battenStore.state.connectionState === "connected" ? "rounded-t-[inherit]" : ""
+              }`}
+            >
+              <span class="text-muted truncate">
+                Queued: {battenStore.state.queuedPrompts[0]}
+                <Show when={battenStore.state.queuedPrompts.length > 1}>
+                  <span class="text-subtle">
+                    {" "}
+                    (+{battenStore.state.queuedPrompts.length - 1})
+                  </span>
+                </Show>
+              </span>
               <button
-                ref={quickAddButtonRef}
                 type="button"
-                aria-label="Add context"
-                aria-expanded={battenStore.state.quickAddOpen}
-                onClick={() => {
-                  const next = !battenStore.state.quickAddOpen;
-                  battenStore.closeAllPopovers(next ? "quickAdd" : undefined);
-                  battenStore.setState("quickAddOpen", next);
-                }}
-                class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
+                aria-label="Remove queued message"
+                title="Remove queued message"
+                onClick={() =>
+                  battenStore.setState("queuedPrompts", (previous) => previous.slice(1))
+                }
+                class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
               >
-                <PlusIcon class="w-4 h-4" />
+                <CloseIcon class="w-3.5 h-3.5" />
               </button>
             </div>
-            <div class="flex items-center gap-2">
-              <button
-                ref={modelButtonRef}
-                type="button"
-                aria-label="Model and effort"
-                aria-expanded={battenStore.state.modelPopoverOpen}
-                onClick={() => {
-                  const next = !battenStore.state.modelPopoverOpen;
-                  battenStore.closeAllPopovers(next ? "model" : undefined);
-                  battenStore.setState("modelPopoverOpen", next);
-                }}
-                class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
-              >
-                <span class="font-medium text-fg">{activeModelLabel()}</span>
-                <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
-                <ChevronDownIcon class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Send message"
-                onClick={() => void battenStore.submitPrompt()}
-                class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-opacity"
-              >
-                <ArrowUpIcon class="w-3.5 h-3.5" />
-              </button>
+          </Show>
+
+          <div class="px-4 pt-3 pb-2.5 flex flex-col gap-2">
+            <textarea
+              ref={composerTextareaRef}
+              rows={1}
+              aria-label="Message prompt"
+              value={battenStore.state.composerDraft}
+              onInput={(event) => {
+                handleComposerInput(event.currentTarget.value);
+                autoResizeComposer();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  setSlashOpen(false);
+                  setFileSuggestions([]);
+                  void battenStore.submitPrompt();
+                }
+              }}
+              placeholder="Message batten...  (/checks, /review, @file)"
+              class="w-full resize-none bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none min-h-6"
+            />
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <button
+                  ref={quickAddButtonRef}
+                  type="button"
+                  aria-label="Add context"
+                  aria-expanded={battenStore.state.quickAddOpen}
+                  onClick={() => {
+                    const next = !battenStore.state.quickAddOpen;
+                    battenStore.closeAllPopovers(next ? "quickAdd" : undefined);
+                    battenStore.setState("quickAddOpen", next);
+                  }}
+                  class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
+                >
+                  <PlusIcon class="w-4 h-4" />
+                </button>
+              </div>
+              <div class="flex items-center gap-2">
+                <button
+                  ref={modelButtonRef}
+                  type="button"
+                  aria-label="Model and effort"
+                  aria-expanded={battenStore.state.modelPopoverOpen}
+                  onClick={() => {
+                    const next = !battenStore.state.modelPopoverOpen;
+                    battenStore.closeAllPopovers(next ? "model" : undefined);
+                    battenStore.setState("modelPopoverOpen", next);
+                  }}
+                  class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
+                >
+                  <span class="font-medium text-fg">{activeModelLabel()}</span>
+                  <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
+                  <ChevronDownIcon class="w-3.5 h-3.5" />
+                </button>
+                <div class="flex items-center gap-1.5">
+                  <Show when={isStreaming() && hasDraft()}>
+                    <button
+                      type="button"
+                      aria-label="Stop streaming"
+                      title="Stop generating"
+                      onClick={() => void battenStore.stopActiveTurn()}
+                      class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg flex items-center justify-center transition-colors"
+                    >
+                      <span class="w-2.5 h-2.5 bg-fg rounded-[2px]" />
+                    </button>
+                  </Show>
+                  <Show
+                    when={isStreaming() && !hasDraft()}
+                    fallback={
+                      <button
+                        type="button"
+                        aria-label={isStreaming() ? "Queue message" : "Send message"}
+                        title={isStreaming() ? "Queue follow-up" : "Send message"}
+                        onClick={() => void battenStore.submitPrompt()}
+                        class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-opacity"
+                      >
+                        <ArrowUpIcon class="w-3.5 h-3.5" />
+                      </button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      aria-label="Stop streaming"
+                      title="Stop generating"
+                      onClick={() => void battenStore.stopActiveTurn()}
+                      class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-all"
+                    >
+                      <span class="w-2.5 h-2.5 bg-action-fg rounded-[2px]" />
+                    </button>
+                  </Show>
+                </div>
+              </div>
             </div>
           </div>
           <Show when={battenStore.state.quickAddOpen}>
