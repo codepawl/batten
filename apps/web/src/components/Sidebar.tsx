@@ -328,7 +328,7 @@ export function Sidebar() {
                             </button>
 
                             <Show when={!isCollapsed()}>
-                              <div class="pl-3 flex flex-col gap-0.5">
+                              <div class="flex flex-col gap-0.5">
                                 <For each={group.threads}>
                                   {(thread) => {
                                     const branches = createMemo(
@@ -365,7 +365,7 @@ export function Sidebar() {
                                           <button
                                             type="button"
                                             onClick={() => void battenStore.openThread(thread.id)}
-                                            class="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
+                                            class="flex-1 min-w-0 pl-[30px] pr-2 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
                                           >
                                             <span class="truncate">{thread.title}</span>
                                             <span class="flex items-center gap-1.5 shrink-0">
@@ -417,7 +417,7 @@ export function Sidebar() {
                                               <button
                                                 type="button"
                                                 onClick={() => void battenStore.handleSwitchBranch(thread.id, branch.id)}
-                                                class={`w-full pl-7 pr-2.5 py-1.5 rounded-control flex items-center gap-2 text-left text-[12px] transition-colors ${
+                                                class={`w-full pl-[44px] pr-2 py-1.5 rounded-control flex items-center gap-2 text-left text-[12px] transition-colors ${
                                                   battenStore.state.activeBranchId === branch.id
                                                     ? "text-fg font-medium bg-surface-2"
                                                     : "text-muted hover:text-fg hover:bg-surface-hover"
