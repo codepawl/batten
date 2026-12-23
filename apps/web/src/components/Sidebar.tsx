@@ -236,7 +236,7 @@ export function Sidebar() {
           <span class="truncate">{entry.label}</span>
         </span>
         <Show when={badgeCount() > 0}>
-          <span class="font-mono text-[11px] text-subtle">{badgeCount()}</span>
+          <span class="font-mono text-[11px] text-muted">{badgeCount()}</span>
         </Show>
       </button>
     );
@@ -265,11 +265,11 @@ export function Sidebar() {
                 </button>
 
                 <div class="flex flex-col gap-1">
-                  <div class="px-2 py-1 text-[11px] font-medium text-subtle tracking-wide">Projects</div>
+                  <div class="px-2 py-1 text-[11px] font-medium text-muted tracking-wide">Projects</div>
                   <Show
                     when={projectGroups().length > 0}
                     fallback={
-                      <div class="px-2 py-2 text-[12px] text-subtle">No threads yet</div>
+                      <div class="px-2 py-2 text-[12px] text-muted">No threads yet</div>
                     }
                   >
                     <For each={projectGroups()}>
@@ -333,7 +333,7 @@ export function Sidebar() {
 
                               <Show when={isCollapsed()}>
                                 <span
-                                  class={`font-mono text-[11px] text-subtle pr-2 shrink-0 ${
+                                  class={`font-mono text-[11px] text-muted pr-2 shrink-0 ${
                                     isProjectMenuOpen()
                                       ? "hidden"
                                       : "group-hover:hidden group-focus-within:hidden"
@@ -462,7 +462,7 @@ export function Sidebar() {
                                                 />
                                               </Show>
                                               <Show when={status() === "idle"}>
-                                                <span class="font-mono text-[11px] text-subtle tabular-nums">
+                                                <span class="font-mono text-[11px] text-muted tabular-nums">
                                                   {formatRelativeTime(thread.updatedAt, nowMs())}
                                                 </span>
                                               </Show>
@@ -564,7 +564,7 @@ export function Sidebar() {
                   <SettingsIcon class="w-4 h-4" />
                   <span>Settings</span>
                 </span>
-                <span class="font-mono text-[11px] text-subtle">
+                <span class="font-mono text-[11px] text-muted">
                   {formatBindingForDisplay(resolveShortcut("openSettings", battenStore.state.settings.keybindings))}
                 </span>
               </button>
@@ -575,7 +575,7 @@ export function Sidebar() {
             <For each={settingsGroups}>
               {(group) => (
                 <div class="flex flex-col gap-0.5">
-                  <div class="text-[12px] text-subtle font-normal px-2.5 pb-1">{group.title}</div>
+                  <div class="text-[12px] text-muted font-normal px-2.5 pb-1">{group.title}</div>
                   <For each={group.items}>{(entry) => settingsItem(entry)}</For>
                 </div>
               )}

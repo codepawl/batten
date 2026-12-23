@@ -325,6 +325,7 @@ export function TastePanel() {
     try {
       const response = await submitTasteChoice({
         workspaceId: workspaceId(),
+        context: "ui",
         pairId,
         winner: choiceKey,
         note: choiceNote().trim() || undefined,

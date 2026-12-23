@@ -213,6 +213,7 @@ const TasteNextPairBodySchema = z.object({
 
 const TasteChoiceBodySchema = z.object({
   workspaceId: z.string().min(1).max(200).optional(),
+  context: z.string().min(1).max(400).optional(),
   pairId: z.string().min(1).max(200),
   winner: z.string().min(1).max(100),
   note: z.string().max(1000).optional(),
@@ -1982,6 +1983,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             "taste_record_choice",
             {
               workspace_id: bodyResult.data.workspaceId ?? "general",
+              context: bodyResult.data.context ?? "ui",
               pair_id: bodyResult.data.pairId,
               winner: bodyResult.data.winner,
               note: bodyResult.data.note ?? undefined,

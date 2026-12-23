@@ -433,6 +433,7 @@ export function requestTasteNextPair(input: {
 
 export function submitTasteChoice(input: {
   workspaceId?: string;
+  context?: string;
   pairId: string;
   winner: string;
   note?: string;

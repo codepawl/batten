@@ -1952,7 +1952,7 @@ for (const entry of events) {
         '    }',
         '    if (name === "taste_record_choice") {',
         '      picks += 1;',
-        '      send({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { recorded: true, winner: args.winner, picks } } });',
+        '      send({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { recorded: true, winner: args.winner, context: args.context, picks } } });',
         '      return;',
         '    }',
         '    if (name === "taste_export_brief") {',
@@ -2014,12 +2014,15 @@ for (const entry of events) {
       const choiceResponse = await fetch(`${daemon.url}/api/taste/choice`, {
         method: "POST",
         headers: { Cookie: cookie, "Content-Type": "application/json", Origin: daemon.url },
-        body: JSON.stringify({ workspaceId: "ws-demo", pairId: "pair-101", winner: "a", note: "Cleaner spacing" }),
+        body: JSON.stringify({ workspaceId: "ws-demo", context: "ui", pairId: "pair-101", winner: "a", note: "Cleaner spacing" }),
       });
       expect(choiceResponse.status).toBe(200);
-      const choiceJson = (await choiceResponse.json()) as { result: { recorded: boolean; picks: number } };
+      const choiceJson = (await choiceResponse.json()) as {
+        result: { recorded: boolean; picks: number; context?: string };
+      };
       expect(choiceJson.result.recorded).toBe(true);
       expect(choiceJson.result.picks).toBe(1);
+      expect(choiceJson.result.context).toBe("ui");
 
       const briefResponse = await fetch(`${daemon.url}/api/taste/brief`, {
         method: "POST",

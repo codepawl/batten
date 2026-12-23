@@ -813,7 +813,7 @@ export function SettingsView() {
   });
 
   return (
-    <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0">
+    <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0 min-h-0">
       <div class="max-w-[720px] mx-auto px-6 sm:px-10 py-8 flex flex-col gap-8">
         <Show when={battenStore.state.settingsTab === "providers"}>
           <div class="flex flex-wrap items-center justify-between gap-4">

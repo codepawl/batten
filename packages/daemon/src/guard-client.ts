@@ -182,11 +182,14 @@ export class GuardClient {
       stdout: "pipe",
       stderr: "pipe",
     });
-    this.readLoopPromise = this.consumeStdout(this.subprocess.stdout);
+    this.readLoopPromise = this.consumeStdout(this.subprocess.stdout, this.subprocess);
     return "ready";
   }
 
-  private async consumeStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+  private async consumeStdout(
+    stream: ReadableStream<Uint8Array>,
+    subprocess: Bun.Subprocess<"pipe", "pipe", "pipe">,
+  ): Promise<void> {
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let remainder = "";
@@ -210,6 +213,9 @@ export class GuardClient {
       }
     } finally {
       reader.releaseLock();
+      if (this.subprocess === subprocess) {
+        this.subprocess = null;
+      }
       this.failPending(new Error("guard-server closed stdout"));
     }
   }
