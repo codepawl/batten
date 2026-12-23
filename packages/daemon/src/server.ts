@@ -22,6 +22,7 @@ import {
   buildContextBridgePacket,
   checkMcpDrift,
   collectLiveDiff,
+  collectProviderQuotas,
   DEFAULT_CRITIC_OPTIONS,
   deleteUserProviderProfile,
   forkThreadWithBridge,
@@ -39,6 +40,8 @@ import {
   type CriticExecutionAdapter,
   type FallbackClassifier,
   type McpTargetSpec,
+  type ProviderQuotaSnapshot,
+  type ProviderStatus,
   type TraceKind,
 } from "@batten/core";
 import {
@@ -211,6 +214,7 @@ export interface DaemonOptions {
   instanceIdleTimeoutMs?: number;
   staticDir?: string;
   pickFolder?: (initialDirectory?: string) => Promise<string | null>;
+  quotaCollector?: (statuses: ProviderStatus[]) => Promise<ProviderQuotaSnapshot[]>;
 }
 
 export interface RunningDaemon {
@@ -636,6 +640,34 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const defaultScratchDirectory = resolve(join(dataDirectory, "workspaces", "default"));
   let currentSettings: AppSettings = loadAppSettings(settingsPath);
   const pickFolder = options.pickFolder ?? pickFolderNative;
+  const quotaCollector = options.quotaCollector ?? collectProviderQuotas;
+  const QUOTA_CACHE_TTL_MS = 30_000;
+  let cachedQuotas: { fetchedAtMs: number; quotas: ProviderQuotaSnapshot[] } | null = null;
+  let inflightQuotas: Promise<ProviderQuotaSnapshot[]> | null = null;
+
+  const getProviderQuotas = async (
+    statuses: ProviderStatus[],
+    forceRefresh: boolean,
+  ): Promise<ProviderQuotaSnapshot[]> => {
+    if (!forceRefresh && cachedQuotas && Date.now() - cachedQuotas.fetchedAtMs < QUOTA_CACHE_TTL_MS) {
+      return cachedQuotas.quotas;
+    }
+    if (!forceRefresh && inflightQuotas) {
+      return inflightQuotas;
+    }
+    const pending = quotaCollector(statuses)
+      .then((quotas) => {
+        cachedQuotas = { fetchedAtMs: Date.now(), quotas };
+        return quotas;
+      })
+      .finally(() => {
+        if (inflightQuotas === pending) {
+          inflightQuotas = null;
+        }
+      });
+    inflightQuotas = pending;
+    return pending;
+  };
 
   const startedAtMs = Date.now();
   const auth = new DaemonAuthManager(token);
@@ -1028,6 +1060,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
         const summary = store.summarizeUsage({ sinceIso, recentLimit });
         const snapshot = loadProviderSnapshot();
+        const forceRefresh = requestUrl.searchParams.get("refresh") === "true";
+        const quotas = await getProviderQuotas(snapshot.statuses, forceRefresh);
         const statusById = new Map(
           snapshot.statuses.map((entry) => [entry.profile.id, entry]),
         );
@@ -1084,6 +1118,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           window: usageWindow,
           sinceIso: sinceIso ?? null,
           totals: summary.totals,
+          quotas,
           providers,
           recent: summary.recent,
         });

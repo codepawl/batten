@@ -12,6 +12,8 @@ import {
 } from "../lib/shortcuts";
 import type {
   ExecutionMode,
+  ProviderQuotaSnapshot,
+  QuotaBucket,
   ReasoningEffort,
   RuntimeProfile,
   ThemePreference,
@@ -25,7 +27,6 @@ import {
   CopyIcon,
   EditIcon,
   ExternalIcon,
-  GaugeIcon,
   PlusIcon,
   RetryIcon,
   TrashIcon,
@@ -328,6 +329,44 @@ function summarizeTargetDrift(target: {
   return parts.length > 0 ? parts.join(", ") : "Drift detected";
 }
 
+function formatResetCountdown(iso: string | null): string {
+  if (!iso) {
+    return "";
+  }
+  const targetMs = Date.parse(iso);
+  if (!Number.isFinite(targetMs)) {
+    return "";
+  }
+  const remainingMinutes = Math.floor((targetMs - Date.now()) / 60_000);
+  if (remainingMinutes <= 1) {
+    return "Resets soon";
+  }
+  const days = Math.floor(remainingMinutes / (60 * 24));
+  const hours = Math.floor((remainingMinutes % (60 * 24)) / 60);
+  const minutes = remainingMinutes % 60;
+  if (days > 0) {
+    return `Resets in ${days}d ${hours}h`;
+  }
+  if (hours > 0) {
+    return `Resets in ${hours}h ${minutes}m`;
+  }
+  return `Resets in ${minutes}m`;
+}
+
+function groupQuotaBuckets(buckets: QuotaBucket[]): Array<{ label: string | null; buckets: QuotaBucket[] }> {
+  const groups: Array<{ label: string | null; buckets: QuotaBucket[] }> = [];
+  for (const bucket of buckets) {
+    const label = bucket.groupLabel ?? null;
+    const existing = groups.find((entry) => entry.label === label);
+    if (existing) {
+      existing.buckets.push(bucket);
+    } else {
+      groups.push({ label, buckets: [bucket] });
+    }
+  }
+  return groups;
+}
+
 function formatNotificationHint(): string {
   if (typeof Notification === "undefined") {
     return "Browser notifications are unavailable in this environment.";
@@ -527,6 +566,38 @@ export function SettingsView() {
     setTestResult(null);
     setProviderModalOpen(true);
   };
+
+  const configureProviderFromUsage = (profileId: string) => {
+    const targetProfile = (battenStore.state.providers?.profiles ?? []).find(
+      (profile) => profile.id === profileId,
+    );
+    battenStore.openSettings("providers");
+    if (targetProfile) {
+      editExistingProvider(targetProfile);
+    } else {
+      openAddProviderModal();
+    }
+  };
+
+  const editingProviderHint = createMemo(() => {
+    const activeId = editingProviderId();
+    if (!activeId) {
+      return null;
+    }
+    const status = (battenStore.state.providers?.statuses ?? []).find(
+      (entry) => entry.profile.id === activeId,
+    );
+    if (!status) {
+      return null;
+    }
+    if (status.missingEnvKey) {
+      return `Requires environment variable ${status.missingEnvKey} to connect.`;
+    }
+    if (status.binaryFound === false) {
+      return "CLI binary not found on PATH.";
+    }
+    return null;
+  });
 
   const handlePickDefaultFolder = async () => {
     if (pickingDefaultFolder()) {
@@ -876,230 +947,339 @@ export function SettingsView() {
         </Show>
 
         <Show when={battenStore.state.settingsTab === "usage"}>
-          <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="flex flex-col gap-1">
+          <div class="flex items-start justify-between gap-4">
+            <div class="flex flex-col gap-1 min-w-0">
               <h1 class="text-[22px] font-medium tracking-tight text-fg">Usage</h1>
               <p class="text-[13px] text-muted">
-                Track token usage, turns, and activity across all providers.
+                Plan quotas across connected providers and recent local activity.
               </p>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <For each={USAGE_WINDOW_CHOICES}>
-                {(choice) => {
-                  const isActive = () => battenStore.state.usageWindow === choice.value;
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => void battenStore.refreshUsage(choice.value)}
-                      class={`h-7 px-3 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
-                        isActive()
-                          ? "bg-action text-action-fg"
-                          : "text-muted hover:text-fg hover:bg-surface-2"
-                      }`}
-                    >
-                      {choice.label}
-                    </button>
-                  );
-                }}
-              </For>
-              <button
-                type="button"
-                aria-label="Refresh usage"
-                title="Refresh"
-                onClick={() => void battenStore.refreshUsage()}
-                class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-              >
-                <RetryIcon class={`w-3.5 h-3.5 ${battenStore.state.usageLoading ? "animate-spin" : ""}`} />
-              </button>
-            </div>
+            <button
+              type="button"
+              aria-label="Refresh usage"
+              title="Refresh plan limits"
+              onClick={() => void battenStore.refreshUsage(battenStore.state.usageWindow, true)}
+              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+            >
+              <RetryIcon class={`w-3.5 h-3.5 ${battenStore.state.usageLoading ? "animate-spin" : ""}`} />
+            </button>
           </div>
 
           <Show
             when={battenStore.state.usageReport}
             fallback={
               <div class="rounded-card border border-line p-5 text-[13px] text-muted">
-                Loading usage summary...
+                Checking plan quotas...
               </div>
             }
           >
-            {(report) => (
-              <div class="flex flex-col gap-8">
-                <div class="flex items-center justify-between gap-4 py-1">
-                  <div class="flex items-center gap-3 min-w-0">
-                    <div class="w-9 h-9 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
-                      <GaugeIcon class="w-4 h-4 text-fg" />
-                    </div>
-                    <div class="flex flex-col gap-0.5 min-w-0">
-                      <span class="text-[13.5px] font-medium text-fg">
-                        Unified usage across all providers
-                      </span>
-                      <span class="text-[12.5px] text-muted">
-                        {report().totals.turns > 0
-                          ? `${formatCompactTokens(report().totals.totalTokens)} tokens across ${report().totals.turns} ${report().totals.turns === 1 ? "turn" : "turns"} in ${report().totals.threadsCount} ${report().totals.threadsCount === 1 ? "thread" : "threads"}`
-                          : "No completed turns recorded in this window yet."}
-                      </span>
-                    </div>
-                  </div>
-                  <Show when={report().totals.cachedTokens > 0}>
-                    <span class="font-mono text-[12px] text-muted shrink-0">
-                      {formatCompactTokens(report().totals.cachedTokens)} cached
-                    </span>
-                  </Show>
-                </div>
+            {(report) => {
+              const allQuotas = createMemo<ProviderQuotaSnapshot[]>(() => report().quotas ?? []);
+              const liveQuotas = createMemo(() =>
+                allQuotas().filter((entry) => entry.status === "available"),
+              );
+              const otherConfiguredQuotas = createMemo(() =>
+                allQuotas().filter(
+                  (entry) =>
+                    entry.status === "local" ||
+                    entry.status === "unsupported" ||
+                    entry.status === "error",
+                ),
+              );
+              const unconfiguredQuotas = createMemo(() =>
+                allQuotas().filter((entry) => entry.status === "not_configured"),
+              );
 
-                <section class="flex flex-col gap-2.5">
-                  <div class="flex flex-col gap-0.5">
-                    <h2 class="text-[14px] font-semibold text-fg">By provider</h2>
-                    <p class="text-[12.5px] text-muted">
-                      Share of tokens and turns tracked locally from completed batten turns.
-                    </p>
-                  </div>
-                  <div class="rounded-card border border-line bg-surface p-5 flex flex-col gap-5">
-                    <For each={report().providers}>
+              return (
+                <div class="flex flex-col gap-8">
+                  <section class="flex flex-col gap-3">
+                    <div class="flex flex-col gap-0.5">
+                      <h2 class="text-[14px] font-semibold text-fg">Plan limits</h2>
+                      <p class="text-[12.5px] text-muted">
+                        Live allowance remaining for providers that report subscription quotas.
+                      </p>
+                    </div>
+
+                    <For each={liveQuotas()}>
                       {(provider) => {
-                        const modelSummary = () =>
-                          provider.models.length > 0
-                            ? provider.models
-                                .slice(0, 3)
-                                .map((entry) => formatModelDisplayName(entry.model))
-                                .join(", ")
-                            : provider.ready
-                              ? "No turns yet"
-                              : "Not configured";
-                        const barWidth = () =>
-                          provider.turns > 0 ? Math.max(4, Math.min(100, provider.sharePercent)) : 0;
+                        const bucketGroups = createMemo(() => groupQuotaBuckets(provider.buckets));
                         return (
-                          <div class="flex flex-col gap-2">
+                          <div class="rounded-card border border-line bg-surface p-5 flex flex-col gap-5">
                             <div class="flex items-center justify-between gap-3">
                               <div class="flex items-center gap-2.5 min-w-0">
-                                <ProviderLogo
-                                  profile={{
-                                    id: provider.profileId,
-                                    label: provider.displayName,
-                                    driver: asProfileDriver(provider.driver),
-                                  }}
-                                  class="w-4 h-4 text-fg shrink-0"
-                                />
-                                <div class="flex flex-col min-w-0">
-                                  <span class="text-[13.5px] font-medium text-fg truncate">
+                                <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                                  <ProviderLogo
+                                    profile={{
+                                      id: provider.profileId,
+                                      label: provider.displayName,
+                                      driver: asProfileDriver(provider.driver),
+                                    }}
+                                    class="w-4 h-4 text-fg shrink-0"
+                                  />
+                                </div>
+                                <div class="flex items-center gap-2 min-w-0">
+                                  <span class="text-[14px] font-medium text-fg truncate">
                                     {provider.displayName}
                                   </span>
-                                  <span class="text-[12px] text-muted truncate">{modelSummary()}</span>
+                                  <Show when={provider.planLabel}>
+                                    <span class="text-[12px] text-muted shrink-0">
+                                      {provider.planLabel}
+                                    </span>
+                                  </Show>
                                 </div>
                               </div>
-                              <div class="flex items-center gap-3 shrink-0 text-[12.5px]">
-                                <span class="font-mono text-fg font-medium">
-                                  {formatCompactTokens(provider.totalTokens)}
-                                </span>
-                                <span class="text-muted w-12 text-right font-mono">
-                                  {provider.sharePercent}%
-                                </span>
-                              </div>
                             </div>
-                            <div class="h-1.5 w-full rounded-pill bg-surface-2 overflow-hidden">
-                              <div
-                                class="h-full rounded-pill bg-action transition-all duration-300"
-                                style={{ width: `${barWidth()}%` }}
-                              />
+
+                            <div class="flex flex-col gap-5">
+                              <For each={bucketGroups()}>
+                                {(group) => (
+                                  <div class="flex flex-col gap-3.5">
+                                    <Show when={group.label}>
+                                      <div class="text-[12.5px] font-medium text-muted">
+                                        {group.label}
+                                      </div>
+                                    </Show>
+                                    <For each={group.buckets}>
+                                      {(bucket) => {
+                                        const resetText = () =>
+                                          formatResetCountdown(bucket.resetAt);
+                                        const subtitleText = () => {
+                                          const parts = [bucket.note, resetText()].filter(
+                                            (value): value is string =>
+                                              Boolean(value && value.length > 0),
+                                          );
+                                          return parts.join(". ");
+                                        };
+                                        return (
+                                          <div class="flex flex-col gap-1.5">
+                                            <div class="flex items-baseline justify-between gap-3">
+                                              <div class="flex flex-col gap-0.5 min-w-0">
+                                                <span class="text-[13px] font-medium text-fg">
+                                                  {bucket.label}
+                                                </span>
+                                                <Show when={subtitleText()}>
+                                                  <span class="text-[12px] text-muted">
+                                                    {subtitleText()}
+                                                  </span>
+                                                </Show>
+                                              </div>
+                                              <Show
+                                                when={!bucket.disabled}
+                                                fallback={
+                                                  <span class="text-[12px] text-subtle shrink-0">
+                                                    Paused
+                                                  </span>
+                                                }
+                                              >
+                                                <span
+                                                  class={`text-[12.5px] font-mono tabular-nums shrink-0 ${
+                                                    bucket.remainingPercent === 0
+                                                      ? "text-bad font-medium"
+                                                      : "text-fg"
+                                                  }`}
+                                                >
+                                                  {bucket.remainingPercent}% left
+                                                </span>
+                                              </Show>
+                                            </div>
+                                            <Show when={!bucket.disabled}>
+                                              <div class="h-1.5 w-full rounded-pill bg-surface-2 overflow-hidden">
+                                                <div
+                                                  class={`h-full rounded-pill transition-all duration-300 ${
+                                                    bucket.remainingPercent === 0
+                                                      ? "bg-bad"
+                                                      : "bg-action"
+                                                  }`}
+                                                  style={{
+                                                    width: `${Math.max(0, Math.min(100, bucket.remainingPercent))}%`,
+                                                  }}
+                                                />
+                                              </div>
+                                            </Show>
+                                          </div>
+                                        );
+                                      }}
+                                    </For>
+                                  </div>
+                                )}
+                              </For>
                             </div>
-                            <Show when={provider.turns > 0}>
-                              <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-subtle font-mono">
-                                <span>
-                                  {provider.turns} {provider.turns === 1 ? "turn" : "turns"}, in {formatCompactTokens(provider.inputTokens)}, out {formatCompactTokens(provider.outputTokens)}
-                                  {provider.cachedTokens > 0
-                                    ? `, cached ${formatCompactTokens(provider.cachedTokens)}`
-                                    : ""}
-                                </span>
-                                <span>
-                                  {provider.avgDurationMs !== null
-                                    ? `avg ${formatDurationSeconds(provider.avgDurationMs)}`
-                                    : ""}
-                                  {provider.lastUsedAt
-                                    ? `${provider.avgDurationMs !== null ? ", " : ""}${formatRelativeTime(provider.lastUsedAt)}`
-                                    : ""}
-                                </span>
-                              </div>
-                            </Show>
                           </div>
                         );
                       }}
                     </For>
-                    <p class="text-[12px] text-subtle pt-1">
-                      Billing quotas and plan limits are managed separately by each external provider.
-                    </p>
-                  </div>
-                </section>
 
-                <SettingsSection
-                  title="Recent usage"
-                  subtitle="How recent turns contribute to your total usage."
-                  action={
-                    <Show when={report().recent.length > 0}>
-                      <SelectControl
-                        ariaLabel="Filter recent usage by provider"
-                        value={usageProviderFilter()}
-                        onChange={(value) => setUsageProviderFilter(value)}
-                        options={[
-                          { value: "all", label: "All providers" },
-                          ...report()
-                            .providers.filter((entry) => entry.turns > 0)
-                            .map((entry) => ({
-                              value: entry.profileId,
-                              label: entry.displayName,
-                            })),
-                        ]}
-                      />
+                    <Show when={otherConfiguredQuotas().length > 0 || unconfiguredQuotas().length > 0}>
+                      <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
+                        <For each={otherConfiguredQuotas()}>
+                          {(provider) => (
+                            <div
+                              data-quota-status={provider.status}
+                              class="py-2.5 px-3 rounded-control flex items-center justify-between gap-3"
+                            >
+                              <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                                  <ProviderLogo
+                                    profile={{
+                                      id: provider.profileId,
+                                      label: provider.displayName,
+                                      driver: asProfileDriver(provider.driver),
+                                    }}
+                                    class="w-4 h-4 text-fg shrink-0"
+                                  />
+                                </div>
+                                <div class="flex flex-col gap-0.5 min-w-0">
+                                  <span class="text-[13.5px] font-medium text-fg truncate">
+                                    {provider.displayName}
+                                  </span>
+                                  <span class="text-[12px] text-muted truncate">
+                                    {provider.reason ?? "No plan limit"}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </For>
+
+                        <For each={unconfiguredQuotas()}>
+                          {(provider) => (
+                            <div
+                              data-quota-status="not_configured"
+                              class="py-2.5 px-3 rounded-control flex items-center justify-between gap-3 opacity-75 hover:opacity-100 hover:bg-surface-2/60 transition-all"
+                            >
+                              <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                                  <ProviderLogo
+                                    profile={{
+                                      id: provider.profileId,
+                                      label: provider.displayName,
+                                      driver: asProfileDriver(provider.driver),
+                                    }}
+                                    class="w-4 h-4 text-muted shrink-0"
+                                  />
+                                </div>
+                                <div class="flex flex-col gap-0.5 min-w-0">
+                                  <span class="text-[13.5px] font-medium text-muted truncate">
+                                    {provider.displayName}
+                                  </span>
+                                  <span class="text-[12px] text-subtle truncate">
+                                    Not configured
+                                    {provider.reason && provider.reason !== "Not configured"
+                                      ? `, ${provider.reason}`
+                                      : ""}
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                aria-label={`Configure ${provider.displayName}`}
+                                onClick={() => configureProviderFromUsage(provider.profileId)}
+                                class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 py-1 text-[12px] font-medium whitespace-nowrap transition-colors shrink-0"
+                              >
+                                Configure
+                              </button>
+                            </div>
+                          )}
+                        </For>
+                      </div>
                     </Show>
-                  }
-                >
-                  <Show
-                    when={filteredUsageRecent().length > 0}
-                    fallback={
-                      <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
-                        No turns recorded for this selection yet.
+                  </section>
+
+                  <SettingsSection
+                    title="Recent activity"
+                    subtitle={
+                      report().totals.turns > 0
+                        ? `${formatCompactTokens(report().totals.totalTokens)} tokens across ${report().totals.turns} ${report().totals.turns === 1 ? "turn" : "turns"} in ${report().totals.threadsCount} ${report().totals.threadsCount === 1 ? "thread" : "threads"}.`
+                        : "Completed local turns appear here."
+                    }
+                    action={
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <For each={USAGE_WINDOW_CHOICES}>
+                          {(choice) => {
+                            const isActive = () => battenStore.state.usageWindow === choice.value;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => void battenStore.refreshUsage(choice.value)}
+                                class={`h-7 px-2.5 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
+                                  isActive()
+                                    ? "bg-action text-action-fg"
+                                    : "text-muted hover:text-fg hover:bg-surface-2"
+                                }`}
+                              >
+                                {choice.label}
+                              </button>
+                            );
+                          }}
+                        </For>
+                        <Show when={report().recent.length > 0}>
+                          <SelectControl
+                            ariaLabel="Filter recent usage by provider"
+                            value={usageProviderFilter()}
+                            onChange={(value) => setUsageProviderFilter(value)}
+                            options={[
+                              { value: "all", label: "All providers" },
+                              ...report()
+                                .providers.filter((entry) => entry.turns > 0)
+                                .map((entry) => ({
+                                  value: entry.profileId,
+                                  label: entry.displayName,
+                                })),
+                            ]}
+                          />
+                        </Show>
                       </div>
                     }
                   >
-                    <For each={filteredUsageRecent()}>
-                      {(entry) => (
-                        <button
-                          type="button"
-                          onClick={() => void battenStore.openThread(entry.threadId)}
-                          class="py-2.5 px-3 -mx-3 rounded-card hover:bg-surface-2/60 flex items-center justify-between gap-4 text-left transition-colors"
-                        >
-                          <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                            <ProviderLogo
-                              profile={{
-                                id: entry.profileId,
-                                label: providerNameById().get(entry.profileId) ?? entry.profileId,
-                                driver: asProfileDriver(providerDriverById().get(entry.profileId)),
-                              }}
-                              class="w-4 h-4 text-fg shrink-0"
-                            />
-                            <div class="flex flex-col gap-0.5 min-w-0">
-                              <span class="text-[13px] font-medium text-fg truncate">
-                                {entry.threadTitle}
+                    <Show
+                      when={filteredUsageRecent().length > 0}
+                      fallback={
+                        <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
+                          No turns recorded in this window yet.
+                        </div>
+                      }
+                    >
+                      <For each={filteredUsageRecent()}>
+                        {(entry) => (
+                          <button
+                            type="button"
+                            onClick={() => void battenStore.openThread(entry.threadId)}
+                            class="py-2.5 px-3 -mx-3 rounded-card hover:bg-surface-2/60 flex items-center justify-between gap-4 text-left transition-colors"
+                          >
+                            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                              <ProviderLogo
+                                profile={{
+                                  id: entry.profileId,
+                                  label: providerNameById().get(entry.profileId) ?? entry.profileId,
+                                  driver: asProfileDriver(providerDriverById().get(entry.profileId)),
+                                }}
+                                class="w-4 h-4 text-fg shrink-0"
+                              />
+                              <div class="flex flex-col gap-0.5 min-w-0">
+                                <span class="text-[13px] font-medium text-fg truncate">
+                                  {entry.threadTitle}
+                                </span>
+                                <span class="text-[12px] text-muted truncate">
+                                  {providerNameById().get(entry.profileId) ?? entry.profileId}, {formatModelDisplayName(entry.model)}, {formatRelativeTime(entry.createdAt)}
+                                </span>
+                              </div>
+                            </div>
+                            <div class="flex flex-col items-end gap-0.5 shrink-0 font-mono">
+                              <span class="text-[12.5px] font-medium text-fg">
+                                {formatCompactTokens(entry.totalTokens)}
                               </span>
-                              <span class="text-[12px] text-muted truncate">
-                                {providerNameById().get(entry.profileId) ?? entry.profileId}, {formatModelDisplayName(entry.model)}, {formatRelativeTime(entry.createdAt)}
+                              <span class="text-[11px] text-subtle">
+                                {formatCompactTokens(entry.inputTokens)} in / {formatCompactTokens(entry.outputTokens)} out
                               </span>
                             </div>
-                          </div>
-                          <div class="flex flex-col items-end gap-0.5 shrink-0 font-mono">
-                            <span class="text-[12.5px] font-medium text-fg">
-                              {formatCompactTokens(entry.totalTokens)}
-                            </span>
-                            <span class="text-[11px] text-subtle">
-                              {formatCompactTokens(entry.inputTokens)} in / {formatCompactTokens(entry.outputTokens)} out
-                            </span>
-                          </div>
-                        </button>
-                      )}
-                    </For>
-                  </Show>
-                </SettingsSection>
-              </div>
-            )}
+                          </button>
+                        )}
+                      </For>
+                    </Show>
+                  </SettingsSection>
+                </div>
+              );
+            }}
           </Show>
         </Show>
 
@@ -1715,6 +1895,14 @@ export function SettingsView() {
               />
             </div>
           </div>
+
+          <Show when={editingProviderHint()}>
+            {(hint) => (
+              <div class="rounded-control bg-surface-2/80 px-3 py-2 text-[12px] text-muted">
+                {hint()}
+              </div>
+            )}
+          </Show>
 
           <Show when={validationError()}>
             {(message) => <div class="text-[12.5px] text-bad">{message()}</div>}

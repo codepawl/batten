@@ -264,6 +264,35 @@ export interface RecentUsageItem {
   createdAt: string;
 }
 
+export type ProviderQuotaStatus =
+  | "available"
+  | "not_configured"
+  | "local"
+  | "unsupported"
+  | "error";
+
+export interface QuotaBucket {
+  id: string;
+  groupLabel?: string;
+  label: string;
+  remainingPercent: number;
+  resetAt: string | null;
+  disabled?: boolean;
+  note?: string | null;
+}
+
+export interface ProviderQuotaSnapshot {
+  profileId: string;
+  displayName: string;
+  driver: string;
+  ready: boolean;
+  status: ProviderQuotaStatus;
+  planLabel: string | null;
+  reason: string | null;
+  buckets: QuotaBucket[];
+  fetchedAt: string;
+}
+
 export interface UsageReport {
   window: UsageWindow;
   sinceIso: string | null;
@@ -275,6 +304,7 @@ export interface UsageReport {
     totalTokens: number;
     threadsCount: number;
   };
+  quotas?: ProviderQuotaSnapshot[];
   providers: ProviderUsageItem[];
   recent: RecentUsageItem[];
 }

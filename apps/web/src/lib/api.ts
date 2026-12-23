@@ -303,8 +303,19 @@ export function searchNodes(query: string): Promise<{ hits: SearchHit[] }> {
   return requestJson(`/api/search?q=${encodeURIComponent(query)}`);
 }
 
-export function fetchUsage(window: UsageWindow = "7d", limit = 25): Promise<UsageReport> {
-  return requestJson(`/api/usage?window=${encodeURIComponent(window)}&limit=${limit}`);
+export function fetchUsage(
+  window: UsageWindow = "7d",
+  limit = 25,
+  refresh = false,
+): Promise<UsageReport> {
+  const params = new URLSearchParams({
+    window,
+    limit: String(limit),
+  });
+  if (refresh) {
+    params.set("refresh", "true");
+  }
+  return requestJson(`/api/usage?${params.toString()}`);
 }
 
 export function searchFiles(threadId: string, query: string): Promise<{ files: string[] }> {

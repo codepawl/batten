@@ -1545,4 +1545,94 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("returns cached provider plan quotas on /api/usage and bypasses cache on refresh=true", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-usage-quota-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+    let collectorCalls = 0;
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+      quotaCollector: async () => {
+        collectorCalls += 1;
+        return [
+          {
+            profileId: "agy-main",
+            displayName: "Antigravity",
+            driver: "acp",
+            ready: true,
+            status: "available",
+            planLabel: null,
+            reason: null,
+            fetchedAt: new Date().toISOString(),
+            buckets: [
+              {
+                id: "gemini-5h",
+                groupLabel: "Gemini Models",
+                label: "5-hour limit",
+                remainingPercent: collectorCalls === 1 ? 82 : 79,
+                resetAt: new Date(Date.now() + 3 * 3600_000).toISOString(),
+                disabled: false,
+                note: null,
+              },
+            ],
+          },
+          {
+            profileId: "openai-api",
+            displayName: "OpenAI API",
+            driver: "native-llm",
+            ready: false,
+            status: "not_configured",
+            planLabel: null,
+            reason: "Missing OPENAI_API_KEY",
+            fetchedAt: new Date().toISOString(),
+            buckets: [],
+          },
+        ];
+      },
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const firstResponse = await fetch(`${daemon.url}/api/usage?window=7d`, {
+        headers: { Cookie: cookie },
+      });
+      expect(firstResponse.status).toBe(200);
+      const firstJson = (await firstResponse.json()) as {
+        quotas: Array<{ profileId: string; status: string; buckets: Array<{ remainingPercent: number }> }>;
+      };
+      expect(collectorCalls).toBe(1);
+      expect(firstJson.quotas[0]?.buckets[0]?.remainingPercent).toBe(82);
+      expect(firstJson.quotas[1]?.status).toBe("not_configured");
+
+      const cachedResponse = await fetch(`${daemon.url}/api/usage?window=7d`, {
+        headers: { Cookie: cookie },
+      });
+      expect(cachedResponse.status).toBe(200);
+      expect(collectorCalls).toBe(1);
+
+      const refreshedResponse = await fetch(`${daemon.url}/api/usage?window=7d&refresh=true`, {
+        headers: { Cookie: cookie },
+      });
+      expect(refreshedResponse.status).toBe(200);
+      const refreshedJson = (await refreshedResponse.json()) as {
+        quotas: Array<{ buckets: Array<{ remainingPercent: number }> }>;
+      };
+      expect(collectorCalls).toBe(2);
+      expect(refreshedJson.quotas[0]?.buckets[0]?.remainingPercent).toBe(79);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

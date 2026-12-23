@@ -370,11 +370,14 @@ function createBattenStore() {
     }
   };
 
-  const refreshUsage = async (window: UsageWindow = state.usageWindow): Promise<void> => {
+  const refreshUsage = async (
+    window: UsageWindow = state.usageWindow,
+    refresh = false,
+  ): Promise<void> => {
     setState("usageWindow", window);
     setState("usageLoading", true);
     try {
-      const report = await fetchUsage(window, 30);
+      const report = await fetchUsage(window, 30, refresh);
       setState("usageReport", report);
     } catch {
       // Keep previous report on transient errors.
