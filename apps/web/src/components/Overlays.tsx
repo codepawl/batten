@@ -20,6 +20,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   CopyIcon,
+  CornerDownRightIcon,
   EditIcon,
   EyeIcon,
   FileIcon,
@@ -2046,7 +2047,7 @@ export function ContextMenus() {
                         onClick={quoteInReply}
                         class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-left text-fg"
                       >
-                        <ChatIcon class="w-4 h-4 text-muted" />
+                        <CornerDownRightIcon class="w-4 h-4 text-muted" />
                         <span>Quote in reply</span>
                       </button>
                       <Show when={threadId && turnUserNodeId}>

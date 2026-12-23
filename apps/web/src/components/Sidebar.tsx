@@ -5,8 +5,6 @@ import { basenameOfPath, battenStore } from "../state/store";
 import {
   ArchiveIcon,
   BellIcon,
-  ChatIcon,
-  ChatOpenIcon,
   CpuIcon,
   DatabaseIcon,
   FolderIcon,
@@ -313,22 +311,10 @@ export function Sidebar() {
                                 class="flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[13px] font-medium text-fg text-left"
                               >
                                 <Show
-                                  when={group.isGeneral}
-                                  fallback={
-                                    <Show
-                                      when={!isCollapsed()}
-                                      fallback={<FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
-                                    >
-                                      <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                                    </Show>
-                                  }
+                                  when={!isCollapsed()}
+                                  fallback={<FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
                                 >
-                                  <Show
-                                    when={!isCollapsed()}
-                                    fallback={<ChatIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
-                                  >
-                                    <ChatOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                                  </Show>
+                                  <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                                 </Show>
                                 <span class="truncate">{group.label}</span>
                                 <Show when={isProjectPinned()}>
