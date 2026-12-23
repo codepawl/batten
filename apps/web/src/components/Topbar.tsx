@@ -8,6 +8,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CodePawlMarkIcon,
   FolderIcon,
   InspectorIcon,
   MoreIcon,
@@ -402,7 +403,7 @@ export function Topbar() {
               : "text-fg hover:bg-surface-hover"
           }`}
         >
-          <img src="/brand/codepawl-mark.svg" alt="batten" class="w-4 h-4 shrink-0" />
+          <CodePawlMarkIcon class="w-4 h-4 shrink-0" />
         </button>
 
         <Show when={battenStore.state.appMenuOpen}>

@@ -166,7 +166,31 @@ const DEFAULT_SETTINGS: AppSettings = {
   keybindings: {},
 };
 
+let themeSwitchFrameOne: number | null = null;
+let themeSwitchFrameTwo: number | null = null;
+
+export function suppressTransitionsDuringThemeSwitch(): void {
+  const root = document.documentElement;
+  if (themeSwitchFrameOne !== null) {
+    cancelAnimationFrame(themeSwitchFrameOne);
+    themeSwitchFrameOne = null;
+  }
+  if (themeSwitchFrameTwo !== null) {
+    cancelAnimationFrame(themeSwitchFrameTwo);
+    themeSwitchFrameTwo = null;
+  }
+  root.classList.add("batten-theme-switching");
+  themeSwitchFrameOne = requestAnimationFrame(() => {
+    themeSwitchFrameOne = null;
+    themeSwitchFrameTwo = requestAnimationFrame(() => {
+      themeSwitchFrameTwo = null;
+      root.classList.remove("batten-theme-switching");
+    });
+  });
+}
+
 export function applyThemePreference(theme: ThemePreference): void {
+  suppressTransitionsDuringThemeSwitch();
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (theme === "system") {
     try {
@@ -178,6 +202,7 @@ export function applyThemePreference(theme: ThemePreference): void {
     if (meta) {
       meta.setAttribute("content", "light dark");
     }
+    void document.documentElement.offsetHeight;
     return;
   }
   try {
@@ -189,6 +214,7 @@ export function applyThemePreference(theme: ThemePreference): void {
   if (meta) {
     meta.setAttribute("content", theme);
   }
+  void document.documentElement.offsetHeight;
 }
 
 export function basenameOfPath(rawPath: string): string {

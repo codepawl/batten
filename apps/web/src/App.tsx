@@ -14,7 +14,7 @@ import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { matchesKeyboardEvent, resolveShortcut } from "./lib/shortcuts";
-import { battenStore } from "./state/store";
+import { battenStore, suppressTransitionsDuringThemeSwitch } from "./state/store";
 
 export function App() {
   onMount(() => {
@@ -88,9 +88,25 @@ export function App() {
       }
     };
     mobileQuery.addEventListener("change", handleViewportChange);
+
+    const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    const handleThemeTransition = () => {
+      suppressTransitionsDuringThemeSwitch();
+      void document.documentElement.offsetHeight;
+    };
+    colorSchemeQuery.addEventListener("change", handleThemeTransition);
+
+    const themeObserver = new MutationObserver(handleThemeTransition);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
     onCleanup(() => {
       window.removeEventListener("keydown", handleKeyDown);
       mobileQuery.removeEventListener("change", handleViewportChange);
+      colorSchemeQuery.removeEventListener("change", handleThemeTransition);
+      themeObserver.disconnect();
     });
   });
 

@@ -90,6 +90,13 @@
   scrollbar-color: color-mix(in srgb, var(--fg) 14%, transparent) transparent;
 }
 
+html.batten-theme-switching,
+html.batten-theme-switching *,
+html.batten-theme-switching *::before,
+html.batten-theme-switching *::after {
+  transition: none !important;
+}
+
 dialog:modal {
   overscroll-behavior: contain;
 }

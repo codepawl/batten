@@ -767,7 +767,7 @@ export function PromptComposer(props: {
           void battenStore.addComposerFiles(files);
         }
       }}
-      class={`w-full rounded-composer border bg-surface flex flex-col relative transition-colors ${
+      class={`w-full rounded-composer border bg-surface flex flex-col relative transition-[border-color,box-shadow] ${
         props.placement === "bottom" ? "border-line/70" : "border-line shadow-viewport"
       } ${isDraggingFiles() ? "ring-2 ring-info border-info" : ""}`}
     >
