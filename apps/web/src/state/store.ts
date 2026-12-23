@@ -179,6 +179,17 @@ export function basenameOfPath(rawPath: string): string {
   return segments[segments.length - 1] || rawPath || "project";
 }
 
+export function normalizePathForCompare(rawPath: string): string {
+  let normalized = rawPath.replace(/\\/g, "/");
+  if (/^[a-zA-Z]:\//.test(normalized)) {
+    normalized = normalized.toLowerCase();
+  }
+  if (normalized.length > 1 && !/^[a-z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, "");
+  }
+  return normalized;
+}
+
 function createBattenStore() {
   const [state, setState] = createStore<BattenState>({
     booting: true,
@@ -368,13 +379,18 @@ function createBattenStore() {
     }
   };
 
+  const isScratchDirectory = (directory: string | null | undefined): boolean => {
+    const scratch = state.health?.defaultScratchDirectory;
+    if (!directory || !scratch) {
+      return false;
+    }
+    return normalizePathForCompare(directory) === normalizePathForCompare(scratch);
+  };
+
   const refreshThreads = async (): Promise<void> => {
     const data = await fetchThreads();
     setState("threads", data.threads);
     setState("branchesByThread", data.branchesByThread);
-    if (!state.newThreadDirectory && data.threads.length > 0) {
-      setState("newThreadDirectory", data.threads[0]?.workingDirectory ?? "");
-    }
   };
 
   const extractLatestReports = (nodes: SessionNode[], preserveExisting = false): void => {
@@ -449,7 +465,9 @@ function createBattenStore() {
       setState("sidebarOpen", false);
     }
     if (directory) {
-      setState("newThreadDirectory", directory);
+      setState("newThreadDirectory", isScratchDirectory(directory) ? "" : directory);
+    } else {
+      setState("newThreadDirectory", state.settings.defaultWorkingDirectory ?? "");
     }
     pushHistory({ view: "new-thread", threadId: null, settingsTab: state.settingsTab });
   };
@@ -779,10 +797,7 @@ function createBattenStore() {
       setState("branchesByThread", threadsRes.branchesByThread);
       setState("pendingApprovals", approvalsRes.approvals);
       if (!state.newThreadDirectory) {
-        const preferred =
-          settingsRes.settings.defaultWorkingDirectory ??
-          threadsRes.threads[0]?.workingDirectory ??
-          "";
+        const preferred = settingsRes.settings.defaultWorkingDirectory ?? "";
         if (preferred) {
           setState("newThreadDirectory", preferred);
         }
@@ -883,19 +898,25 @@ function createBattenStore() {
 
     if (state.view === "new-thread" || !state.activeThreadId) {
       const targetDir = state.newThreadDirectory.trim();
-      if (!targetDir) {
-        showToast("Choose a workspace folder first");
-        setState("composerDraft", promptText);
-        return;
-      }
       try {
         const title = promptText.slice(0, 64);
         const created = await createThread({
           title,
-          workingDirectory: targetDir,
+          ...(targetDir ? { workingDirectory: targetDir } : {}),
         });
         await refreshThreads();
         await openThread(created.thread.id);
+        setState("streamingTurn", {
+          threadId: created.thread.id,
+          branchId: created.thread.activeBranchId,
+          turnId: "pending",
+          profileId: state.selectedProfileId,
+          model: state.selectedModel,
+          startedAtMs: Date.now(),
+          text: "",
+          reasoning: "",
+          tools: [],
+        });
         await startTurn(created.thread.id, {
           profileId: state.selectedProfileId,
           prompt: promptText,
@@ -904,7 +925,13 @@ function createBattenStore() {
           mode: state.selectedMode,
           branchId: created.thread.activeBranchId,
         });
+        const nodeResponse = await fetchThreadNodes(
+          created.thread.id,
+          created.thread.activeBranchId,
+        );
+        setState("nodes", nodeResponse.nodes);
       } catch (error) {
+        setState("streamingTurn", null);
         setState("composerDraft", promptText);
         showToast(error instanceof Error ? error.message : "Failed to start thread");
       }
@@ -912,6 +939,17 @@ function createBattenStore() {
     }
 
     const threadId = state.activeThreadId;
+    setState("streamingTurn", {
+      threadId,
+      branchId: state.activeBranchId ?? "",
+      turnId: "pending",
+      profileId: state.selectedProfileId,
+      model: state.selectedModel,
+      startedAtMs: Date.now(),
+      text: "",
+      reasoning: "",
+      tools: [],
+    });
     try {
       await startTurn(threadId, {
         profileId: state.selectedProfileId,
@@ -928,6 +966,7 @@ function createBattenStore() {
         setState("queuedPrompts", (previous) => [...previous, promptText]);
         return;
       }
+      setState("streamingTurn", null);
       showToast(error instanceof Error ? error.message : "Failed to send prompt");
     }
   };
@@ -1342,6 +1381,7 @@ function createBattenStore() {
     refreshMcp,
     refreshUsage,
     refreshThreads,
+    isScratchDirectory,
     refreshDiff,
     refreshTraces,
     refreshConnectionStatus,

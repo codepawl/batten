@@ -90,6 +90,9 @@ export function Topbar() {
     }
     const thread = activeThread();
     if (thread) {
+      if (battenStore.isScratchDirectory(thread.workingDirectory)) {
+        return "General";
+      }
       const base = basenameOfPath(thread.workingDirectory);
       return thread.workspaceMode === "auto-worktree" ? `${base} / worktree` : base;
     }

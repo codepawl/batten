@@ -5,6 +5,7 @@ import { basenameOfPath, battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   BellIcon,
+  ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -41,6 +42,7 @@ interface ProjectGroup {
   key: string;
   label: string;
   directory: string;
+  isGeneral: boolean;
   threads: ThreadRecord[];
 }
 
@@ -56,13 +58,20 @@ export function Sidebar() {
   const projectGroups = createMemo<ProjectGroup[]>(() => {
     const groups = new Map<string, ProjectGroup>();
     for (const thread of visibleThreads()) {
-      const label = basenameOfPath(thread.workingDirectory);
-      const key = thread.workingDirectory;
+      const isGeneral = battenStore.isScratchDirectory(thread.workingDirectory);
+      const label = isGeneral ? "General" : basenameOfPath(thread.workingDirectory);
+      const key = isGeneral ? "__general__" : thread.workingDirectory;
       const existing = groups.get(key);
       if (existing) {
         existing.threads.push(thread);
       } else {
-        groups.set(key, { key, label, directory: thread.workingDirectory, threads: [thread] });
+        groups.set(key, {
+          key,
+          label,
+          directory: thread.workingDirectory,
+          isGeneral,
+          threads: [thread],
+        });
       }
     }
     return Array.from(groups.values());
@@ -206,9 +215,9 @@ export function Sidebar() {
       <div
         aria-hidden="true"
         onClick={() => battenStore.setState("sidebarOpen", false)}
-        class="fixed md:hidden inset-x-0 inset-y-[44px] z-20 bg-fg/15"
+        class="fixed md:hidden inset-x-0 top-[44px] bottom-0 z-20 bg-fg/15"
       />
-      <aside class="fixed md:static inset-y-[44px] left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-0 pb-1 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none">
+      <aside class="fixed md:static top-[44px] bottom-0 left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-0 pb-2 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none">
         <Show
           when={battenStore.state.view === "settings"}
           fallback={
@@ -258,7 +267,12 @@ export function Sidebar() {
                                 >
                                   <ChevronDownIcon class="w-3.5 h-3.5 text-muted" />
                                 </Show>
-                                <FolderIcon class="w-3.5 h-3.5 text-muted" />
+                                <Show
+                                  when={group.isGeneral}
+                                  fallback={<FolderIcon class="w-3.5 h-3.5 text-muted" />}
+                                >
+                                  <ChatIcon class="w-3.5 h-3.5 text-muted" />
+                                </Show>
                                 <span class="truncate">{group.label}</span>
                               </span>
                               <Show when={isCollapsed()}>

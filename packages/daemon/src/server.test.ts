@@ -1445,4 +1445,104 @@ for (const entry of events) {
       rmSync(otherDirectory, { recursive: true, force: true });
     }
   });
+
+  test("creates General scratch workspace when workingDirectory is omitted and appends handoff on folder re-attach", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-general-ws-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    const targetProjectDir = join(tempDirectory, "attached-project");
+    mkdirSync(providersDirectory, { recursive: true });
+    mkdirSync(targetProjectDir, { recursive: true });
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const healthResponse = await fetch(`${daemon.url}/api/health`);
+      expect(healthResponse.status).toBe(200);
+      const healthJson = (await healthResponse.json()) as {
+        ok: boolean;
+        defaultScratchDirectory?: string;
+      };
+      expect(healthJson.defaultScratchDirectory).toBe(
+        join(tempDirectory, "workspaces", "default"),
+      );
+
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const createResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ title: "Quick general chat" }),
+      });
+      expect(createResponse.status).toBe(201);
+      const createdJson = (await createResponse.json()) as {
+        thread: { id: string; workingDirectory: string; activeBranchId: string };
+      };
+      expect(createdJson.thread.workingDirectory).toBe(
+        healthJson.defaultScratchDirectory!,
+      );
+
+      const appendResponse = await fetch(
+        `${daemon.url}/api/threads/${createdJson.thread.id}/nodes`,
+        {
+          method: "POST",
+          headers: {
+            Cookie: cookie,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            branchId: createdJson.thread.activeBranchId,
+            kind: "user_message",
+            profileId: "mock-acp",
+            payload: { text: "Draft notes before picking a repo" },
+          }),
+        },
+      );
+      expect(appendResponse.status).toBe(201);
+
+      const patchResponse = await fetch(
+        `${daemon.url}/api/threads/${createdJson.thread.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            Cookie: cookie,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ workingDirectory: targetProjectDir }),
+        },
+      );
+      expect(patchResponse.status).toBe(200);
+      const patchedJson = (await patchResponse.json()) as {
+        thread: { workingDirectory: string };
+      };
+      expect(patchedJson.thread.workingDirectory).toBe(targetProjectDir);
+
+      const nodesResponse = await fetch(
+        `${daemon.url}/api/threads/${createdJson.thread.id}/nodes`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(nodesResponse.status).toBe(200);
+      const nodesJson = (await nodesResponse.json()) as {
+        nodes: Array<{ kind: string; payload: Record<string, unknown> }>;
+      };
+      const handoff = nodesJson.nodes.find((node) => node.kind === "handoff_checkpoint");
+      expect(handoff).toBeDefined();
+      expect(handoff?.payload["directoryChanged"]).toBe(true);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

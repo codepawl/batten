@@ -1231,8 +1231,8 @@ export function SettingsView() {
 
           <SettingsSection title="Workspace">
             <SettingsRow
-              title="Default workspace folder"
-              description="Used automatically when you open a new thread."
+              title="Folder for general chats"
+              description="Optional default folder for new chats outside a project. Leave empty to use the built-in General workspace."
             >
               <Show when={currentDefaultFolder()}>
                 <span

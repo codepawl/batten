@@ -68,7 +68,7 @@ import { GuardClient } from "./guard-client";
 
 const CreateThreadBodySchema = z.object({
   title: z.string().min(1),
-  workingDirectory: z.string().min(1),
+  workingDirectory: z.string().trim().min(1).optional(),
   workspaceMode: WorkspaceModeSchema.optional(),
 });
 
@@ -633,6 +633,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const staticDir =
     options.staticDir ?? (existsSync(join(defaultStaticDir, "index.html")) ? defaultStaticDir : "");
   const settingsPath = join(dataDirectory, "settings.json");
+  const defaultScratchDirectory = resolve(join(dataDirectory, "workspaces", "default"));
   let currentSettings: AppSettings = loadAppSettings(settingsPath);
   const pickFolder = options.pickFolder ?? pickFolderNative;
 
@@ -899,6 +900,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           guardAvailable: guardClient.isAvailable(),
           providersCount: loadedProviders.profiles.length,
           drivers: driverRegistry.listKinds(),
+          defaultScratchDirectory,
         });
       }
 
@@ -1316,12 +1318,19 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!bodyResult.ok) {
           return reply({ error: bodyResult.error }, 400);
         }
+        const targetDirectory =
+          bodyResult.data.workingDirectory?.trim() ||
+          currentSettings.defaultWorkingDirectory?.trim() ||
+          defaultScratchDirectory;
+        if (resolve(targetDirectory) === defaultScratchDirectory) {
+          mkdirSync(defaultScratchDirectory, { recursive: true });
+        }
         const threadId = `thread-${randomUUID()}`;
         let lease;
         try {
           lease = workspaceManager.acquire({
             threadId,
-            workingDirectory: bodyResult.data.workingDirectory,
+            workingDirectory: targetDirectory,
             requestedMode: bodyResult.data.workspaceMode,
           });
         } catch (workspaceError) {
@@ -1364,7 +1373,105 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           if (!bodyResult.ok) {
             return reply({ error: bodyResult.error }, 400);
           }
-          const updated = store.updateThreadMetadata(threadId, bodyResult.data);
+          const existingThread = store.getThread(threadId);
+          if (!existingThread) {
+            return reply({ error: "thread_not_found" }, 404);
+          }
+          const patchPayload = { ...bodyResult.data };
+          if (
+            bodyResult.data.workingDirectory &&
+            resolve(bodyResult.data.workingDirectory) !==
+              resolve(existingThread.workingDirectory)
+          ) {
+            const nextDir = resolve(bodyResult.data.workingDirectory);
+            if (!existsSync(nextDir) || !statSync(nextDir).isDirectory()) {
+              return reply({ error: "directory_not_found" }, 400);
+            }
+            workspaceManager.release(threadId);
+            let lease;
+            try {
+              lease = workspaceManager.acquire({
+                threadId,
+                workingDirectory: nextDir,
+                requestedMode: existingThread.workspaceMode,
+              });
+            } catch (workspaceError) {
+              try {
+                workspaceManager.acquire({
+                  threadId,
+                  workingDirectory: existingThread.workingDirectory,
+                  requestedMode: existingThread.workspaceMode,
+                });
+              } catch {
+                // Best-effort restore of previous lease.
+              }
+              return reply(
+                {
+                  error:
+                    workspaceError instanceof Error
+                      ? workspaceError.message
+                      : String(workspaceError),
+                },
+                400,
+              );
+            }
+            for (const [key, instance] of activeInstances) {
+              if (key.startsWith(`${threadId}:`)) {
+                activeInstances.delete(key);
+                instanceLastActiveAt.delete(key);
+                await instance.dispose().catch(() => {});
+              }
+            }
+            for (const key of Array.from(hibernatedSessionIds.keys())) {
+              if (key.startsWith(`${threadId}:`)) {
+                hibernatedSessionIds.delete(key);
+              }
+            }
+            const existingBranchNodes = store.getBranchNodes(
+              threadId,
+              existingThread.activeBranchId,
+            );
+            if (existingBranchNodes.length > 0) {
+              const lastProfileNode = [...existingBranchNodes]
+                .reverse()
+                .find(
+                  (node) =>
+                    typeof node.profileId === "string" &&
+                    node.profileId.length > 0,
+                );
+              if (lastProfileNode && lastProfileNode.profileId) {
+                const bridgePacket = buildContextBridgePacket({
+                  store,
+                  threadId,
+                  sourceBranchId: existingThread.activeBranchId,
+                  sourceNodeId: lastProfileNode.id,
+                  sourceProfileId: lastProfileNode.profileId,
+                  targetProfileId: lastProfileNode.profileId,
+                  workingDirectory: lease.effectiveDirectory,
+                  includeGitDiff: true,
+                });
+                const handoffNode = store.appendNode({
+                  threadId,
+                  branchId: existingThread.activeBranchId,
+                  kind: "handoff_checkpoint",
+                  profileId: lastProfileNode.profileId,
+                  searchText: bridgePacket.goal,
+                  payload: {
+                    ...(bridgePacket as unknown as Record<string, unknown>),
+                    directoryChanged: true,
+                  },
+                });
+                broadcast({
+                  type: "handoff_created",
+                  threadId,
+                  branchId: existingThread.activeBranchId,
+                  node: handoffNode,
+                });
+              }
+            }
+            patchPayload.workingDirectory = lease.effectiveDirectory;
+          }
+          const updated = store.updateThreadMetadata(threadId, patchPayload);
           if (!updated) {
             return reply({ error: "thread_not_found" }, 404);
           }

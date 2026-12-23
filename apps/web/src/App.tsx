@@ -80,7 +80,17 @@ export function App() {
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", handleKeyDown));
+    const mobileQuery = window.matchMedia("(max-width: 767px)");
+    const handleViewportChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        battenStore.setState("sidebarOpen", false);
+      }
+    };
+    mobileQuery.addEventListener("change", handleViewportChange);
+    onCleanup(() => {
+      window.removeEventListener("keydown", handleKeyDown);
+      mobileQuery.removeEventListener("change", handleViewportChange);
+    });
   });
 
   return (

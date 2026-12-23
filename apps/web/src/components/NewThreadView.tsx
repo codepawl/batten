@@ -5,6 +5,7 @@ import { basenameOfPath, battenStore } from "../state/store";
 import {
   ArrowUpIcon,
   ChevronDownIcon,
+  CloseIcon,
   FolderIcon,
   PlugIcon,
   PlusIcon,
@@ -91,11 +92,13 @@ export function NewThreadView() {
     return "Select AI";
   });
 
+  const hasFolder = createMemo(() => battenStore.state.newThreadDirectory.trim().length > 0);
+
   const projectLabel = createMemo(() => {
-    if (battenStore.state.newThreadDirectory.trim()) {
+    if (hasFolder()) {
       return basenameOfPath(battenStore.state.newThreadDirectory);
     }
-    return "Choose folder";
+    return "Add folder";
   });
 
   return (
@@ -110,6 +113,7 @@ export function NewThreadView() {
           <textarea
             ref={textareaRef}
             rows={2}
+            aria-label="Message prompt"
             value={battenStore.state.composerDraft}
             onInput={(event) => {
               battenStore.setState("composerDraft", event.currentTarget.value);
@@ -143,19 +147,33 @@ export function NewThreadView() {
                 <PlusIcon class="w-4 h-4" />
               </button>
 
-              <div class="relative">
+              <div class="relative flex items-center gap-0.5">
                 <button
                   ref={projectButtonRef}
                   type="button"
-                  aria-label="Choose project folder"
+                  aria-label={hasFolder() ? "Change project folder" : "Add project folder"}
                   aria-busy={pickingFolder()}
                   disabled={pickingFolder()}
                   onClick={() => void handleChooseFolder()}
-                  class="rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                  class="h-7 rounded-pill px-2.5 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors disabled:opacity-60 whitespace-nowrap"
                 >
                   <FolderIcon class="w-3.5 h-3.5 text-muted" />
                   <span class="font-medium text-fg">{projectLabel()}</span>
                 </button>
+                <Show when={hasFolder()}>
+                  <button
+                    type="button"
+                    aria-label="Remove folder"
+                    title="Detach folder (General chat)"
+                    onClick={() => {
+                      battenStore.setState("newThreadDirectory", "");
+                      setProjectPickerOpen(false);
+                    }}
+                    class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+                  >
+                    <CloseIcon class="w-3 h-3" />
+                  </button>
+                </Show>
                 <Show when={projectPickerOpen()}>
                   <div
                     ref={projectMenuRef}

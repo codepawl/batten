@@ -161,7 +161,7 @@ export function fetchThreads(): Promise<{
 
 export function createThread(input: {
   title: string;
-  workingDirectory: string;
+  workingDirectory?: string;
   workspaceMode?: WorkspaceMode;
 }): Promise<{ thread: ThreadRecord; workspace: WorkspaceLease }> {
   return requestJson("/api/threads", {

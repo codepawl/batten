@@ -580,7 +580,11 @@ export function ChatCanvas() {
         >
           <For each={virtualizer.getVirtualItems()}>
             {(virtualRow) => {
-              const item = () => timelineItems()[virtualRow.index];
+              const item = createMemo(() => timelineItems()[virtualRow.index]);
+              const rowKey = createMemo(() => {
+                const current = item();
+                return current ? `${current.kind}:${current.id}` : "";
+              });
               return (
                 <div
                   data-index={virtualRow.index}
@@ -594,18 +598,19 @@ export function ChatCanvas() {
                   }}
                   class="pb-3.5"
                 >
-                  <Show when={item()}>
-                    {(resolved) => {
-                      const entry = resolved();
+                  <Show when={rowKey()} keyed>
+                    {(_key) => {
+                      const entry = item();
+                      if (!entry) return null;
                       if (entry.kind === "handoff") return renderHandoff(entry.node);
                       if (entry.kind === "user") return renderUser(entry.node);
                       if (entry.kind === "assistant_group") return renderAssistantGroup(entry);
                       return (
                         <div class="flex flex-col gap-2 max-w-[660px]">
                           <div class="text-[12px] text-muted">Working...</div>
-                          <Show when={entry.streaming.tools.length > 0}>
+                          <Show when={battenStore.state.streamingTurn?.tools.length}>
                             <div class="pl-4 flex flex-col gap-1">
-                              <For each={entry.streaming.tools}>
+                              <For each={battenStore.state.streamingTurn?.tools ?? []}>
                                 {(tool) => (
                                   <div class="rounded-control bg-code-bg px-3 py-1 flex items-center justify-between font-mono text-[11.5px]">
                                     <span class="text-fg truncate">
@@ -620,8 +625,8 @@ export function ChatCanvas() {
                               </For>
                             </div>
                           </Show>
-                          <Show when={entry.streaming.text}>
-                            <MarkdownBlock markdown={entry.streaming.text} />
+                          <Show when={battenStore.state.streamingTurn?.text}>
+                            {(streamingText) => <MarkdownBlock markdown={streamingText()} />}
                           </Show>
                         </div>
                       );
@@ -775,6 +780,7 @@ export function ChatCanvas() {
           <textarea
             ref={composerTextareaRef}
             rows={1}
+            aria-label="Message prompt"
             value={battenStore.state.composerDraft}
             onInput={(event) => {
               handleComposerInput(event.currentTarget.value);

@@ -155,6 +155,7 @@ export interface HealthResponse {
   guardAvailable: boolean;
   providersCount: number;
   drivers: string[];
+  defaultScratchDirectory?: string;
 }
 
 export interface McpDriftResponse {
