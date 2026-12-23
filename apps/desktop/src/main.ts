@@ -24,6 +24,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const bootStartedAt = Date.now();
 const MEMORY_RELEASE_CHANNEL = "batten:release-memory";
 const REQUEST_MEMORY_RELEASE_CHANNEL = "batten:request-memory-release";
+const WINDOW_MINIMIZE_CHANNEL = "batten:window-minimize";
+const WINDOW_TOGGLE_MAXIMIZE_CHANNEL = "batten:window-toggle-maximize";
+const WINDOW_CLOSE_CHANNEL = "batten:window-close";
+const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
+const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 
 try {
   const enableCache = (
@@ -141,6 +146,10 @@ function createMainWindow(handle: DaemonHandle): BrowserWindow {
     height: 860,
     minWidth: 960,
     minHeight: 620,
+    frame: false,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
     show: false,
     title: "batten",
     icon: existsSync(windowIconPath) ? windowIconPath : undefined,
@@ -185,6 +194,19 @@ function createMainWindow(handle: DaemonHandle): BrowserWindow {
   window.on("minimize", () => memoryReleaser.onHidden());
   window.on("show", () => memoryReleaser.onShown());
   window.on("restore", () => memoryReleaser.onShown());
+
+  const emitMaximizedState = (): void => {
+    if (!window.isDestroyed()) {
+      window.webContents.send(
+        WINDOW_MAXIMIZED_CHANGED_CHANNEL,
+        window.isMaximized() || window.isFullScreen(),
+      );
+    }
+  };
+  window.on("maximize", emitMaximizedState);
+  window.on("unmaximize", emitMaximizedState);
+  window.on("enter-full-screen", emitMaximizedState);
+  window.on("leave-full-screen", emitMaximizedState);
 
   window.on("close", (event) => {
     if (!isQuitting && !config.quitOnClose && tray !== null) {
@@ -248,6 +270,37 @@ if (!hasLock) {
   ipcMain.handle(REQUEST_MEMORY_RELEASE_CHANNEL, async () => {
     await releaseRendererMemory();
   });
+
+  ipcMain.handle(WINDOW_MINIMIZE_CHANNEL, () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.minimize();
+    }
+  });
+
+  ipcMain.handle(WINDOW_TOGGLE_MAXIMIZE_CHANNEL, () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+  });
+
+  ipcMain.handle(WINDOW_CLOSE_CHANNEL, () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
+  });
+
+  ipcMain.handle(WINDOW_IS_MAXIMIZED_CHANNEL, () =>
+    Boolean(
+      mainWindow &&
+        !mainWindow.isDestroyed() &&
+        (mainWindow.isMaximized() || mainWindow.isFullScreen()),
+    ),
+  );
 
   app.on("before-quit", (event) => {
     if (isQuitting && daemonHandle === null) {

@@ -8,6 +8,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CloseIcon,
   BattenMarkIcon,
   FolderIcon,
   InspectorIcon,
@@ -15,6 +16,9 @@ import {
   SearchIcon,
   SidebarIcon,
   TerminalIcon,
+  WindowMaximizeIcon,
+  WindowMinimizeIcon,
+  WindowRestoreIcon,
 } from "./Icons";
 
 type AppMenuCategoryId = "file" | "edit" | "view" | "help";
@@ -35,8 +39,8 @@ interface AppMenuCategory {
 
 export function Topbar() {
   const [activeSubmenu, setActiveSubmenu] = createSignal<AppMenuCategoryId | null>(null);
-  let moreButtonRef: HTMLButtonElement | undefined;
-  let moreMenuRef: HTMLDivElement | undefined;
+  const [isMaximized, setIsMaximized] = createSignal(false);
+  const isDesktop = () => Boolean(window.battenDesktop?.isDesktop);
   let appMenuButtonRef: HTMLButtonElement | undefined;
   let appMenuRef: HTMLDivElement | undefined;
 
@@ -46,14 +50,19 @@ export function Topbar() {
   };
 
   createEffect(() => {
-    if (!battenStore.state.moreMenuOpen) {
+    const desktopBridge = window.battenDesktop;
+    if (!desktopBridge?.isDesktop) {
       return;
     }
-    const cleanup = attachDismissHandlers(
-      () => [moreButtonRef, moreMenuRef],
-      () => battenStore.setState("moreMenuOpen", false),
-    );
-    onCleanup(cleanup);
+    void desktopBridge.isWindowMaximized?.().then((maximized) => {
+      setIsMaximized(Boolean(maximized));
+    });
+    const dispose = desktopBridge.onWindowMaximizedChange?.((maximized) => {
+      setIsMaximized(Boolean(maximized));
+    });
+    onCleanup(() => {
+      dispose?.();
+    });
   });
 
   createEffect(() => {
@@ -364,8 +373,8 @@ export function Topbar() {
   );
 
   return (
-    <header class="h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,470px)_minmax(0,1fr)] xl:items-center shrink-0 relative min-w-0">
-      <div class="flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
+    <header class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,470px)_minmax(0,1fr)] xl:items-center shrink-0 relative min-w-0">
+      <div class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
         <button
           ref={appMenuButtonRef}
           type="button"
@@ -510,7 +519,7 @@ export function Topbar() {
         aria-label="Search threads, files, or commands"
         title={searchPlaceholder()}
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class="h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
+        class="batten-window-no-drag h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
       >
         <div class="flex items-center gap-2 text-[12.5px] text-muted truncate min-w-0">
           <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
@@ -522,7 +531,7 @@ export function Topbar() {
         </span>
       </button>
 
-      <div class="flex items-center gap-0.5 sm:gap-1 xl:justify-end relative shrink-0">
+      <div class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 xl:justify-end relative shrink-0">
         <button
           type="button"
           aria-label="Open folder"
@@ -547,54 +556,46 @@ export function Topbar() {
           <TerminalIcon class="w-4 h-4" />
         </button>
         <Show when={activeThread()}>
-          <button
-            ref={moreButtonRef}
-            type="button"
-            aria-label="More options"
-            title="More"
-            aria-expanded={battenStore.state.moreMenuOpen}
-            onClick={() => {
-              const next = !battenStore.state.moreMenuOpen;
-              battenStore.closeAllPopovers(next ? "more" : undefined);
-              battenStore.setState("moreMenuOpen", next);
-            }}
-            class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-              battenStore.state.moreMenuOpen
-                ? "bg-surface-hover text-fg"
-                : "text-muted hover:text-fg hover:bg-surface-hover"
-            }`}
-          >
-            <MoreIcon class="w-4 h-4" />
-          </button>
-          <Show when={battenStore.state.moreMenuOpen}>
-            <div
-              ref={moreMenuRef}
-              class="absolute right-10 top-9 z-40 w-48 rounded-card bg-surface/95 backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
-            >
+          {(thread) => {
+            const isThreadMenuOpen = () =>
+              battenStore.state.contextMenu?.kind === "thread" &&
+              battenStore.state.contextMenu?.threadId === thread().id;
+            return (
               <button
                 type="button"
-                onClick={() => void handleExport("md")}
-                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+                aria-label="More options"
+                title="More"
+                aria-haspopup="menu"
+                aria-expanded={isThreadMenuOpen()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (isThreadMenuOpen()) {
+                    battenStore.setState("contextMenu", null);
+                    return;
+                  }
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const isGeneral = battenStore.isScratchDirectory(thread().workingDirectory);
+                  battenStore.closeAllPopovers();
+                  battenStore.setState("contextMenu", {
+                    kind: "thread",
+                    x: rect.right - 220,
+                    y: rect.bottom + 6,
+                    threadId: thread().id,
+                    projectDirectory: thread().workingDirectory,
+                    projectLabel: isGeneral ? "General" : basenameOfPath(thread().workingDirectory),
+                    isGeneral,
+                  });
+                }}
+                class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
+                  isThreadMenuOpen()
+                    ? "bg-surface-hover text-fg"
+                    : "text-muted hover:text-fg hover:bg-surface-hover"
+                }`}
               >
-                Export Markdown
+                <MoreIcon class="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => void handleExport("jsonl")}
-                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
-              >
-                Export JSONL
-              </button>
-              <button
-                type="button"
-                disabled={battenStore.state.nodes.length === 0}
-                onClick={openForkDialog}
-                class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 text-left text-fg transition-colors"
-              >
-                Fork thread
-              </button>
-            </div>
-          </Show>
+            );
+          }}
         </Show>
         <div class="hidden sm:block w-px h-4 bg-line mx-1" />
         <button
@@ -616,6 +617,43 @@ export function Topbar() {
         >
           <InspectorIcon class="w-4 h-4" />
         </button>
+        <Show when={isDesktop()}>
+          <div class="w-px h-4 bg-line mx-1" />
+          <div class="flex items-center gap-0.5">
+            <button
+              type="button"
+              aria-label="Minimize"
+              title="Minimize"
+              onClick={() => window.battenDesktop?.minimizeWindow?.()}
+              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+            >
+              <WindowMinimizeIcon class="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={isMaximized() ? "Restore" : "Maximize"}
+              title={isMaximized() ? "Restore" : "Maximize"}
+              onClick={() => window.battenDesktop?.toggleMaximizeWindow?.()}
+              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+            >
+              <Show
+                when={isMaximized()}
+                fallback={<WindowMaximizeIcon class="w-3.5 h-3.5" />}
+              >
+                <WindowRestoreIcon class="w-3.5 h-3.5" />
+              </Show>
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              title="Close"
+              onClick={() => window.battenDesktop?.closeWindow?.()}
+              class="w-7 h-7 rounded-control text-muted hover:bg-bad hover:text-action-fg flex items-center justify-center transition-colors"
+            >
+              <CloseIcon class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </Show>
       </div>
     </header>
   );

@@ -1,6 +1,6 @@
 import { formatModelDisplayName, formatProviderDisplayName } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { searchNodes } from "../lib/api";
+import { exportThread, searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
@@ -22,6 +22,7 @@ import {
   CopyIcon,
   CornerDownRightIcon,
   EditIcon,
+  ExportIcon,
   EyeIcon,
   FileIcon,
   FolderIcon,
@@ -1570,14 +1571,17 @@ export function ConfirmModal() {
 export function ContextMenus() {
   const menu = () => battenStore.state.contextMenu;
   const [copySubmenuOpen, setCopySubmenuOpen] = createSignal(false);
+  const [exportSubmenuOpen, setExportSubmenuOpen] = createSignal(false);
   const closeMenu = () => {
     setCopySubmenuOpen(false);
+    setExportSubmenuOpen(false);
     battenStore.setState("contextMenu", null);
   };
 
   createEffect(() => {
     const activeMenu = menu();
     setCopySubmenuOpen(false);
+    setExportSubmenuOpen(false);
     if (!activeMenu) {
       return;
     }
@@ -1640,6 +1644,22 @@ export function ContextMenus() {
           closeMenu();
           void navigator.clipboard?.writeText(value);
           battenStore.showToast(toastLabel);
+        };
+        const downloadExport = async (threadId: string, format: "md" | "jsonl") => {
+          closeMenu();
+          try {
+            const content = await exportThread(threadId, format);
+            const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `${threadId}.${format}`;
+            link.click();
+            URL.revokeObjectURL(url);
+            battenStore.showToast(`Exported .${format}`);
+          } catch (error) {
+            battenStore.showToast(error instanceof Error ? error.message : "Export failed");
+          }
         };
 
         return (
@@ -1742,14 +1762,20 @@ export function ContextMenus() {
                       <div class="flex flex-col gap-0.5 pt-0.5">
                         <div
                           class="relative"
-                          onMouseEnter={() => setCopySubmenuOpen(true)}
+                          onMouseEnter={() => {
+                            setExportSubmenuOpen(false);
+                            setCopySubmenuOpen(true);
+                          }}
                           onMouseLeave={() => setCopySubmenuOpen(false)}
                         >
                           <button
                             type="button"
                             aria-haspopup="menu"
                             aria-expanded={copySubmenuOpen()}
-                            onClick={() => setCopySubmenuOpen(!copySubmenuOpen())}
+                            onClick={() => {
+                              setExportSubmenuOpen(false);
+                              setCopySubmenuOpen(!copySubmenuOpen());
+                            }}
                             class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
                               copySubmenuOpen() ? "bg-surface-2" : "hover:bg-surface-2"
                             }`}
@@ -1804,6 +1830,63 @@ export function ContextMenus() {
                                     Project Path
                                   </button>
                                 </Show>
+                              </div>
+                            </div>
+                          </Show>
+                        </div>
+
+                        <div
+                          class="relative"
+                          onMouseEnter={() => {
+                            setCopySubmenuOpen(false);
+                            setExportSubmenuOpen(true);
+                          }}
+                          onMouseLeave={() => setExportSubmenuOpen(false)}
+                        >
+                          <button
+                            type="button"
+                            aria-haspopup="menu"
+                            aria-expanded={exportSubmenuOpen()}
+                            onClick={() => {
+                              setCopySubmenuOpen(false);
+                              setExportSubmenuOpen(!exportSubmenuOpen());
+                            }}
+                            class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
+                              exportSubmenuOpen() ? "bg-surface-2" : "hover:bg-surface-2"
+                            }`}
+                          >
+                            <span class="flex items-center gap-2.5">
+                              <ExportIcon class="w-4 h-4 text-muted" />
+                              <span>Export</span>
+                            </span>
+                            <ChevronRightIcon class="w-3.5 h-3.5 text-muted" />
+                          </button>
+                          <Show when={exportSubmenuOpen()}>
+                            <div
+                              class={`absolute top-0 z-10 ${
+                                submenuFlipLeft() ? "right-full pr-3" : "left-full pl-3"
+                              }`}
+                            >
+                              <div
+                                role="menu"
+                                class="w-[192px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => void downloadExport(threadId, "md")}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                >
+                                  Export Markdown
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => void downloadExport(threadId, "jsonl")}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                >
+                                  Export JSONL
+                                </button>
                               </div>
                             </div>
                           </Show>

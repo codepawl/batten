@@ -407,6 +407,14 @@ dialog::backdrop {
     color: var(--info);
     font-weight: 600;
   }
+
+  .batten-window-drag {
+    -webkit-app-region: drag;
+  }
+
+  .batten-window-no-drag {
+    -webkit-app-region: no-drag;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

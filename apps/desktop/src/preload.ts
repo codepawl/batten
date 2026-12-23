@@ -2,6 +2,11 @@ import { contextBridge, ipcRenderer } from "electron";
 
 const MEMORY_RELEASE_CHANNEL = "batten:release-memory";
 const REQUEST_MEMORY_RELEASE_CHANNEL = "batten:request-memory-release";
+const WINDOW_MINIMIZE_CHANNEL = "batten:window-minimize";
+const WINDOW_TOGGLE_MAXIMIZE_CHANNEL = "batten:window-toggle-maximize";
+const WINDOW_CLOSE_CHANNEL = "batten:window-close";
+const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
+const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 
 contextBridge.exposeInMainWorld("battenDesktop", {
   isDesktop: true,
@@ -17,5 +22,26 @@ contextBridge.exposeInMainWorld("battenDesktop", {
   },
   requestMemoryRelease(): Promise<void> {
     return ipcRenderer.invoke(REQUEST_MEMORY_RELEASE_CHANNEL) as Promise<void>;
+  },
+  minimizeWindow(): Promise<void> {
+    return ipcRenderer.invoke(WINDOW_MINIMIZE_CHANNEL) as Promise<void>;
+  },
+  toggleMaximizeWindow(): Promise<void> {
+    return ipcRenderer.invoke(WINDOW_TOGGLE_MAXIMIZE_CHANNEL) as Promise<void>;
+  },
+  closeWindow(): Promise<void> {
+    return ipcRenderer.invoke(WINDOW_CLOSE_CHANNEL) as Promise<void>;
+  },
+  isWindowMaximized(): Promise<boolean> {
+    return ipcRenderer.invoke(WINDOW_IS_MAXIMIZED_CHANNEL) as Promise<boolean>;
+  },
+  onWindowMaximizedChange(callback: (maximized: boolean) => void): () => void {
+    const listener = (_event: unknown, maximized: boolean): void => {
+      callback(Boolean(maximized));
+    };
+    ipcRenderer.on(WINDOW_MAXIMIZED_CHANGED_CHANNEL, listener);
+    return () => {
+      ipcRenderer.removeListener(WINDOW_MAXIMIZED_CHANGED_CHANNEL, listener);
+    };
   },
 });

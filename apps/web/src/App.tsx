@@ -24,6 +24,11 @@ declare global {
       platform: string;
       onMemoryRelease: (callback: () => void) => () => void;
       requestMemoryRelease: () => Promise<void>;
+      minimizeWindow?: () => Promise<void>;
+      toggleMaximizeWindow?: () => Promise<void>;
+      closeWindow?: () => Promise<void>;
+      isWindowMaximized?: () => Promise<boolean>;
+      onWindowMaximizedChange?: (callback: (maximized: boolean) => void) => () => void;
     };
   }
 }
