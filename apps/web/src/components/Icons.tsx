@@ -110,7 +110,13 @@ export const RetryIcon = (props: IconProps) => (
 );
 
 export const ForkIcon = (props: IconProps) => (
-  <Svg class={props.class}><line x1="6" x2="6" y1="3" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></Svg>
+  <Svg class={props.class}>
+    <path d="M4 9.5V4.5h5" />
+    <path d="M20 9.5V4.5h-5" />
+    <path d="M12 20v-7.5" />
+    <path d="M12 12.5 4 4.5" />
+    <path d="M12 12.5 20 4.5" />
+  </Svg>
 );
 
 export const UndoIcon = (props: IconProps) => (
