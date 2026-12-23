@@ -8,16 +8,17 @@ import {
   AlertTriangleIcon,
   ArrowLeftIcon,
   CheckCircleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
   CollapseAllIcon,
   DiffIcon,
-  FileIcon,
-  FileOpenIcon,
   RetryIcon,
   SparkleIcon,
   SubagentIcon,
   UndoIcon,
 } from "./Icons";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { TastePanel } from "./TastePanel";
 import { LatencyPlot } from "./UsageChart";
@@ -412,23 +413,25 @@ export function InspectorPane() {
                         <button
                           type="button"
                           aria-expanded={!isCollapsed()}
+                          data-revealed={!isCollapsed() ? "true" : "false"}
                           onClick={() =>
                             setCollapsedFiles((previous) => ({
                               ...previous,
                               [file.filePath]: !previous[file.filePath],
                             }))
                           }
-                          class="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                          class="batten-reveal-host flex items-center gap-1.5 min-w-0 max-w-full text-left"
                         >
-                          <Show
-                            when={!isCollapsed()}
-                            fallback={<FileIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
-                          >
-                            <FileOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                          </Show>
+                          <FileTypeIcon path={file.filePath} class="w-3.5 h-3.5 shrink-0" />
                           <span class="font-mono text-[11.5px] font-medium text-fg truncate">
                             {file.filePath}
                           </span>
+                          <Show
+                            when={!isCollapsed()}
+                            fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />}
+                          >
+                            <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
+                          </Show>
                         </button>
                         <div class="flex items-center gap-2 shrink-0">
                           <span class="font-mono text-[11px] text-ok">+{file.additions}</span>

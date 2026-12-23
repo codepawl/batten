@@ -276,6 +276,26 @@ dialog::backdrop {
 .batten-shell-tone-muted { color: var(--muted); }
 .batten-shell-tone-plain { color: var(--fg); }
 
+.batten-file-tone-typescript { color: var(--info); }
+.batten-file-tone-react_ts { color: var(--info); }
+.batten-file-tone-javascript { color: var(--warn); }
+.batten-file-tone-react_js { color: var(--warn); }
+.batten-file-tone-json { color: var(--syn-number); }
+.batten-file-tone-markdown { color: var(--info); }
+.batten-file-tone-rust { color: var(--syn-keyword); }
+.batten-file-tone-python { color: var(--syn-fn); }
+.batten-file-tone-css { color: var(--syn-prop); }
+.batten-file-tone-html { color: var(--syn-keyword); }
+.batten-file-tone-shell { color: var(--ok); }
+.batten-file-tone-config { color: var(--syn-prop); }
+.batten-file-tone-database { color: var(--syn-prop); }
+.batten-file-tone-image { color: var(--ok); }
+.batten-file-tone-media { color: var(--syn-prop); }
+.batten-file-tone-archive { color: var(--warn); }
+.batten-file-tone-lock { color: var(--subtle); }
+.batten-file-tone-code { color: var(--syn-fn); }
+.batten-file-tone-generic { color: var(--subtle); }
+
 .batten-tool-code {
   --shiki-background: transparent;
 }

@@ -43,6 +43,7 @@ import {
   UndoIcon,
 } from "./Icons";
 import { AskingPanel } from "./AskingPanel";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PromptComposer } from "./PromptComposer";
 import { ProviderLogo, resolveModelBrand } from "./ProviderLogo";
@@ -599,10 +600,10 @@ export function ChatCanvas() {
               <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${isErrorStatus ? "text-bad" : "text-info"}`} />
             </Show>
             <Show when={isEdit}>
-              <EditIcon class="w-3.5 h-3.5 shrink-0 text-ok" />
+              <FileTypeIcon path={tool.diff!.filePath} class="w-3.5 h-3.5 shrink-0" />
             </Show>
             <Show when={isRead}>
-              <FileIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
+              <FileTypeIcon path={displayTarget} class="w-3.5 h-3.5 shrink-0" />
             </Show>
             <Show when={isSearch}>
               <GlobeIcon class="w-3.5 h-3.5 shrink-0 text-info" />
@@ -610,41 +611,41 @@ export function ChatCanvas() {
             <Show when={!isCommand && !isEdit && !isRead && !isSearch}>
               <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
             </Show>
-            <span class="truncate min-w-0 flex items-center gap-1.5">
+            <span class="truncate min-w-0 inline-flex items-baseline gap-1.5 leading-snug">
               <Show when={isCommand}>
-                <span class={`font-sans text-[12.5px] shrink-0 ${isErrorStatus ? "text-bad" : "text-muted"}`}>
+                <span class={`font-sans text-[12.5px] leading-snug shrink-0 ${isErrorStatus ? "text-bad" : "text-muted"}`}>
                   {isErrorStatus ? "Command failed" : "Ran"}
                 </span>
-                <span class="font-mono text-[12px] text-fg/85 truncate" title={displayTarget}>
+                <span class="font-mono text-[12px] leading-snug text-fg/85 truncate" title={displayTarget}>
                   {displayTarget}
                 </span>
               </Show>
               <Show when={isRead}>
-                <span class="font-sans text-[12.5px] text-muted shrink-0">Read</span>
-                <span class="font-mono text-[12px] text-fg/85 truncate" title={displayTarget}>
+                <span class="font-sans text-[12.5px] leading-snug text-muted shrink-0">Read</span>
+                <span class="font-mono text-[12px] leading-snug text-fg/85 truncate" title={displayTarget}>
                   {shortTarget}
                 </span>
               </Show>
               <Show when={isEdit && tool.diff}>
-                <span class="font-sans text-[12.5px] text-muted shrink-0">
+                <span class="font-sans text-[12.5px] leading-snug text-muted shrink-0">
                   {tool.diff!.deletions === 0 && tool.diff!.additions > 0 ? "Created" : "Edited"}
                 </span>
                 <span
-                  class="font-mono text-[12px] text-fg/85 truncate"
+                  class="font-mono text-[12px] leading-snug text-fg/85 truncate"
                   title={tool.diff!.filePath}
                 >
                   {formatDisplayPath(tool.diff!.filePath, activeThread()?.workingDirectory)}
                 </span>
-                <span class="font-mono text-[11.5px] text-ok shrink-0">+{tool.diff!.additions}</span>
-                <span class="font-mono text-[11.5px] text-bad shrink-0">-{tool.diff!.deletions}</span>
+                <span class="font-mono text-[11.5px] leading-snug text-ok shrink-0">+{tool.diff!.additions}</span>
+                <span class="font-mono text-[11.5px] leading-snug text-bad shrink-0">-{tool.diff!.deletions}</span>
               </Show>
               <Show when={isSearch}>
-                <span class="font-sans text-[12.5px] truncate">
+                <span class="font-sans text-[12.5px] leading-snug truncate">
                   Searched the web for &ldquo;{displayTarget}&rdquo;
                 </span>
               </Show>
               <Show when={!isCommand && !isRead && !isEdit && !isSearch}>
-                <span class="font-mono text-[12px] text-fg/85 truncate" title={displayTarget}>
+                <span class="font-mono text-[12px] leading-snug text-fg/85 truncate" title={displayTarget}>
                   {displayTarget}
                 </span>
               </Show>
@@ -1496,8 +1497,11 @@ export function ChatCanvas() {
                                           when={!isRunning()}
                                           fallback={<SpinnerIcon class="w-3.5 h-3.5 text-info shrink-0" />}
                                         >
-                                          <Show when={category() === "file_edit"}>
-                                            <EditIcon class="w-3.5 h-3.5 text-ok shrink-0" />
+                                          <Show when={category() === "file_edit" || category() === "file_read"}>
+                                            <FileTypeIcon
+                                              path={summarizeToolTarget(tool.arguments) || tool.summary}
+                                              class="w-3.5 h-3.5 shrink-0"
+                                            />
                                           </Show>
                                           <Show when={category() === "command"}>
                                             <TerminalIcon class="w-3.5 h-3.5 text-info shrink-0" />
@@ -1505,16 +1509,15 @@ export function ChatCanvas() {
                                           <Show when={category() === "web_search"}>
                                             <GlobeIcon class="w-3.5 h-3.5 text-info shrink-0" />
                                           </Show>
-                                          <Show when={category() === "file_read"}>
-                                            <FileIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
-                                          </Show>
                                           <Show when={category() === "other" || category() === "mcp"}>
                                             <TerminalIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
                                           </Show>
                                         </Show>
-                                        <span class="text-[12px] text-muted shrink-0">{verb()}</span>
-                                        <span class="font-mono text-[11.5px] text-fg/85 truncate min-w-0">
-                                          {summarizeToolTarget(tool.arguments) || tool.summary}
+                                        <span class="inline-flex items-baseline gap-1.5 min-w-0 flex-1 leading-snug">
+                                          <span class="text-[12px] leading-snug text-muted shrink-0">{verb()}</span>
+                                          <span class="font-mono text-[11.5px] leading-snug text-fg/85 truncate min-w-0">
+                                            {summarizeToolTarget(tool.arguments) || tool.summary}
+                                          </span>
                                         </span>
                                       </div>
                                       <span

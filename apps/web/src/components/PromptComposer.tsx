@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { fetchWorkspaceEntries, pickFolder } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
+import { getFileTokenSvgInner } from "../lib/file-icons";
 import {
   buildHighlightParts,
   type PromptTokenKind,
@@ -25,13 +26,13 @@ import {
   ChevronDownIcon,
   CloseIcon,
   CornerDownRightIcon,
-  FileIcon,
   FolderIcon,
   PaperclipIcon,
   PlugIcon,
   PlusIcon,
   SlashSquareIcon,
 } from "./Icons";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { ModelEffortPopover } from "./Overlays";
 import { ProviderLogo } from "./ProviderLogo";
 
@@ -112,7 +113,7 @@ function createTokenElement(kind: PromptTokenKind, value: string, label: string)
   iconSvg.setAttribute("stroke-linecap", "round");
   iconSvg.setAttribute("stroke-linejoin", "round");
   iconSvg.setAttribute("aria-hidden", "true");
-  iconSvg.innerHTML = TOKEN_ICON_PATHS[kind];
+  iconSvg.innerHTML = kind === "file" ? getFileTokenSvgInner(value || label) : TOKEN_ICON_PATHS[kind];
 
   const labelNode = document.createElement("span");
   labelNode.textContent = label;
@@ -837,7 +838,7 @@ export function PromptComposer(props: {
                         : "border-line bg-surface-2 text-fg"
                     }`}
                   >
-                    <FileIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                    <FileTypeIcon path={attachment.name} class="w-3.5 h-3.5 shrink-0" />
                     <div class="flex flex-col min-w-0 leading-tight">
                       <span class="truncate font-medium">{attachment.name}</span>
                       <span class="text-[11px] text-subtle">
@@ -1153,7 +1154,7 @@ export function PromptComposer(props: {
                         <FolderIcon class="w-3.5 h-3.5 text-warn shrink-0" />
                       </Show>
                       <Show when={item.group === "Files & Folders" && item.kind === "file"}>
-                        <FileIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                        <FileTypeIcon path={item.value || item.label} class="w-3.5 h-3.5 shrink-0" />
                       </Show>
                       <Show when={item.group === "Conversations"}>
                         <ChatIcon class="w-3.5 h-3.5 text-muted shrink-0" />
