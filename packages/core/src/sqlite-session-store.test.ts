@@ -269,6 +269,24 @@ describe("SqliteSessionStore", () => {
       expect(futureSummary.totals.turns).toBe(0);
       expect(futureSummary.byProvider).toHaveLength(0);
       expect(futureSummary.recent).toHaveLength(0);
+
+      const hourlySummary = store.summarizeUsage({
+        bucketGranularity: "hour",
+        bucketCount: 24,
+      });
+      expect(hourlySummary.series).toHaveLength(24);
+      const latestHourly = hourlySummary.series[hourlySummary.series.length - 1]!;
+      expect(latestHourly.turns).toBe(3);
+      expect(latestHourly.totalTokens).toBe(2150);
+      expect(latestHourly.avgDurationMs).toBe(1200);
+      expect(hourlySummary.series[0]?.turns).toBe(0);
+
+      const dailySummary = store.summarizeUsage({
+        bucketGranularity: "day",
+        bucketCount: 7,
+      });
+      expect(dailySummary.series).toHaveLength(7);
+      expect(dailySummary.series[dailySummary.series.length - 1]?.turns).toBe(3);
     } finally {
       store.close();
     }

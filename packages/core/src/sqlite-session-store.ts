@@ -109,6 +109,15 @@ export interface RecentUsageEntry {
   createdAt: string;
 }
 
+export interface UsageTimeBucket {
+  bucketStartIso: string;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  avgDurationMs: number | null;
+}
+
 export interface UsageSummary {
   totals: {
     turns: number;
@@ -118,6 +127,7 @@ export interface UsageSummary {
     totalTokens: number;
     threadsCount: number;
   };
+  series: UsageTimeBucket[];
   byProvider: ProviderUsageSummary[];
   recent: RecentUsageEntry[];
 }
@@ -824,8 +834,18 @@ export class SqliteSessionStore {
     return lines.join("\n");
   }
 
-  summarizeUsage(options?: { sinceIso?: string; recentLimit?: number }): UsageSummary {
+  summarizeUsage(options?: {
+    sinceIso?: string;
+    recentLimit?: number;
+    bucketGranularity?: "hour" | "day";
+    bucketCount?: number;
+    nowMs?: number;
+  }): UsageSummary {
     const recentLimit = Math.max(1, Math.min(100, Math.trunc(options?.recentLimit ?? 25)));
+    const granularity: "hour" | "day" = options?.bucketGranularity ?? "day";
+    const stepMs = granularity === "hour" ? 3_600_000 : 86_400_000;
+    const referenceNowMs = options?.nowMs ?? Date.now();
+    const endBucketMs = Math.floor(referenceNowMs / stepMs) * stepMs;
     const hasSince = Boolean(options?.sinceIso && options.sinceIso.trim().length > 0);
     const query = hasSince
       ? `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
@@ -871,6 +891,34 @@ export class SqliteSessionStore {
     const providersMap = new Map<string, ProviderAccumulator>();
     const recent: RecentUsageEntry[] = [];
 
+    let earliestRowMs = endBucketMs;
+    for (const row of rows) {
+      const parsedMs = Date.parse(row.created_at);
+      if (Number.isFinite(parsedMs) && parsedMs < earliestRowMs) {
+        earliestRowMs = parsedMs;
+      }
+    }
+    const requestedCount = options?.bucketCount;
+    const bucketCount =
+      typeof requestedCount === "number" && Number.isFinite(requestedCount) && requestedCount > 0
+        ? Math.max(1, Math.min(90, Math.trunc(requestedCount)))
+        : granularity === "hour"
+          ? 24
+          : Math.max(
+              7,
+              Math.min(30, Math.floor((endBucketMs - Math.floor(earliestRowMs / stepMs) * stepMs) / stepMs) + 1),
+            );
+    const startBucketMs = endBucketMs - (bucketCount - 1) * stepMs;
+    const bucketAccumulators = Array.from({ length: bucketCount }, (_, index) => ({
+      bucketStartIso: new Date(startBucketMs + index * stepMs).toISOString(),
+      turns: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      durationSum: 0,
+      durationCount: 0,
+    }));
+
     for (const row of rows) {
       let payload: Record<string, unknown> = {};
       try {
@@ -913,6 +961,22 @@ export class SqliteSessionStore {
       totalInput += inputTokens;
       totalOutput += outputTokens;
       totalCached += cachedTokens;
+
+      const rowTimestampMs = Date.parse(row.created_at);
+      if (Number.isFinite(rowTimestampMs)) {
+        const bucketIndex = Math.floor((rowTimestampMs - startBucketMs) / stepMs);
+        if (bucketIndex >= 0 && bucketIndex < bucketAccumulators.length) {
+          const targetBucket = bucketAccumulators[bucketIndex]!;
+          targetBucket.turns += 1;
+          targetBucket.inputTokens += inputTokens;
+          targetBucket.outputTokens += outputTokens;
+          targetBucket.totalTokens += turnTotalTokens;
+          if (durationMs !== null) {
+            targetBucket.durationSum += durationMs;
+            targetBucket.durationCount += 1;
+          }
+        }
+      }
 
       let accumulator = providersMap.get(profileId);
       if (!accumulator) {
@@ -995,6 +1059,16 @@ export class SqliteSessionStore {
       }))
       .sort((first, second) => second.totalTokens - first.totalTokens || second.turns - first.turns);
 
+    const series: UsageTimeBucket[] = bucketAccumulators.map((bucket) => ({
+      bucketStartIso: bucket.bucketStartIso,
+      turns: bucket.turns,
+      inputTokens: bucket.inputTokens,
+      outputTokens: bucket.outputTokens,
+      totalTokens: bucket.totalTokens,
+      avgDurationMs:
+        bucket.durationCount > 0 ? Math.round(bucket.durationSum / bucket.durationCount) : null,
+    }));
+
     return {
       totals: {
         turns: totalTurns,
@@ -1004,6 +1078,7 @@ export class SqliteSessionStore {
         totalTokens: totalInput + totalOutput,
         threadsCount: threadIds.size,
       },
+      series,
       byProvider,
       recent,
     };

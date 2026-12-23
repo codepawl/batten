@@ -293,6 +293,15 @@ export interface ProviderQuotaSnapshot {
   fetchedAt: string;
 }
 
+export interface UsageTimeBucket {
+  bucketStartIso: string;
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  avgDurationMs: number | null;
+}
+
 export interface UsageReport {
   window: UsageWindow;
   sinceIso: string | null;
@@ -304,6 +313,7 @@ export interface UsageReport {
     totalTokens: number;
     threadsCount: number;
   };
+  series?: UsageTimeBucket[];
   quotas?: ProviderQuotaSnapshot[];
   providers: ProviderUsageItem[];
   recent: RecentUsageItem[];

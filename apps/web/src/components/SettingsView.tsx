@@ -33,6 +33,7 @@ import {
   UndoIcon,
 } from "./Icons";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
+import { ActivityPlot } from "./UsageChart";
 
 type TemplateChoice = "antigravity" | "codex" | "claude" | "local";
 
@@ -1231,6 +1232,12 @@ export function SettingsView() {
                       </div>
                     }
                   >
+                    <Show when={(report().series ?? []).length > 0}>
+                      <ActivityPlot
+                        series={report().series!}
+                        window={battenStore.state.usageWindow}
+                      />
+                    </Show>
                     <Show
                       when={filteredUsageRecent().length > 0}
                       fallback={

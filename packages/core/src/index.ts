@@ -33,6 +33,7 @@ export {
   type SearchHit,
   type ThreadRecord,
   type UsageSummary,
+  type UsageTimeBucket,
 } from "./sqlite-session-store";
 export {
   TraceBus,

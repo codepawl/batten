@@ -1058,7 +1058,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             ? Math.max(1, Math.min(100, Math.trunc(limitParam)))
             : 25;
 
-        const summary = store.summarizeUsage({ sinceIso, recentLimit });
+        const summary = store.summarizeUsage({
+          sinceIso,
+          recentLimit,
+          bucketGranularity: usageWindow === "24h" ? "hour" : "day",
+          bucketCount: usageWindow === "24h" ? 24 : usageWindow === "7d" ? 7 : usageWindow === "30d" ? 30 : undefined,
+          nowMs,
+        });
         const snapshot = loadProviderSnapshot();
         const forceRefresh = requestUrl.searchParams.get("refresh") === "true";
         const quotas = await getProviderQuotas(snapshot.statuses, forceRefresh);
@@ -1118,6 +1124,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           window: usageWindow,
           sinceIso: sinceIso ?? null,
           totals: summary.totals,
+          series: summary.series,
           quotas,
           providers,
           recent: summary.recent,

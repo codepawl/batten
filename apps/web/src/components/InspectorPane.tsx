@@ -10,6 +10,7 @@ import {
   FileOpenIcon,
   UndoIcon,
 } from "./Icons";
+import { LatencyPlot } from "./UsageChart";
 
 export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
@@ -334,25 +335,53 @@ export function InspectorPane() {
 
         <Show when={battenStore.state.inspectorTab === "trace"}>
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
+            <LatencyPlot traces={battenStore.state.traces} />
             <Show
               when={battenStore.state.traces.length > 0}
               fallback={<div class="text-[12.5px] text-subtle p-2">No trace events yet</div>}
             >
-              <For each={[...battenStore.state.traces].reverse().slice(0, 60)}>
-                {(entry) => (
-                  <div class="rounded-control bg-code-bg px-2.5 py-1.5 font-mono text-[11px] flex flex-col gap-0.5">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-fg font-medium">{entry.kind}</span>
-                      <span class="text-subtle">
-                        {entry.durationMs !== undefined ? `${entry.durationMs}ms` : ""}
-                      </span>
-                    </div>
-                    <div class="text-muted truncate">
-                      {[entry.outcome, entry.rule, entry.detail, entry.error].filter(Boolean).join(" | ")}
-                    </div>
-                  </div>
-                )}
-              </For>
+              {(() => {
+                const visibleTraces = createMemo(() =>
+                  [...battenStore.state.traces].reverse().slice(0, 60),
+                );
+                const maxTraceMs = createMemo(() =>
+                  Math.max(
+                    1,
+                    ...visibleTraces().map((trace) =>
+                      typeof trace.durationMs === "number" ? trace.durationMs : 0,
+                    ),
+                  ),
+                );
+                return (
+                  <For each={visibleTraces()}>
+                    {(entry) => (
+                      <div class="rounded-control bg-code-bg px-2.5 py-1.5 font-mono text-[11px] flex flex-col gap-1">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-fg font-medium">{entry.kind}</span>
+                          <span class="text-subtle tabular-nums">
+                            {entry.durationMs !== undefined ? `${entry.durationMs}ms` : ""}
+                          </span>
+                        </div>
+                        <Show when={entry.durationMs !== undefined && entry.durationMs > 0}>
+                          <div class="h-1 w-full rounded-pill bg-surface-2 overflow-hidden">
+                            <div
+                              class="h-full rounded-pill bg-fg/25"
+                              style={{
+                                width: `${Math.max(4, Math.min(100, (entry.durationMs! / maxTraceMs()) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                        </Show>
+                        <div class="text-muted truncate">
+                          {[entry.outcome, entry.rule, entry.detail, entry.error]
+                            .filter(Boolean)
+                            .join(" | ")}
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                );
+              })()}
             </Show>
           </div>
         </Show>
