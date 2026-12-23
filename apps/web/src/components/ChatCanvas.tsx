@@ -26,6 +26,7 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { PromptComposer } from "./PromptComposer";
 import { TerminalDrawer } from "./TerminalDrawer";
 import { TurnRail, type TurnRailEntry } from "./TurnRail";
+import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import {
   parseAssistantQuestion,
   type ParsedQuestionPrompt,
@@ -191,19 +192,29 @@ export function ChatCanvas() {
         continue;
       }
       const nextItem = items[index + 1];
-      const diffCount =
-        nextItem && nextItem.kind === "assistant_group" ? nextItem.diffs.length : 0;
-      const toolCount =
-        nextItem && nextItem.kind === "assistant_group" ? nextItem.toolCalls.length : 0;
+      const assistantGroup =
+        nextItem && nextItem.kind === "assistant_group" ? nextItem : null;
+      const diffCount = assistantGroup ? assistantGroup.diffs.length : 0;
+      const toolCount = assistantGroup ? assistantGroup.toolCalls.length : 0;
+      const assistantMarkdown = assistantGroup?.assistantNode
+        ? String(assistantGroup.assistantNode.payload["text"] ?? "")
+        : "";
+      const hasError = assistantGroup
+        ? assistantGroup.toolCalls.some(
+            (tool) => tool.status === "error" || tool.status === "blocked",
+          )
+        : false;
       const rawText = String(current.node.payload["text"] ?? "").trim().replace(/\s+/g, " ");
       entries.push({
         turnNumber: entries.length + 1,
         timelineIndex: index,
         nodeId: current.node.id,
         preview: rawText,
+        assistantPreview: summarizeMarkdownPreview(assistantMarkdown),
         hasDiff: diffCount > 0,
         diffCount,
         toolCount,
+        hasError,
       });
     }
     return entries;
@@ -580,17 +591,18 @@ export function ChatCanvas() {
         <TurnRail
           entries={turnRailEntries}
           activeTurnIndex={activeTurnIndex}
+          bookmarkedNodeIds={() =>
+            battenStore.getThreadTurnBookmarks(battenStore.state.activeThreadId)
+          }
           onJumpToTurn={handleJumpToTurn}
-          onJumpTop={() => {
-            if (scrollElementRef) {
-              scrollElementRef.scrollTo({ top: 0, behavior: "smooth" });
-            }
-          }}
-          onJumpBottom={() => {
-            if (scrollElementRef) {
-              scrollElementRef.scrollTo({ top: scrollElementRef.scrollHeight, behavior: "smooth" });
-              setShowJumpToBottom(false);
-            }
+          onToggleBookmark={(nodeId) =>
+            battenStore.toggleTurnBookmark(battenStore.state.activeThreadId, nodeId)
+          }
+          onCopyPrompt={copyText}
+          onOpenDiff={(timelineIndex, nodeId) => {
+            handleJumpToTurn(timelineIndex, nodeId);
+            battenStore.setState("inspectorOpen", true);
+            battenStore.setState("inspectorTab", "diff");
           }}
         />
 

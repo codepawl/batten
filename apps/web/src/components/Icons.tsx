@@ -284,3 +284,18 @@ export const AtSignIcon = (props: IconProps) => (
 export const SlashSquareIcon = (props: IconProps) => (
   <Svg class={props.class}><rect x="3" y="3" width="18" height="18" rx="4" /><path d="m15 9-6 6" /></Svg>
 );
+
+export const BookmarkIcon = (props: IconProps & { filled?: boolean }) => (
+  <svg
+    class={props.class ?? "w-4 h-4 shrink-0"}
+    viewBox="0 0 24 24"
+    fill={props.filled ? "currentColor" : "none"}
+    stroke="currentColor"
+    stroke-width={1.75}
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+  </svg>
+);

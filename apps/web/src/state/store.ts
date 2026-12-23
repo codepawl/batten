@@ -138,6 +138,7 @@ export interface BattenState {
   installedSkills: SkillEntry[];
   composerAttachments: ComposerAttachment[];
   pinnedProjectKeys: string[];
+  bookmarkedTurnNodeIdsByThread: Record<string, string[]>;
   dismissedQuestionNodeIds: Record<string, boolean>;
   cmdkOpen: boolean;
   recordingShortcut: boolean;
@@ -280,6 +281,27 @@ function createBattenStore() {
           : [];
       } catch {
         return [];
+      }
+    })(),
+    bookmarkedTurnNodeIdsByThread: (() => {
+      try {
+        const raw = localStorage.getItem("batten-turn-bookmarks");
+        if (!raw) {
+          return {};
+        }
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return {};
+        }
+        const result: Record<string, string[]> = {};
+        for (const [threadId, nodeList] of Object.entries(parsed as Record<string, unknown>)) {
+          if (Array.isArray(nodeList)) {
+            result[threadId] = nodeList.filter((entry): entry is string => typeof entry === "string");
+          }
+        }
+        return result;
+      } catch {
+        return {};
       }
     })(),
     dismissedQuestionNodeIds: {},
@@ -602,6 +624,37 @@ function createBattenStore() {
 
   const dismissQuestionNode = (nodeId: string): void => {
     setState("dismissedQuestionNodeIds", nodeId, true);
+  };
+
+  const getThreadTurnBookmarks = (threadId: string | null): string[] => {
+    if (!threadId) {
+      return [];
+    }
+    return state.bookmarkedTurnNodeIdsByThread[threadId] ?? [];
+  };
+
+  const toggleTurnBookmark = (threadId: string | null, nodeId: string): void => {
+    if (!threadId) {
+      return;
+    }
+    const existing = state.bookmarkedTurnNodeIdsByThread[threadId] ?? [];
+    const isBookmarked = existing.includes(nodeId);
+    const nextList = isBookmarked
+      ? existing.filter((entry) => entry !== nodeId)
+      : [...existing, nodeId];
+    setState("bookmarkedTurnNodeIdsByThread", threadId, nextList);
+    try {
+      const snapshot: Record<string, string[]> = {};
+      for (const [key, list] of Object.entries(state.bookmarkedTurnNodeIdsByThread)) {
+        if (list.length > 0) {
+          snapshot[key] = list;
+        }
+      }
+      localStorage.setItem("batten-turn-bookmarks", JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage quota errors.
+    }
+    showToast(isBookmarked ? "Bookmark removed" : "Turn bookmarked");
   };
 
   const togglePinProject = (projectKey: string): void => {
@@ -1961,6 +2014,8 @@ function createBattenStore() {
     handleThreadPatch,
     handleThreadDelete,
     togglePinProject,
+    getThreadTurnBookmarks,
+    toggleTurnBookmark,
     dismissQuestionNode,
     toggleThreadUnread,
     stopThreadTurn,
