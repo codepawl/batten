@@ -889,6 +889,7 @@ export function CommandPalette() {
   let searchInputRef: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
   const [searchHits, setSearchHits] = createSignal<SearchHit[]>([]);
+  const [activeIndex, setActiveIndex] = createSignal(0);
 
   createEffect(() => {
     if (!dialogRef) {
@@ -897,6 +898,7 @@ export function CommandPalette() {
     if (battenStore.state.cmdkOpen) {
       setQuery("");
       setSearchHits([]);
+      setActiveIndex(0);
       if (!dialogRef.open) {
         dialogRef.showModal();
       }
@@ -906,6 +908,11 @@ export function CommandPalette() {
     } else if (dialogRef.open) {
       dialogRef.close();
     }
+  });
+
+  createEffect(() => {
+    void query();
+    setActiveIndex(0);
   });
 
   createEffect(() => {
@@ -1034,6 +1041,89 @@ export function CommandPalette() {
 
   const closePalette = () => battenStore.setState("cmdkOpen", false);
 
+  const selectableItems = createMemo(() => {
+    const items: Array<{ key: string; run: () => void }> = [];
+    for (const thread of matchingThreads()) {
+      items.push({
+        key: `thread:${thread.id}`,
+        run: () => {
+          closePalette();
+          void battenStore.openThread(thread.id);
+        },
+      });
+    }
+    for (const hit of searchHits()) {
+      items.push({
+        key: `hit:${hit.threadId}:${hit.nodeId}`,
+        run: () => {
+          closePalette();
+          void battenStore.openThread(hit.threadId, { branchId: hit.branchId });
+        },
+      });
+    }
+    for (const [directory] of uniqueProjects()) {
+      items.push({
+        key: `project:${directory}`,
+        run: () => {
+          closePalette();
+          battenStore.openNewThread(directory);
+        },
+      });
+    }
+    for (const command of paletteCommands()) {
+      if (!command.disabled) {
+        items.push({
+          key: `cmd:${command.id}`,
+          run: () => {
+            closePalette();
+            command.run();
+          },
+        });
+      }
+    }
+    return items;
+  });
+
+  const indexByKey = createMemo(() => {
+    const map = new Map<string, number>();
+    selectableItems().forEach((item, index) => {
+      map.set(item.key, index);
+    });
+    return map;
+  });
+
+  createEffect(() => {
+    const count = selectableItems().length;
+    if (count === 0) {
+      setActiveIndex(0);
+    } else if (activeIndex() >= count) {
+      setActiveIndex(count - 1);
+    }
+  });
+
+  const handleSearchKeyDown = (event: KeyboardEvent) => {
+    const items = selectableItems();
+    if (event.key === "ArrowDown" && items.length > 0) {
+      event.preventDefault();
+      const next = (activeIndex() + 1) % items.length;
+      setActiveIndex(next);
+      dialogRef?.querySelector(`[data-cmdk-index="${next}"]`)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (event.key === "ArrowUp" && items.length > 0) {
+      event.preventDefault();
+      const next = (activeIndex() - 1 + items.length) % items.length;
+      setActiveIndex(next);
+      dialogRef?.querySelector(`[data-cmdk-index="${next}"]`)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (event.key === "Enter" && items.length > 0) {
+      event.preventDefault();
+      const selected = items[activeIndex()] ?? items[0];
+      selected?.run();
+    }
+  };
+
   createEffect(() => {
     if (!dialogRef || !battenStore.state.cmdkOpen) {
       return;
@@ -1061,6 +1151,7 @@ export function CommandPalette() {
             autofocus
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={handleSearchKeyDown}
             placeholder="Search threads, projects, or commands..."
             class="w-full bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none"
           />
@@ -1075,42 +1166,72 @@ export function CommandPalette() {
       </div>
 
       <div class="p-2 flex flex-col gap-3 max-h-[420px] overflow-y-auto">
+        <Show when={query().trim().length > 0 && selectableItems().length === 0}>
+          <div class="px-3 py-6 text-center text-[12.5px] text-subtle">
+            No matching threads, projects, or commands
+          </div>
+        </Show>
+
         <Show when={matchingThreads().length > 0 || searchHits().length > 0}>
           <div class="flex flex-col gap-0.5">
             <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Threads &amp; Messages</div>
             <For each={matchingThreads()}>
-              {(thread) => (
-                <button
-                  type="button"
-                  onClick={() => {
-                    closePalette();
-                    void battenStore.openThread(thread.id);
-                  }}
-                  class="w-full px-2.5 py-2 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2 text-[13px] text-fg transition-colors"
-                >
-                  <span class="truncate font-medium">{thread.title}</span>
-                  <span class="font-mono text-[11.5px] text-muted shrink-0">
-                    {basenameOfPath(thread.workingDirectory)}
-                  </span>
-                </button>
-              )}
+              {(thread) => {
+                const itemIndex = () => indexByKey().get(`thread:${thread.id}`) ?? -1;
+                return (
+                  <button
+                    type="button"
+                    data-cmdk-index={itemIndex()}
+                    onMouseEnter={() => {
+                      if (itemIndex() >= 0) {
+                        setActiveIndex(itemIndex());
+                      }
+                    }}
+                    onClick={() => {
+                      closePalette();
+                      void battenStore.openThread(thread.id);
+                    }}
+                    class={`w-full px-2.5 py-2 rounded-control flex items-center justify-between gap-2 text-[13px] text-fg transition-colors ${
+                      activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-hover"
+                    }`}
+                  >
+                    <span class="truncate font-medium">{thread.title}</span>
+                    <span class="font-mono text-[11.5px] text-muted shrink-0">
+                      {basenameOfPath(thread.workingDirectory)}
+                    </span>
+                  </button>
+                );
+              }}
             </For>
             <For each={searchHits()}>
-              {(hit) => (
-                <button
-                  type="button"
-                  onClick={() => {
-                    closePalette();
-                    void battenStore.openThread(hit.threadId, { branchId: hit.branchId });
-                  }}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2 text-[12.5px] text-muted hover:text-fg transition-colors"
-                >
-                  <span class="truncate">{hit.snippet}</span>
-                  <span class="font-mono text-[11px] text-subtle shrink-0">
-                    {SEARCH_KIND_LABELS[hit.kind] ?? "Note"}
-                  </span>
-                </button>
-              )}
+              {(hit) => {
+                const itemIndex = () => indexByKey().get(`hit:${hit.threadId}:${hit.nodeId}`) ?? -1;
+                return (
+                  <button
+                    type="button"
+                    data-cmdk-index={itemIndex()}
+                    onMouseEnter={() => {
+                      if (itemIndex() >= 0) {
+                        setActiveIndex(itemIndex());
+                      }
+                    }}
+                    onClick={() => {
+                      closePalette();
+                      void battenStore.openThread(hit.threadId, { branchId: hit.branchId });
+                    }}
+                    class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-[12.5px] transition-colors ${
+                      activeIndex() === itemIndex()
+                        ? "bg-surface-hover text-fg"
+                        : "text-muted hover:bg-surface-hover hover:text-fg"
+                    }`}
+                  >
+                    <span class="truncate">{hit.snippet}</span>
+                    <span class="font-mono text-[11px] text-subtle shrink-0">
+                      {SEARCH_KIND_LABELS[hit.kind] ?? "Note"}
+                    </span>
+                  </button>
+                );
+              }}
             </For>
           </div>
         </Show>
@@ -1119,24 +1240,35 @@ export function CommandPalette() {
           <div class="flex flex-col gap-0.5">
             <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Projects</div>
             <For each={uniqueProjects()}>
-              {([directory, count]) => (
-                <button
-                  type="button"
-                  onClick={() => {
-                    closePalette();
-                    battenStore.openNewThread(directory);
-                  }}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-[13px] text-fg transition-colors"
-                >
-                  <span class="flex items-center gap-2.5 truncate">
-                    <FolderIcon class="w-3.5 h-3.5 text-muted" />
-                    <span class="truncate">{basenameOfPath(directory)}</span>
-                  </span>
-                  <span class="text-[11.5px] text-muted shrink-0">
-                    {count} {count === 1 ? "thread" : "threads"}
-                  </span>
-                </button>
-              )}
+              {([directory, count]) => {
+                const itemIndex = () => indexByKey().get(`project:${directory}`) ?? -1;
+                return (
+                  <button
+                    type="button"
+                    data-cmdk-index={itemIndex()}
+                    onMouseEnter={() => {
+                      if (itemIndex() >= 0) {
+                        setActiveIndex(itemIndex());
+                      }
+                    }}
+                    onClick={() => {
+                      closePalette();
+                      battenStore.openNewThread(directory);
+                    }}
+                    class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-[13px] text-fg transition-colors ${
+                      activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
+                    }`}
+                  >
+                    <span class="flex items-center gap-2.5 truncate">
+                      <FolderIcon class="w-3.5 h-3.5 text-muted" />
+                      <span class="truncate">{basenameOfPath(directory)}</span>
+                    </span>
+                    <span class="text-[11.5px] text-muted shrink-0">
+                      {count} {count === 1 ? "thread" : "threads"}
+                    </span>
+                  </button>
+                );
+              }}
             </For>
           </div>
         </Show>
@@ -1145,25 +1277,39 @@ export function CommandPalette() {
           <div class="flex flex-col gap-0.5">
             <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Commands</div>
             <For each={paletteCommands()}>
-              {(command) => (
-                <button
-                  type="button"
-                  disabled={command.disabled}
-                  onClick={() => {
-                    closePalette();
-                    command.run();
-                  }}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center justify-between text-[13px] text-fg transition-colors"
-                >
-                  <span class="flex items-center gap-2.5">
-                    {command.icon()}
-                    <span>{command.label}</span>
-                  </span>
-                  <Show when={command.hint}>
-                    <span class="font-mono text-[11px] text-subtle">{command.hint}</span>
-                  </Show>
-                </button>
-              )}
+              {(command) => {
+                const itemIndex = () =>
+                  command.disabled ? -1 : (indexByKey().get(`cmd:${command.id}`) ?? -1);
+                return (
+                  <button
+                    type="button"
+                    disabled={command.disabled}
+                    data-cmdk-index={itemIndex() >= 0 ? itemIndex() : undefined}
+                    onMouseEnter={() => {
+                      if (itemIndex() >= 0) {
+                        setActiveIndex(itemIndex());
+                      }
+                    }}
+                    onClick={() => {
+                      closePalette();
+                      command.run();
+                    }}
+                    class={`w-full px-2.5 py-1.5 rounded-control disabled:opacity-40 flex items-center justify-between text-[13px] text-fg transition-colors ${
+                      itemIndex() >= 0 && activeIndex() === itemIndex()
+                        ? "bg-surface-hover"
+                        : "hover:bg-surface-2"
+                    }`}
+                  >
+                    <span class="flex items-center gap-2.5">
+                      {command.icon()}
+                      <span>{command.label}</span>
+                    </span>
+                    <Show when={command.hint}>
+                      <span class="font-mono text-[11px] text-subtle">{command.hint}</span>
+                    </Show>
+                  </button>
+                );
+              }}
             </For>
           </div>
         </Show>

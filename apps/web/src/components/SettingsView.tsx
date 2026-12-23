@@ -1260,7 +1260,7 @@ export function SettingsView() {
                                             <Show when={!bucket.disabled}>
                                               <div class="h-1.5 w-full rounded-pill bg-surface-2 overflow-hidden">
                                                 <div
-                                                  class={`h-full rounded-pill transition-all duration-300 ${
+                                                  class={`h-full rounded-pill transition-[width] duration-300 ${
                                                     bucket.remainingPercent === 0
                                                       ? "bg-bad"
                                                       : "bg-action"
@@ -1320,7 +1320,7 @@ export function SettingsView() {
                           {(provider) => (
                             <div
                               data-quota-status="not_configured"
-                              class="py-2.5 px-3 rounded-control flex items-center justify-between gap-3 opacity-75 hover:opacity-100 hover:bg-surface-2/60 transition-all"
+                              class="py-2.5 px-3 rounded-control flex items-center justify-between gap-3 opacity-75 hover:opacity-100 hover:bg-surface-2/60 transition-[opacity,background-color]"
                             >
                               <div class="flex items-center gap-3 min-w-0">
                                 <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">

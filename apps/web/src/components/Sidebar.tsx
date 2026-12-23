@@ -316,7 +316,7 @@ export function Sidebar() {
                                 >
                                   <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                                 </Show>
-                                <span class="truncate">{group.label}</span>
+                                <span class="truncate" title={group.label}>{group.label}</span>
                                 <Show when={isProjectPinned()}>
                                   <PinIcon class="w-3 h-3 text-subtle shrink-0" />
                                 </Show>
@@ -422,7 +422,7 @@ export function Sidebar() {
                                             onClick={() => void battenStore.openThread(thread.id)}
                                             class="flex-1 min-w-0 pl-[30px] pr-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
                                           >
-                                            <span class="truncate">{thread.title}</span>
+                                            <span class="truncate" title={thread.title}>{thread.title}</span>
                                             <span
                                               class={`items-center gap-1.5 shrink-0 ${
                                                 isThreadMenuOpen()
@@ -529,7 +529,7 @@ export function Sidebar() {
                                                     : "text-muted hover:text-fg hover:bg-surface-hover"
                                                 }`}
                                               >
-                                                <span class="truncate">{branch.label}</span>
+                                                <span class="truncate" title={branch.label}>{branch.label}</span>
                                               </button>
                                             )}
                                           </For>

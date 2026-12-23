@@ -1342,7 +1342,7 @@ export function PromptComposer(props: {
                   aria-label="Stop streaming"
                   title="Stop generating"
                   onClick={() => void battenStore.stopActiveTurn()}
-                  class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-all"
+                  class="w-7 h-7 rounded-pill bg-action text-action-fg flex items-center justify-center hover:opacity-90 transition-opacity"
                 >
                   <span class="w-2.5 h-2.5 bg-action-fg rounded-[2px]" />
                 </button>

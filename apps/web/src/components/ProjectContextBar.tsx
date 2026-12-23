@@ -323,7 +323,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
       </div>
 
       <Show when={hasProject() && projectInfo()?.isGitRepo}>
-        <div class="relative inline-flex items-center">
+        <div class="sm:relative inline-flex items-center">
           <button
             ref={branchButtonRef}
             type="button"
@@ -355,7 +355,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
           <Show when={branchMenuOpen()}>
             <div
               ref={branchMenuRef}
-              class={`absolute ${popoverPositionClass()} left-0 z-40 w-[264px] max-w-[calc(100vw-32px)] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5`}
+              class={`absolute ${popoverPositionClass()} left-2 sm:left-0 z-40 w-[264px] max-w-[calc(100vw-32px)] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5`}
             >
               <div class="px-2.5 py-1.5 flex items-center gap-2 text-[11.5px] text-subtle">
                 <FolderIcon class="w-3.5 h-3.5 shrink-0" />

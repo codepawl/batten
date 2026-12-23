@@ -210,7 +210,7 @@ export function TurnRail(props: {
                   }`}
                 >
                   <span
-                    class={`rounded-pill transition-all duration-150 ${widthClass()} ${heightClass()} ${tickColorClass(
+                    class={`rounded-pill transition-[width,height,background-color] duration-150 ${widthClass()} ${heightClass()} ${tickColorClass(
                       entry,
                       distance(),
                       isActive(),

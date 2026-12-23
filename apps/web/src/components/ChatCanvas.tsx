@@ -401,6 +401,7 @@ export function ChatCanvas() {
   const renderHandoff = (node: SessionNode) => {
     const isExpanded = () => Boolean(expandedHandoffs()[node.id]);
     const sourceId = String(node.payload["sourceProfileId"] ?? "");
+    const targetId = String(node.payload["targetProfileId"] ?? "");
     const goal = String(node.payload["goal"] ?? "");
     const changed = Array.isArray(node.payload["changedFiles"])
       ? (node.payload["changedFiles"] as string[])
@@ -415,15 +416,20 @@ export function ChatCanvas() {
           onClick={() =>
             setExpandedHandoffs((previous) => ({ ...previous, [node.id]: !previous[node.id] }))
           }
-          class="batten-reveal-host w-full rounded-card bg-surface-2 hover:bg-surface-hover px-3.5 py-2 flex items-center justify-between text-[12.5px] text-muted transition-colors"
+          class="batten-reveal-host w-full rounded-card bg-surface-2 hover:bg-surface-hover px-3.5 py-2 flex items-center justify-between gap-2 text-[12.5px] text-muted transition-colors"
         >
-          <span class="flex items-center gap-2">
+          <span class="truncate text-left">
+            Continued from {providerDisplayName(sourceId)}
+            <Show when={targetId && targetId !== sourceId}>
+              <span class="text-subtle"> → {providerDisplayName(targetId)}</span>
+            </Show>
+          </span>
+          <span class="flex items-center gap-1 text-[11.5px] text-subtle shrink-0">
+            <span class="batten-hover-reveal">Summary</span>
             <Show when={isExpanded()} fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}>
               <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
             </Show>
-            <span>Continued from {providerDisplayName(sourceId)}</span>
           </span>
-          <span class="batten-hover-reveal text-[11.5px] text-subtle">Summary</span>
         </button>
         <Show when={isExpanded()}>
           <div class="rounded-card border border-line bg-code-bg p-3 text-[12px] flex flex-col gap-2">

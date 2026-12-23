@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -181,6 +182,14 @@ export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
     const rawPath = line.slice(3).trim();
     const renamedParts = rawPath.split(" -> ");
     const filePath = (renamedParts[renamedParts.length - 1] ?? rawPath).replaceAll("\\", "/");
+    if (
+      filePath === ".worktrees" ||
+      filePath === ".worktrees/" ||
+      filePath.startsWith(".worktrees/") ||
+      filePath.endsWith("/")
+    ) {
+      continue;
+    }
     const status = mapPorcelainStatus(statusCode);
     let rawPatch = diffMap.get(filePath) ?? "";
 
@@ -188,6 +197,9 @@ export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
       const fullPath = resolve(repoRoot, filePath);
       if (existsSync(fullPath)) {
         try {
+          if (statSync(fullPath).isDirectory()) {
+            continue;
+          }
           const content = readFileSync(fullPath, "utf8");
           const synthetic = content
             .split(/\r?\n/)

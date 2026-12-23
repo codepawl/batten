@@ -116,10 +116,13 @@ describe("WorkspaceManager", () => {
 
       writeFileSync(join(repoDir, "README.md"), "# demo\nline-two\n", "utf8");
       writeFileSync(join(repoDir, "extra.txt"), "hello\nworld\n", "utf8");
+      mkdirSync(join(repoDir, ".worktrees", "batten-thread-nested"), { recursive: true });
+      writeFileSync(join(repoDir, ".worktrees", "batten-thread-nested", "temp.txt"), "ignored\n", "utf8");
 
       const report = collectLiveDiff(repoDir);
       expect(report.isGitRepo).toBe(true);
       expect(report.files.length).toBe(2);
+      expect(report.files.some((entry) => entry.filePath.includes(".worktrees"))).toBe(false);
       expect(report.totalAdditions).toBeGreaterThanOrEqual(3);
 
       const reverted = manager.undoFile("git-diff-1", "README.md");

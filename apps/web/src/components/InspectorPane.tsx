@@ -482,7 +482,7 @@ export function InspectorPane() {
                               const isDel = line.startsWith("-");
                               return (
                                 <div
-                                  class={`px-3 whitespace-pre ${
+                                  class={`px-3 whitespace-pre-wrap break-words ${
                                     isHunk
                                       ? "text-subtle"
                                       : isAdd

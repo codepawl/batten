@@ -503,7 +503,7 @@ export function ActivityPlot(props: { series: UsageTimeBucket[]; window: UsageWi
                         stroke: "var(--surface)",
                       }}
                       stroke-width="2"
-                      class="transition-all duration-150"
+                      class="transition-[r,opacity] duration-150"
                     />
                   )}
                 </For>
