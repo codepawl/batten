@@ -65,6 +65,7 @@ import type {
   ProjectInspection,
   ProjectListEntry,
   ProviderCatalogResponse,
+  QuotedReplyState,
   ReasoningEffort,
   RuntimeProfile,
   SessionNode,
@@ -129,6 +130,7 @@ export interface BattenState {
   terminalLines: TerminalLine[];
   activeTerminalExecId: string | null;
   composerDraft: string;
+  quotedReply: QuotedReplyState | null;
   selectedProfileId: string;
   selectedModel: string;
   selectedEffort: ReasoningEffort;
@@ -288,6 +290,7 @@ function createBattenStore() {
     terminalLines: [],
     activeTerminalExecId: null,
     composerDraft: "",
+    quotedReply: null,
     selectedProfileId: "",
     selectedModel: "",
     selectedEffort: "medium",
@@ -854,6 +857,7 @@ function createBattenStore() {
     setState("activeBranchId", branchId ?? null);
     if (previousThreadId !== threadId) {
       setState("latestVerify", null);
+      setState("quotedReply", null);
       if (state.streamingTurn && state.streamingTurn.threadId !== threadId) {
         setState("streamingTurn", null);
       }
@@ -898,6 +902,7 @@ function createBattenStore() {
     setState("activeBranchId", null);
     setState("nodes", []);
     setState("liveDiff", null);
+    setState("quotedReply", null);
     setState("inspectorOpen", false);
     setState("contextMenu", null);
     setState("modelPopoverOpen", false);
@@ -1361,6 +1366,7 @@ function createBattenStore() {
     }
     if (rawDraftText === "/clear") {
       setState("composerDraft", "");
+      setState("quotedReply", null);
       clearComposerAttachments();
       return;
     }
@@ -1405,6 +1411,8 @@ function createBattenStore() {
       return;
     }
 
+    const pendingQuote = explicitText ? null : state.quotedReply;
+    const quotePrefix = pendingQuote ? `> ${pendingQuote.preview}\n\n` : "";
     const attachmentRefs = pendingAttachments
       .filter((entry) => Boolean(entry.stagedPath))
       .map((entry) =>
@@ -1412,7 +1420,7 @@ function createBattenStore() {
           ? `[Attached image: ${entry.stagedPath}]`
           : `[Attached file: ${entry.stagedPath}]`,
       );
-    const promptText = [rawDraftText, ...attachmentRefs].filter(Boolean).join("\n\n");
+    const promptText = [quotePrefix + rawDraftText, ...attachmentRefs].filter(Boolean).join("\n\n");
 
     if (!state.selectedProfileId) {
       showToast("Connect an AI provider in Settings first");
@@ -1422,12 +1430,14 @@ function createBattenStore() {
     if (state.streamingTurn && state.view === "thread") {
       setState("queuedPrompts", (previous) => [...previous, promptText]);
       setState("composerDraft", "");
+      setState("quotedReply", null);
       clearComposerAttachments();
       return;
     }
 
     const savedAttachments = [...pendingAttachments];
     setState("composerDraft", "");
+    setState("quotedReply", null);
     clearComposerAttachments(false);
 
     if (state.view === "new-thread" || !state.activeThreadId) {
@@ -1514,6 +1524,9 @@ function createBattenStore() {
         }
         setState("streamingTurn", null);
         setState("composerDraft", rawDraftText);
+        if (pendingQuote) {
+          setState("quotedReply", pendingQuote);
+        }
         if (savedAttachments.length > 0) {
           setState("composerAttachments", savedAttachments);
         }
@@ -1582,6 +1595,13 @@ function createBattenStore() {
         }),
       );
       setState("streamingTurn", null);
+      setState("composerDraft", rawDraftText);
+      if (pendingQuote) {
+        setState("quotedReply", pendingQuote);
+      }
+      if (savedAttachments.length > 0) {
+        setState("composerAttachments", savedAttachments);
+      }
       showToast(error instanceof Error ? error.message : "Failed to send prompt");
     }
   };

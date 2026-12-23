@@ -532,6 +532,12 @@ export interface ComposerAttachment {
   error: string | null;
 }
 
+export interface QuotedReplyState {
+  nodeId: string;
+  preview: string;
+  rawText: string;
+}
+
 export interface ForkModalState {
   threadId: string;
   fromNodeId: string;

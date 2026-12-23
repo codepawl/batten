@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
+import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo } from "./ProviderLogo";
@@ -2005,19 +2006,17 @@ export function ContextMenus() {
 
                   const quoteInReply = () => {
                     closeMenu();
-                    const snippet = messageText.trim().slice(0, 240);
-                    if (!snippet) {
+                    const selectedText = window.getSelection()?.toString().trim() ?? "";
+                    const previewSource = selectedText || messageText;
+                    const preview = summarizeMarkdownPreview(previewSource, 240);
+                    if (!preview) {
                       return;
                     }
-                    const quoteBlock = snippet
-                      .split(/\r?\n/)
-                      .map((line) => `> ${line}`)
-                      .join("\n");
-                    const existing = battenStore.state.composerDraft.trim();
-                    battenStore.setState(
-                      "composerDraft",
-                      existing ? `${existing}\n\n${quoteBlock}\n\n` : `${quoteBlock}\n\n`,
-                    );
+                    battenStore.setState("quotedReply", {
+                      nodeId: messageNodeId,
+                      preview,
+                      rawText: selectedText || messageText.trim(),
+                    });
                     queueMicrotask(() => {
                       const editor = document.querySelector<HTMLElement>(
                         '[contenteditable="true"][role="textbox"]',

@@ -97,6 +97,10 @@ export const CopyIcon = (props: IconProps) => (
   <Svg class={props.class}><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></Svg>
 );
 
+export const CornerDownRightIcon = (props: IconProps) => (
+  <Svg class={props.class}><polyline points="15 10 20 15 15 20" /><path d="M4 4v7a4 4 0 0 0 4 4h12" /></Svg>
+);
+
 export const EditIcon = (props: IconProps) => (
   <Svg class={props.class}><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" /></Svg>
 );

@@ -13,6 +13,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   CopyIcon,
+  CornerDownRightIcon,
   EditIcon,
   FileIcon,
   ForkIcon,
@@ -384,12 +385,27 @@ export function ChatCanvas() {
     );
   };
 
+  const splitLeadingQuote = (rawText: string): { quote: string | null; body: string } => {
+    const matched = /^> ([^\n]+)\n\n([\s\S]+)$/.exec(rawText);
+    if (!matched) {
+      return { quote: null, body: rawText };
+    }
+    return { quote: matched[1]!.trim(), body: matched[2]! };
+  };
+
   const renderUser = (node: SessionNode) => {
     const text = String(node.payload["text"] ?? "");
+    const parsed = splitLeadingQuote(text);
     return (
       <div class="group self-end max-w-[82%] sm:max-w-[540px] flex flex-col items-end gap-1 ml-auto">
+        <Show when={parsed.quote}>
+          <div class="flex items-start gap-1.5 px-2.5 py-0.5 text-[12px] text-subtle max-w-full">
+            <CornerDownRightIcon class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span class="line-clamp-2 break-words leading-snug">{parsed.quote}</span>
+          </div>
+        </Show>
         <div class="rounded-plate bg-surface-2 px-4 py-2.5 text-[13.5px] leading-normal text-fg whitespace-pre-wrap break-words">
-          {text}
+          {parsed.body}
         </div>
         <div class="flex items-center gap-2 px-1 text-[11.5px] text-subtle opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
           <span class="tabular-nums">{formatTimeShort(node.createdAt)}</span>
@@ -397,7 +413,7 @@ export function ChatCanvas() {
             type="button"
             aria-label="Copy"
             title="Copy"
-            onClick={() => copyText(text)}
+            onClick={() => copyText(parsed.body)}
             class="w-6 h-6 rounded-control hover:bg-surface-2 hover:text-fg flex items-center justify-center transition-colors"
           >
             <CopyIcon class="w-3.5 h-3.5" />
@@ -407,7 +423,13 @@ export function ChatCanvas() {
             aria-label="Edit"
             title="Edit"
             onClick={() => {
-              battenStore.setState("composerDraft", text);
+              battenStore.setState("composerDraft", parsed.body);
+              battenStore.setState(
+                "quotedReply",
+                parsed.quote
+                  ? { nodeId: node.id, preview: parsed.quote, rawText: parsed.quote }
+                  : null,
+              );
               queueMicrotask(focusComposerEditor);
               battenStore.showToast("Loaded into composer");
             }}

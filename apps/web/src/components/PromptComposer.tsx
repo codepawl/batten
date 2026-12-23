@@ -24,6 +24,7 @@ import {
   ChatIcon,
   ChevronDownIcon,
   CloseIcon,
+  CornerDownRightIcon,
   FileIcon,
   FolderIcon,
   PaperclipIcon,
@@ -798,6 +799,28 @@ export function PromptComposer(props: {
       />
 
       {props.topBanner}
+
+      <Show when={battenStore.state.quotedReply}>
+        {(quote) => (
+          <div class="mx-2 mt-2 rounded-control bg-surface-2/75 px-3 py-2 flex items-start justify-between gap-2.5 text-[12px]">
+            <div class="flex items-start gap-2 min-w-0 flex-1">
+              <CornerDownRightIcon class="w-3.5 h-3.5 text-muted shrink-0 mt-0.5" />
+              <span class="text-muted line-clamp-2 break-words leading-snug">
+                {quote().preview}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="Remove quote"
+              title="Remove quote"
+              onClick={() => battenStore.setState("quotedReply", null)}
+              class="w-5 h-5 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
+            >
+              <CloseIcon class="w-3 h-3" />
+            </button>
+          </div>
+        )}
+      </Show>
 
       <Show when={battenStore.state.composerAttachments.length > 0}>
         <div class="px-3.5 pt-3 pb-1 flex flex-wrap items-center gap-2">
