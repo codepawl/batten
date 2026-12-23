@@ -300,6 +300,29 @@ export interface UsageTimeBucket {
   outputTokens: number;
   totalTokens: number;
   avgDurationMs: number | null;
+  byProvider?: Record<string, { tokens: number; turns: number }>;
+  byModel?: Record<string, { tokens: number; turns: number }>;
+}
+
+export interface TopThreadUsage {
+  threadId: string;
+  title: string;
+  profileId: string;
+  turns: number;
+  totalTokens: number;
+  sharePercent: number;
+}
+
+export interface ToolActivityBucket {
+  bucketStartIso: string;
+  total: number;
+  byTool: Record<string, number>;
+}
+
+export interface ToolActivitySummary {
+  totalCalls: number;
+  topTools: Array<{ name: string; calls: number }>;
+  series: ToolActivityBucket[];
 }
 
 export interface UsageReport {
@@ -314,6 +337,8 @@ export interface UsageReport {
     threadsCount: number;
   };
   series?: UsageTimeBucket[];
+  topThreads?: TopThreadUsage[];
+  toolActivity?: ToolActivitySummary;
   quotas?: ProviderQuotaSnapshot[];
   providers: ProviderUsageItem[];
   recent: RecentUsageItem[];

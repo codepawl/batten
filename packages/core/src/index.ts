@@ -32,6 +32,9 @@ export {
   type RecentUsageEntry,
   type SearchHit,
   type ThreadRecord,
+  type ToolActivityBucket,
+  type ToolActivitySummary,
+  type TopThreadUsage,
   type UsageSummary,
   type UsageTimeBucket,
 } from "./sqlite-session-store";

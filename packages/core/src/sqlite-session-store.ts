@@ -116,6 +116,29 @@ export interface UsageTimeBucket {
   outputTokens: number;
   totalTokens: number;
   avgDurationMs: number | null;
+  byProvider: Record<string, { tokens: number; turns: number }>;
+  byModel: Record<string, { tokens: number; turns: number }>;
+}
+
+export interface TopThreadUsage {
+  threadId: string;
+  title: string;
+  profileId: string;
+  turns: number;
+  totalTokens: number;
+  sharePercent: number;
+}
+
+export interface ToolActivityBucket {
+  bucketStartIso: string;
+  total: number;
+  byTool: Record<string, number>;
+}
+
+export interface ToolActivitySummary {
+  totalCalls: number;
+  topTools: Array<{ name: string; calls: number }>;
+  series: ToolActivityBucket[];
 }
 
 export interface UsageSummary {
@@ -130,6 +153,8 @@ export interface UsageSummary {
   series: UsageTimeBucket[];
   byProvider: ProviderUsageSummary[];
   recent: RecentUsageEntry[];
+  topThreads: TopThreadUsage[];
+  toolActivity: ToolActivitySummary;
 }
 
 interface StoredThreadRow {
@@ -917,7 +942,14 @@ export class SqliteSessionStore {
       totalTokens: 0,
       durationSum: 0,
       durationCount: 0,
+      byProvider: {} as Record<string, { tokens: number; turns: number }>,
+      byModel: {} as Record<string, { tokens: number; turns: number }>,
     }));
+
+    const threadAccumulators = new Map<
+      string,
+      { threadId: string; title: string; profileId: string; turns: number; totalTokens: number }
+    >();
 
     for (const row of rows) {
       let payload: Record<string, unknown> = {};
@@ -975,7 +1007,35 @@ export class SqliteSessionStore {
             targetBucket.durationSum += durationMs;
             targetBucket.durationCount += 1;
           }
+          const existingProvider = targetBucket.byProvider[profileId];
+          if (existingProvider) {
+            existingProvider.tokens += turnTotalTokens;
+            existingProvider.turns += 1;
+          } else {
+            targetBucket.byProvider[profileId] = { tokens: turnTotalTokens, turns: 1 };
+          }
+          const existingModel = targetBucket.byModel[modelName];
+          if (existingModel) {
+            existingModel.tokens += turnTotalTokens;
+            existingModel.turns += 1;
+          } else {
+            targetBucket.byModel[modelName] = { tokens: turnTotalTokens, turns: 1 };
+          }
         }
+      }
+
+      const existingThread = threadAccumulators.get(row.thread_id);
+      if (existingThread) {
+        existingThread.turns += 1;
+        existingThread.totalTokens += turnTotalTokens;
+      } else {
+        threadAccumulators.set(row.thread_id, {
+          threadId: row.thread_id,
+          title: row.thread_title ?? "Untitled thread",
+          profileId,
+          turns: 1,
+          totalTokens: turnTotalTokens,
+        });
       }
 
       let accumulator = providersMap.get(profileId);
@@ -1067,7 +1127,87 @@ export class SqliteSessionStore {
       totalTokens: bucket.totalTokens,
       avgDurationMs:
         bucket.durationCount > 0 ? Math.round(bucket.durationSum / bucket.durationCount) : null,
+      byProvider: bucket.byProvider,
+      byModel: bucket.byModel,
     }));
+
+    const grandTotalTokens = totalInput + totalOutput;
+    const topThreads: TopThreadUsage[] = Array.from(threadAccumulators.values())
+      .sort((left, right) => right.totalTokens - left.totalTokens || right.turns - left.turns)
+      .slice(0, 10)
+      .map((entry) => ({
+        ...entry,
+        sharePercent:
+          grandTotalTokens > 0
+            ? Number(((entry.totalTokens / grandTotalTokens) * 100).toFixed(1))
+            : totalTurns > 0
+              ? Number(((entry.turns / totalTurns) * 100).toFixed(1))
+              : 0,
+      }));
+
+    const toolQuery = hasSince
+      ? `SELECT created_at, payload_codec, payload_data
+         FROM nodes
+         WHERE kind = 'tool_call' AND created_at >= ?
+         ORDER BY created_at ASC`
+      : `SELECT created_at, payload_codec, payload_data
+         FROM nodes
+         WHERE kind = 'tool_call'
+         ORDER BY created_at ASC`;
+    const toolStatement = this.database.query(toolQuery);
+    const toolRows = (hasSince ? toolStatement.all(options!.sinceIso!) : toolStatement.all()) as Array<{
+      created_at: string;
+      payload_codec: string;
+      payload_data: Uint8Array;
+    }>;
+
+    const toolTotals = new Map<string, number>();
+    const parsedToolCalls: Array<{ timestampMs: number; name: string }> = [];
+    for (const row of toolRows) {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = decodePayload(row.payload_codec, row.payload_data);
+      } catch {
+        payload = {};
+      }
+      const rawName = payload["toolName"] ?? payload["name"];
+      const toolName =
+        typeof rawName === "string" && rawName.trim().length > 0 ? rawName.trim() : "other";
+      const timestampMs = Date.parse(row.created_at);
+      if (!Number.isFinite(timestampMs)) {
+        continue;
+      }
+      toolTotals.set(toolName, (toolTotals.get(toolName) ?? 0) + 1);
+      parsedToolCalls.push({ timestampMs, name: toolName });
+    }
+
+    const sortedToolEntries = Array.from(toolTotals.entries()).sort(
+      (left, right) => right[1] - left[1] || left[0].localeCompare(right[0]),
+    );
+    const primaryToolNames = sortedToolEntries.slice(0, 4).map(([name]) => name);
+    const primaryToolSet = new Set(primaryToolNames);
+    const otherTotal = sortedToolEntries
+      .slice(4)
+      .reduce((sum, [, count]) => sum + count, 0);
+    const topTools = [
+      ...sortedToolEntries.slice(0, 4).map(([name, calls]) => ({ name, calls })),
+      ...(otherTotal > 0 ? [{ name: "Other", calls: otherTotal }] : []),
+    ];
+    const toolSeries: ToolActivityBucket[] = bucketAccumulators.map((bucket) => ({
+      bucketStartIso: bucket.bucketStartIso,
+      total: 0,
+      byTool: {},
+    }));
+    for (const call of parsedToolCalls) {
+      const bucketIndex = Math.floor((call.timestampMs - startBucketMs) / stepMs);
+      if (bucketIndex < 0 || bucketIndex >= toolSeries.length) {
+        continue;
+      }
+      const targetBucket = toolSeries[bucketIndex]!;
+      const label = primaryToolSet.has(call.name) ? call.name : "Other";
+      targetBucket.total += 1;
+      targetBucket.byTool[label] = (targetBucket.byTool[label] ?? 0) + 1;
+    }
 
     return {
       totals: {
@@ -1075,12 +1215,18 @@ export class SqliteSessionStore {
         inputTokens: totalInput,
         outputTokens: totalOutput,
         cachedTokens: totalCached,
-        totalTokens: totalInput + totalOutput,
+        totalTokens: grandTotalTokens,
         threadsCount: threadIds.size,
       },
       series,
       byProvider,
       recent,
+      topThreads,
+      toolActivity: {
+        totalCalls: parsedToolCalls.length,
+        topTools,
+        series: toolSeries,
+      },
     };
   }
 

@@ -286,7 +286,47 @@ describe("SqliteSessionStore", () => {
         bucketCount: 7,
       });
       expect(dailySummary.series).toHaveLength(7);
-      expect(dailySummary.series[dailySummary.series.length - 1]?.turns).toBe(3);
+      const latestDaily = dailySummary.series[dailySummary.series.length - 1]!;
+      expect(latestDaily.turns).toBe(3);
+      expect(latestDaily.byProvider["agy-main"]?.tokens).toBe(1550);
+      expect(latestDaily.byProvider["codex-personal"]?.tokens).toBe(600);
+      expect(latestDaily.byModel["gemini-helium"]?.turns).toBe(2);
+      expect(dailySummary.topThreads).toHaveLength(2);
+      expect(dailySummary.topThreads[0]?.title).toBe("First usage thread");
+      expect(dailySummary.topThreads[0]?.totalTokens).toBe(1550);
+
+      store.appendNode({
+        threadId: firstThread.id,
+        branchId: firstThread.activeBranchId,
+        kind: "tool_call",
+        profileId: "agy-main",
+        model: "gemini-helium",
+        payload: { toolName: "read_file", target: "README.md" },
+      });
+      store.appendNode({
+        threadId: firstThread.id,
+        branchId: firstThread.activeBranchId,
+        kind: "tool_call",
+        profileId: "agy-main",
+        model: "gemini-helium",
+        payload: { toolName: "read_file", target: "package.json" },
+      });
+      store.appendNode({
+        threadId: secondThread.id,
+        branchId: secondThread.activeBranchId,
+        kind: "tool_call",
+        profileId: "codex-personal",
+        model: "gpt-6.3-astra",
+        payload: { toolName: "run_command", target: "bun test" },
+      });
+      const withTools = store.summarizeUsage({
+        bucketGranularity: "day",
+        bucketCount: 7,
+      });
+      expect(withTools.toolActivity.totalCalls).toBe(3);
+      expect(withTools.toolActivity.topTools[0]).toEqual({ name: "read_file", calls: 2 });
+      expect(withTools.toolActivity.series[6]?.byTool["read_file"]).toBe(2);
+      expect(withTools.toolActivity.series[6]?.byTool["run_command"]).toBe(1);
     } finally {
       store.close();
     }

@@ -7,6 +7,11 @@
   --batten-radius-viewport: 14px;
   --batten-radius-composer: 18px;
   --batten-shadow-viewport: 0 1px 2px color-mix(in srgb, var(--ink) 4%, transparent);
+  --chart-1: var(--info);
+  --chart-2: var(--warn);
+  --chart-3: var(--ok);
+  --chart-4: var(--bad);
+  --chart-5: color-mix(in srgb, var(--info) 55%, var(--bad));
   --shiki-foreground: var(--fg);
   --shiki-background: var(--code-bg);
   --shiki-token-constant: var(--syn-number);

@@ -1497,6 +1497,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           sinceIso: sinceIso ?? null,
           totals: summary.totals,
           series: summary.series,
+          topThreads: summary.topThreads,
+          toolActivity: summary.toolActivity,
           quotas,
           providers,
           recent: summary.recent,

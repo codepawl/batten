@@ -33,7 +33,7 @@ import {
 } from "./Icons";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
-import { ActivityPlot } from "./UsageChart";
+import { ActivityPlot, MultiSeriesLinePlot, StackedBreakdownPlot } from "./UsageChart";
 
 type TemplateChoice = "antigravity" | "codex" | "claude" | "local";
 
@@ -376,6 +376,9 @@ export function SettingsView() {
   const [recordingActionId, setRecordingActionId] = createSignal<ShortcutActionId | null>(null);
   const [shortcutFilter, setShortcutFilter] = createSignal<"all" | ShortcutCategory>("all");
   const [usageProviderFilter, setUsageProviderFilter] = createSignal<string>("all");
+  const [usageSubTab, setUsageSubTab] = createSignal<"overview" | "analytics">("overview");
+  const [analyticsBreakdown, setAnalyticsBreakdown] = createSignal<"provider" | "model">("provider");
+  const [messagesBreakdown, setMessagesBreakdown] = createSignal<"model" | "provider">("model");
 
   let scrollContainerRef: HTMLElement | undefined;
   let providerDialogRef: HTMLDialogElement | undefined;
@@ -943,6 +946,31 @@ export function SettingsView() {
             </button>
           </div>
 
+          <div class="flex items-center gap-1 p-0.5 rounded-pill bg-surface-2/70 w-fit -mt-2">
+            {(
+              [
+                { value: "overview", label: "Overview" },
+                { value: "analytics", label: "Analytics" },
+              ] as const
+            ).map((tabOption) => {
+              const isSelected = () => usageSubTab() === tabOption.value;
+              return (
+                <button
+                  type="button"
+                  aria-pressed={isSelected()}
+                  onClick={() => setUsageSubTab(tabOption.value)}
+                  class={`h-7 px-3.5 rounded-pill text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    isSelected()
+                      ? "bg-surface text-fg shadow-viewport"
+                      : "text-muted hover:text-fg"
+                  }`}
+                >
+                  {tabOption.label}
+                </button>
+              );
+            })}
+          </div>
+
           <Show
             when={battenStore.state.usageReport}
             fallback={
@@ -968,8 +996,67 @@ export function SettingsView() {
                 allQuotas().filter((entry) => entry.status === "not_configured"),
               );
 
+              const turnsSeriesMeta = createMemo(() => {
+                const mode = messagesBreakdown();
+                const totals = new Map<string, number>();
+                for (const bucket of report().series ?? []) {
+                  const source = mode === "provider" ? bucket.byProvider : bucket.byModel;
+                  if (!source) {
+                    continue;
+                  }
+                  for (const [key, entry] of Object.entries(source)) {
+                    totals.set(key, (totals.get(key) ?? 0) + entry.turns);
+                  }
+                }
+                const sorted = Array.from(totals.entries())
+                  .sort((left, right) => right[1] - left[1])
+                  .slice(0, 4);
+                return sorted.map(([key]) => ({
+                  key,
+                  label:
+                    mode === "provider"
+                      ? (providerNameById().get(key) ?? key)
+                      : formatModelDisplayName(key),
+                }));
+              });
+
+              const turnsLineBuckets = createMemo(() => {
+                const mode = messagesBreakdown();
+                const keys = turnsSeriesMeta().map((entry) => entry.key);
+                return (report().series ?? []).map((bucket) => {
+                  const source = mode === "provider" ? bucket.byProvider : bucket.byModel;
+                  const values: Record<string, number> = {};
+                  for (const key of keys) {
+                    values[key] = source?.[key]?.turns ?? 0;
+                  }
+                  return {
+                    bucketStartIso: bucket.bucketStartIso,
+                    total: bucket.turns,
+                    values,
+                  };
+                });
+              });
+
+              const toolSeriesMeta = createMemo(() =>
+                (report().toolActivity?.topTools ?? []).map((entry) => ({
+                  key: entry.name,
+                  label: entry.name,
+                })),
+              );
+
+              const toolLineBuckets = createMemo(() =>
+                (report().toolActivity?.series ?? []).map((bucket) => ({
+                  bucketStartIso: bucket.bucketStartIso,
+                  total: bucket.total,
+                  values: bucket.byTool,
+                })),
+              );
+
+              const topThreads = createMemo(() => report().topThreads ?? []);
+
               return (
                 <div class="flex flex-col gap-8">
+                  <Show when={usageSubTab() === "overview"}>
                   <section class="flex flex-col gap-3">
                     <div class="flex flex-col gap-0.5">
                       <h2 class="text-[14px] font-semibold text-fg">Plan limits</h2>
@@ -1171,25 +1258,27 @@ export function SettingsView() {
                         : "Completed local turns appear here."
                     }
                     action={
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <For each={USAGE_WINDOW_CHOICES}>
-                          {(choice) => {
-                            const isActive = () => battenStore.state.usageWindow === choice.value;
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => void battenStore.refreshUsage(choice.value)}
-                                class={`h-7 px-2.5 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
-                                  isActive()
-                                    ? "bg-action text-action-fg"
-                                    : "text-muted hover:text-fg hover:bg-surface-2"
-                                }`}
-                              >
-                                {choice.label}
-                              </button>
-                            );
-                          }}
-                        </For>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <div class="flex items-center gap-0.5 shrink-0 flex-nowrap">
+                          <For each={USAGE_WINDOW_CHOICES}>
+                            {(choice) => {
+                              const isActive = () => battenStore.state.usageWindow === choice.value;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => void battenStore.refreshUsage(choice.value)}
+                                  class={`h-7 px-2.5 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
+                                    isActive()
+                                      ? "bg-action text-action-fg"
+                                      : "text-muted hover:text-fg hover:bg-surface-2"
+                                  }`}
+                                >
+                                  {choice.label}
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
                         <Show when={report().recent.length > 0}>
                           <SelectControl
                             ariaLabel="Filter recent usage by provider"
@@ -1261,6 +1350,158 @@ export function SettingsView() {
                       </For>
                     </Show>
                   </SettingsSection>
+                  </Show>
+
+                  <Show when={usageSubTab() === "analytics"}>
+                    <SettingsSection
+                      title="Usage history"
+                      subtitle="Compare token and turn share across providers or models."
+                      action={
+                        <div class="flex flex-wrap items-center gap-2">
+                          <div class="flex items-center gap-0.5 shrink-0 flex-nowrap">
+                            <For each={USAGE_WINDOW_CHOICES}>
+                              {(choice) => {
+                                const isActive = () => battenStore.state.usageWindow === choice.value;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => void battenStore.refreshUsage(choice.value)}
+                                    class={`h-7 px-2.5 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
+                                      isActive()
+                                        ? "bg-action text-action-fg"
+                                        : "text-muted hover:text-fg hover:bg-surface-2"
+                                    }`}
+                                  >
+                                    {choice.label}
+                                  </button>
+                                );
+                              }}
+                            </For>
+                          </div>
+                          <SelectControl
+                            ariaLabel="Usage history breakdown"
+                            value={analyticsBreakdown()}
+                            onChange={(value) =>
+                              setAnalyticsBreakdown(value === "model" ? "model" : "provider")
+                            }
+                            options={[
+                              { value: "provider", label: "By provider" },
+                              { value: "model", label: "By model" },
+                            ]}
+                          />
+                        </div>
+                      }
+                    >
+                      <StackedBreakdownPlot
+                        series={report().series ?? []}
+                        window={battenStore.state.usageWindow}
+                        dimension={analyticsBreakdown()}
+                        providerLabels={providerNameById()}
+                        formatModelLabel={formatModelDisplayName}
+                      />
+                    </SettingsSection>
+
+                    <SettingsSection
+                      title="Tool activity"
+                      subtitle="Which tools were called most often over this window."
+                    >
+                      <MultiSeriesLinePlot
+                        heroLabel="Tools called"
+                        heroTotal={report().toolActivity?.totalCalls ?? 0}
+                        unitSingular="call"
+                        unitPlural="calls"
+                        window={battenStore.state.usageWindow}
+                        buckets={toolLineBuckets()}
+                        seriesMeta={toolSeriesMeta()}
+                        emptyMessage="No tool calls recorded in this window yet."
+                      />
+                    </SettingsSection>
+
+                    <SettingsSection
+                      title="Messages & turns"
+                      subtitle="Track completed assistant turns over time."
+                      action={
+                        <div class="flex items-center gap-0.5 p-0.5 rounded-pill bg-surface-2/75 shrink-0">
+                          {(
+                            [
+                              { value: "model", label: "By model" },
+                              { value: "provider", label: "By provider" },
+                            ] as const
+                          ).map((option) => {
+                            const isSelected = () => messagesBreakdown() === option.value;
+                            return (
+                              <button
+                                type="button"
+                                aria-pressed={isSelected()}
+                                onClick={() => setMessagesBreakdown(option.value)}
+                                class={`h-7 px-3 rounded-pill text-[12px] font-medium whitespace-nowrap transition-colors ${
+                                  isSelected()
+                                    ? "bg-surface text-fg shadow-viewport"
+                                    : "text-muted hover:text-fg"
+                                }`}
+                              >
+                                {option.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      }
+                    >
+                      <MultiSeriesLinePlot
+                        heroLabel="Turns completed"
+                        heroTotal={report().totals.turns}
+                        unitSingular="turn"
+                        unitPlural="turns"
+                        window={battenStore.state.usageWindow}
+                        buckets={turnsLineBuckets()}
+                        seriesMeta={turnsSeriesMeta()}
+                        emptyMessage="No turns recorded in this window yet."
+                      />
+                    </SettingsSection>
+
+                    <SettingsSection
+                      title="Top threads"
+                      subtitle="Compare each conversation's share of total usage."
+                    >
+                      <Show
+                        when={topThreads().length > 0}
+                        fallback={
+                          <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
+                            No thread activity recorded in this window yet.
+                          </div>
+                        }
+                      >
+                        <div class="rounded-card border border-line bg-surface overflow-hidden">
+                          <div class="grid grid-cols-[minmax(0,1fr)_88px_84px_64px] gap-3 px-4 py-2 bg-surface-2/55 text-[11.5px] font-medium text-muted">
+                            <span>Thread</span>
+                            <span class="text-right">% of total</span>
+                            <span class="text-right">Tokens</span>
+                            <span class="text-right">Turns</span>
+                          </div>
+                          <For each={topThreads()}>
+                            {(thread) => (
+                              <button
+                                type="button"
+                                onClick={() => void battenStore.openThread(thread.threadId)}
+                                class="w-full grid grid-cols-[minmax(0,1fr)_88px_84px_64px] gap-3 px-4 py-2.5 text-left text-[12.5px] hover:bg-surface-2/60 transition-colors items-center"
+                              >
+                                <span class="font-medium text-fg truncate">{thread.title}</span>
+                                <span class="text-right font-mono tabular-nums text-muted">
+                                  {thread.sharePercent.toFixed(1).replace(/\.0$/, "")}%
+                                </span>
+                                <span class="text-right font-mono tabular-nums text-fg">
+                                  {formatCompactTokens(thread.totalTokens)}
+                                </span>
+                                <span class="text-right font-mono tabular-nums text-muted">
+                                  {thread.turns}
+                                </span>
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </SettingsSection>
+                  </Show>
                 </div>
               );
             }}
