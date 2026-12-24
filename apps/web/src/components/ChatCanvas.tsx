@@ -297,7 +297,7 @@ export function ChatCanvas() {
       const entry = timelineItems()[index];
       return entry ? `${entry.kind}:${entry.id}` : index;
     },
-    estimateSize: () => 140,
+    estimateSize: () => 72,
     overscan: 8,
   });
 
@@ -1113,7 +1113,10 @@ export function ChatCanvas() {
                 timestamp: assistant?.createdAt ?? null,
               });
             return (
-              <div class="rounded-card border border-line bg-surface-2/45 px-4 py-3.5 flex flex-col gap-2.5">
+              <div
+                data-error-card="true"
+                class="rounded-card border border-line bg-surface-2/45 px-4 py-3.5 flex flex-col gap-2.5"
+              >
                 <div class="flex items-start gap-2.5 min-w-0">
                   <AlertTriangleIcon class="w-4 h-4 text-bad shrink-0 mt-0.5" />
                   <div class="flex flex-col gap-1 min-w-0 flex-1">
@@ -1139,12 +1142,19 @@ export function ChatCanvas() {
                     type="button"
                     aria-expanded={isErrorDebugExpanded()}
                     data-revealed={isErrorDebugExpanded() ? "true" : "false"}
-                    onClick={() =>
+                    onClick={(event) => {
+                      const nextExpanded = !isErrorDebugExpanded();
+                      const cardElement = event.currentTarget.closest("[data-error-card]");
                       setExpandedErrorDebug((previous) => ({
                         ...previous,
-                        [item.id]: !isErrorDebugExpanded(),
-                      }))
-                    }
+                        [item.id]: nextExpanded,
+                      }));
+                      if (nextExpanded && cardElement instanceof HTMLElement) {
+                        window.setTimeout(() => {
+                          cardElement.scrollIntoView({ block: "nearest" });
+                        }, 30);
+                      }
+                    }}
                     class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
                   >
                     <span>Debug details</span>
@@ -1180,11 +1190,15 @@ export function ChatCanvas() {
                         </Show>
                         <Show when={battenStore.state.activeThreadId}>
                           <span class="text-muted">Thread</span>
-                          <span class="break-all">{battenStore.state.activeThreadId}</span>
+                          <span class="truncate" title={battenStore.state.activeThreadId!}>
+                            {battenStore.state.activeThreadId}
+                          </span>
                         </Show>
                         <Show when={assistant?.id}>
                           <span class="text-muted">Node</span>
-                          <span class="break-all">{assistant!.id}</span>
+                          <span class="truncate" title={assistant!.id}>
+                            {assistant!.id}
+                          </span>
                         </Show>
                         <Show when={assistant?.createdAt}>
                           <span class="text-muted">Time</span>
@@ -1266,7 +1280,7 @@ export function ChatCanvas() {
                           ?.writeText(debugReport())
                           .then(() => battenStore.showToast("Copied debug report"));
                       }}
-                      class="rounded-pill px-2.5 py-1.5 text-[12px] text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors"
+                      class="rounded-pill px-2.5 py-1.5 text-[12px] text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                     >
                       <CopyIcon class="w-3.5 h-3.5" />
                       <span>Copy debug</span>
