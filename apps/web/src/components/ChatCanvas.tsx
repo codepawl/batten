@@ -3,7 +3,8 @@ import {
   formatProviderDisplayName,
 } from "@batten/protocol";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createAutoScrollController, type ScrollMetrics } from "../lib/chat-autoscroll";
 import {
   buildTurnSteps,
   classifyToolCategory,
@@ -220,8 +221,16 @@ function groupNodesIntoTimeline(
 
 export function ChatCanvas() {
   let scrollElementRef: HTMLDivElement | undefined;
+  let contentWrapperRef: HTMLDivElement | undefined;
+  const autoScroll = createAutoScrollController();
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
-  const [isPinnedToBottom, setIsPinnedToBottom] = createSignal(true);
+  let autoScrollRafId: number | null = null;
+  let lastTouchY: number | null = null;
+  let releasePointerListeners: (() => void) | null = null;
+  let previousThreadId: string | null | undefined;
+  let previousTurnId: string | null = null;
+  let previousUserMessageCount = 0;
+  let previousApprovalCount = 0;
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedToolDetails, setExpandedToolDetails] = createSignal<Record<string, boolean>>({});
@@ -350,37 +359,212 @@ export function ChatCanvas() {
     setActiveTurnIndex(activePosition);
   };
 
+  const readScrollMetrics = (): ScrollMetrics | null => {
+    if (!scrollElementRef) {
+      return null;
+    }
+    return {
+      scrollTop: scrollElementRef.scrollTop,
+      scrollHeight: scrollElementRef.scrollHeight,
+      clientHeight: scrollElementRef.clientHeight,
+    };
+  };
+
+  const cancelPendingAutoScroll = () => {
+    if (autoScrollRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(autoScrollRafId);
+    }
+    autoScrollRafId = null;
+  };
+
+  const scrollToBottomNow = () => {
+    if (!scrollElementRef) {
+      return;
+    }
+    scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
+    const updatedMetrics = readScrollMetrics();
+    if (updatedMetrics) {
+      autoScroll.recordProgrammaticScroll(updatedMetrics);
+    }
+    setShowJumpToBottom(false);
+    updateActiveTurnFromScroll();
+  };
+
+  const scheduleStickToBottom = () => {
+    if (!autoScroll.shouldAutoScroll()) {
+      return;
+    }
+    if (
+      (typeof document !== "undefined" && document.hidden) ||
+      typeof requestAnimationFrame !== "function"
+    ) {
+      scrollToBottomNow();
+      return;
+    }
+    if (autoScrollRafId !== null) {
+      return;
+    }
+    autoScrollRafId = requestAnimationFrame(() => {
+      autoScrollRafId = null;
+      if (autoScroll.shouldAutoScroll()) {
+        scrollToBottomNow();
+      }
+    });
+  };
+
+  if (typeof document !== "undefined") {
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        cancelPendingAutoScroll();
+      } else if (autoScroll.shouldAutoScroll()) {
+        scrollToBottomNow();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    onCleanup(() => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    });
+  }
+
+  const cleanupPointerListeners = () => {
+    if (releasePointerListeners) {
+      releasePointerListeners();
+      releasePointerListeners = null;
+    }
+  };
+
+  onMount(() => {
+    if (typeof ResizeObserver === "undefined" || !contentWrapperRef) {
+      return;
+    }
+    const resizeObserver = new ResizeObserver(() => {
+      const metrics = readScrollMetrics();
+      if (!metrics) {
+        return;
+      }
+      const result = autoScroll.onContentResize(metrics);
+      setShowJumpToBottom(result.showJumpToBottom);
+      if (result.shouldScroll) {
+        scheduleStickToBottom();
+      }
+    });
+    resizeObserver.observe(contentWrapperRef);
+    onCleanup(() => {
+      resizeObserver.disconnect();
+    });
+  });
+
+  onCleanup(() => {
+    cancelPendingAutoScroll();
+    cleanupPointerListeners();
+  });
+
+  const userMessageCount = createMemo(
+    () =>
+      battenStore.state.nodes.filter((entry) => entry.kind === "user_message").length,
+  );
+
+  // Follow virtualizer total-height updates while pinned.
   createEffect(() => {
-    const itemCount = timelineItems().length;
-    const approvalCount = activeApprovals().length;
-    const live = battenStore.state.streamingTurn;
-    const streamSignal = live
-      ? live.tools.length + live.reasoning.length + live.text.length
-      : 0;
-    void streamSignal;
-    if ((itemCount > 0 || approvalCount > 0) && scrollElementRef && (approvalCount > 0 || isPinnedToBottom())) {
-      const scrollTimer = window.setTimeout(() => {
-        if (scrollElementRef) {
-          scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
-          updateActiveTurnFromScroll();
-        }
-      }, 0);
-      onCleanup(() => window.clearTimeout(scrollTimer));
+    void virtualizer.getTotalSize();
+    if (autoScroll.shouldAutoScroll()) {
+      scheduleStickToBottom();
+    }
+  });
+
+  // Re-pin only on genuine navigation or new-turn signals, never on token deltas.
+  createEffect(() => {
+    const activeThreadId = battenStore.state.activeThreadId;
+    const streamingTurnId = battenStore.state.streamingTurn?.turnId ?? null;
+    const currentUserCount = userMessageCount();
+    const currentApprovalCount = activeApprovals().length;
+
+    const threadChanged = activeThreadId !== previousThreadId;
+    const newStreamingTurn =
+      streamingTurnId !== null && streamingTurnId !== previousTurnId;
+    const newUserMessage = !threadChanged && currentUserCount > previousUserMessageCount;
+    const newApproval = !threadChanged && currentApprovalCount > previousApprovalCount;
+
+    previousThreadId = activeThreadId;
+    previousTurnId = streamingTurnId;
+    previousUserMessageCount = currentUserCount;
+    previousApprovalCount = currentApprovalCount;
+
+    if (threadChanged || newStreamingTurn || newUserMessage || newApproval) {
+      autoScroll.pinToBottom();
+      setShowJumpToBottom(false);
+      scheduleStickToBottom();
     }
   });
 
   const handleScroll = () => {
-    if (!scrollElementRef) {
+    const metrics = readScrollMetrics();
+    if (!metrics) {
       return;
     }
-    const distance =
-      scrollElementRef.scrollHeight - scrollElementRef.scrollTop - scrollElementRef.clientHeight;
-    setIsPinnedToBottom(distance <= 24);
-    setShowJumpToBottom(distance > 120);
+    const nextState = autoScroll.onScroll(metrics);
+    setShowJumpToBottom(nextState.showJumpToBottom);
     updateActiveTurnFromScroll();
   };
 
+  const handleWheel = (event: WheelEvent) => {
+    if (event.deltaY < 0) {
+      cancelPendingAutoScroll();
+      autoScroll.onUserScrollUp();
+    }
+  };
+
+  const handleTouchStart = (event: TouchEvent) => {
+    lastTouchY = event.touches[0]?.clientY ?? null;
+    autoScroll.setUserInteracting(true);
+    cancelPendingAutoScroll();
+  };
+
+  const handleTouchMove = (event: TouchEvent) => {
+    const currentY = event.touches[0]?.clientY ?? null;
+    if (lastTouchY !== null && currentY !== null && currentY - lastTouchY > 4) {
+      cancelPendingAutoScroll();
+      autoScroll.onUserScrollUp();
+    }
+    lastTouchY = currentY;
+  };
+
+  const handleTouchEnd = () => {
+    lastTouchY = null;
+    const metrics = readScrollMetrics();
+    const nextState = autoScroll.setUserInteracting(false, metrics ?? undefined);
+    setShowJumpToBottom(nextState.showJumpToBottom);
+  };
+
+  const handlePointerDown = (event: PointerEvent) => {
+    if (!scrollElementRef) {
+      return;
+    }
+    const rect = scrollElementRef.getBoundingClientRect();
+    const isOnScrollbar = event.clientX >= rect.right - 20;
+    if (!isOnScrollbar) {
+      return;
+    }
+    cancelPendingAutoScroll();
+    cleanupPointerListeners();
+    autoScroll.setUserInteracting(true);
+    const finishInteraction = () => {
+      cleanupPointerListeners();
+      const metrics = readScrollMetrics();
+      const nextState = autoScroll.setUserInteracting(false, metrics ?? undefined);
+      setShowJumpToBottom(nextState.showJumpToBottom);
+    };
+    window.addEventListener("pointerup", finishInteraction, { once: true });
+    window.addEventListener("pointercancel", finishInteraction, { once: true });
+    releasePointerListeners = () => {
+      window.removeEventListener("pointerup", finishInteraction);
+      window.removeEventListener("pointercancel", finishInteraction);
+    };
+  };
+
   const handleJumpToTurn = (timelineIndex: number, nodeId: string) => {
+    cancelPendingAutoScroll();
+    autoScroll.unpin();
     virtualizer.scrollToIndex(timelineIndex, { align: "start", behavior: "smooth" });
     setHighlightedNodeId(nodeId);
     if (highlightTimer) {
@@ -1582,9 +1766,15 @@ export function ChatCanvas() {
       <div
         ref={scrollElementRef}
         onScroll={handleScroll}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onPointerDown={handlePointerDown}
         class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-14 batten-scroll-contain min-h-0"
       >
-        <div class="w-full max-w-[780px] mx-auto">
+        <div ref={contentWrapperRef} class="w-full max-w-[780px] mx-auto">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0}>
             <div class="py-6 flex flex-col gap-5" aria-busy="true" aria-label="Loading conversation">
               <div class="self-end w-[220px] max-w-[70%] h-9 rounded-plate batten-skeleton-bar" />
@@ -1989,9 +2179,7 @@ export function ChatCanvas() {
             }}
           </For>
           </div>
-        </div>
 
-        <div class="w-full max-w-[780px] mx-auto">
           <For each={activeApprovals()}>
             {(approval) => (
               <InlineNoticeBlock
@@ -2040,11 +2228,8 @@ export function ChatCanvas() {
           type="button"
           aria-label="Jump to bottom"
           onClick={() => {
-            if (scrollElementRef) {
-              scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
-              setIsPinnedToBottom(true);
-              setShowJumpToBottom(false);
-            }
+            autoScroll.pinToBottom();
+            scrollToBottomNow();
           }}
           class="absolute bottom-[102px] left-1/2 -translate-x-1/2 z-10 w-7 h-7 rounded-pill bg-surface border border-line shadow-glass flex items-center justify-center text-muted hover:text-fg transition-colors"
         >
