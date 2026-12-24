@@ -1783,13 +1783,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/health" && request.method === "GET") {
-        const loadedProviders = loadProviderProfiles(providerDirectories);
+        const providerSnapshot = loadProviderSnapshot();
         return reply({
           ok: true,
           version: "0.1.0",
           buildId,
           guardAvailable: guardClient.isAvailable(),
-          providersCount: loadedProviders.profiles.length,
+          providersCount: providerSnapshot.statuses.length,
           drivers: driverRegistry.listKinds(),
           defaultScratchDirectory,
         });

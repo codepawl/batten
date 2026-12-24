@@ -360,8 +360,11 @@ describe("loadProviderProfiles and catalog", () => {
       const openaiStatus = catalog.statuses.find(
         (entry) => entry.profile.id === "openai-api",
       );
-      expect(openaiStatus).toBeDefined();
-      expect(openaiStatus?.ready).toBe(false);
+      if (process.env["OPENAI_API_KEY"]?.trim()) {
+        expect(openaiStatus?.ready).toBe(true);
+      } else {
+        expect(openaiStatus).toBeUndefined();
+      }
 
       const syntheticStatus = inspectProviderStatus(
         {

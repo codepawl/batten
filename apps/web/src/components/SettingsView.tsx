@@ -1,7 +1,17 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import { saveProvider, saveProviderSecret, syncMcp, testProvider } from "../lib/api";
-import { attachDialogBackdropDismiss } from "../lib/dismiss";
+import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
+import {
+  DEFAULT_PROVIDER_FILTER_STATE,
+  countActiveProviderFilters,
+  filterAndSortProviders,
+  type ProviderFilterState,
+  type ProviderSortMode,
+  type ProviderSourceFilter,
+  type ProviderStatusFilter,
+  type ProviderTypeFilter,
+} from "../lib/provider-list";
 import {
   captureKeyboardEvent,
   formatBindingForDisplay,
@@ -28,6 +38,8 @@ import {
   ExternalIcon,
   PlusIcon,
   RetryIcon,
+  SearchIcon,
+  SlidersIcon,
   TrashIcon,
   UndoIcon,
 } from "./Icons";
@@ -35,7 +47,7 @@ import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import { ActivityPlot, MultiSeriesLinePlot, StackedBreakdownPlot } from "./UsageChart";
 
-type TemplateChoice = "antigravity" | "codex" | "claude" | "openmath" | "local";
+type TemplateChoice = "antigravity" | "codex" | "claude" | "openai" | "anthropic" | "openmath" | "local";
 
 const TEMPLATE_PRESETS: Record<
   TemplateChoice,
@@ -45,6 +57,7 @@ const TEMPLATE_PRESETS: Record<
     defaultId: string;
     defaultName: string;
     defaultDriver: RuntimeProfile["driver"];
+    defaultApiFormat?: "openai" | "anthropic";
     defaultTarget: string;
     defaultModel: string;
     defaultApiKeyEnv?: string;
@@ -77,12 +90,35 @@ const TEMPLATE_PRESETS: Record<
     defaultTarget: "claude -p --output-format stream-json",
     defaultModel: "claude-sonnet-5-6",
   },
+  openai: {
+    label: "OpenAI API",
+    brand: "openai",
+    defaultId: "openai-api",
+    defaultName: "OpenAI API",
+    defaultDriver: "native-llm",
+    defaultApiFormat: "openai",
+    defaultTarget: "https://api.openai.com/v1",
+    defaultModel: "gpt-6.3-astra",
+    defaultApiKeyEnv: "OPENAI_API_KEY",
+  },
+  anthropic: {
+    label: "Anthropic API",
+    brand: "anthropic",
+    defaultId: "anthropic-api",
+    defaultName: "Anthropic API",
+    defaultDriver: "native-llm",
+    defaultApiFormat: "anthropic",
+    defaultTarget: "https://api.anthropic.com",
+    defaultModel: "claude-sonnet-5-6",
+    defaultApiKeyEnv: "ANTHROPIC_API_KEY",
+  },
   openmath: {
     label: "Open Math OS",
     brand: "openmath",
     defaultId: "openmath-os",
     defaultName: "Open Math OS",
     defaultDriver: "native-llm",
+    defaultApiFormat: "openai",
     defaultTarget: "https://os.openmathmodel.org/v1",
     defaultModel: "deepseek/deepseek-v4.1-flash",
     defaultApiKeyEnv: "OPENMATHOS_API_KEY",
@@ -93,6 +129,7 @@ const TEMPLATE_PRESETS: Record<
     defaultId: "local-custom",
     defaultName: "Ollama (Local)",
     defaultDriver: "native-llm",
+    defaultApiFormat: "openai",
     defaultTarget: "http://127.0.0.1:11434/v1",
     defaultModel: "qwen3",
   },
@@ -400,11 +437,18 @@ export function SettingsView() {
   const [usageSubTab, setUsageSubTab] = createSignal<"overview" | "analytics">("overview");
   const [analyticsBreakdown, setAnalyticsBreakdown] = createSignal<"provider" | "model">("provider");
   const [messagesBreakdown, setMessagesBreakdown] = createSignal<"model" | "provider">("model");
+  const [providerFilterOpen, setProviderFilterOpen] = createSignal(false);
+  const [providerFilter, setProviderFilter] = createSignal<ProviderFilterState>(
+    DEFAULT_PROVIDER_FILTER_STATE,
+  );
 
   let scrollContainerRef: HTMLElement | undefined;
   let providerDialogRef: HTMLDialogElement | undefined;
   let providerNameInputRef: HTMLInputElement | undefined;
   let manualFolderInputRef: HTMLInputElement | undefined;
+  let providerFilterButtonRef: HTMLButtonElement | undefined;
+  let providerFilterPopoverRef: HTMLDivElement | undefined;
+  let providerFilterSearchRef: HTMLInputElement | undefined;
 
   const resetProviderForm = (choice: TemplateChoice = "local") => {
     const preset = TEMPLATE_PRESETS[choice];
@@ -509,7 +553,7 @@ export function SettingsView() {
           displayName: cleanName,
           driver: preset.defaultDriver,
           baseUrl: formTarget().trim(),
-          apiFormat: existing?.apiFormat ?? ("openai" as const),
+          apiFormat: existing?.apiFormat ?? preset.defaultApiFormat ?? ("openai" as const),
           apiKeyEnv: cleanApiKeyEnv || undefined,
           envKeys: cleanApiKeyEnv ? [cleanApiKeyEnv] : [],
           defaultModel: cleanModel,
@@ -533,8 +577,9 @@ export function SettingsView() {
   };
 
   const deriveDefaultEnvKey = (providerId: string, presetChoice: TemplateChoice): string => {
-    if (presetChoice === "openmath") {
-      return "OPENMATHOS_API_KEY";
+    const presetDefaultEnv = TEMPLATE_PRESETS[presetChoice].defaultApiKeyEnv;
+    if (presetDefaultEnv) {
+      return presetDefaultEnv;
     }
     const normalized = providerId
       .trim()
@@ -653,11 +698,23 @@ export function SettingsView() {
     setFormPlatformKeySecret("");
     setDiscoveredModels(profile.models ?? []);
     if (profile.driver === "native-llm") {
-      setTemplateChoice(isOpenMath ? "openmath" : "local");
-      setFormTarget(
-        profile.baseUrl ??
-          (isOpenMath ? "https://os.openmathmodel.org/v1" : "http://127.0.0.1:11434/v1"),
-      );
+      const loweredBaseUrl = (profile.baseUrl ?? "").toLowerCase();
+      if (isOpenMath) {
+        setTemplateChoice("openmath");
+        setFormTarget(profile.baseUrl ?? "https://os.openmathmodel.org/v1");
+      } else if (
+        profile.apiFormat === "anthropic" ||
+        loweredBaseUrl.includes("api.anthropic.com")
+      ) {
+        setTemplateChoice("anthropic");
+        setFormTarget(profile.baseUrl ?? "https://api.anthropic.com");
+      } else if (loweredBaseUrl.includes("api.openai.com")) {
+        setTemplateChoice("openai");
+        setFormTarget(profile.baseUrl ?? "https://api.openai.com/v1");
+      } else {
+        setTemplateChoice("local");
+        setFormTarget(profile.baseUrl ?? "http://127.0.0.1:11434/v1");
+      }
     } else if (profile.driver === "codex-rpc") {
       setTemplateChoice("codex");
       setFormTarget((profile.command ?? []).join(" "));
@@ -747,9 +804,25 @@ export function SettingsView() {
   };
 
   const statuses = createMemo(() => battenStore.state.providers?.statuses ?? []);
-  const hasRemovableProvider = createMemo(() =>
-    statuses().some((entry) => entry.source === "user"),
+  const activeProviderFilterCount = createMemo(() =>
+    countActiveProviderFilters(providerFilter()),
   );
+  const filteredStatuses = createMemo(() =>
+    filterAndSortProviders(
+      statuses(),
+      providerFilter(),
+      battenStore.state.settings.defaultProfileId,
+    ),
+  );
+  const hasRemovableProvider = createMemo(() =>
+    filteredStatuses().some((entry) => entry.source === "user"),
+  );
+  const updateProviderFilter = (patch: Partial<ProviderFilterState>) => {
+    setProviderFilter((current) => ({ ...current, ...patch }));
+  };
+  const resetProviderFilter = () => {
+    setProviderFilter(DEFAULT_PROVIDER_FILTER_STATE);
+  };
   const activeThreads = createMemo(() =>
     battenStore.state.threads.filter((thread) => !thread.archived),
   );
@@ -884,9 +957,24 @@ export function SettingsView() {
   createEffect(() => {
     void battenStore.state.settingsTab;
     setRecordingActionId(null);
+    setProviderFilterOpen(false);
     if (scrollContainerRef) {
       scrollContainerRef.scrollTop = 0;
     }
+  });
+
+  createEffect(() => {
+    if (!providerFilterOpen()) {
+      return;
+    }
+    queueMicrotask(() => {
+      providerFilterSearchRef?.focus();
+    });
+    const cleanup = attachDismissHandlers(
+      () => [providerFilterPopoverRef, providerFilterButtonRef],
+      () => setProviderFilterOpen(false),
+    );
+    onCleanup(cleanup);
   });
 
   createEffect(() => {
@@ -962,103 +1050,337 @@ export function SettingsView() {
           </div>
 
           <section class="flex flex-col gap-2.5">
-            <h2 class="text-[14px] font-semibold text-fg">Connected</h2>
-            <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
-              <For each={statuses()}>
-                {(entry) => {
-                  const isDefault = () =>
-                    battenStore.state.settings.defaultProfileId === entry.profile.id;
-                  return (
-                    <div class="py-2.5 px-3 rounded-control hover:bg-surface-2/60 flex flex-wrap items-center justify-between gap-3 transition-colors">
-                      <div class="flex items-center gap-3 min-w-0 flex-1">
-                        <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
-                          <ProviderLogo
-                            profile={entry.profile}
-                            class="w-4 h-4 text-fg shrink-0"
-                          />
-                        </div>
-                        <div class="flex flex-col gap-0.5 min-w-0">
-                          <span class="text-[13.5px] font-medium text-fg truncate">
-                            {formatProviderDisplayName(entry.profile)}
-                          </span>
-                          <span class="text-[12px] text-muted truncate">
-                            Default: {formatModelDisplayName(entry.profile.defaultModel)}
-                          </span>
-                        </div>
-                      </div>
-                      <div class="flex items-center gap-2 shrink-0">
-                        <Show
-                          when={isDefault()}
-                          fallback={
-                            <Show when={entry.ready}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  battenStore.setState("selectedProfileId", entry.profile.id);
-                                  battenStore.setState("selectedModel", entry.profile.defaultModel);
-                                  void battenStore.updateSettings({
-                                    defaultProfileId: entry.profile.id,
-                                    defaultModel: entry.profile.defaultModel || null,
-                                  });
-                                  battenStore.showToast(
-                                    `Default set to ${formatProviderDisplayName(entry.profile)}`,
-                                  );
-                                }}
-                                class="h-7 px-2.5 rounded-pill text-[12px] text-muted hover:text-fg hover:bg-surface-hover transition-colors"
-                              >
-                                Set default
-                              </button>
-                            </Show>
-                          }
-                        >
-                          <span class="h-7 px-2.5 flex items-center text-[12px] font-medium text-fg">Default</span>
-                        </Show>
-                        <Show
-                          when={entry.ready}
-                          fallback={
-                            <span class="text-[12px] text-subtle px-1">
-                              {entry.missingEnvKey ? `Needs ${entry.missingEnvKey}` : "Not installed"}
-                            </span>
-                          }
-                        >
-                          <span class="flex items-center gap-1 text-[12px] font-medium text-ok px-1">
-                            <CheckIcon class="w-3.5 h-3.5" />
-                            <span>Ready</span>
-                          </span>
-                        </Show>
-                        <button
-                          type="button"
-                          aria-label={`Edit ${entry.profile.label}`}
-                          title="Edit provider"
-                          onClick={() => editExistingProvider(entry.profile)}
-                          class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-                        >
-                          <EditIcon class="w-3.5 h-3.5" />
-                        </button>
-                        <Show when={hasRemovableProvider()}>
-                          <Show
-                            when={entry.source === "user"}
-                            fallback={<span class="w-7 h-7 shrink-0" aria-hidden="true" />}
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex items-baseline gap-2 min-w-0">
+                <h2 class="text-[14px] font-semibold text-fg">Connected</h2>
+                <Show when={statuses().length > 0}>
+                  <span class="text-[12px] text-subtle tabular-nums">
+                    {filteredStatuses().length === statuses().length
+                      ? `${statuses().length}`
+                      : `${filteredStatuses().length} of ${statuses().length}`}
+                  </span>
+                </Show>
+              </div>
+              <Show when={statuses().length > 0}>
+                <div class="relative shrink-0">
+                  <button
+                    ref={providerFilterButtonRef}
+                    type="button"
+                    aria-label="Filter and sort providers"
+                    aria-expanded={providerFilterOpen()}
+                    aria-haspopup="true"
+                    onClick={() => setProviderFilterOpen(!providerFilterOpen())}
+                    class={`h-7 rounded-control px-2 flex items-center gap-1.5 text-[12px] font-medium transition-colors ${
+                      providerFilterOpen() || activeProviderFilterCount() > 0
+                        ? "bg-action text-action-fg"
+                        : "text-muted hover:text-fg hover:bg-surface-2"
+                    }`}
+                  >
+                    <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
+                    <span>Filter</span>
+                    <Show when={activeProviderFilterCount() > 0}>
+                      <span class="text-[11px] tabular-nums opacity-85">
+                        {activeProviderFilterCount()}
+                      </span>
+                    </Show>
+                  </button>
+
+                  <Show when={providerFilterOpen()}>
+                    <div
+                      ref={providerFilterPopoverRef}
+                      role="dialog"
+                      aria-label="Sort and filter providers"
+                      class="absolute right-0 top-full mt-1.5 z-30 w-[280px] max-w-[calc(100vw-48px)] rounded-card border border-line bg-surface shadow-popover p-3 flex flex-col gap-3"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[12px] font-medium text-fg">Sort &amp; filter</span>
+                        <Show when={activeProviderFilterCount() > 0}>
+                          <button
+                            type="button"
+                            onClick={() => resetProviderFilter()}
+                            class="text-[11.5px] font-medium text-muted hover:text-fg transition-colors"
                           >
+                            Reset
+                          </button>
+                        </Show>
+                      </div>
+
+                      <div class="h-8 rounded-control border border-line bg-surface px-2.5 flex items-center gap-1.5 focus-within:border-fg">
+                        <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                        <input
+                          ref={providerFilterSearchRef}
+                          type="text"
+                          aria-label="Search connected providers"
+                          value={providerFilter().query}
+                          onInput={(event) =>
+                            updateProviderFilter({ query: event.currentTarget.value })
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape" && providerFilter().query.length > 0) {
+                              event.stopPropagation();
+                              updateProviderFilter({ query: "" });
+                            }
+                          }}
+                          placeholder="Search providers..."
+                          class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none"
+                        />
+                        <Show when={providerFilter().query.length > 0}>
+                          <button
+                            type="button"
+                            aria-label="Clear provider search"
+                            onClick={() => {
+                              updateProviderFilter({ query: "" });
+                              providerFilterSearchRef?.focus();
+                            }}
+                            class="w-4 h-4 rounded-control text-muted hover:text-fg flex items-center justify-center shrink-0"
+                          >
+                            <CloseIcon class="w-3 h-3" />
+                          </button>
+                        </Show>
+                      </div>
+
+                      <div class="flex flex-col gap-1.5">
+                        <span class="text-[11.5px] font-medium text-muted">Sort by</span>
+                        <div class="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { value: "recommended", label: "Recommended" },
+                              { value: "name", label: "Name" },
+                              { value: "status", label: "Status" },
+                              { value: "source", label: "Added first" },
+                            ] as Array<{ value: ProviderSortMode; label: string }>
+                          ).map((option) => (
                             <button
                               type="button"
-                              aria-label={`Remove ${entry.profile.label}`}
-                              title="Remove provider"
-                              onClick={() =>
-                                battenStore.confirmDeleteProvider(entry.profile.id, entry.profile.label)
-                              }
-                              class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
+                              aria-pressed={providerFilter().sort === option.value}
+                              onClick={() => updateProviderFilter({ sort: option.value })}
+                              class={`h-7 px-2.5 rounded-control text-[12px] font-medium transition-colors whitespace-nowrap ${
+                                providerFilter().sort === option.value
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface-2/70 text-muted hover:text-fg hover:bg-surface-hover"
+                              }`}
                             >
-                              <TrashIcon class="w-3.5 h-3.5" />
+                              {option.label}
                             </button>
-                          </Show>
-                        </Show>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div class="flex flex-col gap-1.5">
+                        <span class="text-[11.5px] font-medium text-muted">Status</span>
+                        <div class="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { value: "all", label: "All" },
+                              { value: "ready", label: "Ready" },
+                              { value: "needs-setup", label: "Needs setup" },
+                            ] as Array<{ value: ProviderStatusFilter; label: string }>
+                          ).map((option) => (
+                            <button
+                              type="button"
+                              aria-pressed={providerFilter().status === option.value}
+                              onClick={() => updateProviderFilter({ status: option.value })}
+                              class={`h-7 px-2.5 rounded-control text-[12px] font-medium transition-colors whitespace-nowrap ${
+                                providerFilter().status === option.value
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface-2/70 text-muted hover:text-fg hover:bg-surface-hover"
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div class="flex flex-col gap-1.5">
+                        <span class="text-[11.5px] font-medium text-muted">Type</span>
+                        <div class="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { value: "all", label: "All" },
+                              { value: "cli", label: "CLI" },
+                              { value: "api", label: "API & Local" },
+                            ] as Array<{ value: ProviderTypeFilter; label: string }>
+                          ).map((option) => (
+                            <button
+                              type="button"
+                              aria-pressed={providerFilter().type === option.value}
+                              onClick={() => updateProviderFilter({ type: option.value })}
+                              class={`h-7 px-2.5 rounded-control text-[12px] font-medium transition-colors whitespace-nowrap ${
+                                providerFilter().type === option.value
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface-2/70 text-muted hover:text-fg hover:bg-surface-hover"
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div class="flex flex-col gap-1.5">
+                        <span class="text-[11.5px] font-medium text-muted">Source</span>
+                        <div class="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { value: "all", label: "All" },
+                              { value: "detected", label: "Detected" },
+                              { value: "user", label: "Added" },
+                            ] as Array<{ value: ProviderSourceFilter; label: string }>
+                          ).map((option) => (
+                            <button
+                              type="button"
+                              aria-pressed={providerFilter().source === option.value}
+                              onClick={() => updateProviderFilter({ source: option.value })}
+                              class={`h-7 px-2.5 rounded-control text-[12px] font-medium transition-colors whitespace-nowrap ${
+                                providerFilter().source === option.value
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface-2/70 text-muted hover:text-fg hover:bg-surface-hover"
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
-                  );
-                }}
-              </For>
+                  </Show>
+                </div>
+              </Show>
             </div>
+
+            <Show
+              when={statuses().length > 0}
+              fallback={
+                <div class="rounded-card border border-dashed border-line px-5 py-8 flex flex-col items-center gap-3 text-center">
+                  <p class="text-[13px] text-muted">
+                    No providers detected on this machine yet.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openAddProviderModal()}
+                    class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12.5px] font-medium transition-colors"
+                  >
+                    Add provider
+                  </button>
+                </div>
+              }
+            >
+              <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
+                <Show
+                  when={filteredStatuses().length > 0}
+                  fallback={
+                    <div class="py-6 px-3 flex flex-col items-center gap-2 text-center">
+                      <span class="text-[13px] text-muted">
+                        No providers match your filters.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => resetProviderFilter()}
+                        class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 py-1 text-[12px] font-medium transition-colors"
+                      >
+                        Reset filters
+                      </button>
+                    </div>
+                  }
+                >
+                  <For each={filteredStatuses()}>
+                    {(entry) => {
+                      const isDefault = () =>
+                        battenStore.state.settings.defaultProfileId === entry.profile.id;
+                      return (
+                        <div class="py-2.5 px-3 rounded-control hover:bg-surface-2/60 flex flex-wrap items-center justify-between gap-3 transition-colors">
+                          <div class="flex items-center gap-3 min-w-0 flex-1">
+                            <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                              <ProviderLogo
+                                profile={entry.profile}
+                                class="w-4 h-4 text-fg shrink-0"
+                              />
+                            </div>
+                            <div class="flex flex-col gap-0.5 min-w-0">
+                              <span class="text-[13.5px] font-medium text-fg truncate">
+                                {formatProviderDisplayName(entry.profile)}
+                              </span>
+                              <span class="text-[12px] text-muted truncate">
+                                Default: {formatModelDisplayName(entry.profile.defaultModel)}
+                              </span>
+                            </div>
+                          </div>
+                          <div class="flex items-center gap-2 shrink-0">
+                            <Show
+                              when={isDefault()}
+                              fallback={
+                                <Show when={entry.ready}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      battenStore.setState("selectedProfileId", entry.profile.id);
+                                      battenStore.setState("selectedModel", entry.profile.defaultModel);
+                                      void battenStore.updateSettings({
+                                        defaultProfileId: entry.profile.id,
+                                        defaultModel: entry.profile.defaultModel || null,
+                                      });
+                                      battenStore.showToast(
+                                        `Default set to ${formatProviderDisplayName(entry.profile)}`,
+                                      );
+                                    }}
+                                    class="h-7 px-2.5 rounded-pill text-[12px] text-muted hover:text-fg hover:bg-surface-hover transition-colors"
+                                  >
+                                    Set default
+                                  </button>
+                                </Show>
+                              }
+                            >
+                              <span class="h-7 px-2.5 flex items-center text-[12px] font-medium text-fg">Default</span>
+                            </Show>
+                            <Show
+                              when={entry.ready}
+                              fallback={
+                                <span class="text-[12px] text-subtle px-1">
+                                  {entry.missingEnvKey ? `Needs ${entry.missingEnvKey}` : "Not installed"}
+                                </span>
+                              }
+                            >
+                              <span class="flex items-center gap-1 text-[12px] font-medium text-ok px-1">
+                                <CheckIcon class="w-3.5 h-3.5" />
+                                <span>Ready</span>
+                              </span>
+                            </Show>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${entry.profile.label}`}
+                              title="Edit provider"
+                              onClick={() => editExistingProvider(entry.profile)}
+                              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                            >
+                              <EditIcon class="w-3.5 h-3.5" />
+                            </button>
+                            <Show when={hasRemovableProvider()}>
+                              <Show
+                                when={entry.source === "user"}
+                                fallback={<span class="w-7 h-7 shrink-0" aria-hidden="true" />}
+                              >
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${entry.profile.label}`}
+                                  title="Remove provider"
+                                  onClick={() =>
+                                    battenStore.confirmDeleteProvider(entry.profile.id, entry.profile.label)
+                                  }
+                                  class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
+                                >
+                                  <TrashIcon class="w-3.5 h-3.5" />
+                                </button>
+                              </Show>
+                            </Show>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </Show>
+              </div>
+            </Show>
           </section>
         </Show>
 
@@ -2271,7 +2593,7 @@ export function SettingsView() {
 
           <Show when={!editingProviderId()}>
             <div class="flex flex-wrap items-center gap-1.5">
-              {(["antigravity", "codex", "claude", "openmath", "local"] as TemplateChoice[]).map((choice) => (
+              {(["antigravity", "codex", "claude", "openai", "anthropic", "openmath", "local"] as TemplateChoice[]).map((choice) => (
                 <button
                   type="button"
                   onClick={() => selectTemplate(choice)}
@@ -2325,7 +2647,7 @@ export function SettingsView() {
             </div>
             <div class="sm:col-span-2 flex flex-col gap-1.5">
               <label for="provider-target-input" class="text-[12px] font-medium text-muted">
-                {templateChoice() === "local" || templateChoice() === "openmath"
+                {TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"
                   ? "API base URL"
                   : "CLI command"}
               </label>
@@ -2343,7 +2665,7 @@ export function SettingsView() {
                 class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
               />
             </div>
-            <Show when={templateChoice() === "local" || templateChoice() === "openmath"}>
+            <Show when={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"}>
               <div class="flex flex-col gap-1.5">
                 <label for="provider-envkey-input" class="text-[12px] font-medium text-muted">
                   API key env var

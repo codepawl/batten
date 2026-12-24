@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   discoverOpenAiModels,
+  inspectProviderStatus,
   loadProviderCatalog,
   loadSecretEnvFile,
   saveSecretEnvKey,
+  saveUserProviderProfile,
 } from "./provider-loader";
 
 describe("provider-loader secrets, discovery, and Open Math OS template", () => {
@@ -105,6 +107,88 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       expect(localSwage?.apiFormat).toBe("openai");
       expect(localSwage?.envKeys).toEqual([]);
     } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("loadProviderCatalog auto-detects only configured templates plus all user providers", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-autodetect-"));
+    const templatesDir = join(import.meta.dir, "../../../templates/providers");
+    const savedOpenAiKey = process.env["OPENAI_API_KEY"];
+    const savedAnthropicKey = process.env["ANTHROPIC_API_KEY"];
+    const savedOpenMathKey = process.env["OPENMATHOS_API_KEY"];
+    delete process.env["OPENAI_API_KEY"];
+    delete process.env["ANTHROPIC_API_KEY"];
+    delete process.env["OPENMATHOS_API_KEY"];
+
+    try {
+      const emptyCatalog = loadProviderCatalog(templatesDir, tempDir);
+      expect(emptyCatalog.templates).toHaveLength(9);
+      const emptyIds = emptyCatalog.statuses.map((entry) => entry.profile.id);
+      expect(emptyIds).not.toContain("openai-api");
+      expect(emptyIds).not.toContain("anthropic-api");
+      expect(emptyIds).not.toContain("openmath-os");
+
+      // Setting OPENAI_API_KEY surfaces the openai-api template automatically.
+      process.env["OPENAI_API_KEY"] = "test-key-present";
+      const withKeyCatalog = loadProviderCatalog(templatesDir, tempDir);
+      const openAiStatus = withKeyCatalog.statuses.find(
+        (entry) => entry.profile.id === "openai-api",
+      );
+      expect(openAiStatus).toBeDefined();
+      expect(openAiStatus?.ready).toBe(true);
+      expect(openAiStatus?.source).toBe("template");
+
+      // User-added providers always remain visible even when their API key is missing.
+      saveUserProviderProfile(tempDir, {
+        id: "custom-endpoint",
+        label: "Custom Endpoint",
+        driver: "native-llm",
+        apiFormat: "openai",
+        baseUrl: "https://example.com/v1",
+        apiKeyEnv: "BATTEN_CUSTOM_MISSING_KEY_123",
+        envKeys: ["BATTEN_CUSTOM_MISSING_KEY_123"],
+        defaultModel: "demo-model",
+        models: ["demo-model"],
+        supportedEfforts: [],
+        defaultMode: "auto",
+        enabled: true,
+      });
+      const withUserCatalog = loadProviderCatalog(templatesDir, tempDir);
+      const customStatus = withUserCatalog.statuses.find(
+        (entry) => entry.profile.id === "custom-endpoint",
+      );
+      expect(customStatus).toBeDefined();
+      expect(customStatus?.source).toBe("user");
+      expect(customStatus?.ready).toBe(false);
+      expect(customStatus?.missingEnvKey).toBe("BATTEN_CUSTOM_MISSING_KEY_123");
+
+      // User-added local-ollama endpoint stays binaryFound: null regardless of local binary.
+      const ollamaTemplate = withUserCatalog.templates.find(
+        (entry) => entry.id === "local-ollama",
+      );
+      expect(ollamaTemplate).toBeDefined();
+      if (ollamaTemplate) {
+        expect(inspectProviderStatus(ollamaTemplate, "user").binaryFound).toBeNull();
+        const templateStatus = inspectProviderStatus(ollamaTemplate, "template");
+        expect(typeof templateStatus.binaryFound).toBe("boolean");
+      }
+    } finally {
+      if (savedOpenAiKey === undefined) {
+        delete process.env["OPENAI_API_KEY"];
+      } else {
+        process.env["OPENAI_API_KEY"] = savedOpenAiKey;
+      }
+      if (savedAnthropicKey === undefined) {
+        delete process.env["ANTHROPIC_API_KEY"];
+      } else {
+        process.env["ANTHROPIC_API_KEY"] = savedAnthropicKey;
+      }
+      if (savedOpenMathKey === undefined) {
+        delete process.env["OPENMATHOS_API_KEY"];
+      } else {
+        process.env["OPENMATHOS_API_KEY"] = savedOpenMathKey;
+      }
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

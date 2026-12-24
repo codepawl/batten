@@ -38,6 +38,12 @@ export interface ProviderCatalog {
   errors: ProviderLoadError[];
 }
 
+const LOCAL_NATIVE_EXECUTABLES: Record<string, string[]> = {
+  "local-ollama": ["ollama"],
+  "local-llamacpp": ["llama-server", "llama-cli"],
+  "local-swage": ["swage"],
+};
+
 export function resolveExecutablePath(commandName: string): string | null {
   const fromPath = Bun.which(commandName);
   if (fromPath) {
@@ -65,6 +71,10 @@ export function resolveExecutablePath(commandName: string): string | null {
       );
     } else if (lowered === "claude") {
       candidates.push(join(home, ".local", "bin", "claude.exe"));
+    } else if (lowered === "ollama") {
+      candidates.push(
+        join(home, "AppData", "Local", "Programs", "Ollama", "ollama.exe"),
+      );
     } else {
       candidates.push(join(home, ".local", "bin", `${commandName}.exe`));
     }
@@ -75,6 +85,10 @@ export function resolveExecutablePath(commandName: string): string | null {
     if (lowered === "codex") {
       candidates.push(
         posix.join("/", "Applications", "Codex.app", "Contents", "Resources", "codex"),
+      );
+    } else if (lowered === "ollama") {
+      candidates.push(
+        posix.join("/", "Applications", "Ollama.app", "Contents", "Resources", "ollama"),
       );
     }
   }
@@ -111,6 +125,13 @@ export function inspectProviderStatus(
   if (profile.driver !== "native-llm") {
     const executable = profile.command?.[0];
     binaryFound = executable ? resolveExecutablePath(executable) !== null : false;
+  } else if (source === "template") {
+    const localCommands = LOCAL_NATIVE_EXECUTABLES[profile.id];
+    if (localCommands) {
+      binaryFound = localCommands.some(
+        (commandName) => resolveExecutablePath(commandName) !== null,
+      );
+    }
   }
 
   const ready =
@@ -125,6 +146,25 @@ export function inspectProviderStatus(
     missingEnvKey,
     binaryFound,
   };
+}
+
+export function isTemplateDetected(status: ProviderStatus): boolean {
+  if (status.source === "user") {
+    return true;
+  }
+  if (!status.profile.enabled) {
+    return false;
+  }
+  if (status.profile.driver !== "native-llm") {
+    return status.binaryFound === true;
+  }
+  if (status.profile.apiKeyEnv || status.profile.envKeys.length > 0) {
+    return status.missingEnvKey === null;
+  }
+  if (LOCAL_NATIVE_EXECUTABLES[status.profile.id]) {
+    return status.binaryFound === true;
+  }
+  return false;
 }
 
 function readDirectoryProfiles(directory: string): {
@@ -191,10 +231,10 @@ export function loadProviderCatalog(
   }
 
   const combinedEntries = Array.from(byId.values());
-  const profiles = combinedEntries.map((entry) => entry.profile);
-  const statuses = combinedEntries.map((entry) =>
-    inspectProviderStatus(entry.profile, entry.source),
-  );
+  const statuses = combinedEntries
+    .map((entry) => inspectProviderStatus(entry.profile, entry.source))
+    .filter((status) => status.source === "user" || isTemplateDetected(status));
+  const profiles = statuses.map((status) => status.profile);
 
   return {
     templates: templateResult.profiles,
