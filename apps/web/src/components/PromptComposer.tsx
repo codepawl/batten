@@ -1013,15 +1013,29 @@ export function PromptComposer(props: {
 
     const sendShortcut = battenStore.state.settings.sendShortcut;
     const isCtrlEnter = event.key === "Enter" && (event.ctrlKey || event.metaKey);
-    const isPlainEnter = event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey;
-    if (
+    const isAltEnter = event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey;
+    const isPlainEnter =
+      event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+    const isPrimarySend =
       (sendShortcut === "ctrl_enter" && isCtrlEnter) ||
-      (sendShortcut !== "ctrl_enter" && isPlainEnter)
-    ) {
+      (sendShortcut !== "ctrl_enter" && isPlainEnter);
+    const isInvertSend =
+      isStreaming() &&
+      ((sendShortcut === "ctrl_enter" && isAltEnter) ||
+        (sendShortcut !== "ctrl_enter" && isCtrlEnter));
+    if (isPrimarySend || isInvertSend) {
       event.preventDefault();
       setActiveTrigger(null);
       syncDraftFromDom();
-      void battenStore.submitPrompt();
+      const defaultFollowUp = battenStore.state.settings.followUpBehavior ?? "queue";
+      const midTurnBehavior = isStreaming()
+        ? isInvertSend
+          ? defaultFollowUp === "queue"
+            ? "interrupt"
+            : "queue"
+          : defaultFollowUp
+        : undefined;
+      void battenStore.submitPrompt(undefined, midTurnBehavior ? { midTurnBehavior } : undefined);
     }
   };
 
@@ -1495,8 +1509,20 @@ export function PromptComposer(props: {
                 fallback={
                   <button
                     type="button"
-                    aria-label={isStreaming() ? "Queue message" : "Send message"}
-                    title={isStreaming() ? "Queue follow-up" : "Send message"}
+                    aria-label={
+                      isStreaming()
+                        ? battenStore.state.settings.followUpBehavior === "interrupt"
+                          ? "Interrupt"
+                          : "Queue"
+                        : "Send message"
+                    }
+                    title={
+                      isStreaming()
+                        ? battenStore.state.settings.followUpBehavior === "interrupt"
+                          ? "Interrupt"
+                          : "Queue"
+                        : "Send message"
+                    }
                     onClick={() => {
                       setActiveTrigger(null);
                       syncDraftFromDom();

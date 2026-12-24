@@ -173,6 +173,7 @@ export interface HealthResponse {
   providersCount: number;
   drivers: string[];
   defaultScratchDirectory?: string;
+  activeTurnThreadIds?: string[];
 }
 
 export interface McpUnifiedServerEntry {

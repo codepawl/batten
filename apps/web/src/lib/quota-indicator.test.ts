@@ -228,4 +228,55 @@ describe("quota summary and model row helpers", () => {
     expect(claudeRow?.remainingPercent).toBe(0);
     expect(claudeRow?.tone).toBe("bad");
   });
+
+  it("populates local usage stats and top 3 models for non-quota providers", () => {
+    const report: UsageReport = {
+      ...makeReport([
+        makeSnapshot({
+          profileId: "openmath-os",
+          displayName: "Open Math OS",
+          driver: "native-llm",
+          status: "unsupported",
+          planLabel: null,
+          buckets: [],
+        }),
+      ]),
+      providers: [
+        {
+          profileId: "openmath-os",
+          displayName: "Open Math OS",
+          driver: "native-llm",
+          ready: true,
+          turns: 6,
+          inputTokens: 4200,
+          outputTokens: 1800,
+          cachedTokens: 0,
+          totalTokens: 6000,
+          sharePercent: 19.7,
+          avgDurationMs: 2450,
+          lastUsedAt: "2026-12-24T10:00:00.000Z",
+          models: [
+            { model: "model-tiny", turns: 1, inputTokens: 100, outputTokens: 100, cachedTokens: 0, totalTokens: 200 },
+            { model: "model-b", turns: 2, inputTokens: 1000, outputTokens: 500, cachedTokens: 0, totalTokens: 1500 },
+            { model: "model-a", turns: 2, inputTokens: 2500, outputTokens: 1000, cachedTokens: 0, totalTokens: 3500 },
+            { model: "model-c", turns: 1, inputTokens: 600, outputTokens: 200, cachedTokens: 0, totalTokens: 800 },
+          ],
+        },
+      ],
+    };
+
+    const summary = resolveProviderQuotaSummary(report, "openmath-os", NOW_MS);
+    expect(summary?.status).toBe("unsupported");
+    expect(summary?.turns).toBe(6);
+    expect(summary?.totalTokens).toBe(6000);
+    expect(summary?.inputTokens).toBe(4200);
+    expect(summary?.outputTokens).toBe(1800);
+    expect(summary?.avgDurationMs).toBe(2450);
+    expect(summary?.sharePercent).toBe(19.7);
+    expect(summary?.topModels.map((entry) => entry.model)).toEqual([
+      "model-a",
+      "model-b",
+      "model-c",
+    ]);
+  });
 });

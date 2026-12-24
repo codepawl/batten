@@ -255,6 +255,12 @@ dialog::backdrop {
   font-weight: 500;
 }
 
+.batten-prose hr {
+  border: 0;
+  height: 0;
+  margin: 1.1em 0;
+}
+
 .batten-thinking-guide {
   box-shadow: inset 1.5px 0 0 var(--line);
 }

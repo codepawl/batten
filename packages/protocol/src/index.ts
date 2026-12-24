@@ -530,6 +530,9 @@ export const ThreadTaskSchema = z.object({
 
 export type ThreadTask = z.infer<typeof ThreadTaskSchema>;
 
+export const FollowUpBehaviorSchema = z.enum(["queue", "interrupt"]);
+export type FollowUpBehavior = z.infer<typeof FollowUpBehaviorSchema>;
+
 export const AppSettingsSchema = z.object({
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
@@ -540,6 +543,7 @@ export const AppSettingsSchema = z.object({
   theme: ThemePreferenceSchema.default("system"),
   notifications: z.boolean().default(true),
   sendShortcut: SendShortcutSchema.default("enter"),
+  followUpBehavior: FollowUpBehaviorSchema.default("queue"),
   fontSize: FontSizeSchema.default("default"),
   uiZoom: z.number().min(0.75).max(1.5).default(1),
   agentSound: z.boolean().default(false),

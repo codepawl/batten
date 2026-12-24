@@ -92,6 +92,7 @@ import {
   ReasoningEffortSchema,
   RuntimeProfileSchema,
   SendShortcutSchema,
+  FollowUpBehaviorSchema,
   ThemePreferenceSchema,
   ThreadTaskStatusSchema,
   WorkspaceModeSchema,
@@ -133,6 +134,7 @@ const PatchSettingsBodySchema = z.object({
   theme: ThemePreferenceSchema.optional(),
   notifications: z.boolean().optional(),
   sendShortcut: SendShortcutSchema.optional(),
+  followUpBehavior: FollowUpBehaviorSchema.optional(),
   fontSize: FontSizeSchema.optional(),
   uiZoom: z.number().min(0.75).max(1.5).optional(),
   agentSound: z.boolean().optional(),
@@ -1341,6 +1343,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   })();
   const auth = new DaemonAuthManager(token);
   const store = new SqliteSessionStore(databasePath);
+  const reconciledOnBoot = store.reconcileInterruptedTurns("daemon_restarted");
+  if (reconciledOnBoot > 0) {
+    process.stdout.write(`[batten] Reconciled ${reconciledOnBoot} interrupted turn(s) on boot.\n`);
+  }
   const traceBus =
     options.traceBus ??
     new TraceBus({
@@ -1908,6 +1914,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/health" && request.method === "GET") {
         const providerSnapshot = loadProviderSnapshot();
+        const activeTurnThreadIds = Array.from(
+          new Set(
+            Array.from(activeTurns).map((scopeKey) => scopeKey.split(":")[0] ?? "").filter(Boolean),
+          ),
+        );
         return reply({
           ok: true,
           version: "0.1.0",
@@ -1916,6 +1927,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           providersCount: providerSnapshot.statuses.length,
           drivers: driverRegistry.listKinds(),
           defaultScratchDirectory,
+          activeTurnThreadIds,
         });
       }
 
@@ -4681,50 +4693,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 searchText: assistantText,
                 payload,
               });
-            }
-            if (
-              finalStatus === "completed" &&
-              mutatedFilesInTurn &&
-              currentSettings.autoVerifyAfterEdit
-            ) {
-              try {
-                const verifyReport = await runVerifyGate({
-                  workingDirectory: thread.workingDirectory,
-                  traceBus,
-                  threadId,
-                  branchId,
-                  autoDetect: true,
-                });
-                if (verifyReport.results.length > 0) {
-                  store.appendNode({
-                    threadId,
-                    branchId,
-                    kind: "system_note",
-                    profileId: null,
-                    model: null,
-                    searchText: verifyReport.passed ? "checks passed" : "checks failed",
-                    payload: {
-                      subtype: "verify_report",
-                      turnId: activeTurnId,
-                      report: verifyReport,
-                    },
-                  });
-                  broadcast({
-                    type: "verify_completed",
-                    threadId,
-                    branchId,
-                    report: verifyReport,
-                  });
-                }
-              } catch (verifyError) {
-                traceBus.emit({
-                  kind: "daemon_error",
-                  threadId,
-                  branchId,
-                  outcome: "error",
-                  error: verifyError instanceof Error ? verifyError.message : String(verifyError),
-                });
-              }
+            } else if (finalStatus === "cancelled") {
+              store.reconcileInterruptedTurns("user_stopped", threadId);
             }
           })
           .finally(() => {
@@ -4734,6 +4704,52 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             );
             activeTurns.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
+            if (
+              finalStatus === "completed" &&
+              mutatedFilesInTurn &&
+              currentSettings.autoVerifyAfterEdit
+            ) {
+              void (async () => {
+                try {
+                  const verifyReport = await runVerifyGate({
+                    workingDirectory: thread.workingDirectory,
+                    traceBus,
+                    threadId,
+                    branchId,
+                    autoDetect: true,
+                  });
+                  if (verifyReport.results.length > 0) {
+                    store.appendNode({
+                      threadId,
+                      branchId,
+                      kind: "system_note",
+                      profileId: null,
+                      model: null,
+                      searchText: verifyReport.passed ? "checks passed" : "checks failed",
+                      payload: {
+                        subtype: "verify_report",
+                        turnId: activeTurnId,
+                        report: verifyReport,
+                      },
+                    });
+                    broadcast({
+                      type: "verify_completed",
+                      threadId,
+                      branchId,
+                      report: verifyReport,
+                    });
+                  }
+                } catch (verifyError) {
+                  traceBus.emit({
+                    kind: "daemon_error",
+                    threadId,
+                    branchId,
+                    outcome: "error",
+                    error: verifyError instanceof Error ? verifyError.message : String(verifyError),
+                  });
+                }
+              })();
+            }
           });
 
         if (waitForCompletion) {
@@ -4799,6 +4815,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           }
         }
         clearPendingApprovalsForScope(threadId);
+        const stillActive = Array.from(activeTurns).some((scopeKey) =>
+          scopeKey.startsWith(`${threadId}:`),
+        );
+        if (!stillActive) {
+          store.reconcileInterruptedTurns("user_stopped", threadId);
+        }
         return reply({ ok: true, cancelledCount });
       }
 

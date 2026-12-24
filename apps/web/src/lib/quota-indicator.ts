@@ -16,6 +16,12 @@ export interface ProviderQuotaGroupView {
   buckets: QuotaBucketView[];
 }
 
+export interface ProviderTopModelView {
+  model: string;
+  turns: number;
+  totalTokens: number;
+}
+
 export interface ProviderQuotaSummary {
   profileId: string;
   displayName: string;
@@ -28,6 +34,11 @@ export interface ProviderQuotaSummary {
   groups: ProviderQuotaGroupView[];
   turns: number;
   totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  avgDurationMs: number;
+  sharePercent: number;
+  topModels: ProviderTopModelView[];
 }
 
 export interface ModelRowQuota {
@@ -206,6 +217,24 @@ export function resolveProviderQuotaSummary(
   }
   const turns = localProvider?.turns ?? 0;
   const totalTokens = localProvider?.totalTokens ?? 0;
+  const inputTokens = localProvider?.inputTokens ?? 0;
+  const outputTokens = localProvider?.outputTokens ?? 0;
+  const avgDurationMs = localProvider?.avgDurationMs ?? 0;
+  const sharePercent = localProvider?.sharePercent ?? 0;
+  const topModels: ProviderTopModelView[] = (localProvider?.models ?? [])
+    .slice()
+    .sort((left, right) => {
+      if (right.totalTokens !== left.totalTokens) {
+        return right.totalTokens - left.totalTokens;
+      }
+      return right.turns - left.turns;
+    })
+    .slice(0, 3)
+    .map((entry) => ({
+      model: entry.model,
+      turns: entry.turns,
+      totalTokens: entry.totalTokens,
+    }));
   if (!snapshot) {
     return {
       profileId,
@@ -219,6 +248,11 @@ export function resolveProviderQuotaSummary(
       groups: [],
       turns,
       totalTokens,
+      inputTokens,
+      outputTokens,
+      avgDurationMs,
+      sharePercent,
+      topModels,
     };
   }
   if (snapshot.status !== "available") {
@@ -234,6 +268,11 @@ export function resolveProviderQuotaSummary(
       groups: [],
       turns,
       totalTokens,
+      inputTokens,
+      outputTokens,
+      avgDurationMs,
+      sharePercent,
+      topModels,
     };
   }
 
@@ -276,6 +315,11 @@ export function resolveProviderQuotaSummary(
     groups,
     turns,
     totalTokens,
+    inputTokens,
+    outputTokens,
+    avgDurationMs,
+    sharePercent,
+    topModels,
   };
 }
 

@@ -44,6 +44,7 @@ import {
 import { AskingPanel } from "./AskingPanel";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { InlineNoticeBlock } from "./InlineNoticeBlock";
+import { TimelineHairlineNotice } from "./TimelineHairlineNotice";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PromptComposer } from "./PromptComposer";
@@ -74,6 +75,7 @@ type TimelineItem =
       diffs: SessionNode[];
       steps: TurnStep[];
       verifyReport?: VerifyGateReport | null;
+      interruptedNote?: SessionNode | null;
     }
   | { id: string; kind: "streaming"; streaming: StreamingTurnState };
 
@@ -109,6 +111,7 @@ function groupNodesIntoTimeline(
   let pendingDiffs: SessionNode[] = [];
   let pendingStepNodes: SessionNode[] = [];
   let pendingAnchor: SessionNode | null = null;
+  let pendingInterruptedNote: SessionNode | null = null;
 
   const flushPendingGroup = (assistantNode: SessionNode | null) => {
     const anchor = assistantNode ?? pendingAnchor;
@@ -124,11 +127,13 @@ function groupNodesIntoTimeline(
       toolCalls: pendingTools,
       diffs: pendingDiffs,
       steps,
+      interruptedNote: pendingInterruptedNote,
     });
     pendingTools = [];
     pendingDiffs = [];
     pendingStepNodes = [];
     pendingAnchor = null;
+    pendingInterruptedNote = null;
   };
 
   for (const node of nodes) {
@@ -195,6 +200,9 @@ function groupNodesIntoTimeline(
       ) {
         pendingAnchor = pendingAnchor ?? node;
         pendingStepNodes.push(node);
+      } else if (subtype === "turn_interrupted") {
+        pendingAnchor = pendingAnchor ?? node;
+        pendingInterruptedNote = node;
       } else if (subtype === "verify_report" && node.payload["report"]) {
         const report = node.payload["report"] as VerifyGateReport;
         if (report.results.length > 0) {
@@ -1311,6 +1319,36 @@ export function ChatCanvas() {
 
         <Show when={isFailed && classifiedError}>
           {(errorInfo) => {
+            if (errorInfo().category === "quota") {
+              return (
+                <TimelineHairlineNotice
+                  dataNoticeKind="quota"
+                  icon={<AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />}
+                  message={errorInfo().summary || errorInfo().title}
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          battenStore.closeAllPopovers("model");
+                          battenStore.setState("modelPopoverOpen", true);
+                        }}
+                        class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Switch model
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => battenStore.openSettings("usage")}
+                        class="rounded-pill hover:bg-surface-2 text-muted hover:text-fg px-2.5 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Open Usage
+                      </button>
+                    </>
+                  }
+                />
+              );
+            }
             const debugReport = () =>
               formatErrorDebugReport({
                 classified: errorInfo(),
@@ -1491,6 +1529,36 @@ export function ChatCanvas() {
                   </div>
                 </Show>
               </InlineNoticeBlock>
+            );
+          }}
+        </Show>
+
+        <Show when={item.interruptedNote}>
+          {(note) => {
+            const message = () => {
+              const raw = String(note().payload["message"] ?? "").trim();
+              if (raw) {
+                return raw;
+              }
+              return note().payload["reason"] === "user_stopped"
+                ? "Response stopped"
+                : "Response interrupted when batten restarted";
+            };
+            return (
+              <TimelineHairlineNotice
+                dataNoticeKind="turn_interrupted"
+                icon={<AlertTriangleIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                message={message()}
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => void battenStore.submitPrompt("Continue from where you left off.")}
+                    class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Resume
+                  </button>
+                }
+              />
             );
           }}
         </Show>
@@ -2272,32 +2340,55 @@ export function ChatCanvas() {
                 </div>
               </Show>
 
-              <Show when={battenStore.state.queuedPrompts.length > 0}>
+              <Show when={battenStore.getQueuedPrompts(activeThread()?.id).length > 0}>
                 <div
-                  class={`bg-surface-2/70 px-4 py-1.5 flex items-center justify-between gap-2 text-[12px] ${
+                  data-queue-tray="true"
+                  class={`bg-surface-2/70 px-3 py-1.5 flex flex-col gap-1 text-[12px] ${
                     battenStore.state.connectionState === "connected" ? "rounded-t-[inherit]" : ""
                   }`}
                 >
-                  <span class="text-muted truncate">
-                    Queued: {battenStore.state.queuedPrompts[0]}
-                    <Show when={battenStore.state.queuedPrompts.length > 1}>
-                      <span class="text-subtle">
-                        {" "}
-                        (+{battenStore.state.queuedPrompts.length - 1})
-                      </span>
-                    </Show>
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Remove queued message"
-                    title="Remove queued message"
-                    onClick={() =>
-                      battenStore.setState("queuedPrompts", (previous) => previous.slice(1))
-                    }
-                    class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
-                  >
-                    <CloseIcon class="w-3.5 h-3.5" />
-                  </button>
+                  <For each={battenStore.getQueuedPrompts(activeThread()?.id)}>
+                    {(queuedItem) => (
+                      <div class="flex items-center justify-between gap-2 min-w-0">
+                        <span class="text-muted truncate min-w-0">
+                          <span class="text-subtle font-medium">Queued</span>{" "}
+                          {queuedItem.text}
+                        </span>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const threadId = activeThread()?.id;
+                              if (threadId) {
+                                void battenStore.interruptAndSendPrompt(
+                                  threadId,
+                                  queuedItem.text,
+                                  queuedItem.id,
+                                );
+                              }
+                            }}
+                            class="rounded-pill bg-surface hover:bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-fg whitespace-nowrap transition-colors"
+                          >
+                            Send now
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Remove queued message"
+                            title="Remove queued message"
+                            onClick={() => {
+                              const threadId = activeThread()?.id;
+                              if (threadId) {
+                                battenStore.removeQueuedPrompt(threadId, queuedItem.id);
+                              }
+                            }}
+                            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
+                          >
+                            <CloseIcon class="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </For>
                 </div>
               </Show>
             </>

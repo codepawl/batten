@@ -646,10 +646,20 @@ export function ModelEffortPopover(props: {
     const focus = usageFocusProfileId();
     const all = usageSummaries();
     if (focus === "all") {
-      return all.filter((entry) => entry.status === "available");
+      return all.filter((entry) => entry.status === "available" || entry.turns > 0);
     }
     return all.filter((entry) => entry.profileId === focus);
   });
+
+  const formatAverageDuration = (durationMs: number): string => {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      return "n/a";
+    }
+    if (durationMs < 1000) {
+      return `${Math.round(durationMs)}ms`;
+    }
+    return `${(durationMs / 1000).toFixed(1).replace(/\.0$/, "")}s`;
+  };
 
   const usageButtonTooltip = createMemo(() => {
     const low = activeQuotaIndicator();
@@ -667,7 +677,12 @@ export function ModelEffortPopover(props: {
     <div
       ref={popoverRef}
       data-popover="model-effort"
-      style={{ "max-height": `${maxPopoverHeight()}px` }}
+      style={{
+        "max-height": `${maxPopoverHeight()}px`,
+        ...(panel() === "usage"
+          ? { height: `${Math.min(360, maxPopoverHeight())}px` }
+          : {}),
+      }}
       class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
         panel() === "main"
           ? "w-[316px] overflow-visible"
@@ -1259,12 +1274,12 @@ export function ModelEffortPopover(props: {
           </div>
 
           <Show when={usageSummaries().length > 1}>
-            <div class="flex flex-wrap items-center gap-1 px-1">
+            <div class="flex flex-nowrap overflow-x-auto items-center gap-1 px-1 pb-0.5 shrink-0">
               <button
                 type="button"
                 aria-pressed={usageFocusProfileId() === "all"}
                 onClick={() => setUsageFocusProfileId("all")}
-                class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                   usageFocusProfileId() === "all"
                     ? "bg-action text-action-fg"
                     : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
@@ -1280,7 +1295,7 @@ export function ModelEffortPopover(props: {
                       type="button"
                       aria-pressed={isFocused()}
                       onClick={() => setUsageFocusProfileId(summary.profileId)}
-                      class={`h-6 px-2 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      class={`h-6 px-2 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                         isFocused()
                           ? "bg-action text-action-fg"
                           : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
@@ -1300,7 +1315,7 @@ export function ModelEffortPopover(props: {
               fallback={
                 <div class="rounded-control bg-surface-2/60 p-3 flex flex-col gap-2 text-[12px]">
                   <span class="text-muted">
-                    No live quota limits reported yet.
+                    No usage recorded yet.
                   </span>
                   <button
                     type="button"
@@ -1347,21 +1362,77 @@ export function ModelEffortPopover(props: {
                       <Show
                         when={summary.status === "available" && summary.groups.length > 0}
                         fallback={
-                          <div class="rounded-control bg-surface-2/60 px-2.5 py-2 flex flex-col gap-1 text-[11.5px]">
-                            <span class="text-muted">
-                              {summary.status === "local"
-                                ? "Local provider, no remote quota limit."
-                                : summary.status === "not_configured"
-                                  ? "Quota key not configured yet."
-                                  : "No live quota data reported."}
-                            </span>
-                            <Show when={summary.turns > 0}>
-                              <span class="font-mono text-[11px] text-subtle tabular-nums">
-                                {formatCompactCount(summary.totalTokens)} tokens across{" "}
-                                {summary.turns} {summary.turns === 1 ? "turn" : "turns"}
-                              </span>
-                            </Show>
-                          </div>
+                          <Show
+                            when={summary.turns > 0}
+                            fallback={
+                              <div class="rounded-control bg-surface-2/60 px-2.5 py-2.5 flex flex-col gap-1.5 text-[11.5px]">
+                                <span class="text-muted">No usage recorded yet.</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    battenStore.setState("modelPopoverOpen", false);
+                                    battenStore.openSettings("usage");
+                                  }}
+                                  class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
+                                >
+                                  Open Usage
+                                </button>
+                              </div>
+                            }
+                          >
+                            <div class="flex flex-col gap-2">
+                              <div class="grid grid-cols-2 gap-1.5">
+                                <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex flex-col gap-0.5 min-w-0">
+                                  <span class="text-[10.5px] text-subtle">Tokens</span>
+                                  <span class="font-mono text-[12px] font-medium text-fg tabular-nums truncate">
+                                    {formatCompactCount(summary.totalTokens)}
+                                  </span>
+                                  <span class="font-mono text-[10px] text-muted tabular-nums truncate">
+                                    {formatCompactCount(summary.inputTokens)} in, {formatCompactCount(summary.outputTokens)} out
+                                  </span>
+                                </div>
+                                <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex flex-col gap-0.5 min-w-0">
+                                  <span class="text-[10.5px] text-subtle">Turns</span>
+                                  <span class="font-mono text-[12px] font-medium text-fg tabular-nums">
+                                    {summary.turns}
+                                  </span>
+                                </div>
+                                <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex flex-col gap-0.5 min-w-0">
+                                  <span class="text-[10.5px] text-subtle">Share</span>
+                                  <span class="font-mono text-[12px] font-medium text-fg tabular-nums">
+                                    {summary.sharePercent > 0 && summary.sharePercent < 0.1
+                                      ? "<0.1%"
+                                      : `${summary.sharePercent.toFixed(1).replace(/\.0$/, "")}%`}
+                                  </span>
+                                </div>
+                                <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex flex-col gap-0.5 min-w-0">
+                                  <span class="text-[10.5px] text-subtle">Avg latency</span>
+                                  <span class="font-mono text-[12px] font-medium text-fg tabular-nums">
+                                    {summary.totalTokens > 0
+                                      ? formatAverageDuration(summary.avgDurationMs)
+                                      : "n/a"}
+                                  </span>
+                                </div>
+                              </div>
+                              <Show when={summary.topModels.length > 0}>
+                                <div class="flex flex-col gap-1 px-0.5">
+                                  <span class="text-[10.5px] font-medium text-subtle">Top models</span>
+                                  <For each={summary.topModels}>
+                                    {(modelEntry) => (
+                                      <div class="flex items-center justify-between gap-2 text-[11.5px]">
+                                        <span class="text-muted truncate min-w-0">
+                                          {formatModelDisplayName(modelEntry.model)}
+                                        </span>
+                                        <span class="font-mono text-[11px] text-subtle tabular-nums shrink-0">
+                                          {formatCompactCount(modelEntry.totalTokens)}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </For>
+                                </div>
+                              </Show>
+                            </div>
+                          </Show>
                         }
                       >
                         <div class="flex flex-col gap-2.5">

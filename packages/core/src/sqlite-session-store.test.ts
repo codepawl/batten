@@ -501,4 +501,79 @@ describe("loadProviderProfiles and catalog", () => {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("reconciles orphaned turns idempotently and repairs dangling tool calls", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-reconcile-test-"));
+    const store = new SqliteSessionStore(join(tempDirectory, "sessions.db"));
+    try {
+      const completedThread = store.createThread({
+        title: "Completed",
+        workingDirectory: tempDirectory,
+      });
+      store.appendNode({
+        threadId: completedThread.id,
+        branchId: completedThread.activeBranchId,
+        kind: "user_message",
+        payload: { text: "hello" },
+      });
+      store.appendNode({
+        threadId: completedThread.id,
+        branchId: completedThread.activeBranchId,
+        kind: "assistant_message",
+        payload: { text: "hi there", status: "completed" },
+      });
+
+      const orphanThread = store.createThread({
+        title: "Orphan",
+        workingDirectory: tempDirectory,
+      });
+      store.appendNode({
+        threadId: orphanThread.id,
+        branchId: orphanThread.activeBranchId,
+        kind: "user_message",
+        payload: { text: "run tests" },
+      });
+      store.appendNode({
+        threadId: orphanThread.id,
+        branchId: orphanThread.activeBranchId,
+        kind: "tool_call",
+        payload: { callId: "call-1", toolName: "shell", arguments: { command: "ls" } },
+      });
+      store.appendNode({
+        threadId: orphanThread.id,
+        branchId: orphanThread.activeBranchId,
+        kind: "tool_result",
+        payload: { callId: "call-1", toolName: "shell", status: "ok", summary: "ok" },
+      });
+      store.appendNode({
+        threadId: orphanThread.id,
+        branchId: orphanThread.activeBranchId,
+        kind: "tool_call",
+        payload: { callId: "call-dangling", toolName: "shell", arguments: { command: "bun test" } },
+      });
+
+      expect(store.reconcileInterruptedTurns("daemon_restarted")).toBe(1);
+      expect(store.reconcileInterruptedTurns("daemon_restarted")).toBe(0);
+
+      const completedNodes = store.getBranchNodes(completedThread.id);
+      expect(completedNodes).toHaveLength(2);
+
+      const orphanNodes = store.getBranchNodes(orphanThread.id);
+      const syntheticResult = orphanNodes.find(
+        (node) => node.kind === "tool_result" && node.payload["callId"] === "call-dangling",
+      );
+      expect(syntheticResult).toBeDefined();
+      expect(syntheticResult?.payload["status"]).toBe("error");
+      expect(syntheticResult?.payload["isError"]).toBe(true);
+
+      const interruptedNote = orphanNodes[orphanNodes.length - 1];
+      expect(interruptedNote?.kind).toBe("system_note");
+      expect(interruptedNote?.payload["subtype"]).toBe("turn_interrupted");
+      expect(interruptedNote?.payload["reason"]).toBe("daemon_restarted");
+      expect(interruptedNote?.payload["repairedToolCalls"]).toBe(1);
+    } finally {
+      store.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

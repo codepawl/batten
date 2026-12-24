@@ -2981,6 +2981,24 @@ export function SettingsView() {
               />
             </SettingsRow>
             <SettingsRow
+              title="Follow-up while running"
+              description="Queue waits for the current reply. Interrupt stops it and sends right away."
+            >
+              <SelectControl
+                ariaLabel="Follow-up while running"
+                value={battenStore.state.settings.followUpBehavior ?? "queue"}
+                onChange={(value) =>
+                  void battenStore.updateSettings({
+                    followUpBehavior: value as "queue" | "interrupt",
+                  })
+                }
+                options={[
+                  { value: "queue", label: "Queue" },
+                  { value: "interrupt", label: "Interrupt" },
+                ]}
+              />
+            </SettingsRow>
+            <SettingsRow
               title="Report an issue"
               description="Open the public batten issue tracker on GitHub."
             >

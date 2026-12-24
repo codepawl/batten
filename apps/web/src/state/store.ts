@@ -1,8 +1,17 @@
-import type { ShortcutActionId } from "@batten/protocol";
+import type { FollowUpBehavior, ShortcutActionId } from "@batten/protocol";
 import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { playAgentSound } from "../lib/agent-sounds";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
+import {
+  enqueueThreadPrompt,
+  loadQueuedPromptsFromStorage,
+  removeThreadQueuedPrompt,
+  saveQueuedPromptsToStorage,
+  takeCoalescedThreadPrompts,
+  type QueuedPromptItem,
+  type QueuedPromptsByThread,
+} from "../lib/prompt-queue";
 import {
   applyUiZoomPreference,
   clampUiZoom,
@@ -150,7 +159,7 @@ export interface BattenState {
   streamingTurn: StreamingTurnState | null;
   runningThreadIds: Record<string, boolean>;
   threadStatusById: Record<string, "done" | "error">;
-  queuedPrompts: string[];
+  queuedPromptsByThread: QueuedPromptsByThread;
   pendingApprovals: ApprovalRequest[];
   liveDiff: LiveDiffResponse | null;
   latestVerify: VerifyGateReport | null;
@@ -225,6 +234,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
   notifications: true,
   sendShortcut: "enter",
+  followUpBehavior: "queue",
   fontSize: "default",
   uiZoom: 1,
   agentSound: false,
@@ -391,7 +401,9 @@ function createBattenStore() {
     streamingTurn: null,
     runningThreadIds: {},
     threadStatusById: {},
-    queuedPrompts: [],
+    queuedPromptsByThread: loadQueuedPromptsFromStorage(
+      typeof sessionStorage !== "undefined" ? sessionStorage : null,
+    ),
     pendingApprovals: [],
     liveDiff: null,
     latestVerify: null,
@@ -525,10 +537,190 @@ function createBattenStore() {
   let socketHandle: { close: () => void } | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectTickTimer: ReturnType<typeof setInterval> | null = null;
+  let queueWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+  let reconcilingQueues = false;
+  const localSubmittingThreadIds = new Set<string>();
   let nextTerminalLineId = 1;
   let activeThreadLoadId = 0;
   let activeDiffLoadId = 0;
   let activeTracesLoadId = 0;
+
+  const safeSessionStorage = (): Storage | null =>
+    typeof sessionStorage !== "undefined" ? sessionStorage : null;
+
+  const syncQueueWatchdog = (queues: QueuedPromptsByThread): void => {
+    const hasQueued = Object.values(queues).some((items) => items.length > 0);
+    if (hasQueued && !queueWatchdogTimer && typeof setInterval !== "undefined") {
+      queueWatchdogTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) {
+          return;
+        }
+        void reconcileQueuedPrompts();
+      }, 3000);
+    } else if (!hasQueued && queueWatchdogTimer) {
+      clearInterval(queueWatchdogTimer);
+      queueWatchdogTimer = null;
+    }
+  };
+
+  const setQueuedPromptsMap = (next: QueuedPromptsByThread): void => {
+    setState("queuedPromptsByThread", next);
+    saveQueuedPromptsToStorage(safeSessionStorage(), next);
+    syncQueueWatchdog(next);
+  };
+
+  const getQueuedPrompts = (threadId: string | null | undefined): QueuedPromptItem[] => {
+    if (!threadId) {
+      return [];
+    }
+    return state.queuedPromptsByThread[threadId] ?? [];
+  };
+
+  const enqueueQueuedPrompt = (threadId: string, text: string): void => {
+    const next = enqueueThreadPrompt(state.queuedPromptsByThread, threadId, text);
+    setQueuedPromptsMap(next);
+  };
+
+  const removeQueuedPrompt = (threadId: string, itemId: string): void => {
+    const next = removeThreadQueuedPrompt(state.queuedPromptsByThread, threadId, itemId);
+    setQueuedPromptsMap(next);
+  };
+
+  const drainQueuedPromptsForThread = async (threadId: string): Promise<void> => {
+    if (localSubmittingThreadIds.has(threadId)) {
+      return;
+    }
+    const { combinedText, next } = takeCoalescedThreadPrompts(state.queuedPromptsByThread, threadId);
+    if (!combinedText) {
+      return;
+    }
+    setQueuedPromptsMap(next);
+    if (state.activeThreadId === threadId && state.view === "thread") {
+      await submitPrompt(combinedText, { midTurnBehavior: "queue" });
+      return;
+    }
+    const threadRecord = state.threads.find((entry) => entry.id === threadId);
+    if (!threadRecord || !state.selectedProfileId) {
+      return;
+    }
+    localSubmittingThreadIds.add(threadId);
+    try {
+      await startTurn(threadId, {
+        profileId: state.selectedProfileId,
+        prompt: combinedText,
+        model: state.selectedModel || undefined,
+        reasoningEffort: state.selectedEffort,
+        mode: state.selectedMode,
+        branchId: threadRecord.activeBranchId || undefined,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        enqueueQueuedPrompt(threadId, combinedText);
+      }
+    } finally {
+      localSubmittingThreadIds.delete(threadId);
+    }
+  };
+
+  const reconcileQueuedPrompts = async (): Promise<void> => {
+    const queuedThreadIds = Object.keys(state.queuedPromptsByThread).filter(
+      (threadId) => (state.queuedPromptsByThread[threadId]?.length ?? 0) > 0,
+    );
+    if (queuedThreadIds.length === 0 || reconcilingQueues) {
+      return;
+    }
+    reconcilingQueues = true;
+    try {
+      const health = await fetchHealth();
+      const activeIds = new Set(health.activeTurnThreadIds ?? []);
+      for (const threadId of queuedThreadIds) {
+        if (!activeIds.has(threadId) && !localSubmittingThreadIds.has(threadId)) {
+          setState(
+            produce((draft) => {
+              delete draft.runningThreadIds[threadId];
+            }),
+          );
+          if (state.streamingTurn?.threadId === threadId) {
+            setState("streamingTurn", null);
+          }
+          await drainQueuedPromptsForThread(threadId);
+        }
+      }
+    } catch {
+      // Transient health check failure; watchdog will retry on next tick.
+    } finally {
+      reconcilingQueues = false;
+    }
+  };
+
+  const interruptAndSendPrompt = async (
+    threadId: string,
+    text: string,
+    removeItemId?: string,
+  ): Promise<void> => {
+    const trimmed = text.trim();
+    if (!threadId || !trimmed) {
+      return;
+    }
+    if (removeItemId) {
+      removeQueuedPrompt(threadId, removeItemId);
+    }
+    localSubmittingThreadIds.add(threadId);
+    try {
+      await cancelTurn(threadId).catch(() => {});
+      const deadlineMs = Date.now() + 1400;
+      while (Date.now() < deadlineMs) {
+        try {
+          const health = await fetchHealth();
+          const activeIds = health.activeTurnThreadIds ?? [];
+          if (!activeIds.includes(threadId)) {
+            break;
+          }
+        } catch {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      setState(
+        produce((draft) => {
+          delete draft.runningThreadIds[threadId];
+        }),
+      );
+      if (state.streamingTurn?.threadId === threadId) {
+        setState("streamingTurn", null);
+      }
+    } finally {
+      localSubmittingThreadIds.delete(threadId);
+    }
+    if (state.activeThreadId === threadId && state.view === "thread") {
+      await submitPrompt(trimmed, { midTurnBehavior: "queue" });
+      return;
+    }
+    const threadRecord = state.threads.find((entry) => entry.id === threadId);
+    if (!threadRecord || !state.selectedProfileId) {
+      return;
+    }
+    try {
+      await startTurn(threadId, {
+        profileId: state.selectedProfileId,
+        prompt: trimmed,
+        model: state.selectedModel || undefined,
+        reasoningEffort: state.selectedEffort,
+        mode: state.selectedMode,
+        branchId: threadRecord.activeBranchId || undefined,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        enqueueQueuedPrompt(threadId, trimmed);
+      } else {
+        showToast(error instanceof Error ? error.message : "Failed to send prompt");
+      }
+    }
+  };
+
+  if (Object.keys(state.queuedPromptsByThread).length > 0) {
+    syncQueueWatchdog(state.queuedPromptsByThread);
+  }
 
   const showToast = (message: string): void => {
     setState("toast", message);
@@ -1793,11 +1985,7 @@ function createBattenStore() {
         if (state.view === "settings" && state.settingsTab === "usage") {
           void refreshUsage();
         }
-        const nextPrompt = state.queuedPrompts[0];
-        if (nextPrompt) {
-          setState("queuedPrompts", (previous) => previous.slice(1));
-          await submitPrompt(nextPrompt);
-        }
+        await drainQueuedPromptsForThread(eventThreadId);
       })();
       return;
     }
@@ -1831,6 +2019,7 @@ function createBattenStore() {
             })
             .catch(() => {});
         }
+        void reconcileQueuedPrompts();
       },
       onEvent: handleWsEvent,
       onClose: () => {
@@ -1936,7 +2125,7 @@ function createBattenStore() {
 
   const submitPrompt = async (
     explicitText?: string,
-    options?: { retryFromUserNodeId?: string },
+    options?: { retryFromUserNodeId?: string; midTurnBehavior?: FollowUpBehavior },
   ): Promise<void> => {
     const rawDraftText = (explicitText ?? state.composerDraft).trim();
     const pendingAttachments = explicitText ? [] : state.composerAttachments;
@@ -2037,8 +2226,18 @@ function createBattenStore() {
       return;
     }
 
-    if (state.streamingTurn && state.view === "thread") {
-      setState("queuedPrompts", (previous) => [...previous, promptText]);
+    if (state.streamingTurn && state.view === "thread" && state.activeThreadId) {
+      const behavior = options?.midTurnBehavior ?? state.settings.followUpBehavior ?? "queue";
+      const activeId = state.activeThreadId;
+      if (behavior === "interrupt") {
+        setState("composerDraft", "");
+        setState("quotedReply", null);
+        clearComposerAttachments();
+        clearImageAnnotations();
+        await interruptAndSendPrompt(activeId, promptText);
+        return;
+      }
+      enqueueQueuedPrompt(activeId, promptText);
       setState("composerDraft", "");
       setState("quotedReply", null);
       clearComposerAttachments();
@@ -2202,6 +2401,7 @@ function createBattenStore() {
       subagents: [],
       compactedCount: 0,
     });
+    localSubmittingThreadIds.add(threadId);
     try {
       await startTurn(threadId, {
         profileId: state.selectedProfileId,
@@ -2223,7 +2423,7 @@ function createBattenStore() {
         );
       }
       if (error instanceof ApiError && error.status === 409) {
-        setState("queuedPrompts", (previous) => [...previous, promptText]);
+        enqueueQueuedPrompt(threadId, promptText);
         return;
       }
       setState(
@@ -2244,6 +2444,8 @@ function createBattenStore() {
         setState("composerAnnotations", savedAnnotations);
       }
       showToast(error instanceof Error ? error.message : "Failed to send prompt");
+    } finally {
+      localSubmittingThreadIds.delete(threadId);
     }
   };
 
@@ -2988,6 +3190,9 @@ function createBattenStore() {
     openSettings,
     navigateHistory,
     submitPrompt,
+    getQueuedPrompts,
+    removeQueuedPrompt,
+    interruptAndSendPrompt,
     stopActiveTurn,
     restartActiveTurnWithSelection,
     decideApproval,

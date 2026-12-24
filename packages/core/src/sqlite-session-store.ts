@@ -1301,6 +1301,138 @@ export class SqliteSessionStore {
     };
   }
 
+  reconcileInterruptedTurns(
+    reason: "daemon_restarted" | "user_stopped" = "daemon_restarted",
+    onlyThreadId?: string,
+  ): number {
+    const branchRows = onlyThreadId
+      ? (this.database
+          .query(
+            "SELECT id, thread_id, head_node_id FROM branches WHERE thread_id = ? AND head_node_id IS NOT NULL",
+          )
+          .all(onlyThreadId) as Array<{
+          id: string;
+          thread_id: string;
+          head_node_id: string;
+        }>)
+      : (this.database
+          .query(
+            "SELECT id, thread_id, head_node_id FROM branches WHERE head_node_id IS NOT NULL",
+          )
+          .all() as Array<{
+          id: string;
+          thread_id: string;
+          head_node_id: string;
+        }>);
+
+    const summaryText =
+      reason === "user_stopped"
+        ? "Response stopped"
+        : "Response interrupted when batten restarted";
+    const toolErrorText =
+      reason === "user_stopped"
+        ? "Stopped before completion"
+        : "Interrupted when batten restarted";
+    let reconciledCount = 0;
+
+    for (const branch of branchRows) {
+      const path = this.getBranchPath(branch.head_node_id);
+      let lastUserIndex = -1;
+      for (let index = path.length - 1; index >= 0; index -= 1) {
+        if (path[index]?.kind === "user_message") {
+          lastUserIndex = index;
+          break;
+        }
+      }
+      if (lastUserIndex < 0) {
+        continue;
+      }
+
+      const tail = path.slice(lastUserIndex + 1);
+      const alreadySettled = tail.some(
+        (node) =>
+          node.kind === "assistant_message" ||
+          (node.kind === "system_note" &&
+            node.payload["subtype"] === "turn_interrupted"),
+      );
+      if (alreadySettled) {
+        continue;
+      }
+
+      const completedCallIds = new Set<string>();
+      for (const node of tail) {
+        if (node.kind === "tool_result") {
+          const callId = String(node.payload["callId"] ?? "");
+          if (callId) {
+            completedCallIds.add(callId);
+          }
+        }
+      }
+
+      const danglingCalls: Array<{
+        callId: string;
+        toolName: string;
+        profileId: string | null;
+        model: string | null;
+      }> = [];
+      const seenCallIds = new Set<string>();
+      for (const node of tail) {
+        if (node.kind !== "tool_call") {
+          continue;
+        }
+        const callId = String(node.payload["callId"] ?? node.id);
+        if (!callId || completedCallIds.has(callId) || seenCallIds.has(callId)) {
+          continue;
+        }
+        seenCallIds.add(callId);
+        danglingCalls.push({
+          callId,
+          toolName: String(node.payload["toolName"] ?? "tool"),
+          profileId: node.profileId,
+          model: node.model,
+        });
+      }
+
+      for (const dangling of danglingCalls) {
+        this.appendNode({
+          threadId: branch.thread_id,
+          branchId: branch.id,
+          kind: "tool_result",
+          profileId: dangling.profileId,
+          model: dangling.model,
+          searchText: toolErrorText,
+          payload: {
+            callId: dangling.callId,
+            toolName: dangling.toolName,
+            status: "error",
+            isError: true,
+            summary: toolErrorText,
+            output: "",
+            synthetic: true,
+          },
+        });
+      }
+
+      this.appendNode({
+        threadId: branch.thread_id,
+        branchId: branch.id,
+        kind: "system_note",
+        profileId: null,
+        model: null,
+        searchText: summaryText,
+        payload: {
+          subtype: "turn_interrupted",
+          reason,
+          message: summaryText,
+          repairedToolCalls: danglingCalls.length,
+        },
+      });
+      reconciledCount += 1;
+    }
+
+    return reconciledCount;
+  }
+
   getProjectConfig(projectKey: string): ProjectConfig | null {
     const row = this.database
       .query(
