@@ -53,6 +53,20 @@ describe("effort-dither stationary world-space wave generator", () => {
     expect(warmCells.length).toBeGreaterThan(0);
     expect(warmCells.every((cell) => cell.centerX > max.width * 0.5)).toBe(true);
   });
+
+  it("keeps every dither cell clear of the white circular thumb knob and its halo ring", () => {
+    for (const progress of [1 / 3, 0.5, 2 / 3, 0.85, 1]) {
+      const wave = buildEffortWaveCells(progress, 296);
+      const thumbCenterX = wave.fillEdgeX - 14;
+      const thumbCenterY = 14;
+      for (const cell of wave.cells) {
+        expect(cell.centerX).toBeLessThan(thumbCenterX);
+        const distance = Math.hypot(cell.centerX - thumbCenterX, cell.centerY - thumbCenterY);
+        expect(distance).toBeGreaterThanOrEqual(14.5);
+        expect(distance - cell.size / 2).toBeGreaterThan(11);
+      }
+    }
+  });
 });
 
 describe("effort-dither organic burst particles", () => {

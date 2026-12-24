@@ -39,6 +39,8 @@ export interface EffortBurstParticle {
 
 const TRACK_HEIGHT_PX = 28;
 const THUMB_DIAMETER_PX = 28;
+const THUMB_RADIUS_PX = 11;
+const THUMB_HALO_RADIUS_PX = 14.5;
 const DEFAULT_TRACK_WIDTH_PX = 296;
 const GRID_PITCH_PX = 3.5;
 
@@ -85,17 +87,20 @@ export function buildEffortWaveCells(
   }
 
   const energy = clamp01((clampedProgress - 0.05) / 0.95);
+  const thumbCenterX = fillEdgeX - THUMB_DIAMETER_PX / 2;
+  const thumbCenterY = TRACK_HEIGHT_PX / 2;
+  const visibleSpan = Math.max(THUMB_DIAMETER_PX, thumbCenterX - THUMB_RADIUS_PX);
   const columns = Math.floor((safeWidth - 2) / GRID_PITCH_PX);
   const rows = Math.floor((TRACK_HEIGHT_PX - 2) / GRID_PITCH_PX);
   const cells: EffortWaveCell[] = [];
 
   for (let col = 0; col <= columns; col += 1) {
     const centerX = 2 + col * GRID_PITCH_PX;
-    if (centerX > fillEdgeX - 2) {
+    if (centerX > thumbCenterX - 1) {
       break;
     }
     const globalX = clamp01(centerX / safeWidth);
-    const localX = clamp01(centerX / Math.max(THUMB_DIAMETER_PX, fillEdgeX));
+    const localX = clamp01(centerX / visibleSpan);
     const waveRise = Math.pow(localX, 1.45 - energy * 0.4);
     const waveOscillation = Math.sin(globalX * Math.PI * 2.5 + 0.3) * 0.14 * localX;
     const waveCrest = clamp01(waveRise * (0.48 + energy * 0.62) + waveOscillation);
@@ -103,6 +108,9 @@ export function buildEffortWaveCells(
     for (let row = 0; row <= rows; row += 1) {
       const centerY = 2 + row * GRID_PITCH_PX;
       if (centerY > TRACK_HEIGHT_PX - 2) {
+        continue;
+      }
+      if (Math.hypot(centerX - thumbCenterX, centerY - thumbCenterY) < THUMB_HALO_RADIUS_PX + 1.2) {
         continue;
       }
       const fromBottom = 1 - centerY / TRACK_HEIGHT_PX;
