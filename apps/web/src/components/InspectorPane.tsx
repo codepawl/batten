@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatModelDisplayName } from "@batten/protocol";
 import { formatWorkedDuration } from "../lib/timeline-groups";
 import type { SubagentRunRecord } from "../lib/types";
@@ -51,8 +51,25 @@ function criticVerdictTone(review: { verdict?: string; status?: string }): strin
 export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
 
+  createEffect(() => {
+    void battenStore.state.activeThreadId;
+    setCollapsedFiles({});
+  });
+
   const diff = () => battenStore.state.liveDiff;
   const fileCount = createMemo(() => diff()?.files.length ?? 0);
+  const isDiffInitialLoading = createMemo(
+    () => (battenStore.state.diffLoading || battenStore.state.threadLoading) && !diff(),
+  );
+  const isChecksLoading = createMemo(
+    () =>
+      battenStore.state.threadLoading &&
+      !battenStore.state.latestVerify &&
+      !battenStore.state.latestCritic,
+  );
+  const isTraceInitialLoading = createMemo(
+    () => battenStore.state.tracesLoading && battenStore.state.traces.length === 0,
+  );
   const allCollapsed = createMemo(() => {
     const files = diff()?.files ?? [];
     return files.length > 0 && files.every((file) => Boolean(collapsedFiles()[file.filePath]));
@@ -88,9 +105,28 @@ export function InspectorPane() {
     return Boolean(report && report.results.length > 0 && !report.passed);
   });
 
+  const renderChecksSkeleton = () => (
+    <div
+      class="shrink-0 rounded-card border border-line bg-surface p-3 flex flex-col gap-2"
+      aria-busy="true"
+      aria-label="Loading checks"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <div class="w-3.5 h-3.5 rounded-full batten-skeleton-bar shrink-0" />
+          <div class="h-3 w-14 rounded-[4px] batten-skeleton-bar" />
+          <div class="h-2.5 w-24 rounded-[4px] batten-skeleton-bar" />
+        </div>
+        <div class="h-6 w-[72px] rounded-pill batten-skeleton-bar shrink-0" />
+      </div>
+      <div class="h-2.5 w-3/4 rounded-[4px] batten-skeleton-bar" />
+    </div>
+  );
+
   const renderChecksAndReviewSection = () => (
     <div class="shrink-0 flex flex-col gap-2.5">
-      <div class="rounded-card border border-line bg-surface p-3 flex flex-col gap-2">
+      <Show when={!isChecksLoading()} fallback={renderChecksSkeleton()}>
+      <div class="rounded-card border border-line bg-surface p-3 flex flex-col gap-2 batten-fade-in">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 min-w-0">
             <Show
@@ -194,7 +230,7 @@ export function InspectorPane() {
 
       <Show when={battenStore.state.latestCritic}>
         {(review) => (
-          <div class="rounded-card border border-line bg-surface p-3 text-[12px] text-fg flex flex-col gap-2">
+          <div class="rounded-card border border-line bg-surface p-3 text-[12px] text-fg flex flex-col gap-2 batten-fade-in">
             <div class="flex items-center justify-between gap-2">
               <span class="font-medium text-fg">Code review</span>
               <span class={`font-medium text-[11.5px] ${criticVerdictTone(review())}`}>
@@ -217,6 +253,7 @@ export function InspectorPane() {
             </For>
           </div>
         )}
+      </Show>
       </Show>
     </div>
   );
@@ -250,6 +287,10 @@ export function InspectorPane() {
     }
     return records;
   });
+
+  const isSubagentsLoading = createMemo(
+    () => battenStore.state.threadLoading && subagentRuns().length === 0,
+  );
 
   const selectedSubagent = createMemo<SubagentRunRecord | null>(() => {
     const targetId = battenStore.state.activeSubagentId;
@@ -285,7 +326,7 @@ export function InspectorPane() {
             }`}
           >
             <DiffIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>Diff ({fileCount()})</span>
+            <span>{isDiffInitialLoading() ? "Diff" : `Diff (${fileCount()})`}</span>
           </button>
           <button
             type="button"
@@ -339,15 +380,28 @@ export function InspectorPane() {
         </div>
 
         <Show when={battenStore.state.inspectorTab === "diff"}>
-          <div class="px-4 py-2.5 flex items-center justify-between gap-2 text-[12px] shrink-0">
-            <div class="flex items-center gap-2">
-              <span class="font-medium text-fg">
-                {fileCount()} {fileCount() === 1 ? "file" : "files"}
-              </span>
-              <span class="font-mono text-ok">+{diff()?.totalAdditions ?? 0}</span>
-              <span class="font-mono text-bad">-{diff()?.totalDeletions ?? 0}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
+          <div class="px-4 py-2 min-h-[44px] flex items-center justify-between gap-2 text-[12px] shrink-0">
+            <Show
+              when={!isDiffInitialLoading()}
+              fallback={
+                <>
+                  <div class="flex items-center gap-2" aria-busy="true" aria-label="Loading diff summary">
+                    <div class="h-3 w-16 rounded-[4px] batten-skeleton-bar" />
+                    <div class="h-3 w-7 rounded-[4px] batten-skeleton-bar" />
+                    <div class="h-3 w-7 rounded-[4px] batten-skeleton-bar" />
+                  </div>
+                  <div class="h-6 w-20 rounded-pill batten-skeleton-bar shrink-0" />
+                </>
+              }
+            >
+              <div class="flex items-center gap-2 batten-fade-in">
+                <span class="font-medium text-fg">
+                  {fileCount()} {fileCount() === 1 ? "file" : "files"}
+                </span>
+                <span class="font-mono text-ok">+{diff()?.totalAdditions ?? 0}</span>
+                <span class="font-mono text-bad">-{diff()?.totalDeletions ?? 0}</span>
+              </div>
+              <div class="flex items-center gap-1.5 batten-fade-in">
               <Show when={fileCount() > 0}>
                 <button
                   type="button"
@@ -401,22 +455,16 @@ export function InspectorPane() {
                 </button>
               </Show>
             </div>
+            </Show>
           </div>
 
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain">
             <Show when={shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
             <Show
-              when={fileCount() > 0}
+              when={!isDiffInitialLoading()}
               fallback={
-                <Show
-                  when={battenStore.state.diffLoading && !diff()}
-                  fallback={
-                    <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
-                      No file changes yet
-                    </div>
-                  }
-                >
-                  <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden" aria-busy="true" aria-label="Loading changes">
+                <div class="shrink-0 flex flex-col gap-2.5" aria-busy="true" aria-label="Loading changes">
+                  <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden">
                     <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
                       <span class="text-[12px] batten-shimmer-text">Loading changes</span>
                       <div class="h-2.5 w-10 rounded-[4px] batten-skeleton-bar" />
@@ -427,10 +475,29 @@ export function InspectorPane() {
                       <div class="h-2.5 rounded-[4px] batten-skeleton-bar ml-3" style={{ width: "74%" }} />
                     </div>
                   </div>
-                </Show>
+                  <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden">
+                    <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
+                      <div class="h-2.5 w-32 rounded-[4px] batten-skeleton-bar" />
+                      <div class="h-2.5 w-12 rounded-[4px] batten-skeleton-bar" />
+                    </div>
+                    <div class="p-3 flex flex-col gap-2">
+                      <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: "72%" }} />
+                      <div class="h-2.5 rounded-[4px] batten-skeleton-bar ml-3" style={{ width: "54%" }} />
+                    </div>
+                  </div>
+                </div>
               }
             >
-              <For each={diff()?.files ?? []}>
+              <Show
+                when={fileCount() > 0}
+                fallback={
+                  <div class="shrink-0 rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center batten-fade-in">
+                    No file changes yet
+                  </div>
+                }
+              >
+                <div class="shrink-0 flex flex-col gap-2.5 batten-fade-in">
+                  <For each={diff()?.files ?? []}>
                 {(file) => {
                   const isCollapsed = () => Boolean(collapsedFiles()[file.filePath]);
                   return (
@@ -512,6 +579,8 @@ export function InspectorPane() {
                   );
                 }}
               </For>
+                </div>
+              </Show>
             </Show>
             <Show when={!shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
           </div>
@@ -556,70 +625,75 @@ export function InspectorPane() {
                 <RetryIcon class={`w-3.5 h-3.5 ${battenStore.state.tracesLoading ? "animate-spin" : ""}`} />
               </button>
             </div>
-            <LatencyPlot traces={battenStore.state.traces} />
             <Show
-              when={battenStore.state.traces.length > 0}
+              when={!isTraceInitialLoading()}
               fallback={
-                <Show
-                  when={battenStore.state.tracesLoading}
-                  fallback={<div class="text-[12.5px] text-subtle p-2">No trace events yet</div>}
-                >
-                  <div class="flex flex-col gap-2 p-2" aria-busy="true" aria-label="Loading traces">
-                    <For each={["58%", "74%", "48%"]}>
-                      {(nameWidth) => (
-                        <div class="flex items-center justify-between gap-3 py-1">
-                          <div class="h-2.5 w-12 rounded-[4px] batten-skeleton-bar shrink-0" />
-                          <div class="h-2.5 rounded-[4px] batten-skeleton-bar flex-1 max-w-[180px]" style={{ width: nameWidth }} />
+                <div class="flex flex-col gap-2" aria-busy="true" aria-label="Loading traces">
+                  <div class="h-14 rounded-card batten-skeleton-bar shrink-0" />
+                  <For each={["58%", "74%", "48%", "66%"]}>
+                    {(nameWidth) => (
+                      <div class="rounded-control bg-code-bg px-2.5 py-2 flex flex-col gap-1.5">
+                        <div class="flex items-center justify-between gap-3">
+                          <div class="h-2.5 rounded-[4px] batten-skeleton-bar" style={{ width: nameWidth }} />
                           <div class="h-2.5 w-9 rounded-[4px] batten-skeleton-bar shrink-0" />
                         </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              }
-            >
-              {(() => {
-                const visibleTraces = createMemo(() =>
-                  [...battenStore.state.traces].reverse().slice(0, 60),
-                );
-                const maxTraceMs = createMemo(() =>
-                  Math.max(
-                    1,
-                    ...visibleTraces().map((trace) =>
-                      typeof trace.durationMs === "number" ? trace.durationMs : 0,
-                    ),
-                  ),
-                );
-                return (
-                  <For each={visibleTraces()}>
-                    {(entry) => (
-                      <div class="rounded-control bg-code-bg px-2.5 py-1.5 font-mono text-[11px] flex flex-col gap-1">
-                        <div class="flex items-center justify-between gap-2">
-                          <span class="text-fg font-medium">{entry.kind}</span>
-                          <span class="text-subtle tabular-nums">
-                            {entry.durationMs !== undefined ? `${entry.durationMs}ms` : ""}
-                          </span>
-                        </div>
-                        <Show when={entry.durationMs !== undefined && entry.durationMs > 0}>
-                          <div class="h-1 w-full rounded-pill bg-surface-2 overflow-hidden">
-                            <div
-                              class="h-full rounded-pill bg-fg/35"
-                              style={{
-                                width: `${Math.max(4, Math.min(100, (entry.durationMs! / maxTraceMs()) * 100))}%`,
-                              }}
-                            />
-                          </div>
-                        </Show>
-                        <div class="text-muted truncate">
-                          {[entry.outcome, entry.rule, entry.detail, entry.error]
-                            .filter(Boolean)
-                            .join(" | ")}
-                        </div>
+                        <div class="h-1 w-full rounded-pill batten-skeleton-bar" />
                       </div>
                     )}
                   </For>
-                );
-              })()}
+                </div>
+              }
+            >
+              <div class="flex flex-col gap-2 batten-fade-in">
+                <LatencyPlot traces={battenStore.state.traces} />
+                <Show
+                  when={battenStore.state.traces.length > 0}
+                  fallback={<div class="text-[12.5px] text-subtle p-2">No trace events yet</div>}
+                >
+                  {(() => {
+                    const visibleTraces = createMemo(() =>
+                      [...battenStore.state.traces].reverse().slice(0, 60),
+                    );
+                    const maxTraceMs = createMemo(() =>
+                      Math.max(
+                        1,
+                        ...visibleTraces().map((trace) =>
+                          typeof trace.durationMs === "number" ? trace.durationMs : 0,
+                        ),
+                      ),
+                    );
+                    return (
+                      <For each={visibleTraces()}>
+                        {(entry) => (
+                          <div class="rounded-control bg-code-bg px-2.5 py-1.5 font-mono text-[11px] flex flex-col gap-1">
+                            <div class="flex items-center justify-between gap-2">
+                              <span class="text-fg font-medium">{entry.kind}</span>
+                              <span class="text-subtle tabular-nums">
+                                {entry.durationMs !== undefined ? `${entry.durationMs}ms` : ""}
+                              </span>
+                            </div>
+                            <Show when={entry.durationMs !== undefined && entry.durationMs > 0}>
+                              <div class="h-1 w-full rounded-pill bg-surface-2 overflow-hidden">
+                                <div
+                                  class="h-full rounded-pill bg-fg/35"
+                                  style={{
+                                    width: `${Math.max(4, Math.min(100, (entry.durationMs! / maxTraceMs()) * 100))}%`,
+                                  }}
+                                />
+                              </div>
+                            </Show>
+                            <div class="text-muted truncate">
+                              {[entry.outcome, entry.rule, entry.detail, entry.error]
+                                .filter(Boolean)
+                                .join(" | ")}
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    );
+                  })()}
+                </Show>
+              </div>
             </Show>
           </div>
         </Show>
@@ -632,38 +706,60 @@ export function InspectorPane() {
               when={selectedSubagent()}
               fallback={
                 <Show
-                  when={subagentRuns().length > 0}
+                  when={!isSubagentsLoading()}
                   fallback={
-                    <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
-                      No subagents ran in this thread yet.
+                    <div class="flex flex-col gap-2.5" aria-busy="true" aria-label="Loading subagents">
+                      <span class="text-[12px] batten-shimmer-text self-start">Loading subagents</span>
+                      <For each={["62%", "48%"]}>
+                        {(roleWidth) => (
+                          <div class="w-full rounded-card border border-line bg-surface px-3 py-2.5 flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0 flex-1">
+                              <div class="w-4 h-4 rounded-full batten-skeleton-bar shrink-0" />
+                              <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: roleWidth }} />
+                            </div>
+                            <div class="h-2.5 w-10 rounded-[4px] batten-skeleton-bar shrink-0" />
+                          </div>
+                        )}
+                      </For>
                     </div>
                   }
                 >
-                  <For each={subagentRuns()}>
-                    {(run) => (
-                      <button
-                        type="button"
-                        onClick={() => battenStore.setState("activeSubagentId", run.subagentId)}
-                        class="w-full rounded-card border border-line bg-surface hover:border-fg/30 px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors"
-                      >
-                        <span class="flex items-center gap-2 min-w-0">
-                          <SubagentIcon class="w-4 h-4 text-info shrink-0" />
-                          <span class="text-[13px] font-medium text-fg truncate">{run.role}</span>
-                        </span>
-                        <span
-                          class={`text-[11.5px] font-mono shrink-0 ${
-                            run.status === "failed" ? "text-bad" : run.status === "started" ? "text-info" : "text-muted"
-                          }`}
-                        >
-                          {run.status === "started"
-                            ? "working"
-                            : run.status === "failed"
-                              ? "failed"
-                              : (formatWorkedDuration(run.durationMs)?.replace("Worked for ", "") ?? "done")}
-                        </span>
-                      </button>
-                    )}
-                  </For>
+                  <Show
+                    when={subagentRuns().length > 0}
+                    fallback={
+                      <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center batten-fade-in">
+                        No subagents ran in this thread yet.
+                      </div>
+                    }
+                  >
+                    <div class="flex flex-col gap-2.5 batten-fade-in">
+                      <For each={subagentRuns()}>
+                        {(run) => (
+                          <button
+                            type="button"
+                            onClick={() => battenStore.setState("activeSubagentId", run.subagentId)}
+                            class="w-full rounded-card border border-line bg-surface hover:border-fg/30 px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors"
+                          >
+                            <span class="flex items-center gap-2 min-w-0">
+                              <SubagentIcon class="w-4 h-4 text-info shrink-0" />
+                              <span class="text-[13px] font-medium text-fg truncate">{run.role}</span>
+                            </span>
+                            <span
+                              class={`text-[11.5px] font-mono shrink-0 ${
+                                run.status === "failed" ? "text-bad" : run.status === "started" ? "text-info" : "text-muted"
+                              }`}
+                            >
+                              {run.status === "started"
+                                ? "working"
+                                : run.status === "failed"
+                                  ? "failed"
+                                  : (formatWorkedDuration(run.durationMs)?.replace("Worked for ", "") ?? "done")}
+                            </span>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 </Show>
               }
             >

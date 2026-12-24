@@ -541,7 +541,7 @@ export function TastePanel() {
       </Show>
 
       <Show when={status()?.configured}>
-        <div class="flex items-center justify-between gap-2">
+        <div class={`flex items-center justify-between gap-2 transition-opacity ${statusLoading() ? "opacity-70" : ""}`}>
           <div class="flex items-center gap-0.5 p-0.5 rounded-pill bg-surface-2">
             <button
               type="button"

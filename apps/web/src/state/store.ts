@@ -1091,8 +1091,15 @@ function createBattenStore() {
       setState("nodes", []);
       setState("liveDiff", null);
       setState("latestVerify", null);
+      setState("latestCritic", null);
+      setState("activeSubagentId", null);
       setState("quotedReply", null);
+      if (state.traceScope === "thread") {
+        setState("traces", []);
+      }
       setState("threadLoading", true);
+      setState("diffLoading", true);
+      setState("tracesLoading", true);
       if (state.streamingTurn && state.streamingTurn.threadId !== threadId) {
         setState("streamingTurn", null);
       }
@@ -1116,6 +1123,8 @@ function createBattenStore() {
     if (!options.skipHistory) {
       pushHistory({ view: "thread", threadId, settingsTab: state.settingsTab });
     }
+    void refreshDiff(threadId);
+    void refreshTraces(threadId);
     try {
       const [nodeRes, approvalsRes] = await Promise.all([
         fetchThreadNodes(threadId, branchId),
@@ -1127,8 +1136,6 @@ function createBattenStore() {
       setState("nodes", nodeRes.nodes);
       extractLatestReports(nodeRes.nodes, previousThreadId === threadId);
       setState("pendingApprovals", approvalsRes.approvals);
-      void refreshDiff(threadId);
-      void refreshTraces(threadId);
     } catch (error) {
       if (requestId === activeThreadLoadId) {
         showToast(error instanceof Error ? error.message : "Failed to load thread");
@@ -1146,6 +1153,11 @@ function createBattenStore() {
     setState("activeBranchId", null);
     setState("nodes", []);
     setState("liveDiff", null);
+    setState("diffLoading", false);
+    setState("tracesLoading", false);
+    setState("latestVerify", null);
+    setState("latestCritic", null);
+    setState("activeSubagentId", null);
     setState("quotedReply", null);
     setState("inspectorOpen", false);
     setState("contextMenu", null);
