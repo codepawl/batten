@@ -352,24 +352,89 @@ export function ModelEffortPopover(props: {
 
   const [maxBurstKey, setMaxBurstKey] = createSignal(0);
   const [burstParticles, setBurstParticles] = createSignal<EffortBurstParticle[]>([]);
+  const [dragRatio, setDragRatio] = createSignal<number | null>(null);
+  let sliderTrackRef: HTMLDivElement | undefined;
+  let maxBurstArmed = true;
 
+  const displayRatio = createMemo(() => dragRatio() ?? activeEffortIndex() / 3);
   const effortWave = createMemo(() =>
     buildEffortWaveCells(activeEffortIndex() as EffortLevelIndex),
   );
 
-  const handleEffortIndex = (indexValue: number) => {
-    const choice = EFFORT_CHOICES[indexValue] ?? EFFORT_CHOICES[1];
+  const ratioFromClientX = (clientX: number): number => {
+    const rect = sliderTrackRef?.getBoundingClientRect();
+    if (!rect || rect.width <= 28) {
+      return 0;
+    }
+    const raw = (clientX - (rect.left + 14)) / (rect.width - 28);
+    return Math.max(0, Math.min(1, raw));
+  };
+
+  const triggerMaxBurst = () => {
+    const nextKey = maxBurstKey() + 1;
+    setBurstParticles(generateEffortBurstParticles(Date.now() ^ (nextKey * 2654435761)));
+    setMaxBurstKey(nextKey);
+  };
+
+  const applyEffortIndex = (indexValue: number, allowBurst: boolean) => {
+    const clampedIndex = Math.max(0, Math.min(3, Math.round(indexValue)));
+    const choice = EFFORT_CHOICES[clampedIndex] ?? EFFORT_CHOICES[1];
     if (!choice) {
       return;
     }
     const previousIndex = activeEffortIndex();
-    if (indexValue === 3 && previousIndex !== 3) {
-      const nextKey = maxBurstKey() + 1;
-      setBurstParticles(generateEffortBurstParticles(Date.now() ^ (nextKey * 2654435761)));
-      setMaxBurstKey(nextKey);
+    if (allowBurst && clampedIndex === 3 && (previousIndex !== 3 || maxBurstArmed)) {
+      triggerMaxBurst();
+      maxBurstArmed = false;
     }
     const nextEffort = resolveEffortValue(choice.key, activeSupportedEfforts());
     battenStore.setState("selectedEffort", nextEffort);
+  };
+
+  const handleEffortIndex = (indexValue: number) => {
+    if (indexValue < 3) {
+      maxBurstArmed = true;
+    }
+    applyEffortIndex(indexValue, indexValue === 3);
+  };
+
+  const handleSliderPointerDown = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    const ratio = ratioFromClientX(event.clientX);
+    maxBurstArmed = activeEffortIndex() < 3 || ratio < 0.78;
+    setDragRatio(ratio);
+    const nearestIndex = Math.round(ratio * 3);
+    if (nearestIndex < 3) {
+      maxBurstArmed = true;
+    }
+    applyEffortIndex(nearestIndex, nearestIndex === 3 && maxBurstArmed);
+  };
+
+  const handleSliderPointerMove = (event: PointerEvent) => {
+    if (dragRatio() === null) {
+      return;
+    }
+    const ratio = ratioFromClientX(event.clientX);
+    setDragRatio(ratio);
+    if (ratio < 0.78) {
+      maxBurstArmed = true;
+    }
+    const nearestIndex = Math.round(ratio * 3);
+    applyEffortIndex(nearestIndex, nearestIndex === 3 && maxBurstArmed);
+  };
+
+  const handleSliderPointerEnd = () => {
+    const currentRatio = dragRatio();
+    if (currentRatio === null) {
+      return;
+    }
+    const nearestIndex = Math.round(currentRatio * 3);
+    applyEffortIndex(nearestIndex, nearestIndex === 3 && maxBurstArmed);
+    setDragRatio(null);
   };
 
   const handleSelectModel = (choice: {
@@ -524,11 +589,20 @@ export function ModelEffortPopover(props: {
             </button>
           </div>
 
-          <div class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible">
+          <div
+            ref={sliderTrackRef}
+            onPointerDown={handleSliderPointerDown}
+            onPointerMove={handleSliderPointerMove}
+            onPointerUp={handleSliderPointerEnd}
+            onPointerCancel={handleSliderPointerEnd}
+            class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible cursor-pointer touch-none"
+          >
             <div
               data-effort-level={String(activeEffortIndex())}
-              class="batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none"
-              style={{ width: `calc(28px + (100% - 28px) * ${activeEffortIndex()} / 3)` }}
+              class={`batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none${
+                dragRatio() !== null ? " batten-effort-dragging" : ""
+              }`}
+              style={{ width: `calc(28px + (100% - 28px) * ${displayRatio()})` }}
             >
               <Show when={effortWave().cells.length > 0}>
                 <svg
@@ -598,8 +672,10 @@ export function ModelEffortPopover(props: {
               )}
             </For>
             <span
-              style={{ left: `calc(14px + (100% - 28px) * ${activeEffortIndex()} / 3)` }}
-              class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[22px] h-[22px] rounded-pill bg-surface shadow-viewport pointer-events-none transition-[left] duration-150"
+              style={{ left: `calc(14px + (100% - 28px) * ${displayRatio()})` }}
+              class={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[22px] h-[22px] rounded-pill bg-surface shadow-viewport pointer-events-none${
+                dragRatio() === null ? " transition-[left] duration-150" : ""
+              }`}
             />
             <input
               type="range"
@@ -610,7 +686,7 @@ export function ModelEffortPopover(props: {
               aria-label="Reasoning effort"
               aria-valuetext={activeEffortLabel()}
               onInput={(event) => handleEffortIndex(Number(event.currentTarget.value))}
-              class="absolute inset-0 w-full h-full opacity-0 cursor-pointer m-0"
+              class="absolute inset-0 w-full h-full opacity-0 pointer-events-none m-0"
             />
           </div>
           <Show when={isStreamingCurrentThread()}>
