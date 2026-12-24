@@ -1,7 +1,17 @@
 import { formatModelDisplayName, formatProviderDisplayName } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { exportThread, searchNodes } from "../lib/api";
-import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
+import {
+  acquireOverlayDragLock,
+  attachDialogBackdropDismiss,
+  attachDismissHandlers,
+} from "../lib/dismiss";
+import {
+  buildEffortWaveCells,
+  generateEffortBurstParticles,
+  type EffortBurstParticle,
+  type EffortLevelIndex,
+} from "../lib/effort-dither";
 import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
@@ -341,16 +351,11 @@ export function ModelEffortPopover(props: {
   );
 
   const [maxBurstKey, setMaxBurstKey] = createSignal(0);
+  const [burstParticles, setBurstParticles] = createSignal<EffortBurstParticle[]>([]);
 
-  const EFFORT_BURST_RAYS: Array<{ angle: string; len: string; dist: string; warm?: boolean }> = [
-    { angle: "-72deg", len: "7px", dist: "21px", warm: true },
-    { angle: "-46deg", len: "9px", dist: "26px" },
-    { angle: "-22deg", len: "8px", dist: "24px", warm: true },
-    { angle: "0deg", len: "10px", dist: "28px" },
-    { angle: "22deg", len: "8px", dist: "24px", warm: true },
-    { angle: "46deg", len: "9px", dist: "26px" },
-    { angle: "72deg", len: "7px", dist: "21px", warm: true },
-  ];
+  const effortWave = createMemo(() =>
+    buildEffortWaveCells(activeEffortIndex() as EffortLevelIndex),
+  );
 
   const handleEffortIndex = (indexValue: number) => {
     const choice = EFFORT_CHOICES[indexValue] ?? EFFORT_CHOICES[1];
@@ -359,7 +364,9 @@ export function ModelEffortPopover(props: {
     }
     const previousIndex = activeEffortIndex();
     if (indexValue === 3 && previousIndex !== 3) {
-      setMaxBurstKey((count) => count + 1);
+      const nextKey = maxBurstKey() + 1;
+      setBurstParticles(generateEffortBurstParticles(Date.now() ^ (nextKey * 2654435761)));
+      setMaxBurstKey(nextKey);
     }
     const nextEffort = resolveEffortValue(choice.key, activeSupportedEfforts());
     battenStore.setState("selectedEffort", nextEffort);
@@ -522,19 +529,52 @@ export function ModelEffortPopover(props: {
               data-effort-level={String(activeEffortIndex())}
               class="batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none"
               style={{ width: `calc(28px + (100% - 28px) * ${activeEffortIndex()} / 3)` }}
-            />
+            >
+              <Show when={effortWave().cells.length > 0}>
+                <svg
+                  class="batten-effort-wave"
+                  viewBox={`0 0 ${effortWave().width} ${effortWave().height}`}
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <For each={effortWave().cells}>
+                    {(cell) => (
+                      <rect
+                        x={cell.x}
+                        y={cell.y}
+                        width={cell.size}
+                        height={cell.size}
+                        rx="0.45"
+                        opacity={cell.opacity}
+                        class={
+                          cell.tone === "warm"
+                            ? "batten-effort-wave-cell--warm"
+                            : "batten-effort-wave-cell--fg"
+                        }
+                      />
+                    )}
+                  </For>
+                </svg>
+              </Show>
+            </div>
             <Show when={maxBurstKey() > 0 && activeEffortIndex() === 3}>
               <For each={[maxBurstKey()]}>
                 {() => (
                   <span class="batten-effort-burst" aria-hidden="true">
-                    <For each={EFFORT_BURST_RAYS}>
-                      {(ray) => (
+                    <For each={burstParticles()}>
+                      {(particle) => (
                         <span
-                          class={`batten-effort-ray${ray.warm ? " batten-effort-ray--warm" : ""}`}
+                          class={`batten-effort-particle batten-effort-particle--${particle.kind} batten-effort-particle--${particle.tone}`}
                           style={{
-                            "--ray-angle": ray.angle,
-                            "--ray-len": ray.len,
-                            "--ray-dist": ray.dist,
+                            "--p-angle": `${particle.angleDeg}deg`,
+                            "--p-start": `${particle.startPx}px`,
+                            "--p-dist": `${particle.distPx}px`,
+                            "--p-drift": `${particle.driftPx}px`,
+                            "--p-size": `${particle.sizePx}px`,
+                            "--p-len": `${particle.lengthPx}px`,
+                            "--p-delay": `${particle.delayMs}ms`,
+                            "--p-dur": `${particle.durationMs}ms`,
+                            "--p-spin": `${particle.spinDeg}deg`,
                           }}
                         />
                       )}
@@ -551,7 +591,7 @@ export function ModelEffortPopover(props: {
                     dotIndex === activeEffortIndex()
                       ? "opacity-0"
                       : dotIndex < activeEffortIndex()
-                        ? "bg-action-fg/45"
+                        ? "bg-action-fg/20"
                         : "bg-muted/45"
                   }`}
                 />
@@ -1824,6 +1864,7 @@ export function ContextMenus() {
     if (!activeMenu) {
       return;
     }
+    const releaseDragLock = acquireOverlayDragLock();
     const handleKeyDown = (event: KeyboardEvent) => {
       const lowered = event.key.toLowerCase();
       if (event.key === "Escape") {
@@ -1864,6 +1905,7 @@ export function ContextMenus() {
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("blur", handleBlur);
     onCleanup(() => {
+      releaseDragLock();
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("blur", handleBlur);
     });
@@ -1904,6 +1946,7 @@ export function ContextMenus() {
         return (
           <div
             class="fixed inset-0 z-50"
+            onPointerDown={() => closeMenu()}
             onClick={() => closeMenu()}
             onContextMenu={(event) => {
               event.preventDefault();
@@ -1913,6 +1956,7 @@ export function ContextMenus() {
             <div
               role="menu"
               style={positionStyle()}
+              onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
               class="fixed w-[220px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-1 text-[12.5px]"
             >

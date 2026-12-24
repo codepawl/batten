@@ -1,7 +1,40 @@
+let activeOverlayCount = 0;
+
+function syncOverlayDataset(): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (activeOverlayCount > 0) {
+    document.documentElement.dataset.overlayOpen = "true";
+  } else {
+    delete document.documentElement.dataset.overlayOpen;
+  }
+}
+
+export function getActiveOverlayLockCount(): number {
+  return activeOverlayCount;
+}
+
+export function acquireOverlayDragLock(): () => void {
+  activeOverlayCount += 1;
+  syncOverlayDataset();
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    activeOverlayCount = Math.max(0, activeOverlayCount - 1);
+    syncOverlayDataset();
+  };
+}
+
 export function attachDismissHandlers(
   getElements: () => Array<HTMLElement | undefined | null>,
   onDismiss: () => void,
 ): () => void {
+  const releaseDragLock = acquireOverlayDragLock();
+
   const containsTarget = (target: EventTarget | null): boolean => {
     if (!(target instanceof Node)) {
       return false;
@@ -37,6 +70,7 @@ export function attachDismissHandlers(
   window.addEventListener("blur", handleWindowBlur);
 
   return () => {
+    releaseDragLock();
     document.removeEventListener("pointerdown", handlePointerDown, true);
     document.removeEventListener("focusin", handleFocusIn, true);
     window.removeEventListener("keydown", handleKeyDown, true);
@@ -48,6 +82,7 @@ export function attachDialogBackdropDismiss(
   dialog: HTMLDialogElement,
   onDismiss: () => void,
 ): () => void {
+  // Open <dialog> drag release is handled natively by CSS via html:has(dialog[open]).
   let pressedOutside = false;
 
   const isOutsideDialog = (event: PointerEvent): boolean => {

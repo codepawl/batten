@@ -533,6 +533,13 @@ dialog::backdrop {
     -webkit-app-region: no-drag;
   }
 
+  /* Release OS titlebar drag while any popover, menu, context menu, or dialog is open */
+  html[data-overlay-open="true"] .batten-window-drag,
+  html:has(dialog[open]) .batten-window-drag {
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
+  }
+
   @media (hover: hover) {
     .batten-hover-reveal {
       opacity: 0;
@@ -655,64 +662,36 @@ dialog::backdrop {
   animation: batten-token-reveal 120ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
-/* Tactile effort slider filled bar (strictly clipped to the dark pill) */
+/* Tactile effort slider filled bar with rising Bayer wave dither (strictly clipped to pill) */
 .batten-effort-fill {
   background-color: var(--action);
   transition: width 150ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)), background-color 180ms ease;
 }
 
-.batten-effort-fill::before,
 .batten-effort-fill::after {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-}
-
-/* Halftone dither texture overlay */
-.batten-effort-fill::before {
-  opacity: 0;
-  transition: opacity 180ms ease;
-  background-image:
-    radial-gradient(circle, color-mix(in srgb, var(--action-fg) 22%, transparent) 0.9px, transparent 1.05px),
-    radial-gradient(circle, color-mix(in srgb, var(--action-fg) 14%, transparent) 0.85px, transparent 1px);
-  background-size: 5px 5px;
-  background-position: 0 0, 2.5px 2.5px;
-}
-
-/* Optical edge sheen */
-.batten-effort-fill::after {
   opacity: 0;
   transform: translateX(-100%);
   background: linear-gradient(
     105deg,
-    transparent 20%,
-    color-mix(in srgb, var(--action-fg) 16%, transparent) 50%,
-    transparent 80%
+    transparent 24%,
+    color-mix(in srgb, var(--action-fg) 14%, transparent) 50%,
+    transparent 76%
   );
   transition: opacity 180ms ease;
-}
-
-.batten-effort-fill[data-effort-level="1"]::before {
-  opacity: 0.42;
-  background-size: 6px 6px;
-  background-position: 0 0, 3px 3px;
 }
 
 .batten-effort-fill[data-effort-level="2"] {
   background-image: linear-gradient(
     90deg,
     var(--action) 0%,
-    var(--action) 64%,
-    color-mix(in srgb, var(--action-fg) 14%, var(--action)) 100%
+    var(--action) 68%,
+    color-mix(in srgb, var(--action-fg) 12%, var(--action)) 100%
   );
-}
-
-.batten-effort-fill[data-effort-level="2"]::before {
-  opacity: 0.72;
-  background-size: 4.5px 4.5px;
-  background-position: 0 0, 2.25px 2.25px;
 }
 
 @keyframes batten-effort-sheen {
@@ -721,45 +700,66 @@ dialog::backdrop {
 }
 
 .batten-effort-fill[data-effort-level="2"]::after {
-  opacity: 0.55;
-  animation: batten-effort-sheen 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  opacity: 0.45;
+  animation: batten-effort-sheen 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .batten-effort-fill[data-effort-level="3"] {
   background-image: linear-gradient(
     90deg,
     var(--action) 0%,
-    var(--action) 48%,
-    color-mix(in srgb, var(--warn) 36%, var(--action)) 88%,
-    color-mix(in srgb, var(--warn) 54%, var(--action)) 100%
+    var(--action) 56%,
+    color-mix(in srgb, var(--warn) 32%, var(--action)) 90%,
+    color-mix(in srgb, var(--warn) 48%, var(--action)) 100%
   );
-  box-shadow: inset -1.5px 0 0 color-mix(in srgb, var(--warn) 68%, var(--action-fg));
-}
-
-.batten-effort-fill[data-effort-level="3"]::before {
-  opacity: 0.96;
-  background-image:
-    radial-gradient(circle, color-mix(in srgb, var(--warn) 44%, var(--action-fg)) 0.95px, transparent 1.15px),
-    radial-gradient(circle, color-mix(in srgb, var(--action-fg) 22%, transparent) 0.85px, transparent 1px);
-  background-size: 4px 4px;
-  background-position: 0 0, 2px 2px;
+  box-shadow: inset -1.5px 0 0 color-mix(in srgb, var(--warn) 66%, var(--action-fg));
 }
 
 .batten-effort-fill[data-effort-level="3"]::after {
-  opacity: 0.9;
+  opacity: 0.7;
   background: linear-gradient(
     105deg,
-    transparent 24%,
-    color-mix(in srgb, var(--warn) 26%, var(--action-fg)) 50%,
-    transparent 76%
+    transparent 26%,
+    color-mix(in srgb, var(--warn) 22%, var(--action-fg)) 50%,
+    transparent 74%
   );
-  animation: batten-effort-sheen 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: batten-effort-sheen 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
-/* One-shot radial spark rays when snapping to Max right edge */
+.batten-effort-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  display: block;
+}
+
+@keyframes batten-effort-wave-pulse {
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 1; }
+}
+
+.batten-effort-fill[data-effort-level="2"] .batten-effort-wave {
+  animation: batten-effort-wave-pulse 2.8s var(--ease-in-out, cubic-bezier(0.77, 0, 0.175, 1)) infinite;
+}
+
+.batten-effort-fill[data-effort-level="3"] .batten-effort-wave {
+  animation: batten-effort-wave-pulse 1.9s var(--ease-in-out, cubic-bezier(0.77, 0, 0.175, 1)) infinite;
+}
+
+.batten-effort-wave-cell--fg {
+  fill: var(--action-fg);
+}
+
+.batten-effort-wave-cell--warm {
+  fill: color-mix(in srgb, var(--warn) 78%, var(--action-fg));
+}
+
+/* One-shot organic randomized dither-particle burst when snapping to Max right edge */
 .batten-effort-burst {
   position: absolute;
-  right: 4px;
+  right: 10px;
   top: 50%;
   width: 0;
   height: 0;
@@ -768,35 +768,77 @@ dialog::backdrop {
   z-index: 2;
 }
 
-@keyframes batten-effort-ray-burst {
+@keyframes batten-effort-particle-pop {
   0% {
     opacity: 0;
-    transform: translateY(-50%) rotate(var(--ray-angle)) translateX(8px) scaleX(0.3);
+    transform:
+      translateY(-50%)
+      rotate(var(--p-angle))
+      translateX(var(--p-start, 6px))
+      translateY(0px)
+      rotate(0deg)
+      scale(0.5);
   }
-  22% {
+  20% {
     opacity: 1;
-    transform: translateY(-50%) rotate(var(--ray-angle)) translateX(13px) scaleX(1);
+    transform:
+      translateY(-50%)
+      rotate(var(--p-angle))
+      translateX(calc(var(--p-start, 6px) + 5px))
+      translateY(calc(var(--p-drift, 0px) * 0.35))
+      rotate(calc(var(--p-spin, 0deg) * 0.3))
+      scale(1);
   }
   100% {
     opacity: 0;
-    transform: translateY(-50%) rotate(var(--ray-angle)) translateX(var(--ray-dist, 24px)) scaleX(0.2);
+    transform:
+      translateY(-50%)
+      rotate(var(--p-angle))
+      translateX(var(--p-dist, 24px))
+      translateY(var(--p-drift, 0px))
+      rotate(var(--p-spin, 0deg))
+      scale(0.25);
   }
 }
 
-.batten-effort-ray {
+.batten-effort-particle {
   position: absolute;
   left: 0;
   top: 0;
-  width: var(--ray-len, 8px);
-  height: 1.75px;
-  border-radius: 999px;
   transform-origin: left center;
-  background: var(--fg);
   opacity: 0;
-  animation: batten-effort-ray-burst 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: batten-effort-particle-pop var(--p-dur, 380ms) cubic-bezier(0.22, 1, 0.36, 1) var(--p-delay, 0ms) forwards;
 }
 
-.batten-effort-ray--warm {
+.batten-effort-particle--line {
+  width: var(--p-len, 7px);
+  height: 1.25px;
+  border-radius: 999px;
+}
+
+.batten-effort-particle--square {
+  width: var(--p-size, 2.5px);
+  height: var(--p-size, 2.5px);
+  border-radius: 0.5px;
+  transform-origin: center center;
+}
+
+.batten-effort-particle--dot {
+  width: var(--p-size, 2.2px);
+  height: var(--p-size, 2.2px);
+  border-radius: 999px;
+  transform-origin: center center;
+}
+
+.batten-effort-particle--fg {
+  background: var(--fg);
+}
+
+.batten-effort-particle--muted {
+  background: var(--muted);
+}
+
+.batten-effort-particle--warn {
   background: var(--warn);
 }
 
@@ -806,7 +848,8 @@ dialog::backdrop {
   .batten-fade-in,
   .batten-token-reveal,
   .batten-effort-fill::after,
-  .batten-effort-ray,
+  .batten-effort-wave,
+  .batten-effort-particle,
   .batten-sail-wave path,
   .batten-breath,
   .batten-shimmer-text {
@@ -814,7 +857,7 @@ dialog::backdrop {
   }
 
   .batten-effort-fill::after,
-  .batten-effort-ray {
+  .batten-effort-particle {
     display: none;
   }
 
