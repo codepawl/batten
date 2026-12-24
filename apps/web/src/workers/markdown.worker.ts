@@ -1,6 +1,7 @@
 import { Marked } from "marked";
 import { createCssVariablesTheme, createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { preprocessMarkdownMath } from "../lib/markdown-math";
 
 type WorkerRequest =
   | {
@@ -100,7 +101,8 @@ async function renderBlock(
   blockMarkdown: string,
   highlighter: HighlighterCore | null,
 ): Promise<string> {
-  const tokens = markedInstance.lexer(blockMarkdown);
+  const { markdown: mathProcessed, restore: restoreMath } = preprocessMarkdownMath(blockMarkdown);
+  const tokens = markedInstance.lexer(mathProcessed);
   const parts: string[] = [];
 
   for (const token of tokens) {
@@ -122,7 +124,7 @@ async function renderBlock(
       continue;
     }
     const rendered = markedInstance.parser([token]);
-    parts.push(rendered);
+    parts.push(restoreMath(rendered));
   }
   return parts.join("\n");
 }
@@ -132,17 +134,31 @@ function splitStableBlocks(markdown: string): { frozen: string[]; tail: string }
   if (segments.length <= 1) {
     return { frozen: [], tail: markdown };
   }
-  // Keep fenced code blocks together when splitting.
+  // Keep fenced code blocks and multi-line display math blocks together when splitting.
   const merged: string[] = [];
   let inFence = false;
+  let inDisplayMath = false;
   let buffer: string[] = [];
   for (const segment of segments) {
     const fenceMatches = segment.match(/```/g);
     if (fenceMatches && fenceMatches.length % 2 === 1) {
       inFence = !inFence;
     }
-    buffer.push(segment);
     if (!inFence) {
+      const dollarFenceMatches = segment.match(/\$\$/g);
+      if (dollarFenceMatches && dollarFenceMatches.length % 2 === 1) {
+        inDisplayMath = !inDisplayMath;
+      }
+      const openBrackets = (segment.match(/\\\[/g) ?? []).length;
+      const closeBrackets = (segment.match(/\\\]/g) ?? []).length;
+      if (openBrackets > closeBrackets) {
+        inDisplayMath = true;
+      } else if (closeBrackets > openBrackets) {
+        inDisplayMath = false;
+      }
+    }
+    buffer.push(segment);
+    if (!inFence && !inDisplayMath) {
       merged.push(buffer.join("\n\n"));
       buffer = [];
     }

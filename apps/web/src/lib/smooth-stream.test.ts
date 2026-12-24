@@ -26,6 +26,16 @@ describe("smooth-stream helpers", () => {
       stableBlocks: [],
       tail: singleParagraph,
     });
+
+    const openMath = "Intro\n\n$$\na = 1\n\nb = 2";
+    const splitOpenMath = splitStableMarkdownBlocks(openMath);
+    expect(splitOpenMath.stableBlocks).toEqual(["Intro"]);
+    expect(splitOpenMath.tail).toBe("$$\na = 1\n\nb = 2");
+
+    const closedMath = `${openMath}\n$$\n\nAfter`;
+    const splitClosedMath = splitStableMarkdownBlocks(closedMath);
+    expect(splitClosedMath.stableBlocks).toEqual(["Intro", "$$\na = 1\n\nb = 2\n$$"]);
+    expect(splitClosedMath.tail).toBe("After");
   });
 
   test("stepAdaptiveReveal glides on small bursts, catches up on large bursts, and keeps surrogate pairs intact", () => {

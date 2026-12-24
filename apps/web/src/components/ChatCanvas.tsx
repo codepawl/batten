@@ -699,7 +699,7 @@ export function ChatCanvas() {
     const parsed = splitLeadingQuote(text);
     const extracted = extractAttachedImagesFromUserText(parsed.body);
     return (
-      <div class="group self-end max-w-[82%] sm:max-w-[540px] flex flex-col items-end gap-1.5 ml-auto">
+      <div class="group self-end max-w-[min(78%,520px)] flex flex-col items-end gap-1.5 ml-auto">
         <Show when={parsed.quote}>
           <div class="flex items-start gap-1.5 px-2.5 py-0.5 text-[12px] text-subtle max-w-full">
             <CornerDownRightIcon class="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -2221,8 +2221,10 @@ export function ChatCanvas() {
           </For>
         </div>
       </div>
-      </div>
-
+      <div
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface via-surface/85 to-transparent z-[5]"
+      />
       <Show when={showJumpToBottom() && !activeQuestionPrompt()}>
         <button
           type="button"
@@ -2231,11 +2233,12 @@ export function ChatCanvas() {
             autoScroll.pinToBottom();
             scrollToBottomNow();
           }}
-          class="absolute bottom-[102px] left-1/2 -translate-x-1/2 z-10 w-7 h-7 rounded-pill bg-surface border border-line shadow-glass flex items-center justify-center text-muted hover:text-fg transition-colors"
+          class="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-8 h-8 rounded-pill bg-surface border border-line shadow-glass flex items-center justify-center text-muted hover:text-fg hover:bg-surface-2 transition-colors"
         >
           <ArrowDownIcon class="w-3.5 h-3.5" />
         </button>
       </Show>
+      </div>
 
       <TerminalDrawer />
 

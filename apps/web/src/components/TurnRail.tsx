@@ -171,7 +171,7 @@ export function TurnRail(props: {
   };
 
   return (
-    <Show when={props.entries().length >= 2}>
+    <Show when={props.entries().length >= 3}>
       <div
         class="hidden sm:flex absolute left-1.5 top-5 bottom-5 z-20 items-start pointer-events-none"
         onMouseLeave={scheduleClose}

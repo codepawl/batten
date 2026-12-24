@@ -419,7 +419,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void battenStore.openThread(thread.id)}
-            class={`flex-1 min-w-0 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px] ${
+            class={`flex-1 min-w-0 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] ${
               options.indented ? "pl-[30px] pr-2.5" : "px-2"
             }`}
           >

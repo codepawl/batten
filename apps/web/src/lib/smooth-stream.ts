@@ -24,11 +24,12 @@ export function splitStableMarkdownBlocks(sourceText: string): SplitMarkdownBloc
   let currentLines: string[] = [];
   let openFenceChar: string | null = null;
   let openFenceLength = 0;
+  let openMathDelimiter: "$$" | "\\[" | null = null;
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
 
-    if (openFenceChar === null) {
+    if (openFenceChar === null && openMathDelimiter === null) {
       const openMatch = FENCE_OPEN_PATTERN.exec(line);
       if (openMatch && openMatch[2]) {
         openFenceChar = openMatch[2][0] ?? null;
@@ -37,7 +38,19 @@ export function splitStableMarkdownBlocks(sourceText: string): SplitMarkdownBloc
         continue;
       }
 
-      if (line.trim().length === 0) {
+      const trimmedLine = line.trim();
+      if (trimmedLine === "$$" || (trimmedLine.startsWith("$$") && !trimmedLine.slice(2).includes("$$"))) {
+        openMathDelimiter = "$$";
+        currentLines.push(line);
+        continue;
+      }
+      if (trimmedLine === "\\[" || (trimmedLine.startsWith("\\[") && !trimmedLine.includes("\\]"))) {
+        openMathDelimiter = "\\[";
+        currentLines.push(line);
+        continue;
+      }
+
+      if (trimmedLine.length === 0) {
         if (currentLines.length > 0) {
           stableBlocks.push(currentLines.join("\n"));
           currentLines = [];
@@ -46,6 +59,15 @@ export function splitStableMarkdownBlocks(sourceText: string): SplitMarkdownBloc
       }
 
       currentLines.push(line);
+      continue;
+    }
+
+    if (openMathDelimiter !== null) {
+      currentLines.push(line);
+      const closer = openMathDelimiter === "$$" ? "$$" : "\\]";
+      if (line.includes(closer)) {
+        openMathDelimiter = null;
+      }
       continue;
     }
 

@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@codepawlhq/theme/tokens.css";
+@import "katex/dist/katex.min.css";
 
 :root {
   color-scheme: light dark;
@@ -188,6 +189,30 @@ dialog::backdrop {
   white-space: pre-wrap;
   overflow-wrap: break-word;
   margin: 0.55em 0;
+}
+
+.batten-prose .katex {
+  font-size: 1.03em;
+  color: inherit;
+}
+
+.batten-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  margin: 0.65em 0;
+  padding: 0.2em 0;
+}
+
+.batten-prose .batten-math-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  margin: 0.65em 0;
+}
+
+.batten-prose .batten-math-display > .katex-display {
+  margin: 0;
 }
 
 .batten-prose pre code {

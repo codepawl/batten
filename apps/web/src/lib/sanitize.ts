@@ -14,6 +14,7 @@ function loadDomPurify(): Promise<DomPurifyModule> {
 
 const ALLOWED_ELEMENTS = [
   "p",
+  "div",
   "h1",
   "h2",
   "h3",
@@ -37,10 +38,35 @@ const ALLOWED_ELEMENTS = [
   "th",
   "td",
   "br",
+  "hr",
   "del",
+  "img",
+  "svg",
+  "path",
+  "line",
 ];
 
-const ALLOWED_ATTRIBUTES = ["class", "href", "target", "rel", "style"];
+const ALLOWED_ATTRIBUTES = [
+  "class",
+  "href",
+  "target",
+  "rel",
+  "style",
+  "src",
+  "alt",
+  "aria-hidden",
+  "focusable",
+  "viewBox",
+  "d",
+  "width",
+  "height",
+  "preserveAspectRatio",
+  "xmlns",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+];
 
 interface NativeSanitizerElement extends Element {
   setHTML?: (
@@ -55,8 +81,11 @@ interface NativeSanitizerElement extends Element {
 }
 
 export async function safeSetHTML(element: HTMLElement, rawHtml: string): Promise<void> {
+  // KaTeX relies on inline positioning styles and SVG paths; DOMPurify keeps them safely intact
+  // across Chromium versions where native Element.setHTML may drop style/svg attributes.
+  const hasKatexMarkup = rawHtml.includes('class="katex"') || rawHtml.includes("batten-math-display");
   const target = element as NativeSanitizerElement;
-  if ("setHTML" in Element.prototype && typeof target.setHTML === "function") {
+  if (!hasKatexMarkup && "setHTML" in Element.prototype && typeof target.setHTML === "function") {
     target.setHTML(rawHtml, {
       sanitizer: {
         elements: ALLOWED_ELEMENTS,
@@ -69,7 +98,7 @@ export async function safeSetHTML(element: HTMLElement, rawHtml: string): Promis
   const cleanHtml = domPurify.sanitize(rawHtml, {
     ALLOWED_TAGS: [...ALLOWED_ELEMENTS, "#text"],
     ALLOWED_ATTR: ALLOWED_ATTRIBUTES,
-    ALLOW_ARIA_ATTR: false,
+    ALLOW_ARIA_ATTR: hasKatexMarkup,
     ALLOW_DATA_ATTR: false,
     KEEP_CONTENT: false,
   });
