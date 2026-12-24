@@ -1,6 +1,6 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
-import { saveProviderSecret, syncMcp, testProvider } from "../lib/api";
+import { saveProvider, saveProviderSecret, syncMcp, testProvider } from "../lib/api";
 import { attachDialogBackdropDismiss } from "../lib/dismiss";
 import {
   captureKeyboardEvent,
@@ -389,6 +389,7 @@ export function SettingsView() {
   const [validationError, setValidationError] = createSignal<string | null>(null);
   const [testResult, setTestResult] = createSignal<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
   const [syncingMcp, setSyncingMcp] = createSignal(false);
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
   const [manualFolderDraft, setManualFolderDraft] = createSignal("");
@@ -531,6 +532,18 @@ export function SettingsView() {
         };
   };
 
+  const deriveDefaultEnvKey = (providerId: string, presetChoice: TemplateChoice): string => {
+    if (presetChoice === "openmath") {
+      return "OPENMATHOS_API_KEY";
+    }
+    const normalized = providerId
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return normalized ? `${normalized}_API_KEY` : "BATTEN_CUSTOM_API_KEY";
+  };
+
   const handleTest = async () => {
     const errorMessage = validateProviderForm();
     if (errorMessage) {
@@ -541,10 +554,17 @@ export function SettingsView() {
     setTesting(true);
     setTestResult(null);
     try {
-      const cleanEnvKey = formApiKeyEnv().trim();
+      const preset = TEMPLATE_PRESETS[templateChoice()];
+      const resolvedId =
+        editingProviderId() ?? resolveUniqueProviderId(formName().trim(), preset.defaultId);
+      let effectiveEnvKey = formApiKeyEnv().trim();
       const pendingSecret = formApiKeySecret().trim();
-      if (cleanEnvKey && pendingSecret) {
-        await saveProviderSecret(cleanEnvKey, pendingSecret);
+      if (pendingSecret && !effectiveEnvKey) {
+        effectiveEnvKey = deriveDefaultEnvKey(resolvedId, templateChoice());
+        setFormApiKeyEnv(effectiveEnvKey);
+      }
+      if (effectiveEnvKey && pendingSecret) {
+        await saveProviderSecret(effectiveEnvKey, pendingSecret);
         setFormApiKeySecret("");
       }
       const pendingPlatformKey = formPlatformKeySecret().trim();
@@ -577,34 +597,44 @@ export function SettingsView() {
       return;
     }
     setValidationError(null);
-    const cleanEnvKey = formApiKeyEnv().trim();
-    const pendingSecret = formApiKeySecret().trim();
-    if (cleanEnvKey && pendingSecret) {
-      const ok = await battenStore.handleSaveProviderSecret(cleanEnvKey, pendingSecret);
-      if (!ok) {
-        return;
+    setTestResult(null);
+    setSaving(true);
+    try {
+      const preset = TEMPLATE_PRESETS[templateChoice()];
+      const resolvedId =
+        editingProviderId() ?? resolveUniqueProviderId(formName().trim(), preset.defaultId);
+      let effectiveEnvKey = formApiKeyEnv().trim();
+      const pendingSecret = formApiKeySecret().trim();
+      if (pendingSecret && !effectiveEnvKey) {
+        effectiveEnvKey = deriveDefaultEnvKey(resolvedId, templateChoice());
+        setFormApiKeyEnv(effectiveEnvKey);
       }
-      setFormApiKeySecret("");
-    }
-    const pendingPlatformKey = formPlatformKeySecret().trim();
-    if (templateChoice() === "openmath" && pendingPlatformKey) {
-      const ok = await battenStore.handleSaveProviderSecret(
-        "OPENMATHOS_PLATFORM_KEY",
-        pendingPlatformKey,
-      );
-      if (!ok) {
-        return;
+      if (effectiveEnvKey && pendingSecret) {
+        await saveProviderSecret(effectiveEnvKey, pendingSecret);
+        setFormApiKeySecret("");
       }
-      setFormPlatformKeySecret("");
-    }
-    const saved = await battenStore.handleSaveProvider(buildProfilePayload());
-    if (saved) {
+      const pendingPlatformKey = formPlatformKeySecret().trim();
+      if (templateChoice() === "openmath" && pendingPlatformKey) {
+        await saveProviderSecret("OPENMATHOS_PLATFORM_KEY", pendingPlatformKey);
+        setFormPlatformKeySecret("");
+      }
+      const payload = buildProfilePayload();
+      await saveProvider(payload);
+      await battenStore.refreshProviders();
+      void battenStore.refreshUsage(battenStore.state.usageWindow, true);
+      battenStore.showToast(`Saved ${payload.label}`);
       setEditingProviderId(null);
       setEditingProviderName("");
       setEditingProfileSnapshot(null);
       setDiscoveredModels([]);
       setTestResult(null);
       setProviderModalOpen(false);
+    } catch (error) {
+      setValidationError(
+        error instanceof Error ? error.message : "Failed to save provider",
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -2231,22 +2261,24 @@ export function SettingsView() {
             </button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-1.5">
-            {(["antigravity", "codex", "claude", "openmath", "local"] as TemplateChoice[]).map((choice) => (
-              <button
-                type="button"
-                onClick={() => selectTemplate(choice)}
-                class={`rounded-pill px-2.5 py-1.5 text-[12px] font-medium flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap transition-colors ${
-                  templateChoice() === choice
-                    ? "bg-action text-action-fg"
-                    : "bg-surface-2 hover:bg-surface-hover text-fg"
-                }`}
-              >
-                <ProviderLogo brand={TEMPLATE_PRESETS[choice].brand} class="w-3.5 h-3.5 shrink-0" />
-                <span>{TEMPLATE_PRESETS[choice].label}</span>
-              </button>
-            ))}
-          </div>
+          <Show when={!editingProviderId()}>
+            <div class="flex flex-wrap items-center gap-1.5">
+              {(["antigravity", "codex", "claude", "openmath", "local"] as TemplateChoice[]).map((choice) => (
+                <button
+                  type="button"
+                  onClick={() => selectTemplate(choice)}
+                  class={`rounded-pill px-2.5 py-1.5 text-[12px] font-medium flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap transition-colors ${
+                    templateChoice() === choice
+                      ? "bg-action text-action-fg"
+                      : "bg-surface-2 hover:bg-surface-hover text-fg"
+                  }`}
+                >
+                  <ProviderLogo brand={TEMPLATE_PRESETS[choice].brand} class="w-3.5 h-3.5 shrink-0" />
+                  <span>{TEMPLATE_PRESETS[choice].label}</span>
+                </button>
+              ))}
+            </div>
+          </Show>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="flex flex-col gap-1.5">
@@ -2255,8 +2287,11 @@ export function SettingsView() {
               </label>
               <input
                 id="provider-name-input"
+                name="batten-provider-name"
                 ref={providerNameInputRef}
                 type="text"
+                autocomplete="off"
+                spellcheck={false}
                 value={formName()}
                 onInput={(event) => {
                   setFormName(event.currentTarget.value);
@@ -2271,7 +2306,10 @@ export function SettingsView() {
               </label>
               <input
                 id="provider-model-input"
+                name="batten-provider-model"
                 type="text"
+                autocomplete="off"
+                spellcheck={false}
                 value={formModel()}
                 onInput={(event) => setFormModel(event.currentTarget.value)}
                 class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
@@ -2285,7 +2323,10 @@ export function SettingsView() {
               </label>
               <input
                 id="provider-target-input"
+                name="batten-provider-target"
                 type="text"
+                autocomplete="off"
+                spellcheck={false}
                 value={formTarget()}
                 onInput={(event) => {
                   setFormTarget(event.currentTarget.value);
@@ -2301,7 +2342,10 @@ export function SettingsView() {
                 </label>
                 <input
                   id="provider-envkey-input"
+                  name="batten-provider-envkey"
                   type="text"
+                  autocomplete="off"
+                  spellcheck={false}
                   value={formApiKeyEnv()}
                   placeholder="Optional for local Ollama"
                   onInput={(event) => setFormApiKeyEnv(event.currentTarget.value)}
@@ -2314,8 +2358,10 @@ export function SettingsView() {
                 </label>
                 <input
                   id="provider-secret-input"
+                  name="batten-provider-api-key"
                   type="password"
-                  autocomplete="off"
+                  autocomplete="new-password"
+                  spellcheck={false}
                   value={formApiKeySecret()}
                   placeholder={(() => {
                     const activeId = editingProviderId();
@@ -2341,8 +2387,10 @@ export function SettingsView() {
                 </label>
                 <input
                   id="provider-platform-key-input"
+                  name="batten-provider-platform-key"
                   type="password"
-                  autocomplete="off"
+                  autocomplete="new-password"
+                  spellcheck={false}
                   value={formPlatformKeySecret()}
                   placeholder={
                     battenStore.state.providers?.platformKeyConfigured
@@ -2397,11 +2445,11 @@ export function SettingsView() {
             </button>
             <button
               type="button"
-              disabled={!canSubmitProviderForm()}
+              disabled={saving() || testing() || !canSubmitProviderForm()}
               onClick={() => void handleSave()}
               class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
             >
-              Save
+              {saving() ? "Saving..." : "Save"}
             </button>
           </div>
         </div>
