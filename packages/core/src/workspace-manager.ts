@@ -609,13 +609,16 @@ export class WorkspaceManager {
       }
     }
 
-    const repoRoot = lease?.repoRoot ?? detectGitRepoRoot(rootDirectory);
-    if (!repoRoot) {
+    const gitTargetRoot =
+      lease?.mode === "auto-worktree"
+        ? lease.effectiveDirectory
+        : (lease?.repoRoot ?? detectGitRepoRoot(rootDirectory));
+    if (!gitTargetRoot) {
       throw new Error(`No snapshot or Git history found to undo '${filePath}'.`);
     }
-    const { relativePath } = resolveContainedRelativePath(repoRoot, filePath);
+    const { relativePath } = resolveContainedRelativePath(gitTargetRoot, filePath);
     const checkoutResult = Bun.spawnSync(
-      ["git", "-C", repoRoot, "checkout", "--", relativePath],
+      ["git", "-C", gitTargetRoot, "checkout", "--", relativePath],
       { stdout: "pipe", stderr: "pipe" },
     );
     if (checkoutResult.exitCode !== 0) {

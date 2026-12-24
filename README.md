@@ -10,9 +10,9 @@ Local-first AI agent harness built by CodePawl. Connects existing agent runtimes
 - `packages/daemon`: `Bun.serve` HTTP and WebSocket daemon with CSWSH Origin protection, signed persistent session cookies, single-use WS tickets, `/api/taste/*` MCP bridge, and static SPA serving.
 - `native/batten-exec`: Rust binary for Win32 Job Object containment and persistent stdio NDJSON `guard-server`.
 - `apps/cli`: `batten up`, `doctor`, `daemon start`, `run`, `fork`, `verify`, `critic`, `mcp`, `trace`, and `export`.
-- `apps/web`: SolidJS, Vite, and Tailwind v4 UI with the `Sail Batten` mark, `ProjectContextBar`, rich `PromptComposer` (`/` and `@` menus, colored entity chips, attachments), magnetic `TurnRail` with bookmarks, docked `AskingPanel`, native `<dialog>` `ConfirmModal` for destructive actions, Usage/Analytics SVG plots, and the `Taste` tab wired to `planish` MCP.
-- `apps/desktop`: Single-renderer Electron shell with Chromium memory/perf switches, V8 compile cache, Tray hide-to-release memory flush, sandboxed CJS preload, bundled standalone `batten-cli`, and `electron-builder` targets for Windows x64 (NSIS + portable `.exe`) and macOS ARM64 (`.dmg`).
-- `templates/`: Starter TOML definitions under `templates/providers/` and role templates under `templates/agents/frontend-taste.toml`.
+- `apps/web`: SolidJS, Vite, and Tailwind v4 UI with the `Sail Batten` mark, spinner-free AI motion (`BattenWaveMark`, shimmer text, GPU skeletons), `ProjectContextBar`, rich `PromptComposer` (`/` and `@` menus, colored entity chips, structured undo/redo), `CommandPalette` keyboard navigation, magnetic `TurnRail` with bookmarks, docked `AskingPanel`, native `<dialog>` `ConfirmModal` for destructive actions, Usage/Analytics SVG plots, and the `Taste` tab wired to `planish` MCP.
+- `apps/desktop`: Single-renderer Electron shell with custom frameless window controls, Chromium memory/perf switches, V8 compile cache, Tray hide-to-release memory flush, sandboxed CJS preload, bundled standalone `batten-cli`, and `electron-builder` targets for Windows x64 (NSIS + portable `.exe`) and macOS ARM64 (`.dmg`).
+- `templates/`: 8 starter TOML provider definitions under `templates/providers/` (including `openmath-os.toml` with local `~/.batten/secrets.env` key storage, live `/v1/models` discovery, and optional team quota bars) and role templates under `templates/agents/frontend-taste.toml`.
 
 ## Quick commands
 

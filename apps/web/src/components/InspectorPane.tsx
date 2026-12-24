@@ -352,7 +352,11 @@ export function InspectorPane() {
                       void battenStore.triggerCritic(battenStore.state.activeThreadId);
                     }
                   }}
-                  class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-2.5 py-1 text-[11.5px] font-medium hover:opacity-90 transition-opacity whitespace-nowrap"
+                  class={`rounded-pill disabled:opacity-50 px-2.5 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                    isWorktree()
+                      ? "bg-surface-2 hover:bg-surface-hover text-fg"
+                      : "bg-action text-action-fg hover:opacity-90"
+                  }`}
                 >
                   {battenStore.state.criticRunning ? "Reviewing..." : "Run review"}
                 </button>

@@ -132,6 +132,9 @@ export function Sidebar() {
   const threadStatus = (
     threadId: string,
   ): "running" | "error" | "attention" | "done" | "idle" => {
+    if (battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId)) {
+      return "attention";
+    }
     if (
       battenStore.state.streamingTurn?.threadId === threadId ||
       battenStore.state.runningThreadIds[threadId]
@@ -140,9 +143,6 @@ export function Sidebar() {
     }
     if (battenStore.state.threadStatusById[threadId] === "error") {
       return "error";
-    }
-    if (battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId)) {
-      return "attention";
     }
     if (battenStore.state.threadStatusById[threadId] === "done") {
       return "done";

@@ -340,13 +340,20 @@ export function ChatCanvas() {
 
   createEffect(() => {
     const itemCount = timelineItems().length;
-    if (itemCount > 0 && scrollElementRef && !showJumpToBottom()) {
-      queueMicrotask(() => {
+    const approvalCount = activeApprovals().length;
+    const live = battenStore.state.streamingTurn;
+    const streamSignal = live
+      ? live.tools.length + live.reasoning.length + live.text.length
+      : 0;
+    void streamSignal;
+    if ((itemCount > 0 || approvalCount > 0) && scrollElementRef && (approvalCount > 0 || !showJumpToBottom())) {
+      const scrollTimer = window.setTimeout(() => {
         if (scrollElementRef) {
           scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
           updateActiveTurnFromScroll();
         }
-      });
+      }, 0);
+      onCleanup(() => window.clearTimeout(scrollTimer));
     }
   });
 
@@ -1350,7 +1357,7 @@ export function ChatCanvas() {
       <div
         ref={scrollElementRef}
         onScroll={handleScroll}
-        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-10 batten-scroll-contain min-h-0"
+        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-14 batten-scroll-contain min-h-0"
       >
         <div class="w-full max-w-[780px] mx-auto">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0}>
@@ -1542,7 +1549,7 @@ export function ChatCanvas() {
                                           <span class={`text-[12px] leading-snug shrink-0 ${isRunning() ? "batten-shimmer-text" : "text-muted"}`}>
                                             {verb()}
                                           </span>
-                                          <span class="font-mono text-[11.5px] leading-snug text-fg/85 truncate min-w-0">
+                                          <span class="font-mono text-[11.5px] leading-normal py-px text-fg/85 truncate min-w-0">
                                             {summarizeToolTarget(tool.arguments) || tool.summary}
                                           </span>
                                         </span>

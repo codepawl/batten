@@ -129,6 +129,16 @@ describe("WorkspaceManager", () => {
       expect(reverted.action).toBe("git_checkout");
       expect(readFileSync(join(repoDir, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe("# demo\n");
 
+      const wtLease = manager.acquire({ threadId: "git-diff-wt", workingDirectory: repoDir });
+      expect(wtLease.mode).toBe("auto-worktree");
+      writeFileSync(join(repoDir, "README.md"), "# main dirty\n", "utf8");
+      writeFileSync(join(wtLease.effectiveDirectory, "README.md"), "# worktree dirty\n", "utf8");
+      const wtReverted = manager.undoFile("git-diff-wt", "README.md");
+      expect(wtReverted.action).toBe("git_checkout");
+      expect(readFileSync(join(wtLease.effectiveDirectory, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe("# demo\n");
+      expect(readFileSync(join(repoDir, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe("# main dirty\n");
+      manager.discardWorktree("git-diff-wt");
+
       manager.release("git-diff-1");
     } finally {
       rmSync(repoDir, { recursive: true, force: true });

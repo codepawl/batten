@@ -1852,6 +1852,7 @@ export function ContextMenus() {
             }}
           >
             <div
+              role="menu"
               style={positionStyle()}
               onClick={(event) => event.stopPropagation()}
               class="fixed w-[220px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-1 text-[12.5px]"
@@ -1884,6 +1885,7 @@ export function ContextMenus() {
                       <div class="flex flex-col gap-0.5">
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             battenStore.setState("renameModal", {
@@ -1901,6 +1903,7 @@ export function ContextMenus() {
                         </button>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             void battenStore.handleThreadPatch(threadId, { pinned: !thread?.pinned });
@@ -1915,6 +1918,7 @@ export function ContextMenus() {
                         </button>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             if (projectKey) {
@@ -1928,6 +1932,7 @@ export function ContextMenus() {
                         </button>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             battenStore.toggleThreadUnread(threadId);
@@ -1950,6 +1955,7 @@ export function ContextMenus() {
                         >
                           <button
                             type="button"
+                            role="menuitem"
                             aria-haspopup="menu"
                             aria-expanded={copySubmenuOpen()}
                             onClick={() => {
@@ -2025,6 +2031,7 @@ export function ContextMenus() {
                         >
                           <button
                             type="button"
+                            role="menuitem"
                             aria-haspopup="menu"
                             aria-expanded={exportSubmenuOpen()}
                             onClick={() => {
@@ -2074,6 +2081,7 @@ export function ContextMenus() {
 
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             void battenStore.openThread(threadId).then(() => {
@@ -2096,6 +2104,7 @@ export function ContextMenus() {
                         </button>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             void battenStore.moveThreadToPickedFolder(threadId);
@@ -2111,6 +2120,7 @@ export function ContextMenus() {
                         <Show when={isRunning()}>
                           <button
                             type="button"
+                            role="menuitem"
                             onClick={() => {
                               closeMenu();
                               void battenStore.stopThreadTurn(threadId);
@@ -2123,6 +2133,7 @@ export function ContextMenus() {
                         </Show>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             void battenStore.handleThreadPatch(threadId, { archived: true });
@@ -2137,6 +2148,7 @@ export function ContextMenus() {
                         </button>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             battenStore.confirmDeleteThread(threadId);
@@ -2183,6 +2195,7 @@ export function ContextMenus() {
                     <>
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => {
                           closeMenu();
                           if (projectKey) {
@@ -2196,6 +2209,7 @@ export function ContextMenus() {
                       </button>
                       <button
                         type="button"
+                        role="menuitem"
                         onClick={() => copyText(projectLabel, "Copied project name")}
                         class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
                       >
@@ -2205,6 +2219,7 @@ export function ContextMenus() {
                       <Show when={!current().isGeneral && current().projectDirectory}>
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             void battenStore.triggerOpenFolderPath(current().projectDirectory!);
@@ -2221,6 +2236,7 @@ export function ContextMenus() {
                           {(targetThread) => (
                             <button
                               type="button"
+                              role="menuitem"
                               onClick={() => {
                                 closeMenu();
                                 void battenStore.openThread(targetThread().id).then(() => {
@@ -2238,6 +2254,7 @@ export function ContextMenus() {
                       <div class="bg-surface-2/45 rounded-control p-0.5 mt-0.5">
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => {
                             closeMenu();
                             if (projectKey) {
