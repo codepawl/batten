@@ -747,6 +747,9 @@ export function SettingsView() {
   };
 
   const statuses = createMemo(() => battenStore.state.providers?.statuses ?? []);
+  const hasRemovableProvider = createMemo(() =>
+    statuses().some((entry) => entry.source === "user"),
+  );
   const activeThreads = createMemo(() =>
     battenStore.state.threads.filter((thread) => !thread.archived),
   );
@@ -1032,18 +1035,23 @@ export function SettingsView() {
                         >
                           <EditIcon class="w-3.5 h-3.5" />
                         </button>
-                        <Show when={entry.source === "user"}>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${entry.profile.label}`}
-                            title="Remove provider"
-                            onClick={() =>
-                              battenStore.confirmDeleteProvider(entry.profile.id, entry.profile.label)
-                            }
-                            class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
+                        <Show when={hasRemovableProvider()}>
+                          <Show
+                            when={entry.source === "user"}
+                            fallback={<span class="w-7 h-7 shrink-0" aria-hidden="true" />}
                           >
-                            <TrashIcon class="w-3.5 h-3.5" />
-                          </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${entry.profile.label}`}
+                              title="Remove provider"
+                              onClick={() =>
+                                battenStore.confirmDeleteProvider(entry.profile.id, entry.profile.label)
+                              }
+                              class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/5 flex items-center justify-center transition-colors"
+                            >
+                              <TrashIcon class="w-3.5 h-3.5" />
+                            </button>
+                          </Show>
                         </Show>
                       </div>
                     </div>
