@@ -2,11 +2,15 @@ import type {
   AppSettings,
   ApprovalDecisionAction,
   ApprovalRequest,
+  ContextBudgetReport,
   ExecutionMode,
+  ProjectConfig,
   ReasoningEffort,
   RuntimeProfile,
   SessionNode,
   ThemePreference,
+  ThreadTask,
+  ThreadTaskStatus,
   WorkspaceMode,
 } from "@batten/protocol";
 
@@ -267,6 +271,9 @@ export type SettingsTab =
   | "providers"
   | "usage"
   | "mcp"
+  | "permissions"
+  | "environments"
+  | "project"
   | "general"
   | "appearance"
   | "notifications"
@@ -394,7 +401,64 @@ export interface UsageReport {
   recent: RecentUsageItem[];
 }
 
-export type InspectorTab = "diff" | "trace" | "taste" | "subagents";
+export type InspectorTab =
+  | "diff"
+  | "trace"
+  | "taste"
+  | "subagents"
+  | "tasks"
+  | "new-tab"
+  | "file"
+  | "artifact"
+  | "background";
+
+export interface BackgroundTaskRecord {
+  id: string;
+  kind: "turn" | "terminal";
+  label: string;
+  threadId: string;
+  status: "running";
+}
+
+export interface WorkspaceFileView {
+  path: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface ArtifactView {
+  id: string;
+  title: string;
+  markdown: string;
+}
+
+export interface EnvironmentReport {
+  platform: string;
+  arch: string;
+  shell: string;
+  guardAvailable: boolean;
+  activeProvidersCount: number;
+  tools: Array<{
+    name: string;
+    path: string | null;
+    available: boolean;
+  }>;
+}
+
+export interface PermissionRulesReport {
+  guardRules: Array<{
+    id: string;
+    label: string;
+    description: string;
+    risk: string;
+  }>;
+  alwaysAllowRules: Array<{
+    key: string;
+    label?: string;
+    createdAt?: string;
+  }>;
+  disabledGuardRules: string[];
+}
 
 export type TasteScoringMode = "fast" | "deep";
 
@@ -592,10 +656,14 @@ export type {
   AppSettings,
   ApprovalDecisionAction,
   ApprovalRequest,
+  ContextBudgetReport,
   ExecutionMode,
+  ProjectConfig,
   ReasoningEffort,
   RuntimeProfile,
   SessionNode,
   ThemePreference,
+  ThreadTask,
+  ThreadTaskStatus,
   WorkspaceMode,
 };

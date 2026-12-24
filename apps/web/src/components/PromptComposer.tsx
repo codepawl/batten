@@ -58,6 +58,10 @@ interface BuiltinActionItem {
 }
 
 const BUILTIN_ACTIONS: BuiltinActionItem[] = [
+  { command: "/research", name: "research", description: "Read-only investigation with primary citations", source: "Action", immediate: false },
+  { command: "/code", name: "code", description: "Targeted edit with sibling pattern sweep", source: "Action", immediate: false },
+  { command: "/goal", name: "goal", description: "Verified goal loop (up to 3 rounds)", source: "Action", immediate: false },
+  { command: "/tasks", name: "tasks", description: "Open persistent default-FAIL task checklist", source: "Action", immediate: true },
   { command: "/checks", name: "checks", description: "Run workspace verification checks", source: "Action", immediate: true },
   { command: "/review", name: "review", description: "Run cross-vendor code review on diff", source: "Action", immediate: true },
   { command: "/fork", name: "fork", description: "Branch conversation from latest turn", source: "Action", immediate: true },
@@ -1007,7 +1011,13 @@ export function PromptComposer(props: {
       }
     }
 
-    if (event.key === "Enter" && !event.shiftKey) {
+    const sendShortcut = battenStore.state.settings.sendShortcut;
+    const isCtrlEnter = event.key === "Enter" && (event.ctrlKey || event.metaKey);
+    const isPlainEnter = event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+    if (
+      (sendShortcut === "ctrl_enter" && isCtrlEnter) ||
+      (sendShortcut !== "ctrl_enter" && isPlainEnter)
+    ) {
       event.preventDefault();
       setActiveTrigger(null);
       syncDraftFromDom();

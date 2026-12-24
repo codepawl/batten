@@ -1,6 +1,15 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
-import { saveProvider, saveProviderSecret, syncMcp, testProvider } from "../lib/api";
+import {
+  fetchEnvironments,
+  fetchPermissionRules,
+  importExternalMcp,
+  revokeAlwaysAllowRule,
+  saveProvider,
+  saveProviderSecret,
+  syncMcp,
+  testProvider,
+} from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import {
   DEFAULT_PROVIDER_FILTER_STATE,
@@ -21,7 +30,9 @@ import {
   type ShortcutCategory,
 } from "../lib/shortcuts";
 import type {
+  EnvironmentReport,
   ExecutionMode,
+  PermissionRulesReport,
   ProviderQuotaSnapshot,
   QuotaBucket,
   ReasoningEffort,
@@ -43,6 +54,7 @@ import {
   TrashIcon,
   UndoIcon,
 } from "./Icons";
+import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import { ActivityPlot, MultiSeriesLinePlot, StackedBreakdownPlot } from "./UsageChart";
@@ -428,6 +440,11 @@ export function SettingsView() {
   const [testing, setTesting] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [syncingMcp, setSyncingMcp] = createSignal(false);
+  const [importingMcp, setImportingMcp] = createSignal(false);
+  const [permissionRules, setPermissionRules] = createSignal<PermissionRulesReport | null>(null);
+  const [permissionsLoading, setPermissionsLoading] = createSignal(false);
+  const [environmentReport, setEnvironmentReport] = createSignal<EnvironmentReport | null>(null);
+  const [environmentsLoading, setEnvironmentsLoading] = createSignal(false);
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
   const [manualFolderDraft, setManualFolderDraft] = createSignal("");
   const [pickingDefaultFolder, setPickingDefaultFolder] = createSignal(false);
@@ -802,6 +819,78 @@ export function SettingsView() {
       setSyncingMcp(false);
     }
   };
+
+  const handleImportMcp = async () => {
+    setImportingMcp(true);
+    try {
+      const result = await importExternalMcp();
+      const importedCount = result.imported ?? 0;
+      battenStore.showToast(
+        importedCount > 0
+          ? `Imported ${importedCount} MCP server${importedCount === 1 ? "" : "s"}`
+          : "No new external MCP servers found",
+      );
+      await battenStore.refreshMcp();
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "MCP import failed");
+    } finally {
+      setImportingMcp(false);
+    }
+  };
+
+  const refreshPermissions = async () => {
+    setPermissionsLoading(true);
+    try {
+      const report = await fetchPermissionRules();
+      setPermissionRules(report);
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to load permissions");
+    } finally {
+      setPermissionsLoading(false);
+    }
+  };
+
+  const handleToggleGuardRule = async (ruleId: string) => {
+    const current = battenStore.state.settings.disabledGuardRules;
+    const next = current.includes(ruleId)
+      ? current.filter((entry) => entry !== ruleId)
+      : [...current, ruleId];
+    await battenStore.updateSettings({ disabledGuardRules: next });
+    await refreshPermissions();
+  };
+
+  const handleRevokeAlwaysAllow = async (key?: string) => {
+    try {
+      const response = await revokeAlwaysAllowRule(key);
+      setPermissionRules((previous) =>
+        previous ? { ...previous, alwaysAllowRules: response.alwaysAllowRules } : previous,
+      );
+      battenStore.showToast(key ? "Revoked saved rule" : "Cleared all saved rules");
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to revoke rule");
+    }
+  };
+
+  const refreshEnvironments = async () => {
+    setEnvironmentsLoading(true);
+    try {
+      const report = await fetchEnvironments();
+      setEnvironmentReport(report);
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to load environments");
+    } finally {
+      setEnvironmentsLoading(false);
+    }
+  };
+
+  createEffect(() => {
+    const tab = battenStore.state.settingsTab;
+    if (tab === "permissions") {
+      void refreshPermissions();
+    } else if (tab === "environments") {
+      void refreshEnvironments();
+    }
+  });
 
   const statuses = createMemo(() => battenStore.state.providers?.statuses ?? []);
   const activeProviderFilterCount = createMemo(() =>
@@ -1989,6 +2078,14 @@ export function SettingsView() {
             <div class="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={importingMcp()}
+                onClick={() => void handleImportMcp()}
+                class="rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 text-fg px-3.5 py-2 text-[13px] font-medium transition-colors"
+              >
+                {importingMcp() ? "Importing..." : "Import external"}
+              </button>
+              <button
+                type="button"
                 onClick={() => void battenStore.refreshMcp()}
                 class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-2 text-[13px] font-medium flex items-center gap-1.5 transition-colors"
               >
@@ -2273,6 +2370,38 @@ export function SettingsView() {
                 options={EFFORT_CHOICES}
               />
             </SettingsRow>
+            <SettingsRow
+              title="Send shortcut"
+              description="Choose whether Enter sends immediately or inserts a newline."
+            >
+              <SelectControl
+                ariaLabel="Send shortcut"
+                value={battenStore.state.settings.sendShortcut}
+                onChange={(value) =>
+                  void battenStore.updateSettings({
+                    sendShortcut: value as "enter" | "ctrl_enter",
+                  })
+                }
+                options={[
+                  { value: "enter", label: "Enter to send" },
+                  { value: "ctrl_enter", label: "Ctrl+Enter to send" },
+                ]}
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Report an issue"
+              description="Open the public batten issue tracker on GitHub."
+            >
+              <a
+                href="https://github.com/codepawl/batten/issues/new"
+                target="_blank"
+                rel="noreferrer"
+                class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3.5 text-[12.5px] font-medium text-fg inline-flex items-center gap-1.5 transition-colors"
+              >
+                <span>Report issue</span>
+                <ExternalIcon class="w-3.5 h-3.5" />
+              </a>
+            </SettingsRow>
           </SettingsSection>
         </Show>
 
@@ -2314,6 +2443,27 @@ export function SettingsView() {
               );
             })}
           </div>
+          <SettingsSection title="Typography">
+            <SettingsRow
+              title="Font size"
+              description="Scale UI and transcript text size across batten."
+            >
+              <SelectControl
+                ariaLabel="Font size"
+                value={battenStore.state.settings.fontSize}
+                onChange={(value) =>
+                  void battenStore.updateSettings({
+                    fontSize: value as "compact" | "default" | "large",
+                  })
+                }
+                options={[
+                  { value: "compact", label: "Compact" },
+                  { value: "default", label: "Default" },
+                  { value: "large", label: "Large" },
+                ]}
+              />
+            </SettingsRow>
+          </SettingsSection>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "notifications"}>
@@ -2330,6 +2480,20 @@ export function SettingsView() {
                 checked={battenStore.state.settings.notifications}
                 label="Enable notifications"
                 onToggle={() => void battenStore.toggleNotifications()}
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Agent sound"
+              description="Play a subtle chime when a turn completes."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.agentSound}
+                label="Agent sound"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    agentSound: !battenStore.state.settings.agentSound,
+                  })
+                }
               />
             </SettingsRow>
             <SettingsRow
@@ -2450,6 +2614,163 @@ export function SettingsView() {
               )}
             </For>
           </div>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "project"}>
+          <ProjectSettingsPanel />
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "permissions"}>
+          <div class="flex flex-col gap-1">
+            <h1 class="text-[22px] font-medium tracking-tight text-fg">Permissions</h1>
+            <p class="text-[13px] text-muted">
+              Manage built-in safety guard rules and saved always-allow approvals.
+            </p>
+          </div>
+          <Show
+            when={!permissionsLoading() && permissionRules()}
+            fallback={
+              <div class="flex flex-col gap-2" aria-busy="true">
+                <div class="h-14 rounded-card batten-skeleton-bar" />
+                <div class="h-14 rounded-card batten-skeleton-bar" />
+              </div>
+            }
+          >
+            {(report) => (
+              <div class="flex flex-col gap-5">
+                <SettingsSection
+                  title="Guard rules"
+                  subtitle="Toggle Layer 2/3 guard checks enforced by batten."
+                >
+                  <For each={report().guardRules}>
+                    {(rule) => {
+                      const isEnabled = () =>
+                        !battenStore.state.settings.disabledGuardRules.includes(rule.id);
+                      return (
+                        <SettingsRow title={rule.label} description={rule.description}>
+                          <SwitchPill
+                            checked={isEnabled()}
+                            label={rule.label}
+                            onToggle={() => void handleToggleGuardRule(rule.id)}
+                          />
+                        </SettingsRow>
+                      );
+                    }}
+                  </For>
+                </SettingsSection>
+
+                <SettingsSection
+                  title="Always-allow approvals"
+                  subtitle="Commands and actions approved for automatic execution."
+                >
+                  <Show
+                    when={report().alwaysAllowRules.length > 0}
+                    fallback={
+                      <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle">
+                        No saved always-allow rules yet.
+                      </div>
+                    }
+                  >
+                    <div class="flex flex-col gap-2">
+                      <For each={report().alwaysAllowRules}>
+                        {(entry) => (
+                          <SettingsRow
+                            title={entry.label || entry.key}
+                            description={entry.key}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeAlwaysAllow(entry.key)}
+                              class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12px] font-medium text-bad transition-colors"
+                            >
+                              Revoke
+                            </button>
+                          </SettingsRow>
+                        )}
+                      </For>
+                      <div class="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeAlwaysAllow()}
+                          class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 text-[12px] font-medium text-fg transition-colors"
+                        >
+                          Clear all saved rules
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                </SettingsSection>
+              </div>
+            )}
+          </Show>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "environments"}>
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div class="flex flex-col gap-1">
+              <h1 class="text-[22px] font-medium tracking-tight text-fg">Environments</h1>
+              <p class="text-[13px] text-muted">
+                Host OS, shell, native guard status, and detected local CLI tools.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshEnvironments()}
+              class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-2 text-[13px] font-medium flex items-center gap-1.5 transition-colors"
+            >
+              <RetryIcon class="w-3.5 h-3.5" />
+              <span>Refresh</span>
+            </button>
+          </div>
+          <Show
+            when={!environmentsLoading() && environmentReport()}
+            fallback={
+              <div class="flex flex-col gap-2" aria-busy="true">
+                <div class="h-14 rounded-card batten-skeleton-bar" />
+                <div class="h-14 rounded-card batten-skeleton-bar" />
+              </div>
+            }
+          >
+            {(report) => (
+              <div class="flex flex-col gap-5">
+                <SettingsSection title="Runtime host">
+                  <SettingsRow title="Platform" description="Operating system and CPU architecture.">
+                    <span class="font-mono text-[12.5px] text-fg">
+                      {report().platform} / {report().arch}
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow title="Shell" description="Default command shell used by tool runs.">
+                    <span class="font-mono text-[12.5px] text-fg">{report().shell}</span>
+                  </SettingsRow>
+                  <SettingsRow title="batten-exec guard" description="Native Rust command isolation and policy guard.">
+                    <span class={`text-[12.5px] font-medium ${report().guardAvailable ? "text-ok" : "text-warn"}`}>
+                      {report().guardAvailable ? "Available" : "Unavailable"}
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow title="Enabled providers" description="Ready runtime profiles configured in batten.">
+                    <span class="font-mono text-[12.5px] text-fg tabular-nums">
+                      {report().activeProvidersCount}
+                    </span>
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection title="Detected tools">
+                  <For each={report().tools}>
+                    {(tool) => (
+                      <SettingsRow
+                        title={tool.name}
+                        description={tool.path || "Not found in PATH"}
+                      >
+                        <span class={`text-[12px] font-medium ${tool.available ? "text-ok" : "text-subtle"}`}>
+                          {tool.available ? "Ready" : "Missing"}
+                        </span>
+                      </SettingsRow>
+                    )}
+                  </For>
+                </SettingsSection>
+              </div>
+            )}
+          </Show>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "storage"}>

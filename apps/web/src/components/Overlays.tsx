@@ -2440,6 +2440,18 @@ export function ContextMenus() {
                           role="menuitem"
                           onClick={() => {
                             closeMenu();
+                            battenStore.openProjectSettings(current().projectDirectory!);
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        >
+                          <SettingsIcon class="w-4 h-4 text-muted" />
+                          <span>Project settings</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            closeMenu();
                             void battenStore.triggerOpenFolderPath(current().projectDirectory!);
                           }}
                           class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"

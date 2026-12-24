@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatModelDisplayName } from "@batten/protocol";
-import { formatWorkedDuration } from "../lib/timeline-groups";
+import { inferCodeFenceLang, formatWorkedDuration } from "../lib/timeline-groups";
 import type { SubagentRunRecord } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
@@ -8,20 +8,27 @@ import {
   AlertTriangleIcon,
   ArrowLeftIcon,
   CheckCircleIcon,
+  ChecklistIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
   CollapseAllIcon,
   DiffIcon,
+  FileIcon,
+  PlusIcon,
   RetryIcon,
   SparkleIcon,
+  StopCircleIcon,
   SubagentIcon,
+  TerminalIcon,
   UndoIcon,
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { GoalAndTasksPanel } from "./GoalAndTasksPanel";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { TastePanel } from "./TastePanel";
 import { LatencyPlot } from "./UsageChart";
+import { WorkbenchNewTabHub } from "./WorkbenchNewTabHub";
 
 function formatCriticVerdict(review: { verdict?: string; status?: string }): string {
   const raw = review.verdict ?? review.status ?? "error";
@@ -355,6 +362,27 @@ export function InspectorPane() {
             <SparkleIcon class="w-3.5 h-3.5 shrink-0" />
             <span>Taste</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              battenStore.setState("inspectorTab", "tasks");
+              if (battenStore.state.activeThreadId) {
+                void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
+              }
+            }}
+            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              battenStore.state.inspectorTab === "tasks"
+                ? "border-fg font-medium text-fg"
+                : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {battenStore.state.threadTasks.length > 0
+                ? `Tasks (${battenStore.state.threadTasks.length})`
+                : "Tasks"}
+            </span>
+          </button>
           <Show when={subagentRuns().length > 0 || battenStore.state.inspectorTab === "subagents"}>
             <button
               type="button"
@@ -369,6 +397,64 @@ export function InspectorPane() {
               <span>Subagents</span>
             </button>
           </Show>
+          <Show when={battenStore.state.inspectorTab === "file" || battenStore.state.activeFileView}>
+            <button
+              type="button"
+              onClick={() => battenStore.setState("inspectorTab", "file")}
+              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                battenStore.state.inspectorTab === "file"
+                  ? "border-fg font-medium text-fg"
+                  : "border-transparent text-muted hover:text-fg"
+              }`}
+            >
+              <FileIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>File</span>
+            </button>
+          </Show>
+          <Show when={battenStore.state.inspectorTab === "artifact" || battenStore.state.activeArtifactView}>
+            <button
+              type="button"
+              onClick={() => battenStore.setState("inspectorTab", "artifact")}
+              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                battenStore.state.inspectorTab === "artifact"
+                  ? "border-fg font-medium text-fg"
+                  : "border-transparent text-muted hover:text-fg"
+              }`}
+            >
+              <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />
+              <span>Artifact</span>
+            </button>
+          </Show>
+          <Show when={battenStore.state.inspectorTab === "background" || battenStore.state.backgroundTasks.length > 0}>
+            <button
+              type="button"
+              onClick={() => {
+                battenStore.setState("inspectorTab", "background");
+                void battenStore.refreshBackgroundTasks();
+              }}
+              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                battenStore.state.inspectorTab === "background"
+                  ? "border-fg font-medium text-fg"
+                  : "border-transparent text-muted hover:text-fg"
+              }`}
+            >
+              <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Live</span>
+            </button>
+          </Show>
+          <button
+            type="button"
+            aria-label="New workbench tab"
+            title="New tab (Ctrl+T)"
+            onClick={() => battenStore.setState("inspectorTab", "new-tab")}
+            class={`ml-0.5 w-6 h-6 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
+              battenStore.state.inspectorTab === "new-tab"
+                ? "bg-surface-hover text-fg"
+                : "text-muted hover:text-fg hover:bg-surface-2"
+            }`}
+          >
+            <PlusIcon class="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             aria-label="Close inspector"
@@ -699,6 +785,121 @@ export function InspectorPane() {
         </Show>
         <Show when={battenStore.state.inspectorTab === "taste"}>
           <TastePanel />
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "tasks"}>
+          <GoalAndTasksPanel />
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "new-tab"}>
+          <WorkbenchNewTabHub subagents={subagentRuns()} />
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "file"}>
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0 batten-fade-in">
+            <Show
+              when={!battenStore.state.fileViewLoading}
+              fallback={
+                <div class="flex flex-col gap-2" aria-busy="true" aria-label="Loading file">
+                  <div class="h-3 w-40 rounded-[4px] batten-skeleton-bar" />
+                  <div class="h-3 w-full rounded-[4px] batten-skeleton-bar" />
+                  <div class="h-3 w-3/4 rounded-[4px] batten-skeleton-bar" />
+                </div>
+              }
+            >
+              <Show
+                when={battenStore.state.activeFileView}
+                fallback={
+                  <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
+                    Pick a file from the + New Tab hub to inspect it here.
+                  </div>
+                }
+              >
+                {(fileView) => (
+                  <>
+                    <div class="flex items-center justify-between gap-2 text-[12px]">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <FileTypeIcon path={fileView().path} class="w-3.5 h-3.5 shrink-0" />
+                        <span class="font-mono text-[12px] text-fg truncate" title={fileView().path}>
+                          {fileView().path}
+                        </span>
+                      </div>
+                      <Show when={fileView().truncated}>
+                        <span class="text-[11px] text-subtle shrink-0">First 64 KB</span>
+                      </Show>
+                    </div>
+                    <MarkdownBlock
+                      markdown={`\`\`\`${inferCodeFenceLang(fileView().path)}\n${fileView().content}\n\`\`\``}
+                    />
+                  </>
+                )}
+              </Show>
+            </Show>
+          </div>
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "artifact"}>
+          <div class="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3 batten-scroll-contain min-h-0 batten-fade-in">
+            <Show
+              when={battenStore.state.activeArtifactView}
+              fallback={
+                <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
+                  Select an artifact from the + New Tab hub to view it.
+                </div>
+              }
+            >
+              {(artifact) => (
+                <>
+                  <div class="flex items-center gap-2 text-[13px] font-medium text-fg">
+                    <FileIcon class="w-4 h-4 text-info shrink-0" />
+                    <span class="truncate">{artifact().title}</span>
+                  </div>
+                  <MarkdownBlock markdown={artifact().markdown} />
+                </>
+              )}
+            </Show>
+          </div>
+        </Show>
+        <Show when={battenStore.state.inspectorTab === "background"}>
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain min-h-0 batten-fade-in">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[12.5px] font-medium text-fg">Background tasks</span>
+              <button
+                type="button"
+                aria-label="Refresh background tasks"
+                onClick={() => void battenStore.refreshBackgroundTasks()}
+                class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+              >
+                <RetryIcon class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <Show
+              when={battenStore.state.backgroundTasks.length > 0}
+              fallback={
+                <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
+                  No active background turns or terminals right now.
+                </div>
+              }
+            >
+              <For each={battenStore.state.backgroundTasks}>
+                {(task) => (
+                  <div class="rounded-card border border-line bg-surface px-3 py-2 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <TerminalIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                      <div class="flex flex-col min-w-0">
+                        <span class="text-[12.5px] font-medium text-fg truncate">{task.label}</span>
+                        <span class="text-[11px] text-subtle font-mono">{task.kind}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void battenStore.stopBackgroundTask(task.id)}
+                      class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-1 text-[11.5px] font-medium text-bad inline-flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      <StopCircleIcon class="w-3 h-3" />
+                      <span>Stop</span>
+                    </button>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </div>
         </Show>
         <Show when={battenStore.state.inspectorTab === "subagents"}>
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3 batten-scroll-contain min-h-0">

@@ -422,39 +422,69 @@ export function ChatCanvas() {
     const isExpanded = () => Boolean(expandedHandoffs()[node.id]);
     const sourceId = String(node.payload["sourceProfileId"] ?? "");
     const targetId = String(node.payload["targetProfileId"] ?? "");
-    const goal = String(node.payload["goal"] ?? "");
+    const goal = String(node.payload["goal"] ?? "").trim();
     const changed = Array.isArray(node.payload["changedFiles"])
       ? (node.payload["changedFiles"] as string[])
       : [];
     const diffSnippet = String(node.payload["gitDiff"] ?? "");
+    const hasUniqueGoal = () => {
+      if (!goal) {
+        return false;
+      }
+      const list = battenStore.state.nodes;
+      const nodeIndex = list.findIndex((entry) => entry.id === node.id);
+      const adjacentText = [
+        nodeIndex > 0 ? list[nodeIndex - 1] : null,
+        nodeIndex >= 0 && nodeIndex + 1 < list.length ? list[nodeIndex + 1] : null,
+      ]
+        .filter((entry): entry is SessionNode => Boolean(entry && entry.kind === "user_message"))
+        .map((entry) => String(entry.payload["text"] ?? "").trim());
+      return !adjacentText.includes(goal);
+    };
+    const hasDetails = () => hasUniqueGoal() || changed.length > 0 || diffSnippet.trim().length > 0;
 
     return (
-      <div class="flex flex-col gap-1.5">
+      <div class="flex flex-col gap-1.5 py-1">
         <button
           type="button"
+          disabled={!hasDetails()}
+          aria-expanded={hasDetails() ? isExpanded() : undefined}
           data-revealed={isExpanded() ? "true" : "false"}
-          onClick={() =>
-            setExpandedHandoffs((previous) => ({ ...previous, [node.id]: !previous[node.id] }))
-          }
-          class="batten-reveal-host w-full rounded-card bg-surface-2 hover:bg-surface-hover px-3.5 py-2 flex items-center justify-between gap-2 text-[12.5px] text-muted transition-colors"
+          onClick={() => {
+            if (hasDetails()) {
+              setExpandedHandoffs((previous) => ({ ...previous, [node.id]: !previous[node.id] }));
+            }
+          }}
+          class={`batten-reveal-host w-full flex items-center gap-2.5 text-[11.5px] text-muted transition-colors ${
+            hasDetails() ? "hover:text-fg cursor-pointer" : "cursor-default"
+          }`}
         >
-          <span class="truncate text-left">
-            Continued from {providerDisplayName(sourceId)}
-            <Show when={targetId && targetId !== sourceId}>
-              <span class="text-subtle"> → {providerDisplayName(targetId)}</span>
+          <span aria-hidden="true" class="flex-1 h-px bg-line/70" />
+          <span class="inline-flex items-center gap-1.5 shrink-0 max-w-[82%]">
+            <span class="truncate">
+              Switched from {providerDisplayName(sourceId)}
+              <Show when={targetId && targetId !== sourceId}>
+                <span class="text-subtle"> → {providerDisplayName(targetId)}</span>
+              </Show>
+            </span>
+            <Show when={hasDetails()}>
+              <span class="batten-hover-reveal inline-flex items-center gap-0.5 text-subtle shrink-0">
+                <span>Details</span>
+                <Show
+                  when={isExpanded()}
+                  fallback={<ChevronRightIcon class="w-3 h-3" />}
+                >
+                  <ChevronDownIcon class="w-3 h-3" />
+                </Show>
+              </span>
             </Show>
           </span>
-          <span class="flex items-center gap-1 text-[11.5px] text-subtle shrink-0">
-            <span class="batten-hover-reveal">Summary</span>
-            <Show when={isExpanded()} fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5" />}>
-              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
-            </Show>
-          </span>
+          <span aria-hidden="true" class="flex-1 h-px bg-line/70" />
         </button>
-        <Show when={isExpanded()}>
-          <div class="rounded-card border border-line bg-code-bg p-3 text-[12px] flex flex-col gap-2">
-            <Show when={goal}>
-              <div class="text-fg font-medium">{goal}</div>
+        <Show when={hasDetails() && isExpanded()}>
+          <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5 text-[12px] flex flex-col gap-1.5">
+            <Show when={hasUniqueGoal()}>
+              <div class="text-fg/85">{goal}</div>
             </Show>
             <Show when={changed.length > 0}>
               <div class="font-mono text-[11.5px] text-muted">
@@ -462,7 +492,7 @@ export function ChatCanvas() {
               </div>
             </Show>
             <Show when={diffSnippet.trim().length > 0}>
-              <pre class="font-mono text-[11px] text-fg overflow-x-auto max-h-40 whitespace-pre">
+              <pre class="font-mono text-[11px] text-fg/85 overflow-x-auto max-h-40 whitespace-pre">
                 {diffSnippet.slice(0, 1200)}
               </pre>
             </Show>
@@ -1127,7 +1157,9 @@ export function ChatCanvas() {
                       onClick={() => {
                         const targetUser = findPrecedingUserNode();
                         if (targetUser) {
-                          void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""));
+                          void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""), {
+                            retryFromUserNodeId: targetUser.id,
+                          });
                         }
                       }}
                       class="rounded-pill bg-action text-action-fg px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
@@ -1452,7 +1484,9 @@ export function ChatCanvas() {
                 onClick={() => {
                   const targetUser = findPrecedingUserNode();
                   if (targetUser) {
-                    void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""));
+                    void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""), {
+                      retryFromUserNodeId: targetUser.id,
+                    });
                   }
                 }}
                 class="w-6 h-6 rounded-control hover:bg-surface-2 hover:text-fg flex items-center justify-center transition-colors"

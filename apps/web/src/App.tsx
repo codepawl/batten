@@ -92,6 +92,20 @@ export function App() {
         }
       }
       const bindings = battenStore.state.settings.keybindings;
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "t"
+      ) {
+        if (battenStore.state.view === "thread" && battenStore.state.activeThreadId) {
+          event.preventDefault();
+          battenStore.setState("inspectorOpen", true);
+          battenStore.setState("inspectorTab", "new-tab");
+          void battenStore.refreshBackgroundTasks();
+          return;
+        }
+      }
       if (matchesKeyboardEvent(event, resolveShortcut("commandPalette", bindings))) {
         event.preventDefault();
         battenStore.setState("cmdkOpen", (previous) => !previous);

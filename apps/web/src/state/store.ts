@@ -27,6 +27,9 @@ import {
   execTerminalCommand,
   extractAndExchangeHashToken,
   fetchApprovals,
+  createThreadTask,
+  deleteThreadTask,
+  fetchBackgroundTasks,
   fetchHealth,
   fetchLiveDiff,
   fetchMcpDrift,
@@ -37,11 +40,14 @@ import {
   fetchSkills,
   fetchThreadNodes,
   fetchThreads,
+  fetchThreadTasks,
   fetchTraces,
   fetchUsage,
+  fetchWorkspaceFile,
   forkThread,
   initVerifyConfig,
   inspectProject,
+  killBackgroundTask,
   killTerminalCommand,
   mergeWorktree,
   openExternal,
@@ -58,12 +64,15 @@ import {
   startTurn,
   switchBranch,
   undoChanges,
+  updateThreadTask,
 } from "../lib/api";
 import type {
   ActiveView,
   AppSettings,
   ApprovalDecisionAction,
   ApprovalRequest,
+  ArtifactView,
+  BackgroundTaskRecord,
   BranchRecord,
   ComposerAttachment,
   ConfirmModalState,
@@ -90,9 +99,12 @@ import type {
   TerminalLine,
   ThemePreference,
   ThreadRecord,
+  ThreadTask,
+  ThreadTaskStatus,
   TraceEvent,
   UsageReport,
   UsageWindow,
+  WorkspaceFileView,
   VerifyGateReport,
 } from "../lib/types";
 
@@ -145,6 +157,13 @@ export interface BattenState {
   updateAvailable: boolean;
   initialBuildId: string | null;
   activeSubagentId: string | null;
+  threadTasks: ThreadTask[];
+  tasksLoading: boolean;
+  backgroundTasks: BackgroundTaskRecord[];
+  activeFileView: WorkspaceFileView | null;
+  fileViewLoading: boolean;
+  activeArtifactView: ArtifactView | null;
+  settingsProjectDirectory: string | null;
   metrics: DaemonMetrics | null;
   health: HealthResponse | null;
   providers: ProviderCatalogResponse | null;
@@ -195,6 +214,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultWorkingDirectory: null,
   theme: "system",
   notifications: true,
+  sendShortcut: "enter",
+  fontSize: "default",
+  agentSound: false,
   disabledMcpServers: [],
   keybindings: {},
   disabledGuardRules: [],
@@ -278,6 +300,43 @@ export function applyThemePreference(theme: ThemePreference): void {
   void document.documentElement.offsetHeight;
 }
 
+export function applyFontSizePreference(fontSize: AppSettings["fontSize"]): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (!fontSize || fontSize === "default") {
+    delete document.documentElement.dataset.fontSize;
+    return;
+  }
+  document.documentElement.dataset.fontSize = fontSize;
+}
+
+function playAgentDoneSound(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      return;
+    }
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch {
+    // Ignore audio errors when autoplay is blocked.
+  }
+}
+
 export function basenameOfPath(rawPath: string): string {
   const cleaned = rawPath.replace(/[\\/]+$/, "");
   const segments = cleaned.split(/[\\/]/);
@@ -346,6 +405,13 @@ function createBattenStore() {
     updateAvailable: false,
     initialBuildId: null,
     activeSubagentId: null,
+    threadTasks: [],
+    tasksLoading: false,
+    backgroundTasks: [],
+    activeFileView: null,
+    fileViewLoading: false,
+    activeArtifactView: null,
+    settingsProjectDirectory: null,
     metrics: null,
     health: null,
     providers: null,
@@ -544,6 +610,116 @@ function createBattenStore() {
     setState("activeSubagentId", subagentId);
     setState("inspectorOpen", true);
     setState("inspectorTab", "subagents");
+  };
+
+  const refreshThreadTasks = async (threadId: string): Promise<void> => {
+    setState("tasksLoading", true);
+    try {
+      const response = await fetchThreadTasks(threadId);
+      if (state.activeThreadId === threadId) {
+        setState("threadTasks", response.tasks);
+      }
+    } catch {
+      // Ignore transient task load failures.
+    } finally {
+      setState("tasksLoading", false);
+    }
+  };
+
+  const addThreadTask = async (
+    threadId: string,
+    input: { title: string; verifyCommand?: string | null },
+  ): Promise<boolean> => {
+    try {
+      const { task } = await createThreadTask(threadId, input);
+      if (state.activeThreadId === threadId) {
+        setState("threadTasks", (previous) => [...previous, task]);
+      }
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to create task");
+      return false;
+    }
+  };
+
+  const patchThreadTask = async (
+    threadId: string,
+    taskId: string,
+    patch: {
+      title?: string;
+      status?: ThreadTaskStatus;
+      verifyCommand?: string | null;
+      lastEvidence?: string | null;
+    },
+  ): Promise<boolean> => {
+    try {
+      const { task } = await updateThreadTask(threadId, taskId, patch);
+      if (state.activeThreadId === threadId) {
+        setState("threadTasks", (previous) =>
+          previous.map((entry) => (entry.id === taskId ? task : entry)),
+        );
+      }
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to update task");
+      return false;
+    }
+  };
+
+  const removeThreadTask = async (threadId: string, taskId: string): Promise<void> => {
+    try {
+      await deleteThreadTask(threadId, taskId);
+      if (state.activeThreadId === threadId) {
+        setState("threadTasks", (previous) => previous.filter((entry) => entry.id !== taskId));
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to delete task");
+    }
+  };
+
+  const refreshBackgroundTasks = async (): Promise<void> => {
+    try {
+      const { tasks } = await fetchBackgroundTasks();
+      setState("backgroundTasks", tasks);
+    } catch {
+      // Ignore transient failures.
+    }
+  };
+
+  const stopBackgroundTask = async (taskId: string): Promise<void> => {
+    try {
+      await killBackgroundTask(taskId);
+      await refreshBackgroundTasks();
+      showToast("Task stopped");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to stop task");
+    }
+  };
+
+  const openFileViewer = async (threadId: string, relativePath: string): Promise<void> => {
+    setState("inspectorOpen", true);
+    setState("inspectorTab", "file");
+    setState("fileViewLoading", true);
+    setState("activeFileView", null);
+    try {
+      const result = await fetchWorkspaceFile(threadId, relativePath);
+      setState("activeFileView", result);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not read file");
+    } finally {
+      setState("fileViewLoading", false);
+    }
+  };
+
+  const openArtifactViewer = (artifact: ArtifactView): void => {
+    setState("activeArtifactView", artifact);
+    setState("inspectorOpen", true);
+    setState("inspectorTab", "artifact");
+  };
+
+  const openProjectSettings = (directory: string): void => {
+    setState("settingsProjectDirectory", directory);
+    openSettings("project");
   };
 
   const saveDetectedVerifyConfig = async (threadId: string): Promise<void> => {
@@ -1093,6 +1269,9 @@ function createBattenStore() {
       setState("latestVerify", null);
       setState("latestCritic", null);
       setState("activeSubagentId", null);
+      setState("threadTasks", []);
+      setState("activeFileView", null);
+      setState("activeArtifactView", null);
       setState("quotedReply", null);
       if (state.traceScope === "thread") {
         setState("traces", []);
@@ -1125,6 +1304,7 @@ function createBattenStore() {
     }
     void refreshDiff(threadId);
     void refreshTraces(threadId);
+    void refreshThreadTasks(threadId);
     try {
       const [nodeRes, approvalsRes] = await Promise.all([
         fetchThreadNodes(threadId, branchId),
@@ -1262,6 +1442,11 @@ function createBattenStore() {
 
     if (eventType === "handoff_created" && eventThreadId === state.activeThreadId && event["node"]) {
       setState("nodes", (previous) => [...previous, event["node"] as SessionNode]);
+      return;
+    }
+
+    if (eventType === "branch_truncated" && eventThreadId === state.activeThreadId && Array.isArray(event["nodes"])) {
+      setState("nodes", event["nodes"] as SessionNode[]);
       return;
     }
 
@@ -1542,6 +1727,9 @@ function createBattenStore() {
 
     if (eventType === "turn_completed" && eventThreadId) {
       setState("streamingTurn", null);
+      if (state.settings.agentSound) {
+        playAgentDoneSound();
+      }
       if (
         typeof document !== "undefined" &&
         document.hidden &&
@@ -1632,6 +1820,7 @@ function createBattenStore() {
       }
       setState("settings", settingsRes.settings);
       applyThemePreference(settingsRes.settings.theme);
+      applyFontSizePreference(settingsRes.settings.fontSize);
       setState("providers", providersRes);
       pickDefaultProvider(providersRes, settingsRes.settings);
       setState("threads", threadsRes.threads);
@@ -1700,7 +1889,10 @@ function createBattenStore() {
     }
   };
 
-  const submitPrompt = async (explicitText?: string): Promise<void> => {
+  const submitPrompt = async (
+    explicitText?: string,
+    options?: { retryFromUserNodeId?: string },
+  ): Promise<void> => {
     const rawDraftText = (explicitText ?? state.composerDraft).trim();
     const pendingAttachments = explicitText ? [] : state.composerAttachments;
     const pendingAnnotations = explicitText ? [] : state.composerAnnotations;
@@ -1739,6 +1931,15 @@ function createBattenStore() {
     if (rawDraftText === "/settings") {
       setState("composerDraft", "");
       openSettings("general");
+      return;
+    }
+    if (rawDraftText === "/tasks") {
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        setState("inspectorOpen", true);
+        setState("inspectorTab", "tasks");
+        void refreshThreadTasks(state.activeThreadId);
+      }
       return;
     }
     if (rawDraftText === "/checks") {
@@ -1910,22 +2111,31 @@ function createBattenStore() {
     }
 
     const threadId = state.activeThreadId;
-    const optimisticId = `optimistic-user-${Date.now()}`;
-    setState("nodes", (previous) => [
-      ...previous,
-      {
-        id: optimisticId,
-        threadId,
-        branchId: state.activeBranchId ?? "",
-        parentId: previous[previous.length - 1]?.id ?? null,
-        kind: "user_message",
-        profileId: state.selectedProfileId,
-        model: state.selectedModel || null,
-        createdAt: new Date().toISOString(),
-        searchText: promptText,
-        payload: { text: promptText },
-      },
-    ]);
+    const retryFromUserNodeId = options?.retryFromUserNodeId;
+    const previousNodesSnapshot = retryFromUserNodeId ? [...state.nodes] : null;
+    const optimisticId = retryFromUserNodeId ? "" : `optimistic-user-${Date.now()}`;
+    if (retryFromUserNodeId) {
+      const anchorIndex = state.nodes.findIndex((entry) => entry.id === retryFromUserNodeId);
+      if (anchorIndex >= 0) {
+        setState("nodes", state.nodes.slice(0, anchorIndex + 1));
+      }
+    } else {
+      setState("nodes", (previous) => [
+        ...previous,
+        {
+          id: optimisticId,
+          threadId,
+          branchId: state.activeBranchId ?? "",
+          parentId: previous[previous.length - 1]?.id ?? null,
+          kind: "user_message",
+          profileId: state.selectedProfileId,
+          model: state.selectedModel || null,
+          createdAt: new Date().toISOString(),
+          searchText: promptText,
+          payload: { text: promptText },
+        },
+      ]);
+    }
     setState(
       produce((draft) => {
         draft.runningThreadIds[threadId] = true;
@@ -1955,13 +2165,18 @@ function createBattenStore() {
         reasoningEffort: state.selectedEffort,
         mode: state.selectedMode,
         branchId: state.activeBranchId ?? undefined,
+        ...(retryFromUserNodeId ? { retryFromUserNodeId } : {}),
       });
       const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
       setState("nodes", nodeResponse.nodes);
     } catch (error) {
-      setState("nodes", (previous) =>
-        previous.filter((entry) => entry.id !== optimisticId),
-      );
+      if (previousNodesSnapshot) {
+        setState("nodes", previousNodesSnapshot);
+      } else if (optimisticId) {
+        setState("nodes", (previous) =>
+          previous.filter((entry) => entry.id !== optimisticId),
+        );
+      }
       if (error instanceof ApiError && error.status === 409) {
         setState("queuedPrompts", (previous) => [...previous, promptText]);
         return;
@@ -2136,6 +2351,9 @@ function createBattenStore() {
       setState("settings", settingsResponse.settings);
       if (patch.theme) {
         applyThemePreference(settingsResponse.settings.theme);
+      }
+      if (patch.fontSize) {
+        applyFontSizePreference(settingsResponse.settings.fontSize);
       }
       if (patch.defaultMode) {
         setState("selectedMode", settingsResponse.settings.defaultMode);
@@ -2638,6 +2856,15 @@ function createBattenStore() {
     refreshTraces,
     setTraceScope,
     openSubagentInspector,
+    refreshThreadTasks,
+    addThreadTask,
+    patchThreadTask,
+    removeThreadTask,
+    refreshBackgroundTasks,
+    stopBackgroundTask,
+    openFileViewer,
+    openArtifactViewer,
+    openProjectSettings,
     saveDetectedVerifyConfig,
     refreshConnectionStatus,
     openThread,

@@ -11,11 +11,13 @@ import {
   FolderOpenIcon,
   GaugeIcon,
   KeyboardIcon,
+  MonitorIcon,
   MoreVerticalIcon,
   PinIcon,
   PlugIcon,
   PlusIcon,
   SettingsIcon,
+  ShieldIcon,
   SlidersIcon,
   SunIcon,
 } from "./Icons";
@@ -370,6 +372,16 @@ export function Sidebar() {
           icon: () => <PlugIcon class="w-4 h-4 shrink-0" />,
           badge: () => driftCount(),
         },
+        {
+          tab: "permissions",
+          label: "Permissions",
+          icon: () => <ShieldIcon class="w-4 h-4 shrink-0" />,
+        },
+        {
+          tab: "project",
+          label: "Project & Budget",
+          icon: () => <FolderIcon class="w-4 h-4 shrink-0" />,
+        },
       ],
     },
     {
@@ -400,6 +412,11 @@ export function Sidebar() {
     {
       title: "Data & System",
       items: [
+        {
+          tab: "environments",
+          label: "Environments",
+          icon: () => <MonitorIcon class="w-4 h-4 shrink-0" />,
+        },
         {
           tab: "storage",
           label: "Data & Storage",

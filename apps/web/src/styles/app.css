@@ -908,3 +908,18 @@ html[data-panel-resizing="true"] * {
   cursor: col-resize !important;
   user-select: none !important;
 }
+
+html[data-font-size="compact"] {
+  font-size: 14px;
+}
+
+html[data-font-size="large"] {
+  font-size: 18px;
+}
+
+.batten-prose table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+  border-collapse: collapse;
+}

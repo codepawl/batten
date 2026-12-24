@@ -2,13 +2,18 @@ import type {
   AppSettings,
   ApprovalDecisionAction,
   ApprovalRequest,
+  BackgroundTaskRecord,
   BranchRecord,
+  ContextBudgetReport,
   CriticReviewResult,
   DaemonMetrics,
+  EnvironmentReport,
   ExecutionMode,
   HealthResponse,
   LiveDiffResponse,
   McpDriftResponse,
+  PermissionRulesReport,
+  ProjectConfig,
   ProjectInspection,
   ProjectListEntry,
   ProviderCatalogResponse,
@@ -26,8 +31,11 @@ import type {
   TasteScoringMode,
   TasteStatusResponse,
   ThreadRecord,
+  ThreadTask,
+  ThreadTaskStatus,
   TraceEvent,
   UsageReport,
+  WorkspaceFileView,
   UsageWindow,
   VerifyGateReport,
   WorkspaceEntry,
@@ -255,6 +263,7 @@ export function startTurn(
     reasoningEffort?: ReasoningEffort;
     mode?: ExecutionMode;
     branchId?: string;
+    retryFromUserNodeId?: string;
   },
 ): Promise<{ ok: boolean; status: string; userNodeId: string }> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/turns`, {
@@ -487,6 +496,123 @@ export function scoreTasteRender(input: {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function fetchProjectConfig(directory: string): Promise<{ config: ProjectConfig }> {
+  return requestJson(`/api/projects/config?directory=${encodeURIComponent(directory)}`);
+}
+
+export function updateProjectConfig(patch: {
+  directory: string;
+  instructions?: string;
+  readRepoAgentsMd?: boolean;
+  defaultModel?: string | null;
+  defaultEffort?: ReasoningEffort | null;
+  defaultMode?: ExecutionMode | null;
+}): Promise<{ config: ProjectConfig }> {
+  return requestJson("/api/projects/config", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function fetchContextBudget(directory?: string): Promise<{ report: ContextBudgetReport }> {
+  const query = directory && directory.trim().length > 0
+    ? `?directory=${encodeURIComponent(directory.trim())}`
+    : "";
+  return requestJson(`/api/context/budget${query}`);
+}
+
+export function fetchPermissionRules(): Promise<PermissionRulesReport> {
+  return requestJson("/api/permissions/rules");
+}
+
+export function revokeAlwaysAllowRule(key?: string): Promise<{
+  ok: boolean;
+  alwaysAllowRules: PermissionRulesReport["alwaysAllowRules"];
+}> {
+  return requestJson("/api/permissions/always-allow", {
+    method: "DELETE",
+    body: JSON.stringify(key ? { key } : {}),
+  });
+}
+
+export function fetchEnvironments(): Promise<EnvironmentReport> {
+  return requestJson("/api/environments");
+}
+
+export function importExternalMcp(): Promise<{
+  ok: boolean;
+  imported?: number;
+  skipped?: number;
+  sources?: string[];
+}> {
+  return requestJson("/api/mcp/import", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function fetchThreadTasks(threadId: string): Promise<{ tasks: ThreadTask[] }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/tasks`);
+}
+
+export function createThreadTask(
+  threadId: string,
+  input: { title: string; verifyCommand?: string | null },
+): Promise<{ task: ThreadTask }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/tasks`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateThreadTask(
+  threadId: string,
+  taskId: string,
+  patch: {
+    title?: string;
+    status?: ThreadTaskStatus;
+    verifyCommand?: string | null;
+    lastEvidence?: string | null;
+  },
+): Promise<{ task: ThreadTask }> {
+  return requestJson(
+    `/api/threads/${encodeURIComponent(threadId)}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    },
+  );
+}
+
+export function deleteThreadTask(
+  threadId: string,
+  taskId: string,
+): Promise<{ ok: boolean }> {
+  return requestJson(
+    `/api/threads/${encodeURIComponent(threadId)}/tasks/${encodeURIComponent(taskId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchBackgroundTasks(): Promise<{ tasks: BackgroundTaskRecord[] }> {
+  return requestJson("/api/background-tasks");
+}
+
+export function killBackgroundTask(taskId: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/background-tasks/${encodeURIComponent(taskId)}/kill`, {
+    method: "POST",
+  });
+}
+
+export function fetchWorkspaceFile(
+  threadId: string,
+  relativePath: string,
+): Promise<WorkspaceFileView> {
+  return requestJson(
+    `/api/threads/${encodeURIComponent(threadId)}/file?path=${encodeURIComponent(relativePath)}`,
+  );
 }
 
 export async function exportThread(

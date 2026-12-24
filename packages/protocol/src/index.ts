@@ -462,6 +462,46 @@ export const DEFAULT_KEYBINDINGS: Record<ShortcutActionId, string> = {
   forkThread: "Mod+Shift+F",
 };
 
+export const SendShortcutSchema = z.enum(["enter", "ctrl_enter"]);
+export type SendShortcut = z.infer<typeof SendShortcutSchema>;
+
+export const FontSizeSchema = z.enum(["compact", "default", "large"]);
+export type FontSizePreference = z.infer<typeof FontSizeSchema>;
+
+export const ProjectConfigSchema = z.object({
+  projectKey: z.string().min(1),
+  instructions: z.string().default(""),
+  readRepoAgentsMd: z.boolean().default(false),
+  defaultModel: z.string().min(1).nullable().default(null),
+  defaultEffort: ReasoningEffortSchema.nullable().default(null),
+  defaultMode: ExecutionModeSchema.nullable().default(null),
+  updatedAt: z.string().datetime(),
+});
+
+export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
+
+export const ThreadTaskStatusSchema = z.enum([
+  "pending",
+  "in_progress",
+  "passed",
+  "failed",
+]);
+
+export type ThreadTaskStatus = z.infer<typeof ThreadTaskStatusSchema>;
+
+export const ThreadTaskSchema = z.object({
+  id: z.string().min(1),
+  threadId: z.string().min(1),
+  title: z.string().min(1),
+  status: ThreadTaskStatusSchema.default("pending"),
+  verifyCommand: z.string().nullable().default(null),
+  lastEvidence: z.string().nullable().default(null),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+
+export type ThreadTask = z.infer<typeof ThreadTaskSchema>;
+
 export const AppSettingsSchema = z.object({
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
@@ -471,6 +511,9 @@ export const AppSettingsSchema = z.object({
   defaultWorkingDirectory: z.string().min(1).nullable().default(null),
   theme: ThemePreferenceSchema.default("system"),
   notifications: z.boolean().default(true),
+  sendShortcut: SendShortcutSchema.default("enter"),
+  fontSize: FontSizeSchema.default("default"),
+  agentSound: z.boolean().default(false),
   disabledMcpServers: z.array(z.string().min(1)).default([]),
   keybindings: z.record(z.string().min(1), z.string().min(1)).default({}),
   disabledGuardRules: z.array(z.string().min(1)).default([]),

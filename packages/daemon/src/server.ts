@@ -69,11 +69,14 @@ import {
   ContextBridgePacketSchema,
   ExecutionModeSchema,
   ExecutionStrategySchema,
+  FontSizeSchema,
   formatProviderDisplayName,
   NodeKindSchema,
   ReasoningEffortSchema,
   RuntimeProfileSchema,
+  SendShortcutSchema,
   ThemePreferenceSchema,
+  ThreadTaskStatusSchema,
   WorkspaceModeSchema,
   type ApprovalDecision,
   type ApprovalRequest,
@@ -112,6 +115,9 @@ const PatchSettingsBodySchema = z.object({
   defaultWorkingDirectory: z.string().min(1).nullable().optional(),
   theme: ThemePreferenceSchema.optional(),
   notifications: z.boolean().optional(),
+  sendShortcut: SendShortcutSchema.optional(),
+  fontSize: FontSizeSchema.optional(),
+  agentSound: z.boolean().optional(),
   disabledMcpServers: z.array(z.string().min(1)).optional(),
   keybindings: z.record(z.string().min(1), z.string().min(1)).optional(),
   disabledGuardRules: z.array(z.string().min(1)).optional(),
@@ -215,6 +221,28 @@ const StartTurnBodySchema = z.object({
   timeoutMs: z.number().int().positive().max(3_600_000).optional(),
   vendorOptions: z.record(z.unknown()).optional(),
   branchId: z.string().min(1).optional(),
+  retryFromUserNodeId: z.string().min(1).optional(),
+});
+
+const PatchProjectConfigBodySchema = z.object({
+  directory: z.string().min(1),
+  instructions: z.string().max(16_000).optional(),
+  readRepoAgentsMd: z.boolean().optional(),
+  defaultModel: z.string().min(1).nullable().optional(),
+  defaultEffort: ReasoningEffortSchema.nullable().optional(),
+  defaultMode: ExecutionModeSchema.nullable().optional(),
+});
+
+const CreateTaskBodySchema = z.object({
+  title: z.string().min(1).max(300),
+  verifyCommand: z.string().max(1000).nullable().optional(),
+});
+
+const PatchTaskBodySchema = z.object({
+  title: z.string().min(1).max(300).optional(),
+  status: ThreadTaskStatusSchema.optional(),
+  verifyCommand: z.string().max(1000).nullable().optional(),
+  lastEvidence: z.string().max(4000).nullable().optional(),
 });
 
 const ResolveApprovalBodySchema = z.object({
@@ -2214,6 +2242,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/context/budget" && request.method === "GET") {
         const directory = requestUrl.searchParams.get("directory") ?? undefined;
+        const normalizedKey = directory && directory.trim().length > 0 ? resolve(directory.trim()) : "general";
+        const projectConfig = store.getProjectConfig(normalizedKey);
         const drift = checkMcpDrift({
           canonicalPath: mcpCanonicalPath,
           targets: [],
@@ -2221,7 +2251,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         });
         const report = measureContextBudget({
           workingDirectory: directory,
-          readRepoAgentsMd: currentSettings.readRepoAgentsMd,
+          readRepoAgentsMd: Boolean(projectConfig?.readRepoAgentsMd || currentSettings.readRepoAgentsMd),
           budgetTokens: currentSettings.contextBudgetTokens,
           sortedTools: getSortedCoreTools(),
           mcpServerCount: drift.canonicalCount,
@@ -2272,6 +2302,200 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           guardAvailable: guardClient.isAvailable(),
           activeProvidersCount: catalog.profiles.filter((entry) => entry.enabled).length,
           tools,
+        });
+      }
+
+      if (pathname === "/api/projects/config" && request.method === "GET") {
+        const directory = requestUrl.searchParams.get("directory") ?? "";
+        const normalizedKey = directory.trim().length > 0 ? resolve(directory.trim()) : "general";
+        const stored = store.getProjectConfig(normalizedKey);
+        return reply({
+          config: stored ?? {
+            projectKey: normalizedKey,
+            instructions: "",
+            readRepoAgentsMd: false,
+            defaultModel: null,
+            defaultEffort: null,
+            defaultMode: null,
+            updatedAt: new Date(0).toISOString(),
+          },
+        });
+      }
+
+      if (pathname === "/api/projects/config" && request.method === "PATCH") {
+        const rawBody = await request.json().catch(() => null);
+        const parsed = PatchProjectConfigBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return reply({ error: "invalid_body", issues: parsed.error.issues }, 400);
+        }
+        const normalizedKey =
+          parsed.data.directory.trim().length > 0 && parsed.data.directory !== "general"
+            ? resolve(parsed.data.directory.trim())
+            : "general";
+        const config = store.upsertProjectConfig(normalizedKey, {
+          instructions: parsed.data.instructions,
+          readRepoAgentsMd: parsed.data.readRepoAgentsMd,
+          defaultModel: parsed.data.defaultModel,
+          defaultEffort: parsed.data.defaultEffort,
+          defaultMode: parsed.data.defaultMode,
+        });
+        return reply({ config });
+      }
+
+      const threadTasksMatch = /^\/api\/threads\/([^/]+)\/tasks$/.exec(pathname);
+      if (threadTasksMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(threadTasksMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        return reply({ tasks: store.listThreadTasks(threadId) });
+      }
+      if (threadTasksMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(threadTasksMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const rawBody = await request.json().catch(() => null);
+        const parsed = CreateTaskBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return reply({ error: "invalid_body", issues: parsed.error.issues }, 400);
+        }
+        const task = store.createThreadTask({
+          threadId,
+          title: parsed.data.title,
+          verifyCommand: parsed.data.verifyCommand,
+        });
+        return reply({ task }, 201);
+      }
+
+      const threadTaskItemMatch = /^\/api\/threads\/([^/]+)\/tasks\/([^/]+)$/.exec(pathname);
+      if (threadTaskItemMatch && request.method === "PATCH") {
+        const threadId = decodeURIComponent(threadTaskItemMatch[1] ?? "");
+        const taskId = decodeURIComponent(threadTaskItemMatch[2] ?? "");
+        const rawBody = await request.json().catch(() => null);
+        const parsed = PatchTaskBodySchema.safeParse(rawBody);
+        if (!parsed.success) {
+          return reply({ error: "invalid_body", issues: parsed.error.issues }, 400);
+        }
+        try {
+          const updated = store.updateThreadTask(threadId, taskId, parsed.data);
+          if (!updated) {
+            return reply({ error: "task_not_found" }, 404);
+          }
+          return reply({ task: updated });
+        } catch (error) {
+          return reply(
+            { error: error instanceof Error ? error.message : String(error) },
+            400,
+          );
+        }
+      }
+      if (threadTaskItemMatch && request.method === "DELETE") {
+        const threadId = decodeURIComponent(threadTaskItemMatch[1] ?? "");
+        const taskId = decodeURIComponent(threadTaskItemMatch[2] ?? "");
+        const removed = store.deleteThreadTask(threadId, taskId);
+        return reply({ ok: removed });
+      }
+
+      if (pathname === "/api/background-tasks" && request.method === "GET") {
+        const items: Array<{
+          id: string;
+          kind: "turn" | "terminal";
+          label: string;
+          threadId: string;
+          status: "running";
+        }> = [];
+        for (const turnKey of activeTurns) {
+          const [threadId = ""] = turnKey.split(":");
+          const thread = store.getThread(threadId);
+          items.push({
+            id: `turn:${turnKey}`,
+            kind: "turn",
+            label: thread?.title ?? threadId,
+            threadId,
+            status: "running",
+          });
+        }
+        for (const [execId, proc] of activeTerminals) {
+          items.push({
+            id: `terminal:${execId}`,
+            kind: "terminal",
+            label: `Terminal ${execId.slice(0, 8)}`,
+            threadId: proc.threadId,
+            status: "running",
+          });
+        }
+        return reply({ tasks: items });
+      }
+
+      const backgroundKillMatch = /^\/api\/background-tasks\/([^/]+)\/kill$/.exec(pathname);
+      if (backgroundKillMatch && request.method === "POST") {
+        const taskId = decodeURIComponent(backgroundKillMatch[1] ?? "");
+        if (taskId.startsWith("turn:")) {
+          const scopeKey = taskId.slice("turn:".length);
+          const [threadId = ""] = scopeKey.split(":");
+          let killed = false;
+          for (const [key, instance] of activeInstances) {
+            if (key.startsWith(`${threadId}:`)) {
+              await instance.cancel();
+              killed = true;
+            }
+          }
+          clearPendingApprovalsForScope(threadId);
+          return reply({ ok: killed });
+        }
+        if (taskId.startsWith("terminal:")) {
+          const execId = taskId.slice("terminal:".length);
+          const proc = activeTerminals.get(execId);
+          if (!proc) {
+            return reply({ ok: false, error: "not_found" }, 404);
+          }
+          try {
+            proc.subprocess.kill();
+          } catch {
+            // Process may already have exited.
+          }
+          activeTerminals.delete(execId);
+          return reply({ ok: true });
+        }
+        return reply({ ok: false, error: "invalid_task_id" }, 400);
+      }
+
+      const threadFileReadMatch = /^\/api\/threads\/([^/]+)\/file$/.exec(pathname);
+      if (threadFileReadMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(threadFileReadMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const rawPath = (requestUrl.searchParams.get("path") ?? "").trim();
+        if (rawPath.length === 0) {
+          return reply({ error: "missing_path" }, 400);
+        }
+        const workspaceRoot = realpathSync(resolve(thread.workingDirectory));
+        const candidatePath = resolve(workspaceRoot, rawPath);
+        if (!existsSync(candidatePath)) {
+          return reply({ error: "file_not_found" }, 404);
+        }
+        const resolvedFile = realpathSync(candidatePath);
+        const rel = relative(workspaceRoot, resolvedFile);
+        if (rel.startsWith("..") || rel.includes("..\\") || rel.includes("../")) {
+          return reply({ error: "path_outside_workspace" }, 403);
+        }
+        const stats = statSync(resolvedFile);
+        if (!stats.isFile()) {
+          return reply({ error: "not_a_file" }, 400);
+        }
+        const MAX_FILE_BYTES = 65_536;
+        const rawBytes = readFileSync(resolvedFile);
+        const truncated = rawBytes.byteLength > MAX_FILE_BYTES;
+        const content = rawBytes.subarray(0, MAX_FILE_BYTES).toString("utf8");
+        return reply({
+          path: rel.replaceAll("\\", "/"),
+          content,
+          truncated,
         });
       }
 
@@ -3537,7 +3761,39 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           );
         }
 
-        const existingBranchNodes = store.getBranchNodes(threadId, branchId);
+        let existingBranchNodes = store.getBranchNodes(threadId, branchId);
+        let reusedRetryUserNode: (typeof existingBranchNodes)[number] | undefined;
+        if (bodyResult.data.retryFromUserNodeId) {
+          try {
+            const truncated = store.truncateBranchAfterNode(
+              threadId,
+              branchId,
+              bodyResult.data.retryFromUserNodeId,
+            );
+            existingBranchNodes = truncated.nodes;
+            reusedRetryUserNode = truncated.nodes.find(
+              (node) => node.id === bodyResult.data.retryFromUserNodeId,
+            );
+            broadcast({
+              type: "branch_truncated",
+              threadId,
+              branchId,
+              nodes: truncated.nodes,
+            });
+          } catch (truncateError) {
+            activeTurns.delete(turnScopeKey);
+            return reply(
+              {
+                error:
+                  truncateError instanceof Error
+                    ? truncateError.message
+                    : String(truncateError),
+              },
+              400,
+            );
+          }
+        }
+
         const latestExistingNode = existingBranchNodes[existingBranchNodes.length - 1];
         let pendingBridgePacket: ContextBridgePacket | undefined;
         if (latestExistingNode?.kind === "handoff_checkpoint") {
@@ -3546,20 +3802,31 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             pendingBridgePacket = parsedPacket.data;
           }
         } else if (existingBranchNodes.length > 0) {
-          const lastProfileNode = [...existingBranchNodes]
+          const lastProductiveNode = [...existingBranchNodes]
             .reverse()
-            .find((node) => typeof node.profileId === "string" && node.profileId.length > 0);
+            .find((node) => {
+              if (!node.profileId || node.profileId.length === 0) {
+                return false;
+              }
+              if (node.kind === "assistant_message") {
+                return node.payload["status"] !== "error";
+              }
+              if (node.kind === "tool_result") {
+                return node.payload["status"] === "ok";
+              }
+              return false;
+            });
           if (
-            lastProfileNode &&
-            lastProfileNode.profileId &&
-            lastProfileNode.profileId !== bodyResult.data.profileId
+            lastProductiveNode &&
+            lastProductiveNode.profileId &&
+            lastProductiveNode.profileId !== bodyResult.data.profileId
           ) {
             const bridgePacket = buildContextBridgePacket({
               store,
               threadId,
               sourceBranchId: branchId,
-              sourceNodeId: lastProfileNode.id,
-              sourceProfileId: lastProfileNode.profileId,
+              sourceNodeId: lastProductiveNode.id,
+              sourceProfileId: lastProductiveNode.profileId,
               targetProfileId: bodyResult.data.profileId,
               workingDirectory: thread.workingDirectory,
               includeGitDiff: true,
@@ -3586,26 +3853,30 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
 
         let userNode;
-        try {
-          userNode = store.appendNode({
-            threadId,
-            branchId,
-            kind: "user_message",
-            profileId: bodyResult.data.profileId,
-            model: bodyResult.data.model ?? null,
-            payload: { text: bodyResult.data.prompt },
-          });
-        } catch (appendError) {
-          activeTurns.delete(turnScopeKey);
-          return reply(
-            {
-              error:
-                appendError instanceof Error
-                  ? appendError.message
-                  : String(appendError),
-            },
-            400,
-          );
+        if (reusedRetryUserNode) {
+          userNode = reusedRetryUserNode;
+        } else {
+          try {
+            userNode = store.appendNode({
+              threadId,
+              branchId,
+              kind: "user_message",
+              profileId: bodyResult.data.profileId,
+              model: bodyResult.data.model ?? null,
+              payload: { text: bodyResult.data.prompt },
+            });
+          } catch (appendError) {
+            activeTurns.delete(turnScopeKey);
+            return reply(
+              {
+                error:
+                  appendError instanceof Error
+                    ? appendError.message
+                    : String(appendError),
+              },
+              400,
+            );
+          }
         }
 
         const waitForCompletion = requestUrl.searchParams.get("wait") === "true";
@@ -3651,6 +3922,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           });
         };
 
+        const projectConfig = store.getProjectConfig(resolve(thread.workingDirectory));
+        const combinedUserSystemPrompt = [
+          projectConfig?.instructions?.trim() ?? "",
+          bodyResult.data.systemPromptAppend?.trim() ?? "",
+        ]
+          .filter((entry) => entry.length > 0)
+          .join("\n\n");
+
         const turnStartedAt = performance.now();
         const turnPromise = instance
           .startTurn(
@@ -3670,9 +3949,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 driver: instance.profile.driver,
                 prompt: bodyResult.data.prompt,
                 workingDirectory: thread.workingDirectory,
-                userSystemPromptAppend: bodyResult.data.systemPromptAppend,
+                userSystemPromptAppend: combinedUserSystemPrompt || undefined,
                 mode: bodyResult.data.mode,
-                readRepoAgentsMd: currentSettings.readRepoAgentsMd,
+                readRepoAgentsMd: Boolean(
+                  projectConfig?.readRepoAgentsMd || currentSettings.readRepoAgentsMd,
+                ),
               }),
               additionalDirectories: bodyResult.data.additionalDirectories,
               timeoutMs: bodyResult.data.timeoutMs,

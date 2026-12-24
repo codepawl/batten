@@ -3,8 +3,13 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
+  ExecutionMode,
   NodeKind,
+  ProjectConfig,
+  ReasoningEffort,
   SessionNode,
+  ThreadTask,
+  ThreadTaskStatus,
   WorkspaceMode,
 } from "@batten/protocol";
 
@@ -367,6 +372,30 @@ export class SqliteSessionStore {
         branch_id UNINDEXED,
         search_text
       );
+
+      CREATE TABLE IF NOT EXISTS project_configs (
+        project_key TEXT PRIMARY KEY,
+        instructions TEXT NOT NULL DEFAULT '',
+        read_repo_agents_md INTEGER NOT NULL DEFAULT 0,
+        default_model TEXT,
+        default_effort TEXT,
+        default_mode TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS thread_tasks (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        verify_command TEXT,
+        last_evidence TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_thread_tasks_thread
+        ON thread_tasks(thread_id, created_at);
     `);
 
     const threadColumns = this.database
@@ -1228,6 +1257,274 @@ export class SqliteSessionStore {
         series: toolSeries,
       },
     };
+  }
+
+  truncateBranchAfterNode(
+    threadId: string,
+    branchId: string,
+    keepThroughNodeId: string,
+  ): { removedCount: number; nodes: SessionNode[] } {
+    const anchorRow = this.database
+      .query(
+        "SELECT rowid AS row_id FROM nodes WHERE id = ? AND thread_id = ? AND branch_id = ?",
+      )
+      .get(keepThroughNodeId, threadId, branchId) as { row_id: number } | null;
+    if (!anchorRow) {
+      throw new Error(
+        `Node '${keepThroughNodeId}' not found in branch '${branchId}' of thread '${threadId}'`,
+      );
+    }
+
+    const toDeleteRows = this.database
+      .query(
+        "SELECT id FROM nodes WHERE thread_id = ? AND branch_id = ? AND rowid > ? ORDER BY rowid ASC",
+      )
+      .all(threadId, branchId, anchorRow.row_id) as Array<{ id: string }>;
+
+    const transaction = this.database.transaction(() => {
+      for (const row of toDeleteRows) {
+        this.database.query("DELETE FROM nodes_fts WHERE node_id = ?").run(row.id);
+        this.database.query("DELETE FROM nodes WHERE id = ?").run(row.id);
+      }
+      this.database
+        .query("UPDATE branches SET head_node_id = ? WHERE id = ? AND thread_id = ?")
+        .run(keepThroughNodeId, branchId, threadId);
+      this.database
+        .query("UPDATE threads SET updated_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), threadId);
+    });
+    transaction();
+
+    return {
+      removedCount: toDeleteRows.length,
+      nodes: this.getBranchNodes(threadId, branchId),
+    };
+  }
+
+  getProjectConfig(projectKey: string): ProjectConfig | null {
+    const row = this.database
+      .query(
+        `SELECT project_key, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at
+         FROM project_configs
+         WHERE project_key = ?`,
+      )
+      .get(projectKey) as {
+      project_key: string;
+      instructions: string;
+      read_repo_agents_md: number;
+      default_model: string | null;
+      default_effort: string | null;
+      default_mode: string | null;
+      updated_at: string;
+    } | null;
+    if (!row) {
+      return null;
+    }
+    return {
+      projectKey: row.project_key,
+      instructions: row.instructions,
+      readRepoAgentsMd: Boolean(row.read_repo_agents_md),
+      defaultModel: row.default_model,
+      defaultEffort: (row.default_effort as ReasoningEffort | null) ?? null,
+      defaultMode: (row.default_mode as ExecutionMode | null) ?? null,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsertProjectConfig(
+    projectKey: string,
+    patch: {
+      instructions?: string;
+      readRepoAgentsMd?: boolean;
+      defaultModel?: string | null;
+      defaultEffort?: ReasoningEffort | null;
+      defaultMode?: ExecutionMode | null;
+    },
+  ): ProjectConfig {
+    const existing = this.getProjectConfig(projectKey);
+    const updatedAt = new Date().toISOString();
+    const next: ProjectConfig = {
+      projectKey,
+      instructions: patch.instructions ?? existing?.instructions ?? "",
+      readRepoAgentsMd: patch.readRepoAgentsMd ?? existing?.readRepoAgentsMd ?? false,
+      defaultModel: patch.defaultModel !== undefined ? patch.defaultModel : (existing?.defaultModel ?? null),
+      defaultEffort: patch.defaultEffort !== undefined ? patch.defaultEffort : (existing?.defaultEffort ?? null),
+      defaultMode: patch.defaultMode !== undefined ? patch.defaultMode : (existing?.defaultMode ?? null),
+      updatedAt,
+    };
+    this.database
+      .query(
+        `INSERT INTO project_configs (project_key, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_key) DO UPDATE SET
+           instructions = excluded.instructions,
+           read_repo_agents_md = excluded.read_repo_agents_md,
+           default_model = excluded.default_model,
+           default_effort = excluded.default_effort,
+           default_mode = excluded.default_mode,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        next.projectKey,
+        next.instructions,
+        next.readRepoAgentsMd ? 1 : 0,
+        next.defaultModel,
+        next.defaultEffort,
+        next.defaultMode,
+        next.updatedAt,
+      );
+    return next;
+  }
+
+  listProjectConfigs(): ProjectConfig[] {
+    const rows = this.database
+      .query(
+        `SELECT project_key, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at
+         FROM project_configs
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+      project_key: string;
+      instructions: string;
+      read_repo_agents_md: number;
+      default_model: string | null;
+      default_effort: string | null;
+      default_mode: string | null;
+      updated_at: string;
+    }>;
+    return rows.map((row) => ({
+      projectKey: row.project_key,
+      instructions: row.instructions,
+      readRepoAgentsMd: Boolean(row.read_repo_agents_md),
+      defaultModel: row.default_model,
+      defaultEffort: (row.default_effort as ReasoningEffort | null) ?? null,
+      defaultMode: (row.default_mode as ExecutionMode | null) ?? null,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  listThreadTasks(threadId: string): ThreadTask[] {
+    const rows = this.database
+      .query(
+        `SELECT id, thread_id, title, status, verify_command, last_evidence, created_at, updated_at
+         FROM thread_tasks
+         WHERE thread_id = ?
+         ORDER BY created_at ASC`,
+      )
+      .all(threadId) as Array<{
+      id: string;
+      thread_id: string;
+      title: string;
+      status: string;
+      verify_command: string | null;
+      last_evidence: string | null;
+      created_at: string;
+      updated_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      threadId: row.thread_id,
+      title: row.title,
+      status: row.status as ThreadTaskStatus,
+      verifyCommand: row.verify_command,
+      lastEvidence: row.last_evidence,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  createThreadTask(input: {
+    threadId: string;
+    title: string;
+    verifyCommand?: string | null;
+  }): ThreadTask {
+    const trimmedTitle = input.title.trim();
+    if (trimmedTitle.length === 0) {
+      throw new Error("Task title is required");
+    }
+    const id = `task-${randomUUID()}`;
+    const now = new Date().toISOString();
+    const verifyCommand =
+      input.verifyCommand && input.verifyCommand.trim().length > 0
+        ? input.verifyCommand.trim()
+        : null;
+    this.database
+      .query(
+        `INSERT INTO thread_tasks (id, thread_id, title, status, verify_command, last_evidence, created_at, updated_at)
+         VALUES (?, ?, ?, 'pending', ?, NULL, ?, ?)`,
+      )
+      .run(id, input.threadId, trimmedTitle, verifyCommand, now, now);
+    return {
+      id,
+      threadId: input.threadId,
+      title: trimmedTitle,
+      status: "pending",
+      verifyCommand,
+      lastEvidence: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  updateThreadTask(
+    threadId: string,
+    taskId: string,
+    patch: {
+      title?: string;
+      status?: ThreadTaskStatus;
+      verifyCommand?: string | null;
+      lastEvidence?: string | null;
+    },
+  ): ThreadTask | null {
+    const existing = this.listThreadTasks(threadId).find((task) => task.id === taskId);
+    if (!existing) {
+      return null;
+    }
+    const nextEvidence =
+      patch.lastEvidence !== undefined
+        ? (patch.lastEvidence && patch.lastEvidence.trim().length > 0
+          ? patch.lastEvidence.trim()
+          : null)
+        : existing.lastEvidence;
+    const nextStatus = patch.status ?? existing.status;
+    if (nextStatus === "passed" && (!nextEvidence || nextEvidence.length === 0)) {
+      throw new Error("Marking a task as passed requires non-empty verification evidence");
+    }
+    const nextTitle =
+      patch.title !== undefined && patch.title.trim().length > 0
+        ? patch.title.trim()
+        : existing.title;
+    const nextVerifyCommand =
+      patch.verifyCommand !== undefined
+        ? (patch.verifyCommand && patch.verifyCommand.trim().length > 0
+          ? patch.verifyCommand.trim()
+          : null)
+        : existing.verifyCommand;
+    const updatedAt = new Date().toISOString();
+    this.database
+      .query(
+        `UPDATE thread_tasks
+         SET title = ?, status = ?, verify_command = ?, last_evidence = ?, updated_at = ?
+         WHERE id = ? AND thread_id = ?`,
+      )
+      .run(nextTitle, nextStatus, nextVerifyCommand, nextEvidence, updatedAt, taskId, threadId);
+    return {
+      id: existing.id,
+      threadId: existing.threadId,
+      title: nextTitle,
+      status: nextStatus,
+      verifyCommand: nextVerifyCommand,
+      lastEvidence: nextEvidence,
+      createdAt: existing.createdAt,
+      updatedAt,
+    };
+  }
+
+  deleteThreadTask(threadId: string, taskId: string): boolean {
+    const result = this.database
+      .query("DELETE FROM thread_tasks WHERE id = ? AND thread_id = ?")
+      .run(taskId, threadId);
+    return result.changes > 0;
   }
 
   checkpoint(): void {

@@ -2445,4 +2445,222 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("serves project configs, default-FAIL tasks, background tasks, and safe workspace file reads", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-v5-daemon-"));
+    const workDirectory = join(tempDirectory, "workspace");
+    mkdirSync(workDirectory, { recursive: true });
+    writeFileSync(join(workDirectory, "README.md"), "# Hello batten", "utf8");
+    const outsideFile = join(tempDirectory, "secret.txt");
+    writeFileSync(outsideFile, "nope", "utf8");
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempDirectory, "data"),
+      databasePath: ":memory:",
+      providerDirectories: [],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const headers = {
+        authorization: `Bearer ${daemon.token}`,
+        origin: daemon.url,
+        "content-type": "application/json",
+      };
+      const threadResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Phase 2 test", workingDirectory: workDirectory }),
+      });
+      const { thread } = (await threadResponse.json()) as { thread: { id: string } };
+
+      // Project config round-trip
+      const patchConfigRes = await fetch(`${daemon.url}/api/projects/config`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          directory: workDirectory,
+          instructions: "Keep diffs minimal",
+          readRepoAgentsMd: true,
+        }),
+      });
+      expect(patchConfigRes.status).toBe(200);
+      const getConfigRes = await fetch(
+        `${daemon.url}/api/projects/config?directory=${encodeURIComponent(workDirectory)}`,
+        { headers },
+      );
+      const getConfigJson = (await getConfigRes.json()) as {
+        config: { instructions: string; readRepoAgentsMd: boolean };
+      };
+      expect(getConfigJson.config.instructions).toBe("Keep diffs minimal");
+      expect(getConfigJson.config.readRepoAgentsMd).toBe(true);
+
+      // Thread tasks default-FAIL enforcement
+      const createTaskRes = await fetch(`${daemon.url}/api/threads/${thread.id}/tasks`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Verify build", verifyCommand: "bun run typecheck" }),
+      });
+      expect(createTaskRes.status).toBe(201);
+      const { task } = (await createTaskRes.json()) as { task: { id: string; status: string } };
+      expect(task.status).toBe("pending");
+
+      const failPassRes = await fetch(
+        `${daemon.url}/api/threads/${thread.id}/tasks/${task.id}`,
+        {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ status: "passed" }),
+        },
+      );
+      expect(failPassRes.status).toBe(400);
+
+      const okPassRes = await fetch(
+        `${daemon.url}/api/threads/${thread.id}/tasks/${task.id}`,
+        {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ status: "passed", lastEvidence: "exit 0" }),
+        },
+      );
+      expect(okPassRes.status).toBe(200);
+
+      // Background tasks endpoint
+      const bgRes = await fetch(`${daemon.url}/api/background-tasks`, { headers });
+      expect(bgRes.status).toBe(200);
+
+      // Safe file viewer allows inside workspace, blocks traversal outside
+      const fileOkRes = await fetch(
+        `${daemon.url}/api/threads/${thread.id}/file?path=README.md`,
+        { headers },
+      );
+      expect(fileOkRes.status).toBe(200);
+      const fileOkJson = (await fileOkRes.json()) as { content: string };
+      expect(fileOkJson.content).toBe("# Hello batten");
+
+      const fileBlockedRes = await fetch(
+        `${daemon.url}/api/threads/${thread.id}/file?path=${encodeURIComponent("../secret.txt")}`,
+        { headers },
+      );
+      expect(fileBlockedRes.status).toBe(403);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("retryFromUserNodeId truncates failed turn, reuses user node, and suppresses bogus handoff", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-retry-inplace-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    const workDirectory = join(tempDirectory, "workspace");
+    mkdirSync(providersDirectory, { recursive: true });
+    mkdirSync(workDirectory, { recursive: true });
+
+    const serverFail = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    const serverOk = Bun.serve({
+      port: 0,
+      fetch() {
+        const sse = [
+          'data: {"choices":[{"delta":{"content":"Recovered!"}}]}\n\n',
+          "data: [DONE]\n\n",
+        ].join("");
+        return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+
+    writeFileSync(
+      join(providersDirectory, "fail-provider.toml"),
+      [
+        'id = "fail-provider"',
+        'label = "Fail Provider"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${serverFail.port}/v1"`,
+        'defaultModel = "bad-model"',
+        'models = ["bad-model"]',
+        "enabled = true",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(providersDirectory, "ok-provider.toml"),
+      [
+        'id = "ok-provider"',
+        'label = "OK Provider"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${serverOk.port}/v1"`,
+        'defaultModel = "good-model"',
+        'models = ["good-model"]',
+        "enabled = true",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempDirectory, "data"),
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const headers = {
+        authorization: `Bearer ${daemon.token}`,
+        origin: daemon.url,
+        "content-type": "application/json",
+      };
+      const createdRes = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Retry test", workingDirectory: workDirectory }),
+      });
+      const { thread } = (await createdRes.json()) as { thread: { id: string } };
+
+      const firstTurn = await fetch(`${daemon.url}/api/threads/${thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profileId: "fail-provider", prompt: "testing" }),
+      });
+      const firstJson = (await firstTurn.json()) as { userNodeId: string };
+      expect(firstJson.userNodeId).toBeTruthy();
+
+      const retryTurn = await fetch(`${daemon.url}/api/threads/${thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          profileId: "ok-provider",
+          prompt: "testing",
+          retryFromUserNodeId: firstJson.userNodeId,
+        }),
+      });
+      expect(retryTurn.status).toBe(200);
+
+      const nodesRes = await fetch(`${daemon.url}/api/threads/${thread.id}/nodes`, { headers });
+      const { nodes } = (await nodesRes.json()) as {
+        nodes: Array<{ id: string; kind: string; payload: Record<string, unknown> }>;
+      };
+      const userNodes = nodes.filter((node) => node.kind === "user_message");
+      const handoffNodes = nodes.filter((node) => node.kind === "handoff_checkpoint");
+      const assistantNodes = nodes.filter((node) => node.kind === "assistant_message");
+
+      expect(userNodes).toHaveLength(1);
+      expect(userNodes[0]?.id).toBe(firstJson.userNodeId);
+      expect(handoffNodes).toHaveLength(0);
+      expect(assistantNodes).toHaveLength(1);
+      expect(assistantNodes[0]?.payload["text"]).toBe("Recovered!");
+    } finally {
+      serverFail.stop(true);
+      serverOk.stop(true);
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

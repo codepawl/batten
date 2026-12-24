@@ -440,4 +440,65 @@ describe("loadProviderProfiles and catalog", () => {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("truncates branch after node, persists project configs, and enforces default-FAIL tasks", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-v5-store-"));
+    const dbPath = join(tempDirectory, "sessions.sqlite");
+    const store = new SqliteSessionStore(dbPath);
+    try {
+      const created = store.createThread({
+        title: "Retry and tasks",
+        workingDirectory: tempDirectory,
+      });
+      const userNode = store.appendNode({
+        threadId: created.id,
+        branchId: created.activeBranchId,
+        kind: "user_message",
+        payload: { text: "testing" },
+      });
+      store.appendNode({
+        threadId: created.id,
+        branchId: created.activeBranchId,
+        kind: "assistant_message",
+        payload: { status: "error", text: "HTTP 404" },
+      });
+      const truncated = store.truncateBranchAfterNode(
+        created.id,
+        created.activeBranchId,
+        userNode.id,
+      );
+      expect(truncated.removedCount).toBe(1);
+      expect(truncated.nodes).toHaveLength(1);
+      expect(truncated.nodes[0]?.id).toBe(userNode.id);
+
+      const savedConfig = store.upsertProjectConfig(tempDirectory, {
+        instructions: "Always run bun test",
+        readRepoAgentsMd: true,
+        defaultMode: "auto",
+      });
+      expect(savedConfig.readRepoAgentsMd).toBe(true);
+      expect(store.getProjectConfig(tempDirectory)?.instructions).toBe("Always run bun test");
+      expect(store.listProjectConfigs()).toHaveLength(1);
+
+      const task = store.createThreadTask({
+        threadId: created.id,
+        title: "Pass typecheck",
+        verifyCommand: "bun run typecheck",
+      });
+      expect(task.status).toBe("pending");
+      expect(() =>
+        store.updateThreadTask(created.id, task.id, { status: "passed" }),
+      ).toThrow();
+      const passed = store.updateThreadTask(created.id, task.id, {
+        status: "passed",
+        lastEvidence: "exit 0 (0 errors)",
+      });
+      expect(passed?.status).toBe("passed");
+      expect(store.deleteThreadTask(created.id, task.id)).toBe(true);
+      expect(store.listThreadTasks(created.id)).toHaveLength(0);
+    } finally {
+      store.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });
