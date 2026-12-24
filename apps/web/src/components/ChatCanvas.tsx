@@ -43,6 +43,7 @@ import {
 import { AskingPanel } from "./AskingPanel";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { InlineNoticeBlock } from "./InlineNoticeBlock";
+import { StreamingMarkdown } from "./StreamingMarkdown";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PromptComposer } from "./PromptComposer";
 import { ProviderLogo, resolveModelBrand } from "./ProviderLogo";
@@ -1681,7 +1682,7 @@ export function ChatCanvas() {
                           </Show>
                           <Show when={hasReasoning() && isThinkingExpanded()}>
                             <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5 max-h-52 overflow-y-auto batten-scroll-contain">
-                              <MarkdownBlock markdown={live()?.reasoning ?? ""} class="batten-thinking-prose" />
+                              <StreamingMarkdown markdown={live()?.reasoning ?? ""} active={isActivelyWorking()} class="batten-thinking-prose" />
                             </div>
                           </Show>
                           <Show when={(live()?.compactedCount ?? 0) > 0}>
@@ -1772,7 +1773,7 @@ export function ChatCanvas() {
                             </div>
                           </Show>
                           <Show when={live()?.text}>
-                            {(streamingText) => <MarkdownBlock markdown={streamingText()} />}
+                            {(streamingText) => <StreamingMarkdown markdown={streamingText()} active={Boolean(live())} />}
                           </Show>
                         </div>
                       );

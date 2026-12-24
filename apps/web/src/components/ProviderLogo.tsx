@@ -1,6 +1,6 @@
 import { Match, Switch } from "solid-js";
 import type { RuntimeProfile } from "../lib/types";
-import { CpuIcon } from "./Icons";
+import { ModelCubeIcon } from "./Icons";
 
 export type ProviderBrand =
   | "antigravity"
@@ -150,7 +150,7 @@ export function ProviderLogo(props: {
   const svgClass = () => props.class ?? "w-4 h-4 shrink-0";
 
   return (
-    <Switch fallback={<CpuIcon class={svgClass()} />}>
+    <Switch fallback={<ModelCubeIcon class={svgClass()} />}>
       <Match when={activeBrand() !== "generic"}>
         <svg
           class={svgClass()}

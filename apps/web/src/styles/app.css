@@ -642,10 +642,24 @@ dialog::backdrop {
   animation: batten-fade-in var(--duration-base, 180ms) var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
+@keyframes batten-token-reveal {
+  from {
+    opacity: 0.14;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.batten-token-reveal {
+  animation: batten-token-reveal 120ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-spin,
   .batten-skeleton-bar::after,
   .batten-fade-in,
+  .batten-token-reveal,
   .batten-sail-wave path,
   .batten-breath,
   .batten-shimmer-text {

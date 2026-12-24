@@ -5,7 +5,7 @@ import { ProviderLogo, resolveModelBrand, type ProviderBrand } from "./ProviderL
 import {
   ArchiveIcon,
   BellIcon,
-  CpuIcon,
+  LayersIcon,
   DatabaseIcon,
   FolderIcon,
   FolderOpenIcon,
@@ -23,7 +23,7 @@ import {
 interface SettingsNavEntry {
   tab: SettingsTab;
   label: string;
-  icon: () => ReturnType<typeof CpuIcon>;
+  icon: () => ReturnType<typeof LayersIcon>;
   badge?: () => number;
 }
 
@@ -181,7 +181,7 @@ export function Sidebar() {
         {
           tab: "providers",
           label: "Providers",
-          icon: () => <CpuIcon class="w-4 h-4 shrink-0" />,
+          icon: () => <LayersIcon class="w-4 h-4 shrink-0" />,
         },
         {
           tab: "usage",
