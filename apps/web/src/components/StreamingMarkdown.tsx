@@ -10,9 +10,9 @@ import {
   Switch,
 } from "solid-js";
 import {
+  createSmoothStreamPacer,
   parseStreamingTailBlock,
   splitStableMarkdownBlocks,
-  stepAdaptiveReveal,
 } from "../lib/smooth-stream";
 import { MarkdownBlock } from "./MarkdownBlock";
 
@@ -64,15 +64,14 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
     props.active ? 0 : props.markdown.length,
   );
 
+  const pacer = createSmoothStreamPacer();
   let rafHandle: number | null = null;
-  let lastFrameMs = 0;
 
   const stopFrameLoop = () => {
     if (rafHandle !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafHandle);
     }
     rafHandle = null;
-    lastFrameMs = 0;
   };
 
   const isDocumentHidden = () =>
@@ -82,6 +81,7 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
     const handleVisibilityChange = () => {
       if (isDocumentHidden()) {
         stopFrameLoop();
+        pacer.reset();
         setDisplayedLength(props.markdown.length);
       }
     };
@@ -103,11 +103,13 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
       typeof requestAnimationFrame !== "function"
     ) {
       stopFrameLoop();
+      pacer.reset();
       setDisplayedLength(targetText.length);
       return;
     }
 
     if (displayedLength() > targetText.length) {
+      pacer.reset();
       setDisplayedLength(targetText.length);
     }
 
@@ -123,16 +125,15 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
     const tick = (nowMs: number) => {
       const latestText = props.markdown;
       const latestLength = displayedLength();
-      const deltaMs = lastFrameMs > 0 ? nowMs - lastFrameMs : 16;
-      lastFrameMs = nowMs;
 
       if (!props.active || prefersReducedMotion() || isDocumentHidden()) {
         stopFrameLoop();
+        pacer.reset();
         setDisplayedLength(latestText.length);
         return;
       }
 
-      const nextLength = stepAdaptiveReveal(latestLength, latestText, deltaMs);
+      const nextLength = pacer.step(latestLength, latestText, nowMs);
       setDisplayedLength(nextLength);
 
       if (nextLength < latestText.length) {
@@ -147,6 +148,7 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
 
   onCleanup(() => {
     stopFrameLoop();
+    pacer.reset();
   });
 
   const displayedText = createMemo(() =>

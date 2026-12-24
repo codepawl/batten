@@ -225,6 +225,7 @@ export interface StreamingToolCall {
   status: "running" | "ok" | "error" | "blocked";
   summary: string;
   outputTail: string;
+  exitCode?: number | null;
 }
 
 export interface WebSearchSource {

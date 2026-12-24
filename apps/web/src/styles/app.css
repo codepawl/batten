@@ -902,3 +902,9 @@ dialog.batten-annotator-dialog::backdrop {
   background: color-mix(in srgb, var(--bg) 72%, black);
   backdrop-filter: blur(4px);
 }
+
+html[data-panel-resizing="true"],
+html[data-panel-resizing="true"] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}

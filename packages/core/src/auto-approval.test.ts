@@ -87,6 +87,53 @@ describe("AutoApprovalEngine", () => {
       });
       expect(testResult.layer).toBe(1);
       expect(testResult.outcome).toBe("allow");
+
+      const fdMergeResult = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "bash",
+        command: "pwd; ls -la; git status --short 2>&1 | head -50",
+        workingDirectory: tempWorkspace,
+      });
+      expect(fdMergeResult.layer).toBe(1);
+      expect(fdMergeResult.outcome).toBe("allow");
+
+      const simpleFdMerge = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "bash",
+        command: "git status 2>&1",
+        workingDirectory: tempWorkspace,
+      });
+      expect(simpleFdMerge.layer).toBe(1);
+      expect(simpleFdMerge.outcome).toBe("allow");
+
+      const redirectLeak = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "bash",
+        command: "git status 2>&1 > leak.txt",
+        workingDirectory: tempWorkspace,
+      });
+      expect(redirectLeak.outcome).not.toBe("allow");
+
+      const fileRedirect = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "bash",
+        command: "echo hi > file.txt",
+        workingDirectory: tempWorkspace,
+      });
+      expect(fileRedirect.outcome).not.toBe("allow");
+
+      const stderrRedirect = await engine.evaluate({
+        threadId: "thread-1",
+        branchId: "main",
+        toolName: "bash",
+        command: "cat a 2> err.log",
+        workingDirectory: tempWorkspace,
+      });
+      expect(stderrRedirect.outcome).not.toBe("allow");
     } finally {
       rmSync(tempWorkspace, { recursive: true, force: true });
     }

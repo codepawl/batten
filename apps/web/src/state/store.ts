@@ -3,6 +3,13 @@ import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
 import {
+  clampStoredPanelWidth,
+  LEFT_PANEL,
+  persistPanelWidth,
+  readStoredPanelWidth,
+  RIGHT_PANEL,
+} from "../lib/panel-resize";
+import {
   formatAnnotationsForPrompt,
   type AnnotatorTarget,
   type ComposerImageAnnotation,
@@ -106,7 +113,11 @@ export interface BattenState {
   view: ActiveView;
   settingsTab: SettingsTab;
   sidebarOpen: boolean;
+  sidebarWidth: number;
+  sidebarWillCollapse: boolean;
   inspectorOpen: boolean;
+  inspectorWidth: number;
+  inspectorWillCollapse: boolean;
   inspectorTab: InspectorTab;
   terminalOpen: boolean;
   navHistory: NavEntry[];
@@ -303,7 +314,11 @@ function createBattenStore() {
         return true;
       }
     })(),
+    sidebarWidth: readStoredPanelWidth("left"),
+    sidebarWillCollapse: false,
     inspectorOpen: false,
+    inspectorWidth: readStoredPanelWidth("right"),
+    inspectorWillCollapse: false,
     inspectorTab: "diff",
     terminalOpen: false,
     navHistory: [{ view: "new-thread", threadId: null, settingsTab: "providers" }],
@@ -1468,6 +1483,7 @@ function createBattenStore() {
             status: "running",
             summary: "",
             outputTail: "",
+            exitCode: null,
           });
         }),
       );
@@ -1496,6 +1512,11 @@ function createBattenStore() {
           if (tool) {
             tool.status = (event["status"] as "ok" | "error" | "blocked") ?? "ok";
             tool.summary = String(event["summary"] ?? "");
+            tool.exitCode = typeof event["exitCode"] === "number" ? event["exitCode"] : null;
+            const rawOutput = event["output"];
+            if (typeof rawOutput === "string" && rawOutput.length > 0 && tool.outputTail.length === 0) {
+              tool.outputTail = rawOutput.slice(-1200);
+            }
           }
         }),
       );
@@ -2304,11 +2325,38 @@ function createBattenStore() {
   const handleToggleSidebar = (): void => {
     const next = !state.sidebarOpen;
     setState("sidebarOpen", next);
+    setState("sidebarWillCollapse", false);
     try {
       localStorage.setItem("batten-sidebar", next ? "open" : "closed");
     } catch {
       // Ignore storage error.
     }
+  };
+
+  const setSidebarWidth = (width: number, persist = false): void => {
+    const clamped = clampStoredPanelWidth("left", width);
+    setState("sidebarWidth", clamped);
+    if (persist) {
+      persistPanelWidth("left", clamped);
+    }
+  };
+
+  const setInspectorWidth = (width: number, persist = false): void => {
+    const clamped = clampStoredPanelWidth("right", width);
+    setState("inspectorWidth", clamped);
+    if (persist) {
+      persistPanelWidth("right", clamped);
+    }
+  };
+
+  const resetSidebarWidth = (): void => {
+    setState("sidebarWillCollapse", false);
+    setSidebarWidth(LEFT_PANEL.defaultWidth, true);
+  };
+
+  const resetInspectorWidth = (): void => {
+    setState("inspectorWillCollapse", false);
+    setInspectorWidth(RIGHT_PANEL.defaultWidth, true);
   };
 
   const handleForkConfirm = async (input: {
@@ -2607,6 +2655,10 @@ function createBattenStore() {
     triggerOpenFolderPath,
     triggerOpenExternal,
     handleToggleSidebar,
+    setSidebarWidth,
+    setInspectorWidth,
+    resetSidebarWidth,
+    resetInspectorWidth,
     handleForkConfirm,
     handleSwitchBranch,
     handleThreadPatch,

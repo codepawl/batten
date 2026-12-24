@@ -1720,51 +1720,223 @@ export function ChatCanvas() {
                                 {(tool) => {
                                   const category = () => classifyToolCategory(tool.toolName);
                                   const isRunning = () => tool.status === "running";
+                                  const isBlocked = () => tool.status === "blocked";
+                                  const isError = () => tool.status === "error" || tool.status === "blocked";
+                                  const targetText = () => summarizeToolTarget(tool.arguments) || tool.summary;
+                                  const isWaitingApproval = () => {
+                                    if (!isRunning()) {
+                                      return false;
+                                    }
+                                    const pending = activeApprovals();
+                                    if (pending.length === 0) {
+                                      return false;
+                                    }
+                                    const cmd = typeof tool.arguments["command"] === "string"
+                                      ? tool.arguments["command"]
+                                      : "";
+                                    const exactMatch = pending.some(
+                                      (approvalRequest) =>
+                                        approvalRequest.toolName === tool.toolName &&
+                                        (!approvalRequest.command || !cmd || approvalRequest.command === cmd),
+                                    );
+                                    if (exactMatch) {
+                                      return true;
+                                    }
+                                    const runningTools = (live()?.tools ?? []).filter(
+                                      (entry) => entry.status === "running",
+                                    );
+                                    const lastRunning = runningTools[runningTools.length - 1];
+                                    return Boolean(lastRunning && lastRunning.callId === tool.callId);
+                                  };
                                   const verb = () => {
+                                    if (isWaitingApproval()) {
+                                      return "Waiting for approval";
+                                    }
                                     const kind = category();
+                                    if (isError()) {
+                                      if (kind === "command") {
+                                        return isBlocked() ? "Command blocked" : "Command failed";
+                                      }
+                                      return isBlocked() ? "Blocked" : "Failed";
+                                    }
                                     if (kind === "file_edit") return isRunning() ? "Editing" : "Edited";
                                     if (kind === "command") return isRunning() ? "Running" : "Ran";
                                     if (kind === "web_search") return isRunning() ? "Searching" : "Searched";
                                     if (kind === "file_read") return isRunning() ? "Reading" : "Read";
                                     return tool.toolName;
                                   };
+                                  const detailKey = `live-tool:${tool.callId}`;
+                                  const detailText = () => tool.outputTail.trim() || (isError() ? tool.summary.trim() : "");
+                                  const hasDetail = () => detailText().length > 0;
+                                  const isExpanded = () => Boolean(expandedToolDetails()[detailKey]);
+                                  const toggleDetail = () =>
+                                    setExpandedToolDetails((previous) => ({
+                                      ...previous,
+                                      [detailKey]: !previous[detailKey],
+                                    }));
+                                  const errorPreviewLine = () => {
+                                    if (!isError() || isExpanded()) {
+                                      return "";
+                                    }
+                                    const source = detailText();
+                                    if (!source) {
+                                      return "";
+                                    }
+                                    const firstMeaningful = source
+                                      .split(/\r?\n/)
+                                      .map((line) => line.trim())
+                                      .find((line) => line.length > 0);
+                                    return firstMeaningful ?? "";
+                                  };
+                                  const rightStatusLabel = () => {
+                                    if (isRunning()) {
+                                      return "";
+                                    }
+                                    if (isBlocked()) {
+                                      return "blocked";
+                                    }
+                                    if (tool.status === "error") {
+                                      return tool.exitCode !== null && tool.exitCode !== undefined
+                                        ? `exit ${tool.exitCode}`
+                                        : "failed";
+                                    }
+                                    return "ok";
+                                  };
+                                  const iconColorClass = () => {
+                                    if (isError()) {
+                                      return "text-bad";
+                                    }
+                                    if (isWaitingApproval()) {
+                                      return "text-warn";
+                                    }
+                                    return category() === "other" || category() === "mcp"
+                                      ? "text-subtle"
+                                      : "text-info";
+                                  };
+                                  const verbClass = () => {
+                                    if (isWaitingApproval()) {
+                                      return "text-warn font-medium";
+                                    }
+                                    if (isError()) {
+                                      return "text-bad font-medium";
+                                    }
+                                    if (isRunning()) {
+                                      return "batten-shimmer-text";
+                                    }
+                                    return "text-muted";
+                                  };
                                   return (
-                                    <div class="py-0.5 flex items-center justify-between gap-4 text-[12px] min-w-0">
-                                      <div class="flex items-center gap-2 min-w-0 flex-1">
-                                        <span class={isRunning() ? "batten-breath inline-flex shrink-0" : "inline-flex shrink-0"}>
-                                          <Show when={category() === "file_edit" || category() === "file_read"}>
-                                            <FileTypeIcon
-                                              path={summarizeToolTarget(tool.arguments) || tool.summary}
-                                              class="w-3.5 h-3.5 shrink-0"
-                                            />
-                                          </Show>
-                                          <Show when={category() === "command"}>
-                                            <TerminalIcon class="w-3.5 h-3.5 text-info shrink-0" />
-                                          </Show>
-                                          <Show when={category() === "web_search"}>
-                                            <GlobeIcon class="w-3.5 h-3.5 text-info shrink-0" />
-                                          </Show>
-                                          <Show when={category() === "other" || category() === "mcp"}>
-                                            <TerminalIcon class="w-3.5 h-3.5 text-subtle shrink-0" />
-                                          </Show>
-                                        </span>
-                                        <span class="inline-flex items-baseline gap-1.5 min-w-0 flex-1 leading-snug">
-                                          <span class={`text-[12px] leading-snug shrink-0 ${isRunning() ? "batten-shimmer-text" : "text-muted"}`}>
-                                            {verb()}
+                                    <div class="flex flex-col gap-0.5 min-w-0">
+                                      <button
+                                        type="button"
+                                        disabled={!hasDetail()}
+                                        aria-expanded={hasDetail() ? isExpanded() : undefined}
+                                        onClick={() => {
+                                          if (hasDetail()) {
+                                            toggleDetail();
+                                          }
+                                        }}
+                                        data-revealed={isExpanded() ? "true" : "false"}
+                                        class={`batten-reveal-host py-0.5 px-1 -mx-1 rounded-control flex items-center justify-between gap-4 text-[12px] text-left min-w-0 w-full transition-colors ${
+                                          hasDetail()
+                                            ? "hover:bg-surface-hover/60 cursor-pointer"
+                                            : "cursor-default"
+                                        }`}
+                                      >
+                                        <div class="flex items-center gap-2 min-w-0 flex-1">
+                                          <span
+                                            class={
+                                              isRunning() && !isWaitingApproval()
+                                                ? "batten-breath inline-flex shrink-0"
+                                                : "inline-flex shrink-0"
+                                            }
+                                          >
+                                            <Show when={category() === "file_edit" || category() === "file_read"}>
+                                              <FileTypeIcon
+                                                path={targetText()}
+                                                class="w-3.5 h-3.5 shrink-0"
+                                              />
+                                            </Show>
+                                            <Show when={category() === "command"}>
+                                              <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
+                                            </Show>
+                                            <Show when={category() === "web_search"}>
+                                              <GlobeIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
+                                            </Show>
+                                            <Show when={category() === "other" || category() === "mcp"}>
+                                              <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
+                                            </Show>
                                           </span>
-                                          <span class="font-mono text-[11.5px] leading-normal py-px text-fg/85 truncate min-w-0">
-                                            {summarizeToolTarget(tool.arguments) || tool.summary}
+                                          <span class="inline-flex items-baseline gap-1.5 min-w-0 flex-1 leading-snug">
+                                            <span class={`text-[12px] leading-snug shrink-0 ${verbClass()}`}>
+                                              {verb()}
+                                            </span>
+                                            <span
+                                              class={`font-mono text-[11.5px] leading-normal py-px truncate min-w-0 ${
+                                                isError() ? "text-bad/90" : "text-fg/85"
+                                              }`}
+                                              title={targetText()}
+                                            >
+                                              {targetText()}
+                                            </span>
                                           </span>
-                                        </span>
-                                      </div>
-                                      <Show when={!isRunning()}>
-                                        <span
-                                          class={`font-mono text-[11px] shrink-0 pl-2 ${
-                                            tool.status === "ok" ? "text-ok" : "text-bad"
-                                          }`}
+                                        </div>
+                                        <div class="flex items-center gap-1.5 shrink-0 pl-2">
+                                          <Show when={!isRunning()}>
+                                            <span
+                                              class={`font-mono text-[11px] shrink-0 ${
+                                                tool.status === "ok" ? "text-ok" : "text-bad"
+                                              }`}
+                                            >
+                                              {rightStatusLabel()}
+                                            </span>
+                                          </Show>
+                                          <Show when={hasDetail()}>
+                                            <Show
+                                              when={isExpanded()}
+                                              fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />}
+                                            >
+                                              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
+                                            </Show>
+                                          </Show>
+                                        </div>
+                                      </button>
+                                      <Show when={errorPreviewLine()}>
+                                        <div
+                                          class="pl-6 font-mono text-[11px] leading-snug text-bad/85 truncate"
+                                          title={errorPreviewLine()}
                                         >
-                                          {tool.status}
-                                        </span>
+                                          {errorPreviewLine()}
+                                        </div>
+                                      </Show>
+                                      <Show when={hasDetail() && isExpanded()}>
+                                        <div class="batten-thinking-guide pl-3.5 ml-1.5 py-0.5 font-mono text-[11.5px] leading-[1.6] overflow-y-auto overflow-x-hidden max-h-48 whitespace-pre-wrap break-words batten-scroll-contain">
+                                          <Show
+                                            when={category() === "command"}
+                                            fallback={
+                                              <div class={isError() ? "text-bad/90" : "text-fg/85"}>
+                                                {detailText()}
+                                              </div>
+                                            }
+                                          >
+                                            <For each={detailText().split(/\r?\n/)}>
+                                              {(line) => {
+                                                const tokens = tokenizeShellLine(line);
+                                                return (
+                                                  <div>
+                                                    <For each={tokens}>
+                                                      {(token) => (
+                                                        <span class={`batten-shell-tone-${token.tone}`}>
+                                                          {token.text}
+                                                        </span>
+                                                      )}
+                                                    </For>
+                                                  </div>
+                                                );
+                                              }}
+                                            </For>
+                                          </Show>
+                                        </div>
                                       </Show>
                                     </div>
                                   );

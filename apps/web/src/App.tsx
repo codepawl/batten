@@ -5,6 +5,7 @@ import { BattenWaveMark } from "./components/Icons";
 import { ImageAnnotatorModal } from "./components/ImageAnnotatorModal";
 import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
+import { PanelResizeHandle } from "./components/PanelResizeHandle";
 import {
   CommandPalette,
   ConfirmModal,
@@ -158,6 +159,9 @@ export function App() {
           <Topbar />
           <div class="flex-1 flex gap-2.5 px-2 sm:px-3 pb-2.5 min-h-0">
             <Sidebar />
+            <Show when={battenStore.state.sidebarOpen}>
+              <PanelResizeHandle side="left" class="hidden md:flex" />
+            </Show>
             <div
               class={`relative flex-1 flex min-w-0 min-h-0 ${
                 battenStore.state.inspectorOpen &&
@@ -186,6 +190,15 @@ export function App() {
                 </div>
               </Show>
             </div>
+            <Show
+              when={
+                battenStore.state.inspectorOpen &&
+                battenStore.state.view === "thread" &&
+                Boolean(battenStore.state.activeThreadId)
+              }
+            >
+              <PanelResizeHandle side="right" class="hidden lg:flex" />
+            </Show>
             <InspectorPane />
           </div>
           <CommandPalette />

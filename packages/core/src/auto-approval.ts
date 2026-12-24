@@ -321,16 +321,18 @@ function isSafeShellCommand(command: string): boolean {
   if (trimmed.length === 0) {
     return false;
   }
+  const sanitized = trimmed.replace(/(?:^|\s)[12]>&[12](?=\s|$|[;&|])/g, " ");
   if (
-    trimmed.includes(">") ||
-    trimmed.includes("$(") ||
-    trimmed.includes("`") ||
-    trimmed.includes("{") ||
-    trimmed.includes("}")
+    sanitized.includes(">") ||
+    sanitized.includes("<") ||
+    sanitized.includes("$(") ||
+    sanitized.includes("`") ||
+    sanitized.includes("{") ||
+    sanitized.includes("}")
   ) {
     return false;
   }
-  const segments = trimmed.split(/[;&|\n]+/).map((segment) => segment.trim()).filter(Boolean);
+  const segments = sanitized.split(/[;&|\n]+/).map((segment) => segment.trim()).filter(Boolean);
   if (segments.length === 0) {
     return false;
   }

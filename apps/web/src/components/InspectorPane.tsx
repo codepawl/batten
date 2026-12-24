@@ -89,7 +89,7 @@ export function InspectorPane() {
   });
 
   const renderChecksAndReviewSection = () => (
-    <div class="flex flex-col gap-2.5">
+    <div class="shrink-0 flex flex-col gap-2.5">
       <div class="rounded-card border border-line bg-surface p-3 flex flex-col gap-2">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 min-w-0">
@@ -268,7 +268,12 @@ export function InspectorPane() {
         Boolean(battenStore.state.activeThreadId)
       }
     >
-      <aside class="flex-1 lg:flex-none lg:w-[448px] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0">
+      <aside
+        style={{ "--batten-inspector-width": `${battenStore.state.inspectorWidth}px` }}
+        class={`flex-1 lg:flex-none lg:w-[var(--batten-inspector-width,448px)] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0 transition-opacity ${
+          battenStore.state.inspectorWillCollapse ? "opacity-45" : ""
+        }`}
+      >
         <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto">
           <button
             type="button"
@@ -411,7 +416,7 @@ export function InspectorPane() {
                     </div>
                   }
                 >
-                  <div class="rounded-card border border-line bg-surface overflow-hidden" aria-busy="true" aria-label="Loading changes">
+                  <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden" aria-busy="true" aria-label="Loading changes">
                     <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
                       <span class="text-[12px] batten-shimmer-text">Loading changes</span>
                       <div class="h-2.5 w-10 rounded-[4px] batten-skeleton-bar" />
@@ -429,7 +434,7 @@ export function InspectorPane() {
                 {(file) => {
                   const isCollapsed = () => Boolean(collapsedFiles()[file.filePath]);
                   return (
-                    <div class="rounded-card border border-line bg-surface overflow-hidden">
+                    <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden">
                       <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
                         <button
                           type="button"

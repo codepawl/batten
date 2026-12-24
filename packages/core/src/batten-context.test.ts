@@ -98,8 +98,12 @@ describe("batten-context", () => {
     expect(optedIn?.overCap).toBe(true);
     expect(optedIn?.truncated).toBe(true);
 
+    const tier0Before = buildImmutableTier0Prompt();
+    const prefixBefore = computePrefixHash(tier0Before, [{ name: "read" }]);
+
     const reminder = buildTurnReminder({
       workingDirectory: projectDir,
+      platform: "win32",
       mode: "auto",
       strategy: "goal",
       repoInstructions: optedIn,
@@ -107,7 +111,20 @@ describe("batten-context", () => {
     });
     expect(reminder).toContain("<batten-reminder>");
     expect(reminder).toContain("</batten-reminder>");
+    expect(reminder).toContain("platform: win32");
+    expect(reminder).toContain("shell: Windows PowerShell 5.1");
     expect(reminder).toContain("strategy: goal");
+
+    const posixReminder = buildTurnReminder({
+      workingDirectory: projectDir,
+      platform: "linux",
+      mode: "auto",
+      strategy: "direct",
+    });
+    expect(posixReminder).toContain("platform: linux");
+    expect(posixReminder).toContain("shell: POSIX sh");
+
+    expect(computePrefixHash(buildImmutableTier0Prompt(), [{ name: "read" }])).toBe(prefixBefore);
 
     const budget = measureContextBudget({
       workingDirectory: projectDir,

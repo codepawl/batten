@@ -75,6 +75,114 @@ export function splitStableMarkdownBlocks(sourceText: string): SplitMarkdownBloc
   return { stableBlocks, tail };
 }
 
+export interface SmoothStreamPacer {
+  step(currentLength: number, targetText: string, nowMs: number, snap?: boolean): number;
+  reset(): void;
+}
+
+const DEFAULT_EMA_CHARS_PER_SEC = 52;
+const MIN_EMA_CHARS_PER_SEC = 28;
+const MAX_EMA_CHARS_PER_SEC = 1800;
+const ARRIVAL_EMA_ALPHA = 0.28;
+const CATCHUP_LAG_SECONDS = 0.14;
+const CUSHION_LAG_SECONDS = 0.075;
+
+function clampSurrogateSafeLength(targetText: string, candidateLength: number): number {
+  const targetLength = targetText.length;
+  let nextLength = Math.min(targetLength, Math.max(0, candidateLength));
+  if (nextLength > 0 && nextLength < targetLength) {
+    const lastCodeUnit = targetText.charCodeAt(nextLength - 1);
+    if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+      nextLength = Math.min(targetLength, nextLength + 1);
+    }
+  }
+  return nextLength;
+}
+
+export function createSmoothStreamPacer(): SmoothStreamPacer {
+  let lastTargetLength = 0;
+  let lastArrivalMs: number | null = null;
+  let lastStepMs: number | null = null;
+  let emaCharsPerSec = DEFAULT_EMA_CHARS_PER_SEC;
+  let charBudget = 0;
+
+  const reset = () => {
+    lastTargetLength = 0;
+    lastArrivalMs = null;
+    lastStepMs = null;
+    emaCharsPerSec = DEFAULT_EMA_CHARS_PER_SEC;
+    charBudget = 0;
+  };
+
+  const step = (
+    currentLength: number,
+    targetText: string,
+    nowMs: number,
+    snap = false,
+  ): number => {
+    const targetLength = targetText.length;
+    if (targetLength < lastTargetLength) {
+      reset();
+    }
+
+    if (targetLength <= currentLength) {
+      lastTargetLength = targetLength;
+      lastStepMs = nowMs;
+      charBudget = 0;
+      return targetLength;
+    }
+
+    if (snap) {
+      lastTargetLength = targetLength;
+      lastStepMs = nowMs;
+      charBudget = 0;
+      return targetLength;
+    }
+
+    if (targetLength > lastTargetLength) {
+      const arrivedChars = targetLength - lastTargetLength;
+      if (lastArrivalMs !== null) {
+        const arrivalDeltaMs = Math.min(Math.max(nowMs - lastArrivalMs, 16), 400);
+        const instantRate = (arrivedChars * 1000) / arrivalDeltaMs;
+        emaCharsPerSec = Math.min(
+          MAX_EMA_CHARS_PER_SEC,
+          Math.max(
+            MIN_EMA_CHARS_PER_SEC,
+            emaCharsPerSec * (1 - ARRIVAL_EMA_ALPHA) + instantRate * ARRIVAL_EMA_ALPHA,
+          ),
+        );
+      }
+      lastArrivalMs = nowMs;
+      lastTargetLength = targetLength;
+    }
+
+    const backlog = targetLength - currentLength;
+    const clampedDeltaMs =
+      lastStepMs !== null ? Math.min(Math.max(nowMs - lastStepMs, 4), 50) : 16;
+    lastStepMs = nowMs;
+
+    const baseRate = emaCharsPerSec;
+    let effectiveRate = baseRate;
+    if (backlog > baseRate * CATCHUP_LAG_SECONDS) {
+      effectiveRate = Math.max(baseRate, backlog / CATCHUP_LAG_SECONDS);
+    } else if (backlog < baseRate * CUSHION_LAG_SECONDS && backlog <= 8) {
+      effectiveRate = Math.max(24, baseRate * 0.78);
+    }
+
+    charBudget += (effectiveRate * clampedDeltaMs) / 1000;
+    const wholeChars = Math.floor(charBudget);
+    if (wholeChars <= 0) {
+      return currentLength;
+    }
+
+    const consumed = Math.min(backlog, wholeChars);
+    charBudget = Math.max(0, charBudget - consumed);
+    return clampSurrogateSafeLength(targetText, currentLength + consumed);
+  };
+
+  return { step, reset };
+}
+
 export function stepAdaptiveReveal(
   currentLength: number,
   targetText: string,
@@ -96,14 +204,7 @@ export function stepAdaptiveReveal(
       ? 1
       : Math.max(1, Math.ceil(backlog * Math.min(0.5, clampedDeltaMs / 52)));
 
-  let nextLength = Math.min(targetLength, currentLength + step);
-  if (nextLength < targetLength) {
-    const lastCodeUnit = targetText.charCodeAt(nextLength - 1);
-    if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
-      nextLength = Math.min(targetLength, nextLength + 1);
-    }
-  }
-  return nextLength;
+  return clampSurrogateSafeLength(targetText, currentLength + step);
 }
 
 export function parseStreamingTailBlock(tail: string): StreamingTailBlock {

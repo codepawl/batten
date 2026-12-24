@@ -196,6 +196,8 @@ export function readOptInRepoInstructions(
 
 export interface TurnReminderInput {
   workingDirectory: string;
+  platform?: NodeJS.Platform;
+  shell?: string;
   mode?: ExecutionMode;
   strategy?: ExecutionStrategy;
   activePlaybook?: BattenPlaybookEntry | null;
@@ -204,8 +206,16 @@ export interface TurnReminderInput {
 }
 
 export function buildTurnReminder(input: TurnReminderInput): string {
+  const platform = input.platform ?? process.platform;
+  const shell =
+    input.shell ??
+    (platform === "win32"
+      ? "Windows PowerShell 5.1 (use PowerShell cmdlets and `;` chaining, not Unix `head`/`ls -la`/`&&`)"
+      : "POSIX sh");
   const lines: string[] = [
     `workspace: ${input.workingDirectory}`,
+    `platform: ${platform}`,
+    `shell: ${shell}`,
     `mode: ${input.mode ?? "auto"}`,
     `strategy: ${input.strategy ?? "direct"}`,
   ];

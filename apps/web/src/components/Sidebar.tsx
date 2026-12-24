@@ -439,7 +439,12 @@ export function Sidebar() {
         onClick={() => battenStore.setState("sidebarOpen", false)}
         class="fixed md:hidden inset-x-0 top-[44px] bottom-0 z-20 bg-fg/15"
       />
-      <aside class="fixed md:static top-[44px] bottom-0 left-0 z-30 w-[254px] shrink-0 bg-shell flex flex-col pt-0 pb-2 md:pb-0 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none">
+      <aside
+        style={{ "--batten-sidebar-width": `${battenStore.state.sidebarWidth}px` }}
+        class={`fixed md:static top-[44px] bottom-0 left-0 z-30 w-[254px] md:w-[var(--batten-sidebar-width,254px)] shrink-0 bg-shell flex flex-col pt-0 pb-2 md:pb-0 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none transition-opacity ${
+          battenStore.state.sidebarWillCollapse ? "opacity-45" : ""
+        }`}
+      >
         <Show
           when={battenStore.state.view === "settings"}
           fallback={
