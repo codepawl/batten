@@ -11,7 +11,6 @@ import {
   formatDisplayPath,
   formatWorkedDuration,
   inferCodeFenceLang,
-  isQuotaLimitError,
   parseFileReadOutput,
   parseShellOutput,
   tokenizeShellLine,
@@ -49,6 +48,7 @@ import { ProviderLogo, resolveModelBrand } from "./ProviderLogo";
 import { TerminalDrawer } from "./TerminalDrawer";
 import { TurnRail, type TurnRailEntry } from "./TurnRail";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
+import { classifyTurnError, formatErrorDebugReport, redactSecrets } from "../lib/turn-errors";
 import {
   attachmentUrlFromStagedPath,
   extractAttachedImagesFromUserText,
@@ -227,6 +227,7 @@ export function ChatCanvas() {
   const [expandedWorked, setExpandedWorked] = createSignal<Record<string, boolean>>({});
   const [expandedChecks, setExpandedChecks] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
+  const [expandedErrorDebug, setExpandedErrorDebug] = createSignal<Record<string, boolean>>({});
   const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
     null,
   );
@@ -566,7 +567,8 @@ export function ChatCanvas() {
     const errorMessage = assistant ? String(assistant.payload["errorMessage"] ?? "").trim() : "";
     const assistantStatus = assistant ? String(assistant.payload["status"] ?? "completed") : "completed";
     const isFailed = assistantStatus === "failed" || errorMessage.length > 0;
-    const isQuotaError = isQuotaLimitError(errorMessage);
+    const classifiedError = isFailed ? classifyTurnError(errorMessage) : null;
+    const isErrorDebugExpanded = () => Boolean(expandedErrorDebug()[item.id]);
     const workedLabel = assistant
       ? formatWorkedDuration(
           typeof assistant.payload["durationMs"] === "number"
@@ -1092,53 +1094,188 @@ export function ChatCanvas() {
           <MarkdownBlock markdown={text} />
         </Show>
 
-        <Show when={isFailed}>
-          <div class="rounded-card border border-bad/30 bg-bad/[0.06] px-3.5 py-3 flex flex-col gap-2.5">
-            <div class="flex items-start gap-2.5 min-w-0">
-              <AlertTriangleIcon class="w-4 h-4 text-bad shrink-0 mt-0.5" />
-              <div class="flex flex-col gap-0.5 min-w-0 flex-1">
-                <span class="text-[13px] font-medium text-fg">
-                  {isQuotaError ? "Usage limit reached" : "Turn failed"}
-                </span>
-                <span class="text-[12.5px] text-muted break-words">
-                  {errorMessage || "The assistant stopped unexpectedly before completing this reply."}
-                </span>
+        <Show when={isFailed && classifiedError}>
+          {(errorInfo) => {
+            const debugReport = () =>
+              formatErrorDebugReport({
+                classified: errorInfo(),
+                rawMessage: errorMessage,
+                appVersion: battenStore.state.health?.version,
+                buildId: battenStore.state.health?.buildId,
+                providerLabel: providerDisplayName(assistant?.profileId ?? null),
+                providerId: assistant?.profileId ?? null,
+                driver: matchedProfile?.driver ?? null,
+                endpoint: matchedProfile?.baseUrl ?? null,
+                model: assistant?.model ?? null,
+                threadId: battenStore.state.activeThreadId,
+                branchId: battenStore.state.activeBranchId,
+                nodeId: assistant?.id ?? null,
+                timestamp: assistant?.createdAt ?? null,
+              });
+            return (
+              <div class="rounded-card border border-line bg-surface-2/45 px-4 py-3.5 flex flex-col gap-2.5">
+                <div class="flex items-start gap-2.5 min-w-0">
+                  <AlertTriangleIcon class="w-4 h-4 text-bad shrink-0 mt-0.5" />
+                  <div class="flex flex-col gap-1 min-w-0 flex-1">
+                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span class="text-[13.5px] font-medium text-fg">
+                        {errorInfo().title}
+                      </span>
+                      <span class="font-mono text-[11.5px] text-muted tabular-nums">
+                        {errorInfo().code}
+                      </span>
+                    </div>
+                    <p class="text-[12.5px] text-fg/85 leading-relaxed break-words">
+                      {errorInfo().summary}
+                    </p>
+                    <p class="text-[12px] text-muted leading-snug">
+                      {errorInfo().hint} Source: {providerDisplayName(assistant?.profileId ?? null)}, {modelLabel}.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="pl-6 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={isErrorDebugExpanded()}
+                    data-revealed={isErrorDebugExpanded() ? "true" : "false"}
+                    onClick={() =>
+                      setExpandedErrorDebug((previous) => ({
+                        ...previous,
+                        [item.id]: !isErrorDebugExpanded(),
+                      }))
+                    }
+                    class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
+                  >
+                    <span>Debug details</span>
+                    <Show
+                      when={isErrorDebugExpanded()}
+                      fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+                    >
+                      <ChevronDownIcon class="w-3.5 h-3.5" />
+                    </Show>
+                  </button>
+
+                  <Show when={isErrorDebugExpanded()}>
+                    <div class="rounded-control bg-code-bg border border-line px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-fg/85 flex flex-col gap-1.5">
+                      <div class="grid grid-cols-[92px_minmax(0,1fr)] gap-x-2 gap-y-0.5">
+                        <span class="text-muted">Code</span>
+                        <span class="break-words">{errorInfo().code}</span>
+                        <span class="text-muted">Provider</span>
+                        <span class="break-words">
+                          {providerDisplayName(assistant?.profileId ?? null)}
+                          {assistant?.profileId ? ` (${assistant.profileId})` : ""}
+                        </span>
+                        <Show when={matchedProfile?.driver}>
+                          <span class="text-muted">Driver</span>
+                          <span>{matchedProfile!.driver}</span>
+                        </Show>
+                        <Show when={matchedProfile?.baseUrl}>
+                          <span class="text-muted">Endpoint</span>
+                          <span class="break-all">{matchedProfile!.baseUrl}</span>
+                        </Show>
+                        <Show when={assistant?.model}>
+                          <span class="text-muted">Model</span>
+                          <span class="break-words">{assistant!.model}</span>
+                        </Show>
+                        <Show when={battenStore.state.activeThreadId}>
+                          <span class="text-muted">Thread</span>
+                          <span class="break-all">{battenStore.state.activeThreadId}</span>
+                        </Show>
+                        <Show when={assistant?.id}>
+                          <span class="text-muted">Node</span>
+                          <span class="break-all">{assistant!.id}</span>
+                        </Show>
+                        <Show when={assistant?.createdAt}>
+                          <span class="text-muted">Time</span>
+                          <span class="tabular-nums">{assistant!.createdAt}</span>
+                        </Show>
+                      </div>
+                      <Show when={errorMessage}>
+                        <div class="rounded-[4px] bg-surface px-2.5 py-1.5 text-[11px] text-fg/80 whitespace-pre-wrap break-words">
+                          {redactSecrets(errorMessage)}
+                        </div>
+                      </Show>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          battenStore.setState("inspectorOpen", true);
+                          battenStore.setState("inspectorTab", "trace");
+                          void battenStore.refreshTraces(
+                            battenStore.state.activeThreadId ?? undefined,
+                          );
+                        }}
+                        class="self-start text-[11.5px] font-sans text-info hover:underline transition-colors pt-0.5"
+                      >
+                        Open Trace panel
+                      </button>
+                    </div>
+                  </Show>
+
+                  <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetUser = findPrecedingUserNode();
+                        if (targetUser) {
+                          void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""));
+                        }
+                      }}
+                      class="rounded-pill bg-action text-action-fg px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        battenStore.closeAllPopovers("model");
+                        battenStore.setState("modelPopoverOpen", true);
+                      }}
+                      class="rounded-pill bg-surface border border-line text-fg px-3 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
+                    >
+                      Switch model
+                    </button>
+                    <Show when={errorInfo().category === "quota"}>
+                      <button
+                        type="button"
+                        onClick={() => battenStore.openSettings("usage")}
+                        class="rounded-pill bg-surface border border-line text-fg px-3 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
+                      >
+                        Open Usage
+                      </button>
+                    </Show>
+                    <Show
+                      when={
+                        errorInfo().category === "auth" ||
+                        errorInfo().category === "endpoint" ||
+                        errorInfo().category === "network"
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => battenStore.openSettings("providers")}
+                        class="rounded-pill bg-surface border border-line text-fg px-3 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
+                      >
+                        Provider settings
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(debugReport())
+                          .then(() => battenStore.showToast("Copied debug report"));
+                      }}
+                      class="rounded-pill px-2.5 py-1.5 text-[12px] text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <CopyIcon class="w-3.5 h-3.5" />
+                      <span>Copy debug</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const targetUser = findPrecedingUserNode();
-                  if (targetUser) {
-                    void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""));
-                  }
-                }}
-                class="rounded-pill bg-action text-action-fg px-3 py-1 text-[12px] font-medium hover:opacity-90 transition-opacity"
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  battenStore.closeAllPopovers("model");
-                  battenStore.setState("modelPopoverOpen", true);
-                }}
-                class="rounded-pill bg-surface border border-line text-fg px-3 py-1 text-[12px] font-medium hover:border-fg/35 transition-colors"
-              >
-                Switch model
-              </button>
-              <Show when={isQuotaError}>
-                <button
-                  type="button"
-                  onClick={() => battenStore.openSettings("usage")}
-                  class="rounded-pill bg-surface border border-line text-fg px-3 py-1 text-[12px] font-medium hover:border-fg/35 transition-colors"
-                >
-                  Open Usage
-                </button>
-              </Show>
-            </div>
-          </div>
+            );
+          }}
         </Show>
 
         <Show when={item.diffs.length > 0}>

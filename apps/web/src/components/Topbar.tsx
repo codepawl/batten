@@ -379,9 +379,9 @@ export function Topbar() {
           void window.battenDesktop?.toggleMaximizeWindow?.();
         }
       }}
-      class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,470px)_minmax(0,1fr)] xl:items-center shrink-0 relative min-w-0"
+      class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,min(470px,42vw))_minmax(0,1fr)] md:items-center shrink-0 relative min-w-0"
     >
-      <div class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative w-fit xl:justify-self-start">
+      <div class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative w-fit md:justify-self-start">
         <button
           ref={appMenuButtonRef}
           type="button"
@@ -526,7 +526,7 @@ export function Topbar() {
         aria-label="Search threads, files, or commands"
         title={searchPlaceholder()}
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class="batten-window-no-drag h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 xl:mx-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
+        class="batten-window-no-drag h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 md:mx-0 md:justify-self-center rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
       >
         <div class="flex items-center gap-2 text-[12.5px] text-muted truncate min-w-0">
           <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
@@ -538,7 +538,7 @@ export function Topbar() {
         </span>
       </button>
 
-      <div class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 w-fit xl:justify-self-end relative shrink-0">
+      <div class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 w-fit md:justify-self-end relative shrink-0">
         <button
           type="button"
           aria-label="Open folder"
