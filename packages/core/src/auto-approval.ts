@@ -94,6 +94,11 @@ const WRITE_TOOLS = new Set([
   "remove",
 ]);
 
+const SAFE_SHELL_EXACT = new Set([
+  "git branch",
+  "git tag",
+]);
+
 const SAFE_SHELL_PREFIXES = [
   "git status",
   "git diff",
@@ -101,6 +106,14 @@ const SAFE_SHELL_PREFIXES = [
   "git show",
   "git rev-parse",
   "git remote -v",
+  "git branch --show-current",
+  "git branch -a",
+  "git branch -l",
+  "git branch --list",
+  "git branch -v",
+  "git branch -vv",
+  "git tag -l",
+  "git tag --list",
   "bun test",
   "bun --version",
   "node --version",
@@ -117,10 +130,35 @@ const SAFE_SHELL_PREFIXES = [
   "head",
   "tail",
   "wc",
+  "sort",
+  "uniq",
+  "cut",
+  "stat",
+  "file",
   "tree",
   "get-content",
+  "gc",
   "get-childitem",
+  "gci",
   "select-string",
+  "sls",
+  "select-object",
+  "select",
+  "sort-object",
+  "measure-object",
+  "measure",
+  "format-table",
+  "ft",
+  "format-list",
+  "fl",
+  "out-string",
+  "get-item",
+  "get-itemproperty",
+  "test-path",
+  "resolve-path",
+  "split-path",
+  "join-path",
+  "get-date",
   "which",
   "where",
   "where.exe",
@@ -130,6 +168,7 @@ const SAFE_SHELL_PREFIXES = [
   "pwd",
   "whoami",
   "get-location",
+  "gl",
 ];
 
 const ONE_WAY_COMMAND_PATTERNS: Array<{ rule: string; pattern: RegExp; reason: string }> = [
@@ -282,7 +321,13 @@ function isSafeShellCommand(command: string): boolean {
   if (trimmed.length === 0) {
     return false;
   }
-  if (trimmed.includes(">") || trimmed.includes("$(") || trimmed.includes("`")) {
+  if (
+    trimmed.includes(">") ||
+    trimmed.includes("$(") ||
+    trimmed.includes("`") ||
+    trimmed.includes("{") ||
+    trimmed.includes("}")
+  ) {
     return false;
   }
   const segments = trimmed.split(/[;&|\n]+/).map((segment) => segment.trim()).filter(Boolean);
@@ -291,8 +336,11 @@ function isSafeShellCommand(command: string): boolean {
   }
   return segments.every((segment) => {
     const lowered = segment.toLowerCase();
-    return SAFE_SHELL_PREFIXES.some(
-      (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
+    return (
+      SAFE_SHELL_EXACT.has(lowered) ||
+      SAFE_SHELL_PREFIXES.some(
+        (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
+      )
     );
   });
 }

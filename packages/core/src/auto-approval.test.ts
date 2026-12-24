@@ -356,12 +356,13 @@ describe("AutoApprovalEngine", () => {
       ).layer,
     ).toBe(3);
 
-    // Arbitrary execution and destructive branch delete must NOT auto-allow in Layer 1.
+    // Arbitrary execution, scriptblocks, and destructive branch delete must NOT auto-allow in Layer 1.
     for (const command of [
       "bun run evil.ts",
       "uv run --no-project python -c 'print(1)'",
       "git branch -D main",
       "echo secret > .env.local",
+      "Get-ChildItem | Select-Object @{Name='x';Expression={Remove-Item foo}}",
     ]) {
       const outcome = await engine.evaluate({
         threadId: "thread-4",
@@ -373,17 +374,34 @@ describe("AutoApprovalEngine", () => {
       expect(outcome.layer).toBe(3);
     }
 
-    expect(
-      (
-        await engine.evaluate({
-          threadId: "thread-4",
-          branchId: "main",
-          toolName: "bash",
-          command: "rg TODO packages",
-          workingDirectory: tmpdir(),
-        })
-      ).outcome,
-    ).toBe("allow");
+    const sensitiveRead = await engine.evaluate({
+      threadId: "thread-4",
+      branchId: "main",
+      toolName: "bash",
+      command: "Get-Content .env",
+      workingDirectory: tmpdir(),
+    });
+    expect(sensitiveRead.layer).toBe(3);
+    expect(sensitiveRead.rule).toBe("sensitive_path");
+
+    for (const safeCommand of [
+      "rg TODO packages",
+      "Get-Location; Get-ChildItem -Force | Select-Object Mode,Length,Name",
+      "Get-ChildItem | Sort-Object LastWriteTime -Descending | Select-Object -First 10 Name",
+      "git branch",
+      "git branch --show-current",
+    ]) {
+      const outcome = await engine.evaluate({
+        threadId: "thread-4",
+        branchId: "main",
+        toolName: "bash",
+        command: safeCommand,
+        workingDirectory: tmpdir(),
+        mode: "auto",
+      });
+      expect(outcome.layer).toBe(1);
+      expect(outcome.outcome).toBe("allow");
+    }
 
     expect(
       (

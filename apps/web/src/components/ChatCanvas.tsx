@@ -42,6 +42,7 @@ import {
 } from "./Icons";
 import { AskingPanel } from "./AskingPanel";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { InlineNoticeBlock } from "./InlineNoticeBlock";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PromptComposer } from "./PromptComposer";
 import { ProviderLogo, resolveModelBrand } from "./ProviderLogo";
@@ -1113,120 +1114,13 @@ export function ChatCanvas() {
                 timestamp: assistant?.createdAt ?? null,
               });
             return (
-              <div
-                data-error-card="true"
-                class="rounded-card border border-line bg-surface-2/45 px-4 py-3.5 flex flex-col gap-2.5"
-              >
-                <div class="flex items-start gap-2.5 min-w-0">
-                  <AlertTriangleIcon class="w-4 h-4 text-bad shrink-0 mt-0.5" />
-                  <div class="flex flex-col gap-1 min-w-0 flex-1">
-                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span class="text-[13.5px] font-medium text-fg">
-                        {errorInfo().title}
-                      </span>
-                      <span class="font-mono text-[11.5px] text-muted tabular-nums">
-                        {errorInfo().code}
-                      </span>
-                    </div>
-                    <p class="text-[12.5px] text-fg/85 leading-relaxed break-words">
-                      {errorInfo().summary}
-                    </p>
-                    <p class="text-[12px] text-muted leading-snug">
-                      {errorInfo().hint} Source: {providerDisplayName(assistant?.profileId ?? null)}, {modelLabel}.
-                    </p>
-                  </div>
-                </div>
-
-                <div class="pl-6 flex flex-col gap-2">
-                  <button
-                    type="button"
-                    aria-expanded={isErrorDebugExpanded()}
-                    data-revealed={isErrorDebugExpanded() ? "true" : "false"}
-                    onClick={(event) => {
-                      const nextExpanded = !isErrorDebugExpanded();
-                      const cardElement = event.currentTarget.closest("[data-error-card]");
-                      setExpandedErrorDebug((previous) => ({
-                        ...previous,
-                        [item.id]: nextExpanded,
-                      }));
-                      if (nextExpanded && cardElement instanceof HTMLElement) {
-                        window.setTimeout(() => {
-                          cardElement.scrollIntoView({ block: "nearest" });
-                        }, 30);
-                      }
-                    }}
-                    class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
-                  >
-                    <span>Debug details</span>
-                    <Show
-                      when={isErrorDebugExpanded()}
-                      fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
-                    >
-                      <ChevronDownIcon class="w-3.5 h-3.5" />
-                    </Show>
-                  </button>
-
-                  <Show when={isErrorDebugExpanded()}>
-                    <div class="rounded-control bg-code-bg border border-line px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-fg/85 flex flex-col gap-1.5">
-                      <div class="grid grid-cols-[92px_minmax(0,1fr)] gap-x-2 gap-y-0.5">
-                        <span class="text-muted">Code</span>
-                        <span class="break-words">{errorInfo().code}</span>
-                        <span class="text-muted">Provider</span>
-                        <span class="break-words">
-                          {providerDisplayName(assistant?.profileId ?? null)}
-                          {assistant?.profileId ? ` (${assistant.profileId})` : ""}
-                        </span>
-                        <Show when={matchedProfile?.driver}>
-                          <span class="text-muted">Driver</span>
-                          <span>{matchedProfile!.driver}</span>
-                        </Show>
-                        <Show when={matchedProfile?.baseUrl}>
-                          <span class="text-muted">Endpoint</span>
-                          <span class="break-all">{matchedProfile!.baseUrl}</span>
-                        </Show>
-                        <Show when={assistant?.model}>
-                          <span class="text-muted">Model</span>
-                          <span class="break-words">{assistant!.model}</span>
-                        </Show>
-                        <Show when={battenStore.state.activeThreadId}>
-                          <span class="text-muted">Thread</span>
-                          <span class="truncate" title={battenStore.state.activeThreadId!}>
-                            {battenStore.state.activeThreadId}
-                          </span>
-                        </Show>
-                        <Show when={assistant?.id}>
-                          <span class="text-muted">Node</span>
-                          <span class="truncate" title={assistant!.id}>
-                            {assistant!.id}
-                          </span>
-                        </Show>
-                        <Show when={assistant?.createdAt}>
-                          <span class="text-muted">Time</span>
-                          <span class="tabular-nums">{assistant!.createdAt}</span>
-                        </Show>
-                      </div>
-                      <Show when={errorMessage}>
-                        <div class="rounded-[4px] bg-surface px-2.5 py-1.5 text-[11px] text-fg/80 whitespace-pre-wrap break-words">
-                          {redactSecrets(errorMessage)}
-                        </div>
-                      </Show>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          battenStore.setState("inspectorOpen", true);
-                          battenStore.setState("inspectorTab", "trace");
-                          void battenStore.refreshTraces(
-                            battenStore.state.activeThreadId ?? undefined,
-                          );
-                        }}
-                        class="self-start text-[11.5px] font-sans text-info hover:underline transition-colors pt-0.5"
-                      >
-                        Open Trace panel
-                      </button>
-                    </div>
-                  </Show>
-
-                  <div class="flex flex-wrap items-center gap-2 pt-0.5">
+              <InlineNoticeBlock
+                dataErrorCard
+                icon={<AlertTriangleIcon class="w-4 h-4 text-bad shrink-0" />}
+                title={errorInfo().title}
+                code={errorInfo().code}
+                actions={
+                  <>
                     <button
                       type="button"
                       onClick={() => {
@@ -1235,7 +1129,7 @@ export function ChatCanvas() {
                           void battenStore.submitPrompt(String(targetUser.payload["text"] ?? ""));
                         }
                       }}
-                      class="rounded-pill bg-action text-action-fg px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity"
+                      class="rounded-pill bg-action text-action-fg px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
                     >
                       Retry
                     </button>
@@ -1245,7 +1139,7 @@ export function ChatCanvas() {
                         battenStore.closeAllPopovers("model");
                         battenStore.setState("modelPopoverOpen", true);
                       }}
-                      class="rounded-pill bg-surface border border-line text-fg px-3 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
+                      class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                     >
                       Switch model
                     </button>
@@ -1253,7 +1147,7 @@ export function ChatCanvas() {
                       <button
                         type="button"
                         onClick={() => battenStore.openSettings("usage")}
-                        class="rounded-pill bg-surface border border-line text-fg px-3 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
+                        class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                       >
                         Open Usage
                       </button>
@@ -1268,7 +1162,7 @@ export function ChatCanvas() {
                       <button
                         type="button"
                         onClick={() => battenStore.openSettings("providers")}
-                        class="rounded-pill bg-surface border border-line text-fg px-3 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
+                        class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                       >
                         Provider settings
                       </button>
@@ -1280,53 +1174,151 @@ export function ChatCanvas() {
                           ?.writeText(debugReport())
                           .then(() => battenStore.showToast("Copied debug report"));
                       }}
-                      class="rounded-pill px-2.5 py-1.5 text-[12px] text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      class="rounded-pill px-2.5 py-1.5 text-[12px] text-muted hover:text-fg hover:bg-surface inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                     >
                       <CopyIcon class="w-3.5 h-3.5" />
                       <span>Copy debug</span>
                     </button>
+                  </>
+                }
+              >
+                <p class="text-[12.5px] text-fg/85 leading-relaxed break-words">
+                  {errorInfo().summary}
+                </p>
+                <p class="text-[12px] text-muted leading-snug">
+                  {errorInfo().hint} Source: {providerDisplayName(assistant?.profileId ?? null)}, {modelLabel}.
+                </p>
+                <button
+                  type="button"
+                  aria-expanded={isErrorDebugExpanded()}
+                  data-revealed={isErrorDebugExpanded() ? "true" : "false"}
+                  onClick={(event) => {
+                    const nextExpanded = !isErrorDebugExpanded();
+                    const cardElement = event.currentTarget.closest("[data-error-card]");
+                    setExpandedErrorDebug((previous) => ({
+                      ...previous,
+                      [item.id]: nextExpanded,
+                    }));
+                    if (nextExpanded && cardElement instanceof HTMLElement) {
+                      window.setTimeout(() => {
+                        cardElement.scrollIntoView({ block: "nearest" });
+                      }, 30);
+                    }
+                  }}
+                  class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
+                >
+                  <span>Debug details</span>
+                  <Show
+                    when={isErrorDebugExpanded()}
+                    fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+                  >
+                    <ChevronDownIcon class="w-3.5 h-3.5" />
+                  </Show>
+                </button>
+                <Show when={isErrorDebugExpanded()}>
+                  <div class="batten-thinking-guide pl-3.5 ml-0.5 py-0.5 font-mono text-[11.5px] leading-relaxed text-fg/85 flex flex-col gap-1.5">
+                    <div class="grid grid-cols-[92px_minmax(0,1fr)] gap-x-2 gap-y-0.5">
+                      <span class="text-muted">Code</span>
+                      <span class="break-words">{errorInfo().code}</span>
+                      <span class="text-muted">Provider</span>
+                      <span class="break-words">
+                        {providerDisplayName(assistant?.profileId ?? null)}
+                        {assistant?.profileId ? ` (${assistant.profileId})` : ""}
+                      </span>
+                      <Show when={matchedProfile?.driver}>
+                        <span class="text-muted">Driver</span>
+                        <span>{matchedProfile!.driver}</span>
+                      </Show>
+                      <Show when={matchedProfile?.baseUrl}>
+                        <span class="text-muted">Endpoint</span>
+                        <span class="break-all">{matchedProfile!.baseUrl}</span>
+                      </Show>
+                      <Show when={assistant?.model}>
+                        <span class="text-muted">Model</span>
+                        <span class="break-words">{assistant!.model}</span>
+                      </Show>
+                      <Show when={battenStore.state.activeThreadId}>
+                        <span class="text-muted">Thread</span>
+                        <span class="truncate" title={battenStore.state.activeThreadId!}>
+                          {battenStore.state.activeThreadId}
+                        </span>
+                      </Show>
+                      <Show when={assistant?.id}>
+                        <span class="text-muted">Node</span>
+                        <span class="truncate" title={assistant!.id}>
+                          {assistant!.id}
+                        </span>
+                      </Show>
+                      <Show when={assistant?.createdAt}>
+                        <span class="text-muted">Time</span>
+                        <span class="tabular-nums">{assistant!.createdAt}</span>
+                      </Show>
+                    </div>
+                    <Show when={errorMessage}>
+                      <div class="font-mono text-[11px] text-muted whitespace-pre-wrap break-words">
+                        {redactSecrets(errorMessage)}
+                      </div>
+                    </Show>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        battenStore.setState("inspectorOpen", true);
+                        battenStore.setState("inspectorTab", "trace");
+                        void battenStore.refreshTraces(
+                          battenStore.state.activeThreadId ?? undefined,
+                        );
+                      }}
+                      class="self-start text-[11.5px] font-sans text-info hover:underline transition-colors pt-0.5"
+                    >
+                      Open Trace panel
+                    </button>
                   </div>
-                </div>
-              </div>
+                </Show>
+              </InlineNoticeBlock>
             );
           }}
         </Show>
 
         <Show when={item.diffs.length > 0}>
-          <div class="rounded-card border border-line bg-surface px-3.5 py-2 flex items-center justify-between">
-            <div class="flex items-center gap-2 text-[12.5px]">
-              <FileIcon class="w-4 h-4 text-muted" />
-              <span class="font-medium text-fg">
-                Edited {item.diffs.length} {item.diffs.length === 1 ? "file" : "files"}
+          <InlineNoticeBlock
+            compact
+            icon={<FileIcon class="w-4 h-4 text-muted shrink-0" />}
+            title={
+              <span class="inline-flex items-center gap-2 text-[12.5px]">
+                <span>
+                  Edited {item.diffs.length} {item.diffs.length === 1 ? "file" : "files"}
+                </span>
+                <span class="font-mono text-[12px] text-ok">+{totalAdds}</span>
+                <span class="font-mono text-[12px] text-bad">-{totalDels}</span>
               </span>
-              <span class="font-mono text-[12px] text-ok">+{totalAdds}</span>
-              <span class="font-mono text-[12px] text-bad">-{totalDels}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (battenStore.state.activeThreadId) {
-                    battenStore.confirmUndoChanges(battenStore.state.activeThreadId);
-                  }
-                }}
-                class="rounded-pill px-3 py-1 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
-              >
-                <UndoIcon class="w-3.5 h-3.5" />
-                <span>Undo</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  battenStore.setState("inspectorOpen", true);
-                  battenStore.setState("inspectorTab", "diff");
-                }}
-                class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
-              >
-                View changes
-              </button>
-            </div>
-          </div>
+            }
+            trailing={
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (battenStore.state.activeThreadId) {
+                      battenStore.confirmUndoChanges(battenStore.state.activeThreadId);
+                    }
+                  }}
+                  class="rounded-pill px-2.5 py-1 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface flex items-center gap-1.5 transition-colors"
+                >
+                  <UndoIcon class="w-3.5 h-3.5" />
+                  <span>Undo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    battenStore.setState("inspectorOpen", true);
+                    battenStore.setState("inspectorTab", "diff");
+                  }}
+                  class="rounded-pill bg-surface hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
+                >
+                  View changes
+                </button>
+              </>
+            }
+          />
         </Show>
 
         <Show when={item.verifyReport && item.verifyReport.results.length > 0}>
@@ -1336,35 +1328,37 @@ export function ChatCanvas() {
             const totalCount = () => report().results.length;
             const isExpanded = () => expandedChecks()[item.id] ?? !report().passed;
             return (
-              <div class="rounded-card border border-line bg-surface overflow-hidden">
-                <div
-                  data-revealed={isExpanded() ? "true" : "false"}
-                  class="batten-reveal-host px-3.5 py-2 flex items-center justify-between gap-2 text-[12.5px]"
-                >
+              <InlineNoticeBlock
+                compact
+                class="batten-reveal-host"
+                icon={
+                  <Show
+                    when={report().passed}
+                    fallback={<AlertTriangleIcon class="w-4 h-4 text-bad shrink-0" />}
+                  >
+                    <CheckCircleIcon class="w-4 h-4 text-ok shrink-0" />
+                  </Show>
+                }
+                title={
                   <button
                     type="button"
                     aria-expanded={isExpanded()}
+                    data-revealed={isExpanded() ? "true" : "false"}
                     onClick={() =>
                       setExpandedChecks((previous) => ({
                         ...previous,
                         [item.id]: !isExpanded(),
                       }))
                     }
-                    class="flex items-center gap-2 min-w-0 flex-1 text-left"
+                    class="flex items-center gap-2 min-w-0 text-left text-[12.5px]"
                   >
-                    <Show
-                      when={report().passed}
-                      fallback={<AlertTriangleIcon class="w-4 h-4 text-bad shrink-0" />}
-                    >
-                      <CheckCircleIcon class="w-4 h-4 text-ok shrink-0" />
-                    </Show>
-                    <span class={`font-medium ${report().passed ? "text-fg" : "text-bad"}`}>
+                    <span class={report().passed ? "text-fg" : "text-bad"}>
                       {report().passed
                         ? `Checks passed (${passedCount()}/${totalCount()})`
                         : `${totalCount() - passedCount()} of ${totalCount()} checks failed`}
                     </span>
                     <Show when={report().source === "auto_detected"}>
-                      <span class="text-[11px] text-subtle shrink-0">Auto-detected</span>
+                      <span class="text-[11px] font-normal text-subtle shrink-0">Auto-detected</span>
                     </Show>
                     <Show
                       when={isExpanded()}
@@ -1373,7 +1367,9 @@ export function ChatCanvas() {
                       <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-muted shrink-0" />
                     </Show>
                   </button>
-                  <div class="flex items-center gap-1 shrink-0">
+                }
+                trailing={
+                  <>
                     <Show when={report().source === "auto_detected" && battenStore.state.activeThreadId}>
                       <button
                         type="button"
@@ -1382,7 +1378,7 @@ export function ChatCanvas() {
                             void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
                           }
                         }}
-                        class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-0.5 text-[11px] font-medium text-fg transition-colors"
+                        class="rounded-pill bg-surface hover:bg-surface-hover px-2.5 py-0.5 text-[11px] font-medium text-fg transition-colors"
                       >
                         Save verify.toml
                       </button>
@@ -1397,14 +1393,15 @@ export function ChatCanvas() {
                           void battenStore.triggerVerify(battenStore.state.activeThreadId);
                         }
                       }}
-                      class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 disabled:opacity-50 flex items-center justify-center transition-colors"
+                      class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface disabled:opacity-50 flex items-center justify-center transition-colors"
                     >
                       <RetryIcon class="w-3.5 h-3.5" />
                     </button>
-                  </div>
-                </div>
+                  </>
+                }
+              >
                 <Show when={isExpanded()}>
-                  <div class="px-3.5 py-2 flex flex-col gap-1.5 bg-surface-2/30">
+                  <div class="batten-thinking-guide pl-3.5 ml-0.5 py-0.5 flex flex-col gap-1.5">
                     <For each={report().results}>
                       {(check) => (
                         <div class="flex flex-col gap-1 text-[12px]">
@@ -1415,7 +1412,7 @@ export function ChatCanvas() {
                             </span>
                           </div>
                           <Show when={!check.passed && check.outputTail}>
-                            <pre class="font-mono text-[11px] bg-code-bg rounded-control p-2 overflow-auto max-h-36 text-fg whitespace-pre-wrap">
+                            <pre class="font-mono text-[11px] text-muted overflow-auto max-h-36 whitespace-pre-wrap break-words">
                               {check.outputTail}
                             </pre>
                           </Show>
@@ -1424,7 +1421,7 @@ export function ChatCanvas() {
                     </For>
                   </div>
                 </Show>
-              </div>
+              </InlineNoticeBlock>
             );
           })()}
         </Show>
@@ -1791,39 +1788,42 @@ export function ChatCanvas() {
         <div class="w-full max-w-[780px] mx-auto">
           <For each={activeApprovals()}>
             {(approval) => (
-              <div class="w-full mb-3 rounded-card bg-warn/[0.06] border border-warn/25 p-3 flex flex-col gap-2">
-              <div class="flex items-center gap-2 text-[13px] font-medium text-fg">
-                <AlertTriangleIcon class="w-4 h-4 text-warn shrink-0" />
-                <span>Allow this command?</span>
-              </div>
-              <div class="rounded-control bg-surface border border-line px-3 py-1.5 font-mono text-[12px] text-fg">
-                {approval.command || approval.reason}
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void battenStore.decideApproval(approval.approvalId, "allow_once")}
-                  class="rounded-pill bg-action text-action-fg px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity"
-                >
-                  Allow once
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void battenStore.decideApproval(approval.approvalId, "always_allow")}
-                  class="rounded-pill bg-surface border border-line text-fg px-3.5 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
-                >
-                  Always allow
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void battenStore.decideApproval(approval.approvalId, "deny_and_continue")}
-                  class="rounded-pill bg-surface border border-line text-fg px-3.5 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
-                >
-                  Deny
-                </button>
-              </div>
-            </div>
-          )}
+              <InlineNoticeBlock
+                dataApprovalCard
+                class="w-full mb-3"
+                icon={<AlertTriangleIcon class="w-4 h-4 text-warn shrink-0" />}
+                title="Allow this command?"
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void battenStore.decideApproval(approval.approvalId, "allow_once")}
+                      class="rounded-pill bg-action text-action-fg px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                    >
+                      Allow once
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void battenStore.decideApproval(approval.approvalId, "always_allow")}
+                      class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Always allow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void battenStore.decideApproval(approval.approvalId, "deny_and_continue")}
+                      class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Deny
+                    </button>
+                  </>
+                }
+              >
+                <div class="font-mono text-[12.5px] leading-relaxed text-fg/90 whitespace-pre-wrap break-words">
+                  {approval.command || approval.reason}
+                </div>
+              </InlineNoticeBlock>
+            )}
           </For>
         </div>
       </div>
@@ -1870,7 +1870,7 @@ export function ChatCanvas() {
           topBanner={
             <>
               <Show when={battenStore.state.connectionState !== "connected"}>
-                <div class="rounded-t-[inherit] bg-warn/[0.08] px-4 py-2 flex items-center gap-2 text-[12px] text-fg">
+                <div class="rounded-t-[inherit] bg-surface-2/70 px-4 py-2 flex items-center gap-2 text-[12px] text-fg">
                   <AlertTriangleIcon class="w-3.5 h-3.5 text-warn shrink-0" />
                   <span>
                     Disconnected from host | Reconnecting ({battenStore.state.reconnectSeconds}s)...
