@@ -220,4 +220,43 @@ describe("@batten/protocol schemas", () => {
     expect(formatModelDisplayName("custom-alpha-2")).toBe("Custom Alpha 2");
     expect(formatModelDisplayName("deepseek/deepseek-v4.1-flash")).toBe("DeepSeek v4.1 Flash");
   });
+
+  test("resolves and clamps per-model reasoning efforts cleanly", () => {
+    const {
+      resolveModelSupportedEfforts,
+      clampEffortToSupported,
+      formatEffortDisplayLabel,
+    } = require("./index") as typeof import("./index");
+
+    const openAiProfile = {
+      driver: "native-llm" as const,
+      supportedEfforts: ["low", "medium", "high", "max"] as import("./index").ReasoningEffort[],
+      capabilities: {
+        streaming: true,
+        fork: false,
+        hooks: false,
+        mcpHttp: false,
+        images: true,
+        reasoningEffort: true,
+        resume: true,
+      },
+    };
+    expect(resolveModelSupportedEfforts(openAiProfile, "gpt-4o")).toEqual([]);
+    expect(resolveModelSupportedEfforts(openAiProfile, "openai/o3-mini")).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+    expect(resolveModelSupportedEfforts(openAiProfile, "deepseek/deepseek-v4.1-flash")).toEqual([
+      "low",
+      "medium",
+      "high",
+      "max",
+    ]);
+    expect(clampEffortToSupported("max", ["low", "medium", "high"])).toBe("high");
+    expect(clampEffortToSupported("max", ["low", "medium", "high", "xhigh"])).toBe("xhigh");
+    expect(clampEffortToSupported("low", [])).toBeNull();
+    expect(formatEffortDisplayLabel("xhigh")).toBe("XHigh");
+    expect(formatEffortDisplayLabel("persistent")).toBe("Persistent");
+  });
 });

@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { formatBridgePrompt } from "@batten/core";
-import type {
-  ApprovalDecision,
-  DriverKind,
-  RuntimeDriver,
-  RuntimeInstance,
-  RuntimeProfile,
-  StartTurnInput,
-  ThreadEvent,
-  TokenUsage,
+import {
+  clampEffortToSupported,
+  resolveModelSupportedEfforts,
+  type ApprovalDecision,
+  type DriverKind,
+  type RuntimeDriver,
+  type RuntimeInstance,
+  type RuntimeProfile,
+  type StartTurnInput,
+  type ThreadEvent,
+  type TokenUsage,
 } from "@batten/protocol";
 
 export interface StreamCliDriverOptions {
@@ -82,6 +84,22 @@ export class StreamCliInstance implements RuntimeInstance {
     const argv = [...this.profile.command];
     if (chosenModel && !argv.includes("--model")) {
       argv.push("--model", chosenModel);
+    }
+    if (
+      input.reasoningEffort &&
+      this.profile.capabilities.reasoningEffort &&
+      !argv.includes("--effort")
+    ) {
+      const supportedEfforts = resolveModelSupportedEfforts(this.profile, chosenModel);
+      const effectiveEffort = clampEffortToSupported(
+        input.reasoningEffort,
+        supportedEfforts.filter(
+          (level) => level === "low" || level === "medium" || level === "high" || level === "max",
+        ),
+      );
+      if (effectiveEffort) {
+        argv.push("--effort", effectiveEffort);
+      }
     }
     if (this.vendorSessionId && !argv.includes("--resume")) {
       argv.push("--resume", this.vendorSessionId);

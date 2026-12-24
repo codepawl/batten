@@ -1,4 +1,9 @@
-import { formatModelDisplayName } from "@batten/protocol";
+import {
+  clampEffortToSupported,
+  formatEffortDisplayLabel,
+  formatModelDisplayName,
+  resolveModelSupportedEfforts,
+} from "@batten/protocol";
 import {
   createEffect,
   createMemo,
@@ -43,16 +48,6 @@ import {
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ModelEffortPopover } from "./Overlays";
 import { ProviderLogo } from "./ProviderLogo";
-
-const EFFORT_LABELS: Record<string, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Max",
-  max: "Max",
-  ultra: "Max",
-  persistent: "Max",
-};
 
 interface BuiltinActionItem {
   command: string;
@@ -1428,7 +1423,28 @@ export function PromptComposer(props: {
                 )}
               </Show>
               <span class="font-medium text-fg">{activeModelLabel()}</span>
-              <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
+              <Show
+                when={(() => {
+                  const profile = activeProfile();
+                  if (!profile) {
+                    return null;
+                  }
+                  const supported = resolveModelSupportedEfforts(
+                    profile,
+                    battenStore.state.selectedModel,
+                  );
+                  if (supported.length <= 1) {
+                    return null;
+                  }
+                  const resolved = clampEffortToSupported(
+                    battenStore.state.selectedEffort,
+                    supported,
+                  );
+                  return resolved ? formatEffortDisplayLabel(resolved) : null;
+                })()}
+              >
+                {(label) => <span>{label()}</span>}
+              </Show>
               <Show
                 when={resolveLowQuotaIndicator(
                   battenStore.state.usageReport,

@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import {
   clampPanelWidth,
   evaluatePanelDrag,
@@ -6,6 +6,7 @@ import {
   type PanelSide,
 } from "../lib/panel-resize";
 import { battenStore } from "../state/store";
+import { ChevronLeftIcon, ChevronRightIcon } from "./Icons";
 
 interface PanelResizeHandleProps {
   side: PanelSide;
@@ -14,6 +15,7 @@ interface PanelResizeHandleProps {
 
 export function PanelResizeHandle(props: PanelResizeHandleProps) {
   const [dragging, setDragging] = createSignal(false);
+  const [pointerY, setPointerY] = createSignal<number | null>(null);
   let startX = 0;
   let startWidth = 0;
   let activePointerId: number | null = null;
@@ -63,10 +65,21 @@ export function PanelResizeHandle(props: PanelResizeHandleProps) {
 
   const clearDragState = () => {
     setDragging(false);
+    setPointerY(null);
     activePointerId = null;
     if (typeof document !== "undefined") {
       delete document.documentElement.dataset.panelResizing;
     }
+  };
+
+  const updatePointerY = (element: HTMLDivElement, clientY: number) => {
+    const rect = element.getBoundingClientRect();
+    if (rect.height <= 40) {
+      setPointerY(Math.round(rect.height / 2));
+      return;
+    }
+    const clamped = Math.max(20, Math.min(rect.height - 20, clientY - rect.top));
+    setPointerY(Math.round(clamped));
   };
 
   const finishDrag = (commit: boolean) => {
@@ -112,6 +125,7 @@ export function PanelResizeHandle(props: PanelResizeHandleProps) {
       document.documentElement.dataset.panelResizing = "true";
     }
     const target = event.currentTarget as HTMLDivElement;
+    updatePointerY(target, event.clientY);
     try {
       target.setPointerCapture(event.pointerId);
     } catch {
@@ -123,6 +137,7 @@ export function PanelResizeHandle(props: PanelResizeHandleProps) {
     if (!dragging() || (activePointerId !== null && event.pointerId !== activePointerId)) {
       return;
     }
+    updatePointerY(event.currentTarget as HTMLDivElement, event.clientY);
     const deltaX = event.clientX - startX;
     const rawWidth = props.side === "left" ? startWidth + deltaX : startWidth - deltaX;
     const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1440;
@@ -215,12 +230,29 @@ export function PanelResizeHandle(props: PanelResizeHandleProps) {
         aria-hidden="true"
         class={`w-[2px] h-full rounded-pill transition-colors ${
           willCollapse()
-            ? "bg-bad/75"
+            ? "bg-fg/65"
             : dragging()
               ? "bg-fg/55"
               : "bg-transparent group-hover:bg-fg/20 group-focus-visible:bg-fg/35"
         }`}
       />
+      <Show when={willCollapse()}>
+        <span
+          aria-hidden="true"
+          data-collapse-arrow={props.side}
+          style={{ top: pointerY() !== null ? `${pointerY()}px` : "50%" }}
+          class={`pointer-events-none absolute -translate-y-1/2 text-fg/80 inline-flex items-center justify-center ${
+            props.side === "left" ? "left-3.5" : "right-3.5"
+          }`}
+        >
+          <Show
+            when={props.side === "left"}
+            fallback={<ChevronRightIcon class="w-3.5 h-3.5" />}
+          >
+            <ChevronLeftIcon class="w-3.5 h-3.5" />
+          </Show>
+        </span>
+      </Show>
     </div>
   );
 }

@@ -123,4 +123,67 @@ emit({ type: "result", subtype: "success", session_id: "claude-sess-123", usage:
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("forwards clamped --effort flag when reasoningEffort capability is enabled", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-stream-effort-"));
+    const fixtureScript = join(tempDir, "echo-argv.ts");
+    writeFileSync(
+      fixtureScript,
+      `
+const args = process.argv.slice(2);
+console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: JSON.stringify(args) }] } }));
+console.log(JSON.stringify({ type: "result", session_id: "effort-sess", usage: { input_tokens: 1, output_tokens: 1 } }));
+`,
+      "utf8",
+    );
+    try {
+      const driver = new StreamCliDriver();
+      const instance = await driver.createInstance(
+        {
+          id: "claude-effort",
+          label: "Claude Effort",
+          driver: "stream-cli",
+          command: [process.execPath, "run", fixtureScript],
+          envKeys: [],
+          defaultModel: "claude-sonnet-5-5",
+          models: ["claude-sonnet-5-5"],
+          supportedEfforts: ["low", "medium", "high"],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: false,
+            hooks: true,
+            mcpHttp: false,
+            images: true,
+            reasoningEffort: true,
+            resume: true,
+          },
+        },
+        { workingDirectory: tempDir },
+      );
+      let output = "";
+      await instance.startTurn(
+        {
+          threadId: "t-eff",
+          branchId: "main",
+          prompt: "check effort",
+          reasoningEffort: "xhigh",
+          workingDirectory: tempDir,
+        },
+        (event) => {
+          if (event.type === "text_delta") {
+            output += event.delta;
+          }
+        },
+      );
+      const argv = JSON.parse(output) as string[];
+      const effortFlagIndex = argv.indexOf("--effort");
+      expect(effortFlagIndex).toBeGreaterThanOrEqual(0);
+      expect(argv[effortFlagIndex + 1]).toBe("high");
+      await instance.dispose();
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

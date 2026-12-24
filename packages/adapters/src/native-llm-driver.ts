@@ -7,17 +7,21 @@ import {
   formatBridgePrompt,
   type AutoApprovalEngine,
 } from "@batten/core";
-import type {
-  ApprovalDecision,
-  ApprovalRequest,
-  DriverKind,
-  ExecutionMode,
-  RuntimeDriver,
-  RuntimeInstance,
-  RuntimeProfile,
-  StartTurnInput,
-  ThreadEvent,
-  TokenUsage,
+import {
+  clampEffortToSupported,
+  ReasoningEffortSchema,
+  resolveModelSupportedEfforts,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type DriverKind,
+  type ExecutionMode,
+  type ReasoningEffort,
+  type RuntimeDriver,
+  type RuntimeInstance,
+  type RuntimeProfile,
+  type StartTurnInput,
+  type ThreadEvent,
+  type TokenUsage,
 } from "@batten/protocol";
 
 export type NativeToolName = "bash" | "edit" | "glob" | "grep" | "read" | "tool_search" | "write";
@@ -518,9 +522,17 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
         },
       })),
     };
-    const sentReasoningEffort = Boolean(request.effort && request.profile.capabilities.reasoningEffort);
-    if (sentReasoningEffort) {
-      body["reasoning_effort"] = request.effort;
+    const supportedEfforts = resolveModelSupportedEfforts(request.profile, request.model);
+    const parsedEffort = request.effort
+      ? ReasoningEffortSchema.safeParse(request.effort)
+      : null;
+    const effectiveEffort =
+      parsedEffort?.success
+        ? clampEffortToSupported(parsedEffort.data, supportedEfforts)
+        : null;
+    const sentReasoningEffort = Boolean(effectiveEffort);
+    if (effectiveEffort) {
+      body["reasoning_effort"] = effectiveEffort;
     }
 
     const endpoint = joinBaseUrl(baseUrl, "/chat/completions");
@@ -652,12 +664,54 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       body["system"] = request.systemPrompt;
     }
 
-    const response = await this.fetchImpl(joinBaseUrl(baseUrl, "/messages"), {
+    const supportedEfforts = resolveModelSupportedEfforts(request.profile, request.model);
+    const parsedEffort =
+      request.effort && request.profile.capabilities.reasoningEffort
+        ? ReasoningEffortSchema.safeParse(request.effort)
+        : null;
+    const effectiveEffort =
+      parsedEffort?.success
+        ? clampEffortToSupported(parsedEffort.data, supportedEfforts)
+        : null;
+    const budgetByEffort: Record<ReasoningEffort, number> = {
+      low: 2048,
+      medium: 8192,
+      high: 16384,
+      xhigh: 24576,
+      max: 32768,
+      ultra: 32768,
+      persistent: 32768,
+    };
+    let sentThinking = false;
+    if (effectiveEffort) {
+      const budgetTokens = budgetByEffort[effectiveEffort];
+      body["thinking"] = { type: "enabled", budget_tokens: budgetTokens };
+      body["max_tokens"] = Math.max(4096, budgetTokens + 4096);
+      sentThinking = true;
+    }
+
+    const endpoint = joinBaseUrl(baseUrl, "/messages");
+    let response = await this.fetchImpl(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal: request.signal,
     });
+    if (!response.ok && response.status === 400 && sentThinking) {
+      const errorText = await response.text().catch(() => "");
+      if (errorText.toLowerCase().includes("thinking")) {
+        delete body["thinking"];
+        body["max_tokens"] = 4096;
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: request.signal,
+        });
+      } else {
+        throw new Error(`Anthropic request failed (${response.status}): ${errorText.slice(0, 300)}`);
+      }
+    }
     if (!response.ok || !response.body) {
       const errorText = await response.text().catch(() => "");
       throw new Error(`Anthropic request failed (${response.status}): ${errorText.slice(0, 300)}`);

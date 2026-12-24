@@ -4,16 +4,19 @@ import {
   formatBridgePrompt,
   type AutoApprovalEngine,
 } from "@batten/core";
-import type {
-  ApprovalDecision,
-  ApprovalRequest,
-  DriverKind,
-  ExecutionMode,
-  RuntimeDriver,
-  RuntimeInstance,
-  RuntimeProfile,
-  StartTurnInput,
-  ThreadEvent,
+import {
+  clampEffortToSupported,
+  ReasoningEffortSchema,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type DriverKind,
+  type ExecutionMode,
+  type ReasoningEffort,
+  type RuntimeDriver,
+  type RuntimeInstance,
+  type RuntimeProfile,
+  type StartTurnInput,
+  type ThreadEvent,
 } from "@batten/protocol";
 import {
   JsonRpcStdioClient,
@@ -433,6 +436,19 @@ export class AcpInstance implements RuntimeInstance {
     }
 
     if (input.reasoningEffort) {
+      const runtimeThoughtValues = findConfigOptionValues(
+        this.configOptions,
+        "thought_level",
+      );
+      const typedRuntimeEfforts = runtimeThoughtValues
+        .map((value) => ReasoningEffortSchema.safeParse(value))
+        .filter((parsed): parsed is { success: true; data: ReasoningEffort } => parsed.success)
+        .map((parsed) => parsed.data);
+      const effectiveEffort =
+        typedRuntimeEfforts.length > 0
+          ? (clampEffortToSupported(input.reasoningEffort, typedRuntimeEfforts) ??
+            input.reasoningEffort)
+          : input.reasoningEffort;
       try {
         const response = asRecord(
           await this.client.request(
@@ -440,7 +456,7 @@ export class AcpInstance implements RuntimeInstance {
             {
               sessionId: this.vendorSessionId,
               configId: "thought_level",
-              value: input.reasoningEffort,
+              value: effectiveEffort,
             },
             10000,
           ),

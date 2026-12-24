@@ -461,4 +461,79 @@ describe("NativeLlmDriver", () => {
     expect(seenToolNames[0]).toEqual(["glob", "grep", "read"]);
     rmSync(workDir, { recursive: true, force: true });
   });
+
+  test("forwards Anthropic thinking budget and falls back cleanly on HTTP 400", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "batten-native-anthropic-effort-"));
+    const requestBodies: Array<Record<string, unknown>> = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const parsed = (await request.json()) as Record<string, unknown>;
+        requestBodies.push(parsed);
+        if (requestBodies.length === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "thinking is not enabled for this model" } }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        const payload = [
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":2}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ].join("");
+        return new Response(payload, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    try {
+      const driver = new NativeLlmDriver({ fetchImpl: fetch });
+      const instance = await driver.createInstance(
+        {
+          id: "anthropic-test",
+          label: "Anthropic Test",
+          driver: "native-llm",
+          apiFormat: "anthropic",
+          baseUrl: `http://127.0.0.1:${server.port}/v1`,
+          envKeys: [],
+          defaultModel: "claude-sonnet-5-5",
+          models: ["claude-sonnet-5-5"],
+          supportedEfforts: ["low", "medium", "high"],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: true,
+            mcpHttp: false,
+            images: true,
+            reasoningEffort: true,
+            resume: true,
+          },
+        },
+        { workingDirectory: workDir },
+      );
+      let output = "";
+      await instance.startTurn(
+        {
+          threadId: "t-anth",
+          branchId: "main",
+          prompt: "Hi",
+          reasoningEffort: "max",
+          workingDirectory: workDir,
+        },
+        (event) => {
+          if (event.type === "text_delta") {
+            output += event.delta;
+          }
+        },
+      );
+      expect(output).toBe("OK");
+      expect(requestBodies[0]?.["thinking"]).toEqual({ type: "enabled", budget_tokens: 16384 });
+      expect(requestBodies[1]?.["thinking"]).toBeUndefined();
+      expect(requestBodies[1]?.["max_tokens"]).toBe(4096);
+    } finally {
+      server.stop(true);
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

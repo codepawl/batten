@@ -7,6 +7,7 @@ const WINDOW_TOGGLE_MAXIMIZE_CHANNEL = "batten:window-toggle-maximize";
 const WINDOW_CLOSE_CHANNEL = "batten:window-close";
 const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
 const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
+const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
 
 contextBridge.exposeInMainWorld("battenDesktop", {
   isDesktop: true,
@@ -42,6 +43,15 @@ contextBridge.exposeInMainWorld("battenDesktop", {
     ipcRenderer.on(WINDOW_MAXIMIZED_CHANGED_CHANNEL, listener);
     return () => {
       ipcRenderer.removeListener(WINDOW_MAXIMIZED_CHANGED_CHANNEL, listener);
+    };
+  },
+  onAppNavigate(callback: (delta: -1 | 1) => void): () => void {
+    const listener = (_event: unknown, delta: number): void => {
+      callback(delta < 0 ? -1 : 1);
+    };
+    ipcRenderer.on(APP_NAVIGATE_CHANNEL, listener);
+    return () => {
+      ipcRenderer.removeListener(APP_NAVIGATE_CHANNEL, listener);
     };
   },
 });

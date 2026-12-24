@@ -29,6 +29,89 @@ export const ReasoningEffortSchema = z.enum([
 
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 
+export const EFFORT_ORDER: readonly ReasoningEffort[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+];
+
+const EFFORT_DISPLAY_LABELS: Record<ReasoningEffort, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
+};
+
+const NON_REASONING_MODEL_PATTERN =
+  /^(?:gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-3\.5|claude-3-5-haiku|claude-3-haiku|claude-3-sonnet|claude-3-opus|gemini-1\.5|gemini-2\.0-flash(?!-thinking))/i; // house-lint-disable-line code/no-old-claude-model -- matches legacy non-reasoning model IDs to hide invalid effort controls
+
+const OPENAI_THREE_TIER_REASONING_PATTERN = /^(?:o1|o3|o4)(?:[-.]|$)/i;
+
+export function formatEffortDisplayLabel(effort: ReasoningEffort): string {
+  return EFFORT_DISPLAY_LABELS[effort];
+}
+
+export function resolveModelSupportedEfforts(
+  profile: Pick<RuntimeProfile, "driver" | "supportedEfforts" | "capabilities">,
+  model?: string | null,
+): ReasoningEffort[] {
+  if (!profile.capabilities.reasoningEffort && profile.supportedEfforts.length === 0) {
+    return [];
+  }
+  const normalizedModel = (model ?? "").trim().replace(/^[^/]+\//, "");
+  if (normalizedModel.length > 0 && NON_REASONING_MODEL_PATTERN.test(normalizedModel)) {
+    return [];
+  }
+  const uniqueSupported = new Set<ReasoningEffort>(profile.supportedEfforts);
+  if (uniqueSupported.size > 0) {
+    let ordered = EFFORT_ORDER.filter((level) => uniqueSupported.has(level));
+    if (
+      normalizedModel.length > 0 &&
+      OPENAI_THREE_TIER_REASONING_PATTERN.test(normalizedModel) &&
+      !uniqueSupported.has("xhigh") &&
+      ordered.includes("max")
+    ) {
+      ordered = ordered.filter((level) => level !== "max");
+    }
+    return ordered;
+  }
+  return ["low", "medium", "high"];
+}
+
+export function clampEffortToSupported(
+  effort: ReasoningEffort,
+  supported: readonly ReasoningEffort[],
+): ReasoningEffort | null {
+  if (supported.length === 0) {
+    return null;
+  }
+  if (supported.includes(effort)) {
+    return effort;
+  }
+  const targetRank = EFFORT_ORDER.indexOf(effort);
+  let best = supported[0]!;
+  let bestDistance = Math.abs(EFFORT_ORDER.indexOf(best) - targetRank);
+  for (const candidate of supported.slice(1)) {
+    const candidateRank = EFFORT_ORDER.indexOf(candidate);
+    const distance = Math.abs(candidateRank - targetRank);
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && candidateRank < EFFORT_ORDER.indexOf(best))
+    ) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 export const ExecutionModeSchema = z.enum([
   "auto",
   "plan",

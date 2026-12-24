@@ -32,6 +32,7 @@ declare global {
       closeWindow?: () => Promise<void>;
       isWindowMaximized?: () => Promise<boolean>;
       onWindowMaximizedChange?: (callback: (maximized: boolean) => void) => () => void;
+      onAppNavigate?: (callback: (delta: -1 | 1) => void) => () => void;
     };
   }
 }
@@ -40,9 +41,55 @@ export function App() {
   onMount(() => {
     void battenStore.bootstrap();
 
+    let lastSideNavAtMs = 0;
+    const triggerSideNavigation = (delta: -1 | 1) => {
+      const nowMs = Date.now();
+      if (nowMs - lastSideNavAtMs < 120) {
+        return;
+      }
+      lastSideNavAtMs = nowMs;
+      battenStore.navigateHistory(delta);
+    };
+
+    const handleMouseDown = (event: MouseEvent) => {
+      if (event.button === 3 || event.button === 4) {
+        event.preventDefault();
+      }
+    };
+
+    const handleMouseUp = (event: MouseEvent) => {
+      if (event.button === 3) {
+        event.preventDefault();
+        triggerSideNavigation(-1);
+      } else if (event.button === 4) {
+        event.preventDefault();
+        triggerSideNavigation(1);
+      }
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (battenStore.state.recordingShortcut) {
         return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        const target = event.target as HTMLElement | null;
+        const isEditable =
+          Boolean(
+            target &&
+              (target.tagName === "INPUT" ||
+                target.tagName === "TEXTAREA" ||
+                target.isContentEditable),
+          );
+        if (!isEditable && event.key === "ArrowLeft") {
+          event.preventDefault();
+          triggerSideNavigation(-1);
+          return;
+        }
+        if (!isEditable && event.key === "ArrowRight") {
+          event.preventDefault();
+          triggerSideNavigation(1);
+          return;
+        }
       }
       const bindings = battenStore.state.settings.keybindings;
       if (matchesKeyboardEvent(event, resolveShortcut("commandPalette", bindings))) {
@@ -108,6 +155,8 @@ export function App() {
     };
 
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("mouseup", handleMouseUp);
     const mobileQuery = window.matchMedia("(max-width: 767px)");
     const handleViewportChange = (event: MediaQueryListEvent) => {
       if (event.matches) {
@@ -132,13 +181,19 @@ export function App() {
     const disposeMemoryRelease = window.battenDesktop?.onMemoryRelease(() => {
       battenStore.releaseTransientMemory();
     });
+    const disposeAppNavigate = window.battenDesktop?.onAppNavigate?.((delta) => {
+      triggerSideNavigation(delta);
+    });
 
     onCleanup(() => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("mouseup", handleMouseUp);
       mobileQuery.removeEventListener("change", handleViewportChange);
       colorSchemeQuery.removeEventListener("change", handleThemeTransition);
       themeObserver.disconnect();
       disposeMemoryRelease?.();
+      disposeAppNavigate?.();
     });
   });
 

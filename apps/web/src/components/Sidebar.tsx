@@ -441,8 +441,8 @@ export function Sidebar() {
       />
       <aside
         style={{ "--batten-sidebar-width": `${battenStore.state.sidebarWidth}px` }}
-        class={`fixed md:static top-[44px] bottom-0 left-0 z-30 w-[254px] md:w-[var(--batten-sidebar-width,254px)] shrink-0 bg-shell flex flex-col pt-0 pb-2 md:pb-0 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none transition-opacity ${
-          battenStore.state.sidebarWillCollapse ? "opacity-45" : ""
+        class={`fixed md:static top-[44px] bottom-0 left-0 z-30 w-[254px] md:w-[var(--batten-sidebar-width,254px)] shrink-0 bg-shell flex flex-col pt-0 pb-2 md:pb-0 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none transition-[opacity,transform] duration-150 ${
+          battenStore.state.sidebarWillCollapse ? "opacity-45 -translate-x-1" : ""
         }`}
       >
         <Show

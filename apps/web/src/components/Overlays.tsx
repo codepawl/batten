@@ -1,4 +1,10 @@
-import { formatModelDisplayName, formatProviderDisplayName } from "@batten/protocol";
+import {
+  clampEffortToSupported,
+  formatEffortDisplayLabel,
+  formatModelDisplayName,
+  formatProviderDisplayName,
+  resolveModelSupportedEfforts,
+} from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { exportThread, searchNodes } from "../lib/api";
 import {
@@ -52,13 +58,6 @@ import {
   TrashIcon,
 } from "./Icons";
 
-const EFFORT_CHOICES: Array<{ key: "low" | "medium" | "high" | "max"; label: string }> = [
-  { key: "low", label: "Low" },
-  { key: "medium", label: "Medium" },
-  { key: "high", label: "High" },
-  { key: "max", label: "Max" },
-];
-
 const PERMISSION_OPTIONS: Array<{
   mode: ExecutionMode;
   label: string;
@@ -75,19 +74,6 @@ const PERMISSION_OPTIONS: Array<{
     danger: true,
   },
 ];
-
-function resolveEffortValue(
-  bucket: "low" | "medium" | "high" | "max",
-  supportedEfforts: ReasoningEffort[],
-): ReasoningEffort {
-  if (bucket !== "max") {
-    return bucket;
-  }
-  if (supportedEfforts.includes("xhigh") && !supportedEfforts.includes("max")) {
-    return "xhigh";
-  }
-  return "max";
-}
 
 function isLocalProfile(profile: RuntimeProfile): boolean {
   if (profile.driver !== "native-llm" || !profile.baseUrl) {
@@ -248,7 +234,7 @@ export function ModelEffortPopover(props: {
           providerName,
           model,
           modelName: model ? formatModelDisplayName(model) : providerName,
-          supportedEfforts: profile.supportedEfforts,
+          supportedEfforts: resolveModelSupportedEfforts(profile, model),
         });
       }
     }
@@ -317,31 +303,50 @@ export function ModelEffortPopover(props: {
     const activeProfile = (battenStore.state.providers?.profiles ?? []).find(
       (entry) => entry.id === battenStore.state.selectedProfileId,
     );
-    return activeProfile?.supportedEfforts ?? [];
+    if (!activeProfile) {
+      return [];
+    }
+    return resolveModelSupportedEfforts(activeProfile, battenStore.state.selectedModel);
   });
+
+  const effortOptions = activeSupportedEfforts;
+  const maxEffortIndex = createMemo(() => Math.max(0, effortOptions().length - 1));
+  const hasEffortSlider = createMemo(() => effortOptions().length >= 2);
+  const rearmThreshold = createMemo(() =>
+    maxEffortIndex() > 0 ? Math.max(0.5, 1 - 0.5 / maxEffortIndex() - 0.05) : 0.78,
+  );
 
   const activeModelLabel = createMemo(() => {
     const model = battenStore.state.selectedModel;
     return model ? formatModelDisplayName(model) : "Select AI";
   });
 
+  const activeEffortValue = createMemo<ReasoningEffort | null>(() =>
+    clampEffortToSupported(battenStore.state.selectedEffort, effortOptions()),
+  );
+
   const activeEffortIndex = createMemo(() => {
-    const effort = battenStore.state.selectedEffort;
-    if (effort === "low") {
+    const options = effortOptions();
+    const resolved = activeEffortValue();
+    if (!resolved || options.length === 0) {
       return 0;
     }
-    if (effort === "high") {
-      return 2;
-    }
-    if (effort === "max" || effort === "xhigh" || effort === "ultra" || effort === "persistent") {
-      return 3;
-    }
-    return 1;
+    const foundIndex = options.indexOf(resolved);
+    return foundIndex >= 0 ? foundIndex : 0;
   });
 
-  const activeEffortLabel = createMemo(
-    () => EFFORT_CHOICES[activeEffortIndex()]?.label ?? "Medium",
-  );
+  const activeEffortLabel = createMemo(() => {
+    const resolved = activeEffortValue();
+    return resolved ? formatEffortDisplayLabel(resolved) : "";
+  });
+
+  const visualEffortLevel = createMemo(() => {
+    const maxIndex = maxEffortIndex();
+    if (maxIndex <= 0) {
+      return 0;
+    }
+    return Math.round((activeEffortIndex() / maxIndex) * 3);
+  });
 
   const activePermissionLabel = createMemo(
     () =>
@@ -364,12 +369,19 @@ export function ModelEffortPopover(props: {
   };
 
   createEffect(() => {
-    if (panel() === "main") {
+    if (panel() === "main" && hasEffortSlider()) {
       queueMicrotask(syncTrackWidth);
     }
   });
 
-  const displayRatio = createMemo(() => dragRatio() ?? activeEffortIndex() / 3);
+  const displayRatio = createMemo(() => {
+    const dragging = dragRatio();
+    if (dragging !== null) {
+      return dragging;
+    }
+    const maxIndex = maxEffortIndex();
+    return maxIndex > 0 ? activeEffortIndex() / maxIndex : 0;
+  });
   const quantizedProgress = createMemo(() => Math.round(displayRatio() * 36) / 36);
   const effortWave = createMemo(() =>
     buildEffortWaveCells(quantizedProgress(), trackWidth()),
@@ -391,55 +403,67 @@ export function ModelEffortPopover(props: {
   };
 
   const applyEffortIndex = (indexValue: number, allowBurst: boolean) => {
-    const clampedIndex = Math.max(0, Math.min(3, Math.round(indexValue)));
-    const choice = EFFORT_CHOICES[clampedIndex] ?? EFFORT_CHOICES[1];
-    if (!choice) {
+    const options = effortOptions();
+    const maxIndex = options.length - 1;
+    if (maxIndex < 0) {
+      return;
+    }
+    const clampedIndex = Math.max(0, Math.min(maxIndex, Math.round(indexValue)));
+    const nextEffort = options[clampedIndex];
+    if (!nextEffort) {
       return;
     }
     const previousIndex = activeEffortIndex();
-    if (allowBurst && clampedIndex === 3 && (previousIndex !== 3 || maxBurstArmed)) {
+    if (
+      allowBurst &&
+      maxIndex >= 1 &&
+      clampedIndex === maxIndex &&
+      (previousIndex !== maxIndex || maxBurstArmed)
+    ) {
       triggerMaxBurst();
       maxBurstArmed = false;
     }
-    const nextEffort = resolveEffortValue(choice.key, activeSupportedEfforts());
     battenStore.setState("selectedEffort", nextEffort);
   };
 
   const handleEffortIndex = (indexValue: number) => {
-    if (indexValue < 3) {
+    const maxIndex = maxEffortIndex();
+    if (indexValue < maxIndex) {
       maxBurstArmed = true;
     }
-    applyEffortIndex(indexValue, indexValue === 3);
+    applyEffortIndex(indexValue, indexValue === maxIndex);
   };
 
   const handleSliderPointerDown = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || !hasEffortSlider()) {
       return;
     }
     event.preventDefault();
     syncTrackWidth();
     event.currentTarget.setPointerCapture?.(event.pointerId);
+    const maxIndex = maxEffortIndex();
     const ratio = ratioFromClientX(event.clientX);
-    maxBurstArmed = activeEffortIndex() < 3 || ratio < 0.78;
+    maxBurstArmed = activeEffortIndex() < maxIndex || ratio < rearmThreshold();
     setDragRatio(ratio);
-    const nearestIndex = Math.round(ratio * 3);
-    if (nearestIndex < 3) {
+    const nearestIndex = Math.round(ratio * maxIndex);
+    if (nearestIndex < maxIndex) {
       maxBurstArmed = true;
     }
-    applyEffortIndex(nearestIndex, nearestIndex === 3 && maxBurstArmed);
+    applyEffortIndex(nearestIndex, nearestIndex === maxIndex && maxBurstArmed);
   };
 
   const handleSliderPointerMove = (event: PointerEvent) => {
-    if (dragRatio() === null) {
+    if (dragRatio() === null || !hasEffortSlider()) {
       return;
     }
+    const maxIndex = maxEffortIndex();
     const ratio = ratioFromClientX(event.clientX);
     setDragRatio(ratio);
-    if (ratio < 0.78) {
+    if (ratio < rearmThreshold()) {
       maxBurstArmed = true;
     }
-    const nearestIndex = Math.round(ratio * 3);
-    applyEffortIndex(nearestIndex, nearestIndex === 3 && maxBurstArmed);
+    const nearestIndex = Math.round(ratio * maxIndex);
+    applyEffortIndex(nearestIndex, nearestIndex === maxIndex && maxBurstArmed);
   };
 
   const handleSliderPointerEnd = () => {
@@ -447,8 +471,9 @@ export function ModelEffortPopover(props: {
     if (currentRatio === null) {
       return;
     }
-    const nearestIndex = Math.round(currentRatio * 3);
-    applyEffortIndex(nearestIndex, nearestIndex === 3 && maxBurstArmed);
+    const maxIndex = maxEffortIndex();
+    const nearestIndex = Math.round(currentRatio * maxIndex);
+    applyEffortIndex(nearestIndex, nearestIndex === maxIndex && maxBurstArmed);
     setDragRatio(null);
   };
 
@@ -459,17 +484,12 @@ export function ModelEffortPopover(props: {
   }) => {
     battenStore.setState("selectedProfileId", choice.profileId);
     battenStore.setState("selectedModel", choice.model);
-    if (
-      battenStore.state.selectedEffort === "xhigh" &&
-      !choice.supportedEfforts.includes("xhigh")
-    ) {
-      battenStore.setState("selectedEffort", "max");
-    } else if (
-      battenStore.state.selectedEffort === "max" &&
-      choice.supportedEfforts.includes("xhigh") &&
-      !choice.supportedEfforts.includes("max")
-    ) {
-      battenStore.setState("selectedEffort", "xhigh");
+    const clampedEffort = clampEffortToSupported(
+      battenStore.state.selectedEffort,
+      choice.supportedEfforts,
+    );
+    if (clampedEffort) {
+      battenStore.setState("selectedEffort", clampedEffort);
     }
     setPanel("main");
   };
@@ -563,7 +583,9 @@ export function ModelEffortPopover(props: {
                 )}
               </Show>
               <span class="font-medium text-fg truncate">{activeModelLabel()}</span>
-              <span class="text-muted shrink-0">{activeEffortLabel()}</span>
+              <Show when={hasEffortSlider() && activeEffortLabel()}>
+                <span class="text-muted shrink-0">{activeEffortLabel()}</span>
+              </Show>
               <Show
                 when={resolveLowQuotaIndicator(
                   battenStore.state.usageReport,
@@ -604,6 +626,7 @@ export function ModelEffortPopover(props: {
             </button>
           </div>
 
+          <Show when={hasEffortSlider()}>
           <div
             ref={sliderTrackRef}
             onPointerDown={handleSliderPointerDown}
@@ -613,7 +636,7 @@ export function ModelEffortPopover(props: {
             class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible cursor-pointer touch-none"
           >
             <div
-              data-effort-level={String(activeEffortIndex())}
+              data-effort-level={String(visualEffortLevel())}
               class={`batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none${
                 dragRatio() !== null ? " batten-effort-dragging" : ""
               }`}
@@ -649,7 +672,7 @@ export function ModelEffortPopover(props: {
                 </svg>
               </Show>
             </div>
-            <Show when={maxBurstKey() > 0 && activeEffortIndex() === 3}>
+            <Show when={maxBurstKey() > 0 && activeEffortIndex() === maxEffortIndex()}>
               <For each={[maxBurstKey()]}>
                 {() => (
                   <span class="batten-effort-burst" aria-hidden="true">
@@ -675,14 +698,18 @@ export function ModelEffortPopover(props: {
                 )}
               </For>
             </Show>
-            <For each={[0, 1, 2, 3]}>
-              {(dotIndex) => (
+            <For each={effortOptions()}>
+              {(_option, dotIndex) => (
                 <span
-                  style={{ left: `calc(14px + (100% - 28px) * ${dotIndex} / 3)` }}
+                  style={{
+                    left: `calc(14px + (100% - 28px) * ${
+                      maxEffortIndex() > 0 ? dotIndex() / maxEffortIndex() : 0
+                    })`,
+                  }}
                   class={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-pill pointer-events-none transition-opacity ${
-                    dotIndex === activeEffortIndex()
+                    dotIndex() === activeEffortIndex()
                       ? "opacity-0"
-                      : dotIndex < activeEffortIndex()
+                      : dotIndex() < activeEffortIndex()
                         ? "bg-action-fg/20"
                         : "bg-muted/45"
                   }`}
@@ -698,7 +725,7 @@ export function ModelEffortPopover(props: {
             <input
               type="range"
               min="0"
-              max="3"
+              max={String(maxEffortIndex())}
               step="1"
               value={activeEffortIndex()}
               aria-label="Reasoning effort"
@@ -707,6 +734,7 @@ export function ModelEffortPopover(props: {
               class="absolute inset-0 w-full h-full opacity-0 pointer-events-none m-0"
             />
           </div>
+          </Show>
           <Show when={isStreamingCurrentThread()}>
             <div class="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
               <span class="text-muted">Applies to next turn</span>

@@ -29,6 +29,7 @@ const WINDOW_TOGGLE_MAXIMIZE_CHANNEL = "batten:window-toggle-maximize";
 const WINDOW_CLOSE_CHANNEL = "batten:window-close";
 const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
 const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
+const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
 
 try {
   const enableCache = (
@@ -207,6 +208,28 @@ function createMainWindow(handle: DaemonHandle): BrowserWindow {
   window.on("unmaximize", emitMaximizedState);
   window.on("enter-full-screen", emitMaximizedState);
   window.on("leave-full-screen", emitMaximizedState);
+
+  window.on("app-command", (_event, command) => {
+    if (window.isDestroyed()) {
+      return;
+    }
+    if (command === "browser-backward") {
+      window.webContents.send(APP_NAVIGATE_CHANNEL, -1);
+    } else if (command === "browser-forward") {
+      window.webContents.send(APP_NAVIGATE_CHANNEL, 1);
+    }
+  });
+
+  window.on("swipe", (_event, direction) => {
+    if (window.isDestroyed()) {
+      return;
+    }
+    if (direction === "left") {
+      window.webContents.send(APP_NAVIGATE_CHANNEL, -1);
+    } else if (direction === "right") {
+      window.webContents.send(APP_NAVIGATE_CHANNEL, 1);
+    }
+  });
 
   window.on("close", (event) => {
     if (!isQuitting && !config.quitOnClose && tray !== null) {

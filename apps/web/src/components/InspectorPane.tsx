@@ -311,8 +311,8 @@ export function InspectorPane() {
     >
       <aside
         style={{ "--batten-inspector-width": `${battenStore.state.inspectorWidth}px` }}
-        class={`flex-1 lg:flex-none lg:w-[var(--batten-inspector-width,448px)] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0 transition-opacity ${
-          battenStore.state.inspectorWillCollapse ? "opacity-45" : ""
+        class={`flex-1 lg:flex-none lg:w-[var(--batten-inspector-width,448px)] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0 transition-[opacity,transform] duration-150 ${
+          battenStore.state.inspectorWillCollapse ? "opacity-45 translate-x-1" : ""
         }`}
       >
         <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto">
