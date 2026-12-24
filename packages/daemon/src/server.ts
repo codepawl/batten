@@ -4405,7 +4405,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         const effectiveMode =
           bodyResult.data.mode ??
           projectConfig?.defaultMode ??
-          currentSettings.defaultMode;
+          (currentSettings.defaultMode !== "auto" ? currentSettings.defaultMode : undefined);
         const turnStartedAt = performance.now();
         const turnPromise = instance
           .startTurn(
