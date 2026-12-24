@@ -97,6 +97,13 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       expect(openMath?.apiKeyEnv).toBe("OPENMATHOS_API_KEY");
       expect(openMath?.driver).toBe("native-llm");
       expect(openMath?.apiFormat).toBe("openai");
+
+      const localSwage = catalog.templates.find((entry) => entry.id === "local-swage");
+      expect(localSwage).toBeDefined();
+      expect(localSwage?.baseUrl).toBe("http://127.0.0.1:8080/v1");
+      expect(localSwage?.driver).toBe("native-llm");
+      expect(localSwage?.apiFormat).toBe("openai");
+      expect(localSwage?.envKeys).toEqual([]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

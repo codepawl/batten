@@ -334,14 +334,14 @@ describe("SqliteSessionStore", () => {
 });
 
 describe("loadProviderProfiles and catalog", () => {
-  test("loads all 8 starter TOML templates and inspects env readiness without leaking secrets", () => {
+  test("loads all 9 starter TOML templates and inspects env readiness without leaking secrets", () => {
     const tempDirectory = mkdtempSync(join(tmpdir(), "batten-providers-"));
     try {
       const templatesDirectory = join(import.meta.dir, "../../../templates/providers");
       writeFileSync(join(tempDirectory, "broken.toml"), 'id = "broken"\ndriver = "acp"\n');
 
       const result = loadProviderProfiles([templatesDirectory, tempDirectory]);
-      expect(result.profiles.length).toBe(8);
+      expect(result.profiles.length).toBe(9);
       expect(result.profiles.map((profile) => profile.id).sort()).toEqual([
         "agy-main",
         "anthropic-api",
@@ -349,13 +349,14 @@ describe("loadProviderProfiles and catalog", () => {
         "codex-personal",
         "local-llamacpp",
         "local-ollama",
+        "local-swage",
         "openai-api",
         "openmath-os",
       ]);
       expect(result.errors).toHaveLength(1);
 
       const catalog = loadProviderCatalog(templatesDirectory, tempDirectory);
-      expect(catalog.templates).toHaveLength(8);
+      expect(catalog.templates).toHaveLength(9);
       const openaiStatus = catalog.statuses.find(
         (entry) => entry.profile.id === "openai-api",
       );

@@ -125,7 +125,7 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
         drivers: string[];
       };
       expect(healthJson.ok).toBe(true);
-      expect(healthJson.providersCount).toBe(9);
+      expect(healthJson.providersCount).toBe(10);
       expect(healthJson.drivers).toContain("acp");
       expect(healthJson.drivers).toContain("codex-rpc");
 
@@ -164,7 +164,7 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
         templates: unknown[];
         statuses: Array<{ profile: { id: string }; ready: boolean }>;
       };
-      expect(providersJson.templates).toHaveLength(8);
+      expect(providersJson.templates).toHaveLength(9);
       expect(providersJson.statuses.some((entry) => entry.profile.id === "openai-api" && !entry.ready)).toBe(true);
 
       const ticketResponse = await fetch(`${daemon.url}/api/auth/ws-ticket`, {
