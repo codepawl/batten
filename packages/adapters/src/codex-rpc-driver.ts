@@ -770,7 +770,7 @@ export class CodexRpcInstance implements RuntimeInstance {
       timestamp: decision.decidedAt,
     });
 
-    if (decision.action === "allow_task") {
+    if (decision.action === "always_allow" || decision.action === "allow_task") {
       const ruleKey = buildAllowTaskKey(
         {
           threadId: turn.threadId,
@@ -782,7 +782,11 @@ export class CodexRpcInstance implements RuntimeInstance {
         },
         evaluation.rule,
       );
-      this.approvalEngine.allowTaskRule(turn.threadId, turn.branchId, ruleKey);
+      if (decision.action === "always_allow") {
+        this.approvalEngine.allowAlwaysRule(ruleKey);
+      } else {
+        this.approvalEngine.allowTaskRule(turn.threadId, turn.branchId, ruleKey);
+      }
       this.client.respond(request.id, { decision: "acceptForSession" });
       return;
     }

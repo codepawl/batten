@@ -2,6 +2,7 @@ import { onCleanup, onMount, Show } from "solid-js";
 import { AuthGate } from "./components/AuthGate";
 import { ChatCanvas } from "./components/ChatCanvas";
 import { BattenWaveMark } from "./components/Icons";
+import { ImageAnnotatorModal } from "./components/ImageAnnotatorModal";
 import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
 import {
@@ -188,6 +189,7 @@ export function App() {
             <InspectorPane />
           </div>
           <CommandPalette />
+          <ImageAnnotatorModal />
           <ForkModal />
           <RenameThreadModal />
           <MoveFolderModal />

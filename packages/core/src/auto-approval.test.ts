@@ -252,6 +252,76 @@ describe("AutoApprovalEngine", () => {
     expect((await engine.evaluate(sshInput)).layer).toBe(3);
   });
 
+  test("persists always-allow rules across threads and branches without over-broadening", async () => {
+    const addedKeys: string[] = [];
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+      onAlwaysAllowAdded: (key) => {
+        addedKeys.push(key);
+      },
+    });
+
+    const firstPush = {
+      threadId: "thread-a",
+      branchId: "main",
+      toolName: "bash",
+      command: "git push origin main",
+      workingDirectory: tmpdir(),
+    };
+    const otherThreadPush = {
+      threadId: "thread-b",
+      branchId: "feature",
+      toolName: "bash",
+      command: "git push origin main",
+      workingDirectory: tmpdir(),
+    };
+    const unclassifiedCommand = {
+      threadId: "thread-a",
+      branchId: "main",
+      toolName: "bash",
+      command: "node scripts/build.mjs",
+      workingDirectory: tmpdir(),
+    };
+
+    expect((await engine.evaluate(firstPush)).outcome).toBe("ask_user");
+    expect((await engine.evaluate(unclassifiedCommand)).outcome).toBe("ask_user");
+
+    engine.allowAlwaysRule(buildAllowTaskKey(firstPush, "one_way_publish"));
+    engine.allowAlwaysRule(buildAllowTaskKey(unclassifiedCommand, "unclassified"));
+
+    expect(addedKeys.length).toBe(2);
+    expect((await engine.evaluate(otherThreadPush)).outcome).toBe("allow");
+    expect(
+      (await engine.evaluate({ ...unclassifiedCommand, threadId: "thread-c" })).outcome,
+    ).toBe("allow");
+
+    // Seeded engine restores persisted keys automatically.
+    const restarted = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+      initialAlwaysAllowedKeys: addedKeys,
+    });
+    expect((await restarted.evaluate(otherThreadPush)).outcome).toBe("allow");
+    expect(
+      (
+        await restarted.evaluate({
+          threadId: "thread-b",
+          branchId: "main",
+          toolName: "bash",
+          command: "npm publish",
+          workingDirectory: tmpdir(),
+        })
+      ).outcome,
+    ).toBe("ask_user");
+  });
+
   test("enforces read-only MCP allowlist, modes, and strict shell prefix safety", async () => {
     const engine = new AutoApprovalEngine({
       guardEvaluator: createFakeGuard(() => ({

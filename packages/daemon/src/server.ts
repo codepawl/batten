@@ -1297,11 +1297,38 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     });
   const workspaceManager = new WorkspaceManager({ dataDirectory, traceBus });
   const guardClient = new GuardClient(guardBinaryPath, { traceBus });
+  const alwaysAllowPath = join(dataDirectory, "always-allow.json");
+  const loadAlwaysAllowedKeys = (): string[] => {
+    try {
+      if (!existsSync(alwaysAllowPath)) {
+        return [];
+      }
+      const parsed = JSON.parse(readFileSync(alwaysAllowPath, "utf8")) as unknown;
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      return parsed.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+    } catch {
+      return [];
+    }
+  };
+  const persistAlwaysAllowedKeys = (keys: string[]): void => {
+    try {
+      mkdirSync(dataDirectory, { recursive: true });
+      writeFileSync(alwaysAllowPath, JSON.stringify(keys, null, 2), "utf8");
+    } catch {
+      // Non-fatal persistence failure.
+    }
+  };
   const approvalEngine = new AutoApprovalEngine({
     guardEvaluator: guardClient,
     disabledGuardRules: options.disabledGuardRules,
     classifier: options.classifier ?? null,
     classifierTimeoutMs: options.classifierTimeoutMs,
+    initialAlwaysAllowedKeys: loadAlwaysAllowedKeys(),
+    onAlwaysAllowAdded: () => {
+      persistAlwaysAllowedKeys(approvalEngine.getAlwaysAllowedKeys());
+    },
     onDecision: ({ input, outcome, durationMs }) => {
       traceBus.emit({
         kind: "approval_decision",
@@ -2980,20 +3007,58 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           .slice(0, 120) || "attachment";
         const attachmentsDirectory = join(dataDirectory, "attachments");
         mkdirSync(attachmentsDirectory, { recursive: true });
-        const stagedPath = join(
-          attachmentsDirectory,
-          `${randomUUID().slice(0, 8)}-${sanitizedName}`,
-        );
+        const stagedFileName = `${randomUUID().slice(0, 8)}-${sanitizedName}`;
+        const stagedPath = join(attachmentsDirectory, stagedFileName);
         writeFileSync(stagedPath, decodedBuffer);
         return reply(
           {
             path: stagedPath,
+            fileName: stagedFileName,
             name: bodyResult.data.name,
             mimeType: bodyResult.data.mimeType,
             sizeBytes: decodedBuffer.byteLength,
           },
           201,
         );
+      }
+
+      if (pathname === "/api/fs/attachment" && request.method === "GET") {
+        const rawName = requestUrl.searchParams.get("name") ?? "";
+        const safeName = basename(rawName);
+        if (!rawName || safeName !== rawName || rawName === "." || rawName === "..") {
+          return reply({ error: "invalid_attachment_name" }, 400);
+        }
+        const attachmentsDirectory = resolve(join(dataDirectory, "attachments"));
+        const targetPath = resolve(join(attachmentsDirectory, safeName));
+        const relativePath = relative(attachmentsDirectory, targetPath);
+        if (
+          !relativePath ||
+          relativePath.startsWith("..") ||
+          !existsSync(targetPath) ||
+          !statSync(targetPath).isFile()
+        ) {
+          return reply({ error: "attachment_not_found" }, 404);
+        }
+        const extension = extname(safeName).toLowerCase();
+        const mimeByExtension: Record<string, string> = {
+          ".png": "image/png",
+          ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg",
+          ".webp": "image/webp",
+          ".gif": "image/gif",
+          ".bmp": "image/bmp",
+          ".avif": "image/avif",
+        };
+        const contentType = mimeByExtension[extension] ?? "application/octet-stream";
+        const fileBytes = readFileSync(targetPath);
+        return new Response(fileBytes, {
+          status: 200,
+          headers: {
+            "content-type": contentType,
+            "cache-control": "private, max-age=3600",
+            "x-content-type-options": "nosniff",
+          },
+        });
       }
 
       if (pathname === "/api/projects" && request.method === "GET") {

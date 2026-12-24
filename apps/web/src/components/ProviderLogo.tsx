@@ -78,9 +78,42 @@ export function resolveProviderBrand(profile?: ProfileHint): ProviderBrand {
   return "generic";
 }
 
+export function resolveBrandFromId(profileId: string | null | undefined): ProviderBrand {
+  const lowered = (profileId ?? "").toLowerCase();
+  if (!lowered) {
+    return "generic";
+  }
+  if (lowered.includes("openmath")) {
+    return "openmath";
+  }
+  if (lowered.includes("agy") || lowered.includes("antigravity")) {
+    return "antigravity";
+  }
+  if (lowered.includes("claude")) {
+    return "claude";
+  }
+  if (lowered.includes("anthropic")) {
+    return "anthropic";
+  }
+  if (lowered.includes("ollama")) {
+    return "ollama";
+  }
+  if (lowered.includes("codex") || lowered.includes("openai")) {
+    return "openai";
+  }
+  if (lowered.includes("gemini")) {
+    return "gemini";
+  }
+  if (lowered.includes("llama") || lowered.includes("meta")) {
+    return "meta";
+  }
+  return "generic";
+}
+
 export function resolveModelBrand(
   model: string | null | undefined,
   profile?: ProfileHint,
+  profileIdFallback?: string | null,
 ): ProviderBrand {
   if (profile && resolveProviderBrand(profile) === "openmath") {
     return "openmath";
@@ -101,7 +134,11 @@ export function resolveModelBrand(
   if (lowered.includes("ollama")) {
     return "ollama";
   }
-  return resolveProviderBrand(profile);
+  const resolvedProfileBrand = resolveProviderBrand(profile);
+  if (resolvedProfileBrand !== "generic") {
+    return resolvedProfileBrand;
+  }
+  return resolveBrandFromId(profileIdFallback);
 }
 
 export function ProviderLogo(props: {

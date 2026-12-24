@@ -23,7 +23,6 @@ import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
-  BattenWaveMark,
   CheckCircleIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -50,6 +49,11 @@ import { ProviderLogo, resolveModelBrand } from "./ProviderLogo";
 import { TerminalDrawer } from "./TerminalDrawer";
 import { TurnRail, type TurnRailEntry } from "./TurnRail";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
+import {
+  attachmentUrlFromStagedPath,
+  extractAttachedImagesFromUserText,
+  fileNameFromPath,
+} from "../lib/image-annotations";
 import {
   parseAssistantQuestion,
   type ParsedQuestionPrompt,
@@ -470,24 +474,57 @@ export function ChatCanvas() {
   const renderUser = (node: SessionNode) => {
     const text = String(node.payload["text"] ?? "");
     const parsed = splitLeadingQuote(text);
+    const extracted = extractAttachedImagesFromUserText(parsed.body);
     return (
-      <div class="group self-end max-w-[82%] sm:max-w-[540px] flex flex-col items-end gap-1 ml-auto">
+      <div class="group self-end max-w-[82%] sm:max-w-[540px] flex flex-col items-end gap-1.5 ml-auto">
         <Show when={parsed.quote}>
           <div class="flex items-start gap-1.5 px-2.5 py-0.5 text-[12px] text-subtle max-w-full">
             <CornerDownRightIcon class="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span class="line-clamp-2 break-words leading-snug">{parsed.quote}</span>
           </div>
         </Show>
-        <div class="rounded-plate bg-surface-2 px-4 py-2.5 text-[13.5px] leading-normal text-fg whitespace-pre-wrap break-words">
-          {parsed.body}
-        </div>
+        <Show when={extracted.attachmentPaths.length > 0}>
+          <div class="flex flex-wrap justify-end gap-1.5 max-w-full">
+            <For each={extracted.attachmentPaths}>
+              {(stagedPath) => {
+                const imageUrl = attachmentUrlFromStagedPath(stagedPath) ?? "";
+                const imageName = fileNameFromPath(stagedPath);
+                return (
+                  <button
+                    type="button"
+                    title={`Annotate ${imageName}`}
+                    onClick={() =>
+                      battenStore.openImageAnnotator({
+                        sourceKey: `msg-${node.id}-${stagedPath}`,
+                        src: imageUrl,
+                        name: imageName,
+                      })
+                    }
+                    class="w-16 h-16 rounded-control border border-line overflow-hidden bg-surface-2 hover:border-fg/40 transition-colors cursor-zoom-in shrink-0"
+                  >
+                    <img
+                      src={imageUrl}
+                      alt={imageName}
+                      class="w-full h-full object-cover"
+                    />
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+        <Show when={extracted.cleanText.length > 0}>
+          <div class="rounded-plate bg-surface-2 px-4 py-2.5 text-[13.5px] leading-normal text-fg whitespace-pre-wrap break-words">
+            {extracted.cleanText}
+          </div>
+        </Show>
         <div class="flex items-center gap-2 px-1 text-[11.5px] text-subtle opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
           <span class="tabular-nums">{formatTimeShort(node.createdAt)}</span>
           <button
             type="button"
             aria-label="Copy"
             title="Copy"
-            onClick={() => copyText(parsed.body)}
+            onClick={() => copyText(extracted.cleanText || parsed.body)}
             class="w-6 h-6 rounded-control hover:bg-surface-2 hover:text-fg flex items-center justify-center transition-colors"
           >
             <CopyIcon class="w-3.5 h-3.5" />
@@ -497,7 +534,7 @@ export function ChatCanvas() {
             aria-label="Edit"
             title="Edit"
             onClick={() => {
-              battenStore.setState("composerDraft", parsed.body);
+              battenStore.setState("composerDraft", extracted.cleanText || parsed.body);
               battenStore.setState(
                 "quotedReply",
                 parsed.quote
@@ -535,7 +572,7 @@ export function ChatCanvas() {
     const matchedProfile = (battenStore.state.providers?.profiles ?? []).find(
       (entry) => entry.id === assistant?.profileId,
     );
-    const modelBrand = resolveModelBrand(assistant?.model, matchedProfile);
+    const modelBrand = resolveModelBrand(assistant?.model, matchedProfile, assistant?.profileId);
     const isMessageMenuOpen = () =>
       Boolean(
         assistant &&
@@ -1321,8 +1358,8 @@ export function ChatCanvas() {
                 <MoreIcon class="w-3.5 h-3.5" />
               </button>
             </div>
-            <span class="inline-flex items-center gap-1 tabular-nums pl-1.5">
-              <ProviderLogo brand={modelBrand} class="w-3 h-3 shrink-0" />
+            <span class="inline-flex items-center gap-1.5 tabular-nums pl-1.5">
+              <ProviderLogo brand={modelBrand} class="w-3.5 h-3.5 text-muted shrink-0" />
               <span>
                 {modelLabel}, {formatTimeShort(assistant!.createdAt)}
               </span>
@@ -1430,6 +1467,17 @@ export function ChatCanvas() {
                         return hasReasoning() && !hasText();
                       };
                       const isActivelyWorking = () => !hasText() || Boolean(activeTool());
+                      const streamingProfileId = () =>
+                        live()?.profileId ?? battenStore.state.selectedProfileId;
+                      const streamingModel = () =>
+                        live()?.model ?? battenStore.state.selectedModel;
+                      const streamingBrand = () => {
+                        const profileId = streamingProfileId();
+                        const matched = (battenStore.state.providers?.profiles ?? []).find(
+                          (entry) => entry.id === profileId,
+                        );
+                        return resolveModelBrand(streamingModel(), matched, profileId);
+                      };
                       const statusLabel = () => {
                         const tool = activeTool();
                         if (tool) {
@@ -1447,7 +1495,10 @@ export function ChatCanvas() {
                               when={hasReasoning()}
                               fallback={
                                 <div class="flex items-center gap-2 text-[12.5px]">
-                                  <BattenWaveMark class="w-3.5 h-3.5 text-fg/80 shrink-0" />
+                                  <ProviderLogo
+                                    brand={streamingBrand()}
+                                    class={`w-3.5 h-3.5 text-fg/85 shrink-0 ${isActivelyWorking() ? "batten-breath" : ""}`}
+                                  />
                                   <span class={isActivelyWorking() ? "batten-shimmer-text" : "text-muted"}>
                                     {statusLabel()}
                                   </span>
@@ -1463,7 +1514,10 @@ export function ChatCanvas() {
                                 class="batten-reveal-host self-start flex items-center gap-2 text-[12px] text-muted hover:text-fg transition-colors"
                               >
                                 <Show when={isActivelyWorking()}>
-                                  <BattenWaveMark class="w-3.5 h-3.5 text-fg/80 shrink-0" />
+                                  <ProviderLogo
+                                    brand={streamingBrand()}
+                                    class="w-3.5 h-3.5 text-fg/85 shrink-0 batten-breath"
+                                  />
                                 </Show>
                                 <span class={isActivelyWorking() ? "batten-shimmer-text" : "text-muted"}>
                                   {statusLabel()}
@@ -1604,24 +1658,17 @@ export function ChatCanvas() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void battenStore.decideApproval(approval.approvalId, "allow_task")}
+                  onClick={() => void battenStore.decideApproval(approval.approvalId, "always_allow")}
                   class="rounded-pill bg-surface border border-line text-fg px-3.5 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
                 >
-                  Allow task
+                  Always allow
                 </button>
                 <button
                   type="button"
                   onClick={() => void battenStore.decideApproval(approval.approvalId, "deny_and_continue")}
                   class="rounded-pill bg-surface border border-line text-fg px-3.5 py-1.5 text-[12px] font-medium hover:bg-surface-2 transition-colors"
                 >
-                  Deny &amp; continue
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void battenStore.decideApproval(approval.approvalId, "deny_stop")}
-                  class="rounded-pill text-bad px-3 py-1.5 text-[12px] font-medium hover:bg-bad/5 transition-colors"
-                >
-                  Stop
+                  Deny
                 </button>
               </div>
             </div>

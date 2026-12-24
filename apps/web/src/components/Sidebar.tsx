@@ -1,10 +1,9 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
+import { ProviderLogo, resolveModelBrand, type ProviderBrand } from "./ProviderLogo";
 import {
   ArchiveIcon,
-  BattenWaveMark,
   BellIcon,
   CpuIcon,
   DatabaseIcon,
@@ -148,6 +147,18 @@ export function Sidebar() {
       return "done";
     }
     return "idle";
+  };
+
+  const runningThreadBrand = (threadId: string): ProviderBrand => {
+    const live = battenStore.state.streamingTurn;
+    const activeProfileId =
+      live?.threadId === threadId ? live.profileId : battenStore.state.selectedProfileId;
+    const activeModel =
+      live?.threadId === threadId ? live.model : battenStore.state.selectedModel;
+    const matchedProfile = (battenStore.state.providers?.profiles ?? []).find(
+      (entry) => entry.id === activeProfileId,
+    );
+    return resolveModelBrand(activeModel, matchedProfile, activeProfileId);
   };
 
   const driftCount = createMemo(() => {
@@ -435,7 +446,10 @@ export function Sidebar() {
                                               </Show>
                                               <Show when={status() === "running"}>
                                                 <span title="Running" class="inline-flex shrink-0">
-                                                  <BattenWaveMark class="w-3.5 h-3.5 text-fg/75 shrink-0" />
+                                                  <ProviderLogo
+                                                    brand={runningThreadBrand(thread.id)}
+                                                    class="w-3.5 h-3.5 text-fg/80 shrink-0 batten-breath"
+                                                  />
                                                 </span>
                                               </Show>
                                               <Show when={status() === "error"}>
@@ -551,15 +565,10 @@ export function Sidebar() {
               <button
                 type="button"
                 onClick={() => battenStore.openSettings()}
-                class="w-full px-2.5 py-2 mt-2 rounded-control hover:bg-surface-hover flex items-center justify-between text-[13px] text-muted hover:text-fg transition-colors shrink-0"
+                class="w-full px-2.5 py-2 mt-2 rounded-control hover:bg-surface-hover flex items-center gap-2 text-[13px] text-muted hover:text-fg transition-colors shrink-0"
               >
-                <span class="flex items-center gap-2">
-                  <SettingsIcon class="w-4 h-4" />
-                  <span>Settings</span>
-                </span>
-                <span class="font-mono text-[11px] text-muted">
-                  {formatBindingForDisplay(resolveShortcut("openSettings", battenStore.state.settings.keybindings))}
-                </span>
+                <SettingsIcon class="w-4 h-4" />
+                <span>Settings</span>
               </button>
             </div>
           }

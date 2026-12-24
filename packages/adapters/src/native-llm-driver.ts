@@ -1057,7 +1057,9 @@ export class NativeLlmInstance implements RuntimeInstance {
       throw new Error(`No pending approval found for id '${decision.approvalId}'`);
     }
     this.pendingApprovals.delete(decision.approvalId);
-    if (decision.action === "allow_task" && this.approvalEngine) {
+    if (decision.action === "always_allow" && this.approvalEngine) {
+      this.approvalEngine.allowAlwaysRule(waiter.taskKey);
+    } else if (decision.action === "allow_task" && this.approvalEngine) {
       this.approvalEngine.allowTaskRule(waiter.threadId, waiter.branchId, waiter.taskKey);
     }
     waiter.resolve(decision);

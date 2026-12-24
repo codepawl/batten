@@ -977,7 +977,7 @@ export function CommandPalette() {
       {
         id: "fork-thread",
         label: "Fork thread",
-        hint: formatBindingForDisplay(resolveShortcut("forkThread", battenStore.state.settings.keybindings)),
+        hint: "",
         disabled: !hasActiveThread || !hasNodes,
         icon: () => <ForkIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => {
@@ -1008,7 +1008,7 @@ export function CommandPalette() {
       {
         id: "settings",
         label: "Open Settings",
-        hint: formatBindingForDisplay(resolveShortcut("openSettings", battenStore.state.settings.keybindings)),
+        hint: "",
         disabled: false,
         icon: () => <SettingsIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => battenStore.openSettings(),
@@ -1893,13 +1893,10 @@ export function ContextMenus() {
                               currentTitle: thread?.title ?? "",
                             });
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
                         >
-                          <span class="flex items-center gap-2.5">
-                            <EditIcon class="w-4 h-4 text-muted" />
-                            <span>Rename</span>
-                          </span>
-                          <span class="font-mono text-[11px] text-subtle">R</span>
+                          <EditIcon class="w-4 h-4 text-muted" />
+                          <span>Rename</span>
                         </button>
                         <button
                           type="button"
@@ -1908,13 +1905,10 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.handleThreadPatch(threadId, { pinned: !thread?.pinned });
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
                         >
-                          <span class="flex items-center gap-2.5">
-                            <PinIcon class="w-4 h-4 text-muted" />
-                            <span>{thread?.pinned ? "Unpin Conversation" : "Pin Conversation"}</span>
-                          </span>
-                          <span class="font-mono text-[11px] text-subtle">P</span>
+                          <PinIcon class="w-4 h-4 text-muted" />
+                          <span>{thread?.pinned ? "Unpin Conversation" : "Pin Conversation"}</span>
                         </button>
                         <button
                           type="button"
@@ -2138,13 +2132,10 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.handleThreadPatch(threadId, { archived: true });
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between text-left text-fg"
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-left text-fg"
                         >
-                          <span class="flex items-center gap-2.5">
-                            <ArchiveIcon class="w-4 h-4 text-muted" />
-                            <span>Archive</span>
-                          </span>
-                          <span class="font-mono text-[11px] text-subtle">A</span>
+                          <ArchiveIcon class="w-4 h-4 text-muted" />
+                          <span>Archive</span>
                         </button>
                         <button
                           type="button"
@@ -2224,13 +2215,10 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.triggerOpenFolderPath(current().projectDirectory!);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg"
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
                         >
-                          <span class="flex items-center gap-2.5">
-                            <FolderIcon class="w-4 h-4 text-muted" />
-                            <span>Show in File Explorer</span>
-                          </span>
-                          <span class="font-mono text-[11px] text-subtle">O</span>
+                          <FolderIcon class="w-4 h-4 text-muted" />
+                          <span>Show in File Explorer</span>
                         </button>
                         <Show when={latestProjectThread()}>
                           {(targetThread) => (

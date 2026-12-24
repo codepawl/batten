@@ -115,6 +115,7 @@ export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 
 export const ApprovalDecisionActionSchema = z.enum([
   "allow_once",
+  "always_allow",
   "allow_task",
   "deny_and_continue",
   "deny_stop",

@@ -668,3 +668,21 @@ dialog::backdrop {
     transition: none;
   }
 }
+
+.batten-prose img {
+  cursor: zoom-in;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+}
+
+.batten-annotator-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--fg) 14%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--fg) 14%, transparent) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+dialog.batten-annotator-dialog::backdrop {
+  background: color-mix(in srgb, var(--bg) 72%, black);
+  backdrop-filter: blur(4px);
+}

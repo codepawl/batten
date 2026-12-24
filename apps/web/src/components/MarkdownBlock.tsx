@@ -1,6 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { fileNameFromPath } from "../lib/image-annotations";
 import { getCachedRenderedMarkdown, renderMarkdownInWorker } from "../lib/markdown-client";
 import { safeSetHTML } from "../lib/sanitize";
+import { battenStore } from "../state/store";
 
 interface MarkdownBlockProps {
   markdown: string;
@@ -94,6 +96,20 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
       </Show>
       <div
         ref={containerRef}
+        onClick={(event) => {
+          const target = event.target as HTMLElement | null;
+          if (target && target.tagName === "IMG") {
+            const imageElement = target as HTMLImageElement;
+            const imageSource = imageElement.currentSrc || imageElement.src;
+            if (imageSource) {
+              battenStore.openImageAnnotator({
+                sourceKey: `markdown-${imageSource}`,
+                src: imageSource,
+                name: imageElement.alt?.trim() || fileNameFromPath(imageSource) || "image",
+              });
+            }
+          }
+        }}
         class={`batten-prose ${props.class ?? ""} ${isLoading() ? "hidden" : "batten-fade-in"}`}
       />
     </>

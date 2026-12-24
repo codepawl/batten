@@ -3,6 +3,12 @@ import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
 import {
+  formatAnnotationsForPrompt,
+  type AnnotatorTarget,
+  type ComposerImageAnnotation,
+  type ImageAnnotationRect,
+} from "../lib/image-annotations";
+import {
   ApiError,
   cancelTurn,
   connectDaemonSocket,
@@ -150,6 +156,8 @@ export interface BattenState {
   knownProjects: ProjectListEntry[];
   installedSkills: SkillEntry[];
   composerAttachments: ComposerAttachment[];
+  composerAnnotations: ComposerImageAnnotation[];
+  annotatorTarget: AnnotatorTarget | null;
   pinnedProjectKeys: string[];
   bookmarkedTurnNodeIdsByThread: Record<string, string[]>;
   dismissedQuestionNodeIds: Record<string, boolean>;
@@ -339,6 +347,8 @@ function createBattenStore() {
     knownProjects: [],
     installedSkills: [],
     composerAttachments: [],
+    composerAnnotations: [],
+    annotatorTarget: null,
     pinnedProjectKeys: (() => {
       try {
         const raw = localStorage.getItem("batten-pinned-projects");
@@ -722,6 +732,19 @@ function createBattenStore() {
     setState("composerAttachments", (previous) =>
       previous.filter((entry) => entry.id !== attachmentId),
     );
+    const linkedAnnotations = state.composerAnnotations.filter(
+      (entry) => entry.sourceAttachmentId === attachmentId,
+    );
+    for (const annotation of linkedAnnotations) {
+      if (annotation.cropPreviewUrl) {
+        URL.revokeObjectURL(annotation.cropPreviewUrl);
+      }
+    }
+    if (linkedAnnotations.length > 0) {
+      setState("composerAnnotations", (previous) =>
+        previous.filter((entry) => entry.sourceAttachmentId !== attachmentId),
+      );
+    }
   };
 
   const clearComposerAttachments = (revokeUrls = true): void => {
@@ -733,6 +756,113 @@ function createBattenStore() {
       }
     }
     setState("composerAttachments", []);
+  };
+
+  const openImageAnnotator = (target: AnnotatorTarget): void => {
+    closeAllPopovers();
+    setState("annotatorTarget", target);
+  };
+
+  const closeImageAnnotator = (): void => {
+    setState("annotatorTarget", null);
+  };
+
+  const addImageAnnotation = async (input: {
+    target: AnnotatorTarget;
+    rect: ImageAnnotationRect;
+    comment: string;
+    cropDataBase64: string | null;
+    cropPreviewUrl: string | null;
+  }): Promise<void> => {
+    const trimmedComment = input.comment.trim();
+    if (!trimmedComment) {
+      if (input.cropPreviewUrl) {
+        URL.revokeObjectURL(input.cropPreviewUrl);
+      }
+      return;
+    }
+    const annotationId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setState("composerAnnotations", (previous) => [
+      ...previous,
+      {
+        id: annotationId,
+        sourceKey: input.target.sourceKey,
+        sourceAttachmentId: input.target.sourceAttachmentId,
+        imageSrc: input.target.src,
+        imageName: input.target.name,
+        rect: input.rect,
+        comment: trimmedComment,
+        cropPreviewUrl: input.cropPreviewUrl,
+        stagedCropPath: null,
+        staging: Boolean(input.cropDataBase64),
+        error: null,
+      },
+    ]);
+    if (!input.cropDataBase64) {
+      return;
+    }
+    const safeBase = input.target.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image";
+    try {
+      const staged = await stageAttachment({
+        name: `${safeBase}-region.png`,
+        mimeType: "image/png",
+        dataBase64: input.cropDataBase64,
+      });
+      setState(
+        "composerAnnotations",
+        (entry) => entry.id === annotationId,
+        produce((draft) => {
+          draft.stagedCropPath = staged.path;
+          draft.staging = false;
+          draft.error = null;
+        }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Crop upload failed";
+      setState(
+        "composerAnnotations",
+        (entry) => entry.id === annotationId,
+        produce((draft) => {
+          draft.staging = false;
+          draft.error = message;
+        }),
+      );
+      showToast(`Annotation upload failed: ${message}`);
+    }
+  };
+
+  const updateImageAnnotationComment = (annotationId: string, comment: string): void => {
+    const trimmed = comment.trim();
+    if (!trimmed) {
+      return;
+    }
+    setState(
+      "composerAnnotations",
+      (entry) => entry.id === annotationId,
+      "comment",
+      trimmed,
+    );
+  };
+
+  const removeImageAnnotation = (annotationId: string): void => {
+    const target = state.composerAnnotations.find((entry) => entry.id === annotationId);
+    if (target?.cropPreviewUrl) {
+      URL.revokeObjectURL(target.cropPreviewUrl);
+    }
+    setState("composerAnnotations", (previous) =>
+      previous.filter((entry) => entry.id !== annotationId),
+    );
+  };
+
+  const clearImageAnnotations = (revokeUrls = true): void => {
+    if (revokeUrls) {
+      for (const entry of state.composerAnnotations) {
+        if (entry.cropPreviewUrl) {
+          URL.revokeObjectURL(entry.cropPreviewUrl);
+        }
+      }
+    }
+    setState("composerAnnotations", []);
   };
 
   const dismissQuestionNode = (nodeId: string): void => {
@@ -1533,10 +1663,14 @@ function createBattenStore() {
   const submitPrompt = async (explicitText?: string): Promise<void> => {
     const rawDraftText = (explicitText ?? state.composerDraft).trim();
     const pendingAttachments = explicitText ? [] : state.composerAttachments;
-    if (!rawDraftText && pendingAttachments.length === 0) {
+    const pendingAnnotations = explicitText ? [] : state.composerAnnotations;
+    if (!rawDraftText && pendingAttachments.length === 0 && pendingAnnotations.length === 0) {
       return;
     }
-    if (pendingAttachments.some((entry) => entry.staging)) {
+    if (
+      pendingAttachments.some((entry) => entry.staging) ||
+      pendingAnnotations.some((entry) => entry.staging)
+    ) {
       showToast("Waiting for attachments to finish staging...");
       return;
     }
@@ -1545,10 +1679,16 @@ function createBattenStore() {
       showToast(`Remove failed attachment: ${failedAttachment.name}`);
       return;
     }
+    const failedAnnotation = pendingAnnotations.find((entry) => entry.error);
+    if (failedAnnotation) {
+      showToast(`Remove failed comment on: ${failedAnnotation.imageName}`);
+      return;
+    }
     if (rawDraftText === "/clear") {
       setState("composerDraft", "");
       setState("quotedReply", null);
       clearComposerAttachments();
+      clearImageAnnotations();
       return;
     }
     if (rawDraftText === "/new") {
@@ -1601,7 +1741,10 @@ function createBattenStore() {
           ? `[Attached image: ${entry.stagedPath}]`
           : `[Attached file: ${entry.stagedPath}]`,
       );
-    const promptText = [quotePrefix + rawDraftText, ...attachmentRefs].filter(Boolean).join("\n\n");
+    const annotationBlock = formatAnnotationsForPrompt(pendingAnnotations);
+    const promptText = [quotePrefix + rawDraftText, ...attachmentRefs, annotationBlock]
+      .filter(Boolean)
+      .join("\n\n");
 
     if (!state.selectedProfileId) {
       showToast("Connect an AI provider in Settings first");
@@ -1613,13 +1756,16 @@ function createBattenStore() {
       setState("composerDraft", "");
       setState("quotedReply", null);
       clearComposerAttachments();
+      clearImageAnnotations();
       return;
     }
 
     const savedAttachments = [...pendingAttachments];
+    const savedAnnotations = [...pendingAnnotations];
     setState("composerDraft", "");
     setState("quotedReply", null);
     clearComposerAttachments(false);
+    clearImageAnnotations(false);
 
     if (state.view === "new-thread" || !state.activeThreadId) {
       const targetDir = state.newThreadDirectory.trim();
@@ -1715,6 +1861,9 @@ function createBattenStore() {
         if (savedAttachments.length > 0) {
           setState("composerAttachments", savedAttachments);
         }
+        if (savedAnnotations.length > 0) {
+          setState("composerAnnotations", savedAnnotations);
+        }
         showToast(error instanceof Error ? error.message : "Failed to start thread");
       }
       return;
@@ -1790,6 +1939,9 @@ function createBattenStore() {
       }
       if (savedAttachments.length > 0) {
         setState("composerAttachments", savedAttachments);
+      }
+      if (savedAnnotations.length > 0) {
+        setState("composerAnnotations", savedAnnotations);
       }
       showToast(error instanceof Error ? error.message : "Failed to send prompt");
     }
@@ -2408,6 +2560,12 @@ function createBattenStore() {
     addComposerFiles,
     removeComposerAttachment,
     clearComposerAttachments,
+    openImageAnnotator,
+    closeImageAnnotator,
+    addImageAnnotation,
+    updateImageAnnotationComment,
+    removeImageAnnotation,
+    clearImageAnnotations,
     isScratchDirectory,
     refreshDiff,
     refreshTraces,

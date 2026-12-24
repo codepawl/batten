@@ -331,8 +331,10 @@ export class AutoApprovalEngine {
   private readonly classifier: FallbackClassifier | null;
   private readonly classifierTimeoutMs: number;
   private readonly onDecision: ((record: ApprovalDecisionTrace) => void) | null;
+  private readonly onAlwaysAllowAdded: ((key: string) => void) | null;
   private readonly consecutiveDenials = new Map<string, number>();
   private readonly allowedTaskKeys = new Map<string, Set<string>>();
+  private readonly alwaysAllowedKeys = new Set<string>();
 
   constructor(options?: {
     guardEvaluator?: GuardEvaluator | null;
@@ -341,6 +343,8 @@ export class AutoApprovalEngine {
     classifier?: FallbackClassifier | null;
     classifierTimeoutMs?: number;
     onDecision?: ((record: ApprovalDecisionTrace) => void) | null;
+    initialAlwaysAllowedKeys?: string[];
+    onAlwaysAllowAdded?: ((key: string) => void) | null;
   }) {
     this.guardEvaluator = options?.guardEvaluator ?? null;
     this.maxConsecutiveDenials = options?.maxConsecutiveDenials ?? 3;
@@ -351,6 +355,12 @@ export class AutoApprovalEngine {
       options?.classifierTimeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS,
     );
     this.onDecision = options?.onDecision ?? null;
+    this.onAlwaysAllowAdded = options?.onAlwaysAllowAdded ?? null;
+    for (const key of options?.initialAlwaysAllowedKeys ?? []) {
+      if (typeof key === "string" && key.length > 0) {
+        this.alwaysAllowedKeys.add(key);
+      }
+    }
   }
 
   private recordDecision(
@@ -402,18 +412,41 @@ export class AutoApprovalEngine {
     keys.add(key);
   }
 
+  allowAlwaysRule(key: string): void {
+    if (!key || this.alwaysAllowedKeys.has(key)) {
+      return;
+    }
+    this.alwaysAllowedKeys.add(key);
+    if (this.onAlwaysAllowAdded) {
+      try {
+        this.onAlwaysAllowAdded(key);
+      } catch {
+        // Persistence errors must never break security decisions.
+      }
+    }
+  }
+
+  getAlwaysAllowedKeys(): string[] {
+    return Array.from(this.alwaysAllowedKeys);
+  }
+
   resetBranch(threadId: string, branchId: string): void {
     const scopeKey = this.branchKey(threadId, branchId);
     this.consecutiveDenials.delete(scopeKey);
     this.allowedTaskKeys.delete(scopeKey);
   }
 
-  private isAllowedForTask(input: AutoApprovalInput, rule: string | null): boolean {
-    const keys = this.allowedTaskKeys.get(this.branchKey(input.threadId, input.branchId));
-    if (!keys) {
-      return false;
+  private isExplicitlyAllowed(input: AutoApprovalInput, rule: string | null): boolean {
+    const key = buildAllowTaskKey(input, rule);
+    if (this.alwaysAllowedKeys.has(key)) {
+      return true;
     }
-    return keys.has(buildAllowTaskKey(input, rule));
+    const keys = this.allowedTaskKeys.get(this.branchKey(input.threadId, input.branchId));
+    return Boolean(keys?.has(key));
+  }
+
+  private isAllowedForTask(input: AutoApprovalInput, rule: string | null): boolean {
+    return this.isExplicitlyAllowed(input, rule);
   }
 
   async evaluate(input: AutoApprovalInput): Promise<AutoApprovalOutcome> {
@@ -558,6 +591,17 @@ export class AutoApprovalEngine {
           !isInsideWorkspace(targetPath, input.workingDirectory, additionalDirectories),
       );
       if (outsidePath) {
+        if (this.isExplicitlyAllowed(input, "outside_workspace")) {
+          this.consecutiveDenials.delete(scopeKey);
+          return {
+            layer: 1,
+            outcome: "allow",
+            risk: "reversible",
+            rule: "outside_workspace",
+            reason: "Outside-workspace access previously allowed.",
+            decidedBy: "guard",
+          };
+        }
         return {
           layer: 3,
           outcome: "ask_user",
@@ -594,6 +638,17 @@ export class AutoApprovalEngine {
     }
 
     if (executionMode === "plan") {
+      if (this.isExplicitlyAllowed(input, "plan_mode")) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: "plan_mode",
+          reason: "Action previously allowed in plan mode.",
+          decidedBy: "guard",
+        };
+      }
       return {
         layer: 3,
         outcome: "ask_user",
@@ -605,6 +660,17 @@ export class AutoApprovalEngine {
     }
 
     if (executionMode === "ask") {
+      if (this.isExplicitlyAllowed(input, "ask_mode")) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: "ask_mode",
+          reason: "Action previously allowed in ask mode.",
+          decidedBy: "guard",
+        };
+      }
       return {
         layer: 3,
         outcome: "ask_user",
@@ -707,6 +773,17 @@ export class AutoApprovalEngine {
     }
 
     if (FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
+      if (this.isExplicitlyAllowed(input, "destructive_command")) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: "destructive_command",
+          reason: "Command previously allowed.",
+          decidedBy: "guard",
+        };
+      }
       return {
         layer: 3,
         outcome: "ask_user",
@@ -714,6 +791,18 @@ export class AutoApprovalEngine {
         rule: "destructive_command",
         reason: "Unclassified destructive shell command requires approval.",
         decidedBy: "classifier",
+      };
+    }
+
+    if (this.isExplicitlyAllowed(input, "unclassified")) {
+      this.consecutiveDenials.delete(scopeKey);
+      return {
+        layer: 1,
+        outcome: "allow",
+        risk: "reversible",
+        rule: "unclassified",
+        reason: "Action previously allowed.",
+        decidedBy: "guard",
       };
     }
 

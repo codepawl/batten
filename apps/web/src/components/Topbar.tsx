@@ -185,7 +185,6 @@ export function Topbar() {
             },
             {
               label: "Fork thread",
-              shortcut: shortcutText("forkThread"),
               disabled: !hasThread || !hasNodes,
               onSelect: openForkDialog,
             },
@@ -205,7 +204,6 @@ export function Topbar() {
           [
             {
               label: "Settings",
-              shortcut: shortcutText("openSettings"),
               onSelect: () => {
                 closeAppMenu();
                 battenStore.openSettings();
@@ -255,7 +253,6 @@ export function Topbar() {
           [
             {
               label: "Sidebar",
-              shortcut: shortcutText("toggleSidebar"),
               checked: battenStore.state.sidebarOpen,
               onSelect: () => {
                 closeAppMenu();
@@ -264,7 +261,6 @@ export function Topbar() {
             },
             {
               label: "Inspector",
-              shortcut: shortcutText("toggleInspector"),
               checked: canUseThreadTools() && battenStore.state.inspectorOpen,
               disabled: !canUseThreadTools(),
               onSelect: () => {
@@ -282,7 +278,6 @@ export function Topbar() {
             },
             {
               label: "Terminal",
-              shortcut: shortcutText("toggleTerminal"),
               checked: canUseThreadTools() && battenStore.state.terminalOpen,
               disabled: !canUseThreadTools(),
               onSelect: () => {
