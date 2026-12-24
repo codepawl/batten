@@ -29,6 +29,13 @@ export interface McpUnifiedServerEntry {
   hasConflict: boolean;
   changedKeys: string[];
   commandPreview: string | null;
+  inCanonical: boolean;
+  enabled: boolean;
+  transport: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  url: string | null;
+  envKeys: string[];
 }
 
 export type McpServerDriftStatus =
@@ -293,6 +300,9 @@ export function checkMcpDrift(input: {
           conflictKeys.add(key);
         }
       }
+      const canonicalConfig = canonicalLoaded.servers[serverName];
+      const displayConfig = canonicalConfig ?? baseline.config;
+      const inCanonical = Boolean(canonicalConfig);
       const hasOnlyCanonical = entries.every((item) => item.isCanonical);
       const scope: McpUnifiedServerEntry["scope"] = hasOnlyCanonical
         ? "canonical_only"
@@ -305,7 +315,14 @@ export function checkMcpDrift(input: {
         scope,
         hasConflict: conflictKeys.size > 0,
         changedKeys: Array.from(conflictKeys).sort(),
-        commandPreview: formatServerCommandPreview(baseline.config),
+        commandPreview: formatServerCommandPreview(displayConfig),
+        inCanonical,
+        enabled: displayConfig.enabled !== false,
+        transport: displayConfig.url ? "http" : "stdio",
+        command: displayConfig.command ?? null,
+        args: displayConfig.args ?? [],
+        url: displayConfig.url ?? null,
+        envKeys: Object.keys(displayConfig.env ?? {}).sort(),
       };
     });
 
@@ -473,4 +490,73 @@ export function importExternalMcpServers(input: {
     skippedExisting,
     totalCanonical: Object.keys(nextServers).length,
   };
+}
+
+function writeCanonicalServers(
+  canonicalPath: string,
+  root: Record<string, unknown>,
+  servers: Record<string, McpServerConfig>,
+): void {
+  mkdirSync(dirname(canonicalPath), { recursive: true });
+  const nextRoot: Record<string, unknown> = {
+    ...root,
+    mcpServers: servers,
+  };
+  writeFileSync(canonicalPath, `${JSON.stringify(nextRoot, null, 2)}\n`, "utf8");
+}
+
+export function upsertCanonicalMcpServer(
+  canonicalPath: string,
+  serverName: string,
+  config: McpServerConfig,
+): { canonicalPath: string; serverName: string; config: McpServerConfig } {
+  const trimmedName = serverName.trim();
+  if (!trimmedName) {
+    throw new Error("Server name is required");
+  }
+  const parsedConfig = McpServerConfigSchema.parse(config);
+  if (!parsedConfig.command && !parsedConfig.url) {
+    throw new Error("MCP server requires either a command or an HTTP URL");
+  }
+  const canonicalLoaded = loadMcpConfigFile(canonicalPath);
+  const nextServers: Record<string, McpServerConfig> = {
+    ...canonicalLoaded.servers,
+    [trimmedName]: parsedConfig,
+  };
+  writeCanonicalServers(canonicalPath, canonicalLoaded.root, nextServers);
+  return { canonicalPath, serverName: trimmedName, config: parsedConfig };
+}
+
+export function deleteCanonicalMcpServer(
+  canonicalPath: string,
+  serverName: string,
+): { canonicalPath: string; serverName: string; removed: boolean } {
+  const trimmedName = serverName.trim();
+  const canonicalLoaded = loadMcpConfigFile(canonicalPath);
+  if (!(trimmedName in canonicalLoaded.servers)) {
+    return { canonicalPath, serverName: trimmedName, removed: false };
+  }
+  const nextServers: Record<string, McpServerConfig> = { ...canonicalLoaded.servers };
+  delete nextServers[trimmedName];
+  writeCanonicalServers(canonicalPath, canonicalLoaded.root, nextServers);
+  return { canonicalPath, serverName: trimmedName, removed: true };
+}
+
+export function setCanonicalMcpServerEnabled(
+  canonicalPath: string,
+  serverName: string,
+  enabled: boolean,
+): { canonicalPath: string; serverName: string; enabled: boolean } {
+  const trimmedName = serverName.trim();
+  const canonicalLoaded = loadMcpConfigFile(canonicalPath);
+  const existing = canonicalLoaded.servers[trimmedName];
+  if (!existing) {
+    throw new Error(`MCP server not found in canonical config: ${trimmedName}`);
+  }
+  const nextServers: Record<string, McpServerConfig> = {
+    ...canonicalLoaded.servers,
+    [trimmedName]: { ...existing, enabled },
+  };
+  writeCanonicalServers(canonicalPath, canonicalLoaded.root, nextServers);
+  return { canonicalPath, serverName: trimmedName, enabled };
 }

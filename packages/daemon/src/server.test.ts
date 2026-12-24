@@ -2663,4 +2663,85 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("supports MCP server CRUD, toggle, reload, and clean removal", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-mcp-crud-"));
+    const dataDirectory = join(tempDirectory, "data");
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(dataDirectory, { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const headers = {
+        authorization: `Bearer ${daemon.token}`,
+        origin: daemon.url,
+        "content-type": "application/json",
+      };
+
+      const addResponse = await fetch(`${daemon.url}/api/mcp/servers`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: "docs-http",
+          url: "https://mcp.example.com/sse",
+          enabled: true,
+        }),
+      });
+      expect(addResponse.status).toBe(200);
+      const addJson = (await addResponse.json()) as {
+        report: { canonicalCount: number; unifiedServers: Array<{ serverName: string; enabled: boolean; transport: string }> };
+      };
+      expect(addJson.report.canonicalCount).toBe(1);
+      expect(addJson.report.unifiedServers[0]?.serverName).toBe("docs-http");
+      expect(addJson.report.unifiedServers[0]?.enabled).toBe(true);
+      expect(addJson.report.unifiedServers[0]?.transport).toBe("http");
+
+      const patchResponse = await fetch(`${daemon.url}/api/mcp/servers/docs-http`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(patchResponse.status).toBe(200);
+      const patchJson = (await patchResponse.json()) as {
+        report: { unifiedServers: Array<{ serverName: string; enabled: boolean }> };
+      };
+      expect(patchJson.report.unifiedServers[0]?.enabled).toBe(false);
+
+      const reloadResponse = await fetch(`${daemon.url}/api/mcp/reload`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ serverName: "docs-http", probe: true }),
+      });
+      expect(reloadResponse.status).toBe(200);
+      const reloadJson = (await reloadResponse.json()) as {
+        ok: boolean;
+        probe: { ok: boolean } | null;
+      };
+      expect(reloadJson.ok).toBe(true);
+      expect(reloadJson.probe?.ok).toBe(true);
+
+      const deleteResponse = await fetch(`${daemon.url}/api/mcp/servers/docs-http`, {
+        method: "DELETE",
+        headers,
+      });
+      expect(deleteResponse.status).toBe(200);
+      const deleteJson = (await deleteResponse.json()) as {
+        removed: boolean;
+        report: { canonicalCount: number };
+      };
+      expect(deleteJson.removed).toBe(true);
+      expect(deleteJson.report.canonicalCount).toBe(0);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

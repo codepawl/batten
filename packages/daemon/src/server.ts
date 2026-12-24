@@ -6,7 +6,9 @@ import {
   readFileSync,
   realpathSync,
   statSync,
+  watch,
   writeFileSync,
+  type FSWatcher,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
@@ -17,6 +19,7 @@ import {
   DriverRegistry,
   getSortedCoreTools,
   McpRuntimeManager,
+  McpStdioClient,
   NativeLlmDriver,
   resolvePlanishLaunchSpec,
   StreamCliDriver,
@@ -31,6 +34,7 @@ import {
   collectLiveDiff,
   collectProviderQuotas,
   DEFAULT_CRITIC_OPTIONS,
+  deleteCanonicalMcpServer,
   deleteUserProviderProfile,
   detectDefaultVerifyChecks,
   detectGitRepoRoot,
@@ -40,6 +44,7 @@ import {
   importExternalMcpServers,
   inspectProviderStatus,
   listBattenPlaybooks,
+  loadMcpConfigFile,
   loadProviderCatalog,
   loadProviderProfiles,
   loadSecretEnvFile,
@@ -50,9 +55,11 @@ import {
   runVerifyGate,
   saveSecretEnvKey,
   saveUserProviderProfile,
+  setCanonicalMcpServerEnabled,
   SqliteSessionStore,
   syncMcpTargets,
   TraceBus,
+  upsertCanonicalMcpServer,
   WorkspaceManager,
   writeDefaultVerifyConfig,
   type BranchRecord,
@@ -117,6 +124,7 @@ const PatchSettingsBodySchema = z.object({
   notifications: z.boolean().optional(),
   sendShortcut: SendShortcutSchema.optional(),
   fontSize: FontSizeSchema.optional(),
+  uiZoom: z.number().min(0.75).max(1.5).optional(),
   agentSound: z.boolean().optional(),
   disabledMcpServers: z.array(z.string().min(1)).optional(),
   keybindings: z.record(z.string().min(1), z.string().min(1)).optional(),
@@ -1364,6 +1372,42 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const mcpTargets =
     options.mcpTargets ?? (isDefaultDataDir ? detectDefaultMcpTargets(mcpCanonicalPath) : []);
   const mcpRuntime = new McpRuntimeManager({ idleTimeoutMs: options.mcpIdleTimeoutMs });
+  let mcpConfigWatcher: FSWatcher | null = null;
+  let mcpWatchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const broadcastMcpUpdated = (reason: string, serverName?: string): void => {
+    broadcast({
+      type: "mcp_updated",
+      reason,
+      serverName: serverName ?? null,
+    });
+  };
+  const mcpDir = dirname(mcpCanonicalPath);
+  const mcpFileName = basename(mcpCanonicalPath).toLowerCase();
+  try {
+    mkdirSync(mcpDir, { recursive: true });
+    mcpConfigWatcher = watch(mcpDir, (_eventType, changedName) => {
+      if (changedName && changedName.toString().toLowerCase() !== mcpFileName) {
+        return;
+      }
+      if (mcpWatchDebounceTimer) {
+        clearTimeout(mcpWatchDebounceTimer);
+      }
+      mcpWatchDebounceTimer = setTimeout(() => {
+        mcpWatchDebounceTimer = null;
+        void mcpRuntime.resetAll().finally(() => {
+          broadcastMcpUpdated("file_watch");
+        });
+      }, 300);
+    });
+    (mcpConfigWatcher as unknown as { on?: (event: string, listener: () => void) => void }).on?.(
+      "error",
+      () => {
+        // Ignore transient watcher errors on Windows/macOS filesystems.
+      },
+    );
+  } catch {
+    mcpConfigWatcher = null;
+  }
   const resolveActivePlanishSpec = (): McpServerLaunchSpec | null =>
     resolvePlanishLaunchSpec({
       mcpCanonicalPath,
@@ -2229,7 +2273,249 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             overwriteExisting: false,
             traceBus,
           });
+          broadcastMcpUpdated("import");
           return reply({ result });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname === "/api/mcp/servers" && request.method === "POST") {
+        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body || typeof body["name"] !== "string" || body["name"].trim().length === 0) {
+          return reply({ error: "Server name is required" }, 400);
+        }
+        const serverName = body["name"].trim();
+        const rawCommand = typeof body["command"] === "string" ? body["command"].trim() : "";
+        const rawUrl = typeof body["url"] === "string" ? body["url"].trim() : "";
+        const rawArgs = Array.isArray(body["args"])
+          ? body["args"].filter((item): item is string => typeof item === "string" && item.length > 0)
+          : [];
+        const rawEnv =
+          body["env"] && typeof body["env"] === "object" && !Array.isArray(body["env"])
+            ? Object.fromEntries(
+                Object.entries(body["env"] as Record<string, unknown>).filter(
+                  (entry): entry is [string, string] => typeof entry[1] === "string",
+                ),
+              )
+            : undefined;
+        const enabled = typeof body["enabled"] === "boolean" ? body["enabled"] : true;
+        if (!rawCommand && !rawUrl) {
+          return reply({ error: "Provide either a command or an HTTP URL" }, 400);
+        }
+        try {
+          const saved = upsertCanonicalMcpServer(mcpCanonicalPath, serverName, {
+            ...(rawCommand ? { command: rawCommand } : {}),
+            ...(rawArgs.length > 0 ? { args: rawArgs } : {}),
+            ...(rawUrl ? { url: rawUrl } : {}),
+            ...(rawEnv && Object.keys(rawEnv).length > 0 ? { env: rawEnv } : {}),
+            enabled,
+          });
+          await mcpRuntime.disposeServer(serverName);
+          const report = checkMcpDrift({
+            canonicalPath: mcpCanonicalPath,
+            targets: mcpTargets,
+            traceBus,
+          });
+          broadcastMcpUpdated("upsert", serverName);
+          return reply({ server: saved, report });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname.startsWith("/api/mcp/servers/") && request.method === "PATCH") {
+        const serverName = decodeURIComponent(pathname.slice("/api/mcp/servers/".length)).trim();
+        if (!serverName) {
+          return reply({ error: "Server name is required" }, 400);
+        }
+        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body) {
+          return reply({ error: "Invalid JSON body" }, 400);
+        }
+        try {
+          const loaded = loadMcpConfigFile(mcpCanonicalPath);
+          const existing = loaded.servers[serverName];
+          const hasConfigFields =
+            "command" in body || "args" in body || "url" in body || "env" in body;
+          if (!hasConfigFields && typeof body["enabled"] === "boolean") {
+            if (existing) {
+              setCanonicalMcpServerEnabled(mcpCanonicalPath, serverName, body["enabled"]);
+            } else {
+              const disabledSet = new Set(currentSettings.disabledMcpServers);
+              if (body["enabled"]) {
+                disabledSet.delete(serverName);
+              } else {
+                disabledSet.add(serverName);
+              }
+              const nextSettings = {
+                ...currentSettings,
+                disabledMcpServers: Array.from(disabledSet),
+              };
+              saveAppSettings(dataDirectory, nextSettings);
+              currentSettings = nextSettings;
+            }
+          } else {
+            const nextCommand =
+              typeof body["command"] === "string"
+                ? body["command"].trim()
+                : (existing?.command ?? "");
+            const nextUrl =
+              typeof body["url"] === "string" ? body["url"].trim() : (existing?.url ?? "");
+            const nextArgs = Array.isArray(body["args"])
+              ? body["args"].filter((item): item is string => typeof item === "string")
+              : (existing?.args ?? []);
+            const nextEnv =
+              body["env"] && typeof body["env"] === "object" && !Array.isArray(body["env"])
+                ? Object.fromEntries(
+                    Object.entries(body["env"] as Record<string, unknown>).filter(
+                      (entry): entry is [string, string] => typeof entry[1] === "string",
+                    ),
+                  )
+                : existing?.env;
+            const nextEnabled =
+              typeof body["enabled"] === "boolean" ? body["enabled"] : (existing?.enabled ?? true);
+            upsertCanonicalMcpServer(mcpCanonicalPath, serverName, {
+              ...(nextCommand ? { command: nextCommand } : {}),
+              ...(nextArgs.length > 0 ? { args: nextArgs } : {}),
+              ...(nextUrl ? { url: nextUrl } : {}),
+              ...(nextEnv && Object.keys(nextEnv).length > 0 ? { env: nextEnv } : {}),
+              enabled: nextEnabled,
+            });
+          }
+          await mcpRuntime.disposeServer(serverName);
+          const report = checkMcpDrift({
+            canonicalPath: mcpCanonicalPath,
+            targets: mcpTargets,
+            traceBus,
+          });
+          broadcastMcpUpdated("update", serverName);
+          return reply({ report });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname.startsWith("/api/mcp/servers/") && request.method === "DELETE") {
+        const serverName = decodeURIComponent(pathname.slice("/api/mcp/servers/".length)).trim();
+        if (!serverName) {
+          return reply({ error: "Server name is required" }, 400);
+        }
+        try {
+          const result = deleteCanonicalMcpServer(mcpCanonicalPath, serverName);
+          await mcpRuntime.disposeServer(serverName);
+          const report = checkMcpDrift({
+            canonicalPath: mcpCanonicalPath,
+            targets: mcpTargets,
+            traceBus,
+          });
+          broadcastMcpUpdated("delete", serverName);
+          return reply({ removed: result.removed, report });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname === "/api/mcp/reload" && request.method === "POST") {
+        const body = (await request.json().catch(() => ({}))) as Record<string, unknown> | null;
+        const targetServer =
+          body && typeof body["serverName"] === "string" && body["serverName"].trim().length > 0
+            ? body["serverName"].trim()
+            : undefined;
+        const shouldProbe = Boolean(body && body["probe"] === true);
+        try {
+          if (targetServer) {
+            await mcpRuntime.disposeServer(targetServer);
+          } else {
+            await mcpRuntime.resetAll();
+          }
+          let probe:
+            | {
+                serverName: string;
+                ok: boolean;
+                toolCount: number;
+                tools: string[];
+                error?: string;
+              }
+            | null = null;
+          if (shouldProbe && targetServer) {
+            const loaded = loadMcpConfigFile(mcpCanonicalPath);
+            const serverConfig = loaded.servers[targetServer];
+            if (!serverConfig) {
+              probe = {
+                serverName: targetServer,
+                ok: false,
+                toolCount: 0,
+                tools: [],
+                error: "Server is not in canonical config yet",
+              };
+            } else if (!serverConfig.command) {
+              probe = {
+                serverName: targetServer,
+                ok: true,
+                toolCount: 0,
+                tools: [],
+                error: serverConfig.url ? "HTTP endpoint reloaded" : "No command configured",
+              };
+            } else {
+              const client = new McpStdioClient(
+                {
+                  name: targetServer,
+                  command: [serverConfig.command, ...(serverConfig.args ?? [])],
+                  env: serverConfig.env,
+                  source: "mcp_json",
+                },
+                8_000,
+              );
+              try {
+                await client.connect(8_000);
+                const tools = await client.listTools(8_000);
+                probe = {
+                  serverName: targetServer,
+                  ok: true,
+                  toolCount: tools.length,
+                  tools: tools.map((tool) => tool.name).slice(0, 20),
+                };
+              } catch (probeError) {
+                probe = {
+                  serverName: targetServer,
+                  ok: false,
+                  toolCount: 0,
+                  tools: [],
+                  error: probeError instanceof Error ? probeError.message : String(probeError),
+                };
+              } finally {
+                await client.dispose().catch(() => {});
+              }
+            }
+          }
+          const report = checkMcpDrift({
+            canonicalPath: mcpCanonicalPath,
+            targets: mcpTargets,
+            traceBus,
+          });
+          broadcastMcpUpdated("reload", targetServer);
+          return reply({ ok: true, report, probe });
         } catch (mcpError) {
           return reply(
             {
@@ -4381,6 +4667,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       socket.close();
     }
     connectedSockets.clear();
+    if (mcpWatchDebounceTimer) {
+      clearTimeout(mcpWatchDebounceTimer);
+      mcpWatchDebounceTimer = null;
+    }
+    if (mcpConfigWatcher) {
+      try {
+        mcpConfigWatcher.close();
+      } catch {
+        // Ignore already-closed watcher.
+      }
+      mcpConfigWatcher = null;
+    }
     server.stop(true);
     await mcpRuntime.shutdownAll();
     await guardClient.dispose();

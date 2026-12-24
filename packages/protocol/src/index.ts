@@ -448,6 +448,9 @@ export const ShortcutActionIdSchema = z.enum([
   "toggleInspector",
   "toggleTerminal",
   "forkThread",
+  "zoomIn",
+  "zoomOut",
+  "zoomReset",
 ]);
 
 export type ShortcutActionId = z.infer<typeof ShortcutActionIdSchema>;
@@ -460,6 +463,9 @@ export const DEFAULT_KEYBINDINGS: Record<ShortcutActionId, string> = {
   toggleInspector: "Mod+Shift+I",
   toggleTerminal: "Mod+`",
   forkThread: "Mod+Shift+F",
+  zoomIn: "Mod+=",
+  zoomOut: "Mod+-",
+  zoomReset: "Mod+0",
 };
 
 export const SendShortcutSchema = z.enum(["enter", "ctrl_enter"]);
@@ -513,6 +519,7 @@ export const AppSettingsSchema = z.object({
   notifications: z.boolean().default(true),
   sendShortcut: SendShortcutSchema.default("enter"),
   fontSize: FontSizeSchema.default("default"),
+  uiZoom: z.number().min(0.75).max(1.5).default(1),
   agentSound: z.boolean().default(false),
   disabledMcpServers: z.array(z.string().min(1)).default([]),
   keybindings: z.record(z.string().min(1), z.string().min(1)).default({}),

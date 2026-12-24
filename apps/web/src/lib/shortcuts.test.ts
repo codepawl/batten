@@ -93,4 +93,56 @@ describe("shortcuts helpers", () => {
       ),
     ).toBe(false);
   });
+
+  test("matches zoom shortcuts across =, Shift+Plus, -, 0, and numpad keys", () => {
+    expect(
+      matchesKeyboardEvent(
+        { key: "=", code: "Equal", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        "Mod+=",
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      matchesKeyboardEvent(
+        { key: "+", code: "Equal", ctrlKey: true, metaKey: false, altKey: false, shiftKey: true },
+        "Mod+=",
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      matchesKeyboardEvent(
+        { key: "+", code: "NumpadAdd", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        "Mod+=",
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      matchesKeyboardEvent(
+        { key: "-", code: "Minus", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        "Mod+-",
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      matchesKeyboardEvent(
+        { key: "-", code: "NumpadSubtract", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        "Mod+-",
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      matchesKeyboardEvent(
+        { key: "0", code: "Digit0", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        "Mod+0",
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      matchesKeyboardEvent(
+        { key: "0", code: "Numpad0", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+        "Mod+0",
+        false,
+      ),
+    ).toBe(true);
+  });
 });

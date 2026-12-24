@@ -182,6 +182,21 @@ export interface McpUnifiedServerEntry {
   hasConflict: boolean;
   changedKeys: string[];
   commandPreview: string | null;
+  inCanonical?: boolean;
+  enabled?: boolean;
+  transport?: "stdio" | "http";
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  envKeys?: string[];
+}
+
+export interface McpProbeResult {
+  serverName: string;
+  ok: boolean;
+  toolCount: number;
+  tools: string[];
+  error?: string;
 }
 
 export interface McpDriftResponse {

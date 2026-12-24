@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkMcpDrift, syncMcpTargets } from "./mcp-hub";
+import {
+  checkMcpDrift,
+  deleteCanonicalMcpServer,
+  setCanonicalMcpServerEnabled,
+  syncMcpTargets,
+  upsertCanonicalMcpServer,
+} from "./mcp-hub";
 import { TraceBus } from "./trace-bus";
 
 describe("McpHub", () => {
@@ -150,6 +156,55 @@ describe("McpHub", () => {
       });
       expect(syncResults[0]?.applied).toBe(false);
       expect(readFileSync(codexPath, "utf8")).toBe(originalToml);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("supports canonical CRUD, enable toggle, and enriched unifiedServers metadata", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-mcp-crud-"));
+    const canonicalPath = join(tempDir, "mcp.json");
+
+    try {
+      upsertCanonicalMcpServer(canonicalPath, "demo-stdio", {
+        command: "node",
+        args: ["server.mjs"],
+        env: { API_TOKEN: "never-leak-this" },
+      });
+      upsertCanonicalMcpServer(canonicalPath, "demo-http", {
+        url: "https://mcp.example.com/sse",
+      });
+
+      const reportAfterAdd = checkMcpDrift({ canonicalPath, targets: [] });
+      const stdioEntry = reportAfterAdd.unifiedServers.find(
+        (entry) => entry.serverName === "demo-stdio",
+      );
+      const httpEntry = reportAfterAdd.unifiedServers.find(
+        (entry) => entry.serverName === "demo-http",
+      );
+      expect(stdioEntry?.inCanonical).toBe(true);
+      expect(stdioEntry?.enabled).toBe(true);
+      expect(stdioEntry?.transport).toBe("stdio");
+      expect(stdioEntry?.command).toBe("node");
+      expect(stdioEntry?.args).toEqual(["server.mjs"]);
+      expect(stdioEntry?.envKeys).toEqual(["API_TOKEN"]);
+      expect(JSON.stringify(reportAfterAdd)).not.toContain("never-leak-this");
+
+      expect(httpEntry?.transport).toBe("http");
+      expect(httpEntry?.url).toBe("https://mcp.example.com/sse");
+
+      setCanonicalMcpServerEnabled(canonicalPath, "demo-stdio", false);
+      const reportDisabled = checkMcpDrift({ canonicalPath, targets: [] });
+      expect(
+        reportDisabled.unifiedServers.find((entry) => entry.serverName === "demo-stdio")?.enabled,
+      ).toBe(false);
+
+      const deleted = deleteCanonicalMcpServer(canonicalPath, "demo-http");
+      expect(deleted.removed).toBe(true);
+      expect(deleteCanonicalMcpServer(canonicalPath, "missing").removed).toBe(false);
+
+      const reportAfterDelete = checkMcpDrift({ canonicalPath, targets: [] });
+      expect(reportAfterDelete.canonicalCount).toBe(1);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

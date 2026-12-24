@@ -67,6 +67,29 @@ describe("effort-dither stationary world-space wave generator", () => {
       }
     }
   });
+
+  it("raises vertical dither tiers progressively from floor to ceiling across Low -> Medium -> High -> Max", () => {
+    const maxRelativeHeight = (cells: ReturnType<typeof buildEffortWaveCells>["cells"]) =>
+      Math.max(...cells.map((cell) => 1 - cell.centerY / 28));
+
+    const medium = buildEffortWaveCells(1 / 3, 296);
+    const high = buildEffortWaveCells(2 / 3, 296);
+    const max = buildEffortWaveCells(1, 296);
+
+    const mediumHeight = maxRelativeHeight(medium.cells);
+    const highHeight = maxRelativeHeight(high.cells);
+    const maxHeight = maxRelativeHeight(max.cells);
+
+    expect(mediumHeight).toBeLessThanOrEqual(0.46);
+    expect(medium.cells.some((cell) => cell.row === 0 || cell.row === 1)).toBe(false);
+
+    expect(highHeight).toBeGreaterThan(mediumHeight + 0.15);
+    expect(highHeight).toBeLessThanOrEqual(0.78);
+    expect(high.cells.some((cell) => cell.row === 0)).toBe(false);
+
+    expect(maxHeight).toBeGreaterThanOrEqual(0.88);
+    expect(max.cells.some((cell) => cell.row === 0)).toBe(true);
+  });
 });
 
 describe("effort-dither organic burst particles", () => {

@@ -3,6 +3,13 @@ import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
 import {
+  applyUiZoomPreference,
+  clampUiZoom,
+  formatUiZoomPercent,
+  stepUiZoom,
+} from "../lib/ui-zoom";
+import { reorderIdList, type DropInsertPosition } from "../lib/sidebar-list";
+import {
   clampStoredPanelWidth,
   LEFT_PANEL,
   persistPanelWidth,
@@ -189,6 +196,8 @@ export interface BattenState {
   composerAnnotations: ComposerImageAnnotation[];
   annotatorTarget: AnnotatorTarget | null;
   pinnedProjectKeys: string[];
+  projectOrder: string[];
+  threadOrderByGroup: Record<string, string[]>;
   bookmarkedTurnNodeIdsByThread: Record<string, string[]>;
   dismissedQuestionNodeIds: Record<string, boolean>;
   cmdkOpen: boolean;
@@ -216,6 +225,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifications: true,
   sendShortcut: "enter",
   fontSize: "default",
+  uiZoom: 1,
   agentSound: false,
   disabledMcpServers: [],
   keybindings: {},
@@ -448,6 +458,41 @@ function createBattenStore() {
           : [];
       } catch {
         return [];
+      }
+    })(),
+    projectOrder: (() => {
+      try {
+        const raw = localStorage.getItem("batten.sidebar.projectOrder");
+        if (!raw) {
+          return [];
+        }
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter((entry): entry is string => typeof entry === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    })(),
+    threadOrderByGroup: (() => {
+      try {
+        const raw = localStorage.getItem("batten.sidebar.threadOrderByGroup");
+        if (!raw) {
+          return {};
+        }
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return {};
+        }
+        const sanitized: Record<string, string[]> = {};
+        for (const [groupKey, list] of Object.entries(parsed as Record<string, unknown>)) {
+          if (Array.isArray(list)) {
+            sanitized[groupKey] = list.filter((entry): entry is string => typeof entry === "string");
+          }
+        }
+        return sanitized;
+      } catch {
+        return {};
       }
     })(),
     bookmarkedTurnNodeIdsByThread: (() => {
@@ -1418,6 +1463,13 @@ function createBattenStore() {
       const updated = event["settings"] as AppSettings;
       setState("settings", updated);
       applyThemePreference(updated.theme);
+      applyFontSizePreference(updated.fontSize);
+      applyUiZoomPreference(updated.uiZoom);
+      return;
+    }
+
+    if (eventType === "mcp_updated") {
+      void refreshMcp();
       return;
     }
 
@@ -1821,6 +1873,7 @@ function createBattenStore() {
       setState("settings", settingsRes.settings);
       applyThemePreference(settingsRes.settings.theme);
       applyFontSizePreference(settingsRes.settings.fontSize);
+      applyUiZoomPreference(settingsRes.settings.uiZoom);
       setState("providers", providersRes);
       pickDefaultProvider(providersRes, settingsRes.settings);
       setState("threads", threadsRes.threads);
@@ -2355,6 +2408,9 @@ function createBattenStore() {
       if (patch.fontSize) {
         applyFontSizePreference(settingsResponse.settings.fontSize);
       }
+      if (patch.uiZoom !== undefined) {
+        applyUiZoomPreference(settingsResponse.settings.uiZoom);
+      }
       if (patch.defaultMode) {
         setState("selectedMode", settingsResponse.settings.defaultMode);
       }
@@ -2364,6 +2420,70 @@ function createBattenStore() {
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Failed to save settings");
     }
+  };
+
+  const persistProjectOrder = (nextOrder: string[]): void => {
+    setState("projectOrder", nextOrder);
+    try {
+      localStorage.setItem("batten.sidebar.projectOrder", JSON.stringify(nextOrder));
+    } catch {
+      // Ignore storage quota failures.
+    }
+  };
+
+  const persistThreadOrderByGroup = (nextMap: Record<string, string[]>): void => {
+    setState("threadOrderByGroup", nextMap);
+    try {
+      localStorage.setItem("batten.sidebar.threadOrderByGroup", JSON.stringify(nextMap));
+    } catch {
+      // Ignore storage quota failures.
+    }
+  };
+
+  const reorderProjects = (
+    currentKeys: readonly string[],
+    draggedKey: string,
+    targetKey: string,
+    position: DropInsertPosition,
+  ): void => {
+    const nextOrder = reorderIdList(state.projectOrder, currentKeys, draggedKey, targetKey, position);
+    persistProjectOrder(nextOrder);
+  };
+
+  const reorderThreadsInGroup = (
+    groupKey: string,
+    currentIds: readonly string[],
+    draggedId: string,
+    targetId: string,
+    position: DropInsertPosition,
+  ): void => {
+    const saved = state.threadOrderByGroup[groupKey] ?? [];
+    const nextList = reorderIdList(saved, currentIds, draggedId, targetId, position);
+    persistThreadOrderByGroup({ ...state.threadOrderByGroup, [groupKey]: nextList });
+  };
+
+  const moveThreadToGroup = async (
+    threadId: string,
+    targetDirectory: string,
+    targetGroupKey: string,
+    targetCurrentIds: readonly string[],
+    targetThreadId?: string,
+    position: DropInsertPosition = "before",
+  ): Promise<void> => {
+    await handleThreadPatch(threadId, { workingDirectory: targetDirectory });
+    const existingList = state.threadOrderByGroup[targetGroupKey] ?? [];
+    const nextList = targetThreadId
+      ? reorderIdList(existingList, targetCurrentIds, threadId, targetThreadId, position)
+      : Array.from(new Set([threadId, ...existingList, ...targetCurrentIds]));
+    persistThreadOrderByGroup({ ...state.threadOrderByGroup, [targetGroupKey]: nextList });
+  };
+
+  const adjustUiZoom = async (delta: 1 | -1 | 0): Promise<void> => {
+    const nextZoom =
+      delta === 0 ? 1 : stepUiZoom(state.settings.uiZoom ?? 1, delta);
+    applyUiZoomPreference(nextZoom);
+    await updateSettings({ uiZoom: nextZoom });
+    showToast(`Zoom ${formatUiZoomPercent(clampUiZoom(nextZoom))}`);
   };
 
   const toggleNotifications = async (): Promise<void> => {
@@ -2881,6 +3001,10 @@ function createBattenStore() {
     handleMergeWorktree,
     handleDiscardWorktree,
     updateSettings,
+    adjustUiZoom,
+    reorderProjects,
+    reorderThreadsInGroup,
+    moveThreadToGroup,
     toggleNotifications,
     toggleMcpServer,
     updateKeybinding,

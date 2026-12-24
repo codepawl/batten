@@ -408,11 +408,24 @@ export class McpRuntimeManager {
     await Promise.all(expired.map((entry) => entry.client.dispose().catch(() => {})));
   }
 
-  async shutdownAll(): Promise<void> {
-    clearInterval(this.sweepTimer);
+  async disposeServer(serverName: string): Promise<void> {
+    const active = this.entries.get(serverName);
+    this.entries.delete(serverName);
+    this.pendingLaunches.delete(serverName);
+    if (active) {
+      await active.client.dispose().catch(() => {});
+    }
+  }
+
+  async resetAll(): Promise<void> {
     const activeEntries = Array.from(this.entries.values());
     this.entries.clear();
     this.pendingLaunches.clear();
     await Promise.all(activeEntries.map((entry) => entry.client.dispose().catch(() => {})));
+  }
+
+  async shutdownAll(): Promise<void> {
+    clearInterval(this.sweepTimer);
+    await this.resetAll();
   }
 }

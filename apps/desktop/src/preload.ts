@@ -8,6 +8,7 @@ const WINDOW_CLOSE_CHANNEL = "batten:window-close";
 const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
 const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
+const SET_ZOOM_FACTOR_CHANNEL = "batten:set-zoom-factor";
 
 contextBridge.exposeInMainWorld("battenDesktop", {
   isDesktop: true,
@@ -53,5 +54,8 @@ contextBridge.exposeInMainWorld("battenDesktop", {
     return () => {
       ipcRenderer.removeListener(APP_NAVIGATE_CHANNEL, listener);
     };
+  },
+  setZoomFactor(factor: number): Promise<void> {
+    return ipcRenderer.invoke(SET_ZOOM_FACTOR_CHANNEL, factor) as Promise<void>;
   },
 });

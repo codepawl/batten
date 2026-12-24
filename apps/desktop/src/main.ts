@@ -30,6 +30,7 @@ const WINDOW_CLOSE_CHANNEL = "batten:window-close";
 const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
 const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
+const SET_ZOOM_FACTOR_CHANNEL = "batten:set-zoom-factor";
 
 try {
   const enableCache = (
@@ -324,6 +325,15 @@ if (!hasLock) {
         (mainWindow.isMaximized() || mainWindow.isFullScreen()),
     ),
   );
+
+  ipcMain.handle(SET_ZOOM_FACTOR_CHANNEL, (_event, rawFactor: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return;
+    }
+    const numeric = typeof rawFactor === "number" && Number.isFinite(rawFactor) ? rawFactor : 1;
+    const clamped = Math.max(0.75, Math.min(1.5, Math.round(numeric * 100) / 100));
+    mainWindow.webContents.setZoomFactor(clamped);
+  });
 
   app.on("before-quit", (event) => {
     if (isQuitting && daemonHandle === null) {

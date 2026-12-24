@@ -87,6 +87,7 @@ export function buildEffortWaveCells(
   }
 
   const energy = clamp01((clampedProgress - 0.05) / 0.95);
+  const ceilingScale = 0.26 + Math.pow(energy, 0.95) * 0.78;
   const thumbCenterX = fillEdgeX - THUMB_DIAMETER_PX / 2;
   const thumbCenterY = TRACK_HEIGHT_PX / 2;
   const visibleSpan = Math.max(THUMB_DIAMETER_PX, thumbCenterX - THUMB_RADIUS_PX);
@@ -101,9 +102,9 @@ export function buildEffortWaveCells(
     }
     const globalX = clamp01(centerX / safeWidth);
     const localX = clamp01(centerX / visibleSpan);
-    const waveRise = Math.pow(localX, 1.45 - energy * 0.4);
-    const waveOscillation = Math.sin(globalX * Math.PI * 2.5 + 0.3) * 0.14 * localX;
-    const waveCrest = clamp01(waveRise * (0.48 + energy * 0.62) + waveOscillation);
+    const waveRise = Math.pow(localX, 1.3 - energy * 0.22);
+    const waveOscillation = Math.sin(globalX * Math.PI * 2.5 + 0.3) * 0.06 * ceilingScale * localX;
+    const localCrest = clamp01((0.2 + 0.8 * waveRise) * ceilingScale + waveOscillation);
 
     for (let row = 0; row <= rows; row += 1) {
       const centerY = 2 + row * GRID_PITCH_PX;
@@ -114,8 +115,13 @@ export function buildEffortWaveCells(
         continue;
       }
       const fromBottom = 1 - centerY / TRACK_HEIGHT_PX;
-      const band = clamp01((waveCrest - fromBottom + 0.26) / 0.54);
-      const density = clamp01(band * (0.1 + 0.9 * waveRise) * (0.58 + energy * 0.54));
+      if (fromBottom > localCrest) {
+        continue;
+      }
+      const normalizedHeight = localCrest > 0.001 ? fromBottom / localCrest : 1;
+      const verticalFade = Math.pow(clamp01(1 - normalizedHeight * 0.72), 0.62);
+      const horizontalGain = 0.24 + 0.76 * Math.pow(localX, 0.88);
+      const density = clamp01(verticalFade * horizontalGain * (0.6 + energy * 0.54));
       const bayerRow = BAYER_4X4[row & 3]!;
       const bayerThreshold = (bayerRow[col & 3]! + 0.5) / 16;
 
@@ -125,7 +131,7 @@ export function buildEffortWaveCells(
 
       const size = Number((1.45 + density * 0.92).toFixed(2));
       const opacity = Number(Math.min(0.96, 0.28 + density * 0.66).toFixed(2));
-      const warmThreshold = 0.68 - Math.max(0, clampedProgress - 0.72) * 0.64;
+      const warmThreshold = 0.58 - Math.max(0, clampedProgress - 0.72) * 0.52;
       const tone: "fg" | "warm" =
         clampedProgress >= 0.72 && globalX > 0.54 && density > warmThreshold ? "warm" : "fg";
 

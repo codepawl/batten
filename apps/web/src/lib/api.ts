@@ -12,6 +12,7 @@ import type {
   HealthResponse,
   LiveDiffResponse,
   McpDriftResponse,
+  McpProbeResult,
   PermissionRulesReport,
   ProjectConfig,
   ProjectInspection,
@@ -181,6 +182,54 @@ export function syncMcp(dryRun: boolean, pruneExtra = false): Promise<{ results:
   return requestJson("/api/mcp/sync", {
     method: "POST",
     body: JSON.stringify({ dryRun, pruneExtra }),
+  });
+}
+
+export function upsertMcpServer(input: {
+  name: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  enabled?: boolean;
+}): Promise<{ report: McpDriftResponse["report"] }> {
+  return requestJson("/api/mcp/servers", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function patchMcpServer(
+  serverName: string,
+  patch: {
+    command?: string;
+    args?: string[];
+    url?: string;
+    env?: Record<string, string>;
+    enabled?: boolean;
+  },
+): Promise<{ report: McpDriftResponse["report"] }> {
+  return requestJson(`/api/mcp/servers/${encodeURIComponent(serverName)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteMcpServer(
+  serverName: string,
+): Promise<{ removed: boolean; report: McpDriftResponse["report"] }> {
+  return requestJson(`/api/mcp/servers/${encodeURIComponent(serverName)}`, {
+    method: "DELETE",
+  });
+}
+
+export function reloadMcpServers(input?: {
+  serverName?: string;
+  probe?: boolean;
+}): Promise<{ ok: boolean; report: McpDriftResponse["report"]; probe: McpProbeResult | null }> {
+  return requestJson("/api/mcp/reload", {
+    method: "POST",
+    body: JSON.stringify(input ?? {}),
   });
 }
 

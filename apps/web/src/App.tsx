@@ -33,6 +33,7 @@ declare global {
       isWindowMaximized?: () => Promise<boolean>;
       onWindowMaximizedChange?: (callback: (maximized: boolean) => void) => () => void;
       onAppNavigate?: (callback: (delta: -1 | 1) => void) => () => void;
+      setZoomFactor?: (factor: number) => Promise<void>;
     };
   }
 }
@@ -153,6 +154,21 @@ export function App() {
             defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
           });
         }
+        return;
+      }
+      if (matchesKeyboardEvent(event, resolveShortcut("zoomIn", bindings))) {
+        event.preventDefault();
+        void battenStore.adjustUiZoom(1);
+        return;
+      }
+      if (matchesKeyboardEvent(event, resolveShortcut("zoomOut", bindings))) {
+        event.preventDefault();
+        void battenStore.adjustUiZoom(-1);
+        return;
+      }
+      if (matchesKeyboardEvent(event, resolveShortcut("zoomReset", bindings))) {
+        event.preventDefault();
+        void battenStore.adjustUiZoom(0);
         return;
       }
       if (matchesKeyboardEvent(event, resolveShortcut("newThread", bindings))) {

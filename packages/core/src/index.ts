@@ -107,10 +107,13 @@ export {
 } from "./workspace-manager";
 export {
   checkMcpDrift,
+  deleteCanonicalMcpServer,
   importExternalMcpServers,
   loadMcpConfigFile,
   McpServerConfigSchema,
+  setCanonicalMcpServerEnabled,
   syncMcpTargets,
+  upsertCanonicalMcpServer,
   type McpDriftReport,
   type McpImportResult,
   type McpServerConfig,

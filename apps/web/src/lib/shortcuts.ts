@@ -48,6 +48,27 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultCombo: DEFAULT_KEYBINDINGS.toggleSidebar,
   },
   {
+    id: "zoomIn",
+    label: "Zoom in",
+    description: "Increase interface zoom level",
+    category: "navigation",
+    defaultCombo: DEFAULT_KEYBINDINGS.zoomIn,
+  },
+  {
+    id: "zoomOut",
+    label: "Zoom out",
+    description: "Decrease interface zoom level",
+    category: "navigation",
+    defaultCombo: DEFAULT_KEYBINDINGS.zoomOut,
+  },
+  {
+    id: "zoomReset",
+    label: "Reset zoom",
+    description: "Reset interface zoom back to 100%",
+    category: "navigation",
+    defaultCombo: DEFAULT_KEYBINDINGS.zoomReset,
+  },
+  {
     id: "toggleInspector",
     label: "Toggle inspector",
     description: "Show or hide diffs, checks, and traces",
@@ -70,6 +91,9 @@ const CODE_TO_KEY: Record<string, string> = {
   Backquote: "`",
   Minus: "-",
   Equal: "=",
+  NumpadAdd: "=",
+  NumpadSubtract: "-",
+  Numpad0: "0",
   BracketLeft: "[",
   BracketRight: "]",
   Semicolon: ";",
@@ -228,7 +252,9 @@ export function matchesKeyboardEvent(
   if (event.altKey !== parsed.alt) {
     return false;
   }
-  if (event.shiftKey !== parsed.shift) {
+  const allowShiftPlus =
+    parsed.key === "=" && !parsed.shift && event.shiftKey && event.key === "+";
+  if (event.shiftKey !== parsed.shift && !allowShiftPlus) {
     return false;
   }
   return keyTokenFromEvent(event) === parsed.key;

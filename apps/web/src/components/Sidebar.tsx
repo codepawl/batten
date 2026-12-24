@@ -1,7 +1,20 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { attachDismissHandlers } from "../lib/dismiss";
+import {
+  countActiveSidebarFilters,
+  DEFAULT_SIDEBAR_FILTER_STATE,
+  filterAndSortThreads,
+  sortProjectGroups,
+  type DropInsertPosition,
+  type SidebarFilterState,
+  type SidebarScopeFilter,
+  type SidebarSortMode,
+  type SidebarStatusFilter,
+} from "../lib/sidebar-list";
 import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo, resolveModelBrand, type ProviderBrand } from "./ProviderLogo";
+import { SelectControl } from "./SelectControl";
 import {
   ArchiveIcon,
   BellIcon,
@@ -16,6 +29,7 @@ import {
   PinIcon,
   PlugIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
   ShieldIcon,
   SlidersIcon,
@@ -66,10 +80,73 @@ function formatRelativeTime(iso: string, nowMs: number): string {
   return `${weeksAgo}w`;
 }
 
+interface DragPayload {
+  kind: "thread" | "project";
+  id: string;
+  groupKey: string;
+}
+
+interface DropIndicator {
+  kind: "thread" | "project" | "group";
+  id: string;
+  position: DropInsertPosition;
+}
+
+const GENERAL_GROUP_KEY = "__general__";
+
 export function Sidebar() {
   const [collapsedProjects, setCollapsedProjects] = createSignal<Record<string, boolean>>({});
   const [expandedThreads, setExpandedThreads] = createSignal<Record<string, boolean>>({});
   const [nowMs, setNowMs] = createSignal(Date.now());
+  const [sidebarFilterOpen, setSidebarFilterOpen] = createSignal(false);
+  const [sidebarFilter, setSidebarFilter] = createSignal<SidebarFilterState>(
+    DEFAULT_SIDEBAR_FILTER_STATE,
+  );
+  const [dragPayload, setDragPayload] = createSignal<DragPayload | null>(null);
+  const [dropIndicator, setDropIndicator] = createSignal<DropIndicator | null>(null);
+  let sidebarFilterButtonRef: HTMLButtonElement | undefined;
+  let sidebarFilterPopoverRef: HTMLDivElement | undefined;
+  let sidebarFilterSearchRef: HTMLInputElement | undefined;
+
+  const activeSidebarFilterCount = createMemo(() =>
+    countActiveSidebarFilters(sidebarFilter()),
+  );
+
+  const updateSidebarFilter = (patch: Partial<SidebarFilterState>) => {
+    setSidebarFilter((current) => ({ ...current, ...patch }));
+  };
+
+  const resetSidebarFilter = () => {
+    setSidebarFilter(DEFAULT_SIDEBAR_FILTER_STATE);
+  };
+
+  createEffect(() => {
+    if (!sidebarFilterOpen()) {
+      return;
+    }
+    queueMicrotask(() => {
+      sidebarFilterSearchRef?.focus();
+    });
+    const cleanup = attachDismissHandlers(
+      () => [sidebarFilterPopoverRef, sidebarFilterButtonRef],
+      () => setSidebarFilterOpen(false),
+    );
+    onCleanup(cleanup);
+  });
+
+  const clearDragState = () => {
+    setDragPayload(null);
+    setDropIndicator(null);
+  };
+
+  const computeInsertPosition = (event: DragEvent): DropInsertPosition => {
+    const currentTarget = event.currentTarget as HTMLElement | null;
+    if (!currentTarget) {
+      return "before";
+    }
+    const rect = currentTarget.getBoundingClientRect();
+    return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+  };
 
   const relativeTimeTimer = setInterval(() => {
     if (!document.hidden) {
@@ -91,18 +168,25 @@ export function Sidebar() {
     battenStore.state.threads.filter((thread) => !thread.archived),
   );
 
-  const generalThreads = createMemo<ThreadRecord[]>(() =>
-    visibleThreads()
-      .filter((thread) => battenStore.isScratchDirectory(thread.workingDirectory))
-      .sort((left, right) => {
-        if (Boolean(left.pinned) === Boolean(right.pinned)) {
-          return 0;
-        }
-        return left.pinned ? -1 : 1;
-      }),
-  );
+  const generalThreads = createMemo<ThreadRecord[]>(() => {
+    const filter = sidebarFilter();
+    if (filter.scope === "projects") {
+      return [];
+    }
+    const base = visibleThreads().filter((thread) =>
+      battenStore.isScratchDirectory(thread.workingDirectory),
+    );
+    return filterAndSortThreads(base, filter, {
+      orderIds: battenStore.state.threadOrderByGroup[GENERAL_GROUP_KEY] ?? [],
+      statusById: (threadId) => threadStatus(threadId),
+    });
+  });
 
   const projectGroups = createMemo<ProjectGroup[]>(() => {
+    const filter = sidebarFilter();
+    if (filter.scope === "conversations") {
+      return [];
+    }
     const groups = new Map<string, ProjectGroup>();
     for (const thread of visibleThreads()) {
       if (battenStore.isScratchDirectory(thread.workingDirectory)) {
@@ -122,20 +206,57 @@ export function Sidebar() {
         });
       }
     }
-    const pinnedSet = new Set(battenStore.state.pinnedProjectKeys);
-    return Array.from(groups.values()).sort((left, right) => {
-      const leftPinned = pinnedSet.has(left.key);
-      const rightPinned = pinnedSet.has(right.key);
-      if (leftPinned === rightPinned) {
-        return 0;
+    const filteredGroups: ProjectGroup[] = [];
+    const hasNarrowingFilter =
+      filter.query.trim().length > 0 || filter.status !== "all";
+    for (const group of groups.values()) {
+      const sortedThreads = filterAndSortThreads(group.threads, filter, {
+        orderIds: battenStore.state.threadOrderByGroup[group.key] ?? [],
+        statusById: (threadId) => threadStatus(threadId),
+      });
+      if (hasNarrowingFilter && sortedThreads.length === 0) {
+        continue;
       }
-      return leftPinned ? -1 : 1;
+      filteredGroups.push({ ...group, threads: sortedThreads });
+    }
+    return sortProjectGroups(filteredGroups, filter, {
+      projectOrder: battenStore.state.projectOrder,
+      pinnedProjectKeys: battenStore.state.pinnedProjectKeys,
     });
+  });
+
+  const showProjectsSection = createMemo(() => {
+    const filter = sidebarFilter();
+    if (filter.scope === "conversations") {
+      return false;
+    }
+    if (filter.query.trim().length > 0 || filter.status !== "all") {
+      return projectGroups().length > 0;
+    }
+    return projectGroups().length > 0 || generalThreads().length === 0;
+  });
+
+  const showConversationsSection = createMemo(() => {
+    const filter = sidebarFilter();
+    if (filter.scope === "projects") {
+      return false;
+    }
+    if (filter.query.trim().length > 0 || filter.status !== "all") {
+      return generalThreads().length > 0;
+    }
+    return true;
   });
 
   const renderThreadRow = (
     thread: ThreadRecord,
-    options: { indented: boolean; projectLabel: string; isGeneral: boolean },
+    options: {
+      indented: boolean;
+      projectLabel: string;
+      isGeneral: boolean;
+      groupKey: string;
+      targetDirectory: string;
+      groupThreadIds: readonly string[];
+    },
   ) => {
     const branches = createMemo(() => battenStore.state.branchesByThread[thread.id] ?? []);
     const childBranches = createMemo(() =>
@@ -148,11 +269,88 @@ export function Sidebar() {
     const isThreadMenuOpen = () =>
       battenStore.state.contextMenu?.kind === "thread" &&
       battenStore.state.contextMenu?.threadId === thread.id;
+    const isDragging = () =>
+      dragPayload()?.kind === "thread" && dragPayload()?.id === thread.id;
+    const dropSide = () => {
+      const indicator = dropIndicator();
+      if (!indicator || indicator.kind !== "thread" || indicator.id !== thread.id) {
+        return null;
+      }
+      return indicator.position;
+    };
 
     return (
       <>
         <div
-          class={`group w-full rounded-control flex items-center justify-between transition-colors ${
+          draggable={true}
+          onDragStart={(event) => {
+            setDragPayload({
+              kind: "thread",
+              id: thread.id,
+              groupKey: options.groupKey,
+            });
+            event.dataTransfer?.setData("text/plain", thread.id);
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = "move";
+            }
+          }}
+          onDragEnd={clearDragState}
+          onDragOver={(event) => {
+            const payload = dragPayload();
+            if (!payload || payload.kind !== "thread" || payload.id === thread.id) {
+              return;
+            }
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = "move";
+            }
+            setDropIndicator({
+              kind: "thread",
+              id: thread.id,
+              position: computeInsertPosition(event),
+            });
+          }}
+          onDragLeave={() => {
+            const indicator = dropIndicator();
+            if (indicator?.kind === "thread" && indicator.id === thread.id) {
+              setDropIndicator(null);
+            }
+          }}
+          onDrop={(event) => {
+            const payload = dragPayload();
+            if (!payload || payload.kind !== "thread" || payload.id === thread.id) {
+              clearDragState();
+              return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            const position = computeInsertPosition(event);
+            clearDragState();
+            if (sidebarFilter().sort !== "manual") {
+              updateSidebarFilter({ sort: "manual" });
+            }
+            if (payload.groupKey === options.groupKey) {
+              battenStore.reorderThreadsInGroup(
+                options.groupKey,
+                options.groupThreadIds,
+                payload.id,
+                thread.id,
+                position,
+              );
+            } else {
+              void battenStore.moveThreadToGroup(
+                payload.id,
+                options.targetDirectory,
+                options.groupKey,
+                options.groupThreadIds,
+                thread.id,
+                position,
+              );
+            }
+          }}
+          class={`group relative w-full rounded-control flex items-center justify-between transition-colors ${
+            isDragging() ? "opacity-40" : ""
+          } ${
             isActive() || isThreadMenuOpen()
               ? "bg-surface-hover text-fg font-medium"
               : "text-fg hover:bg-surface-hover"
@@ -170,6 +368,18 @@ export function Sidebar() {
             });
           }}
         >
+          <Show when={dropSide() === "before"}>
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-x-1.5 top-0 h-[2px] rounded-pill bg-fg/70 z-10"
+            />
+          </Show>
+          <Show when={dropSide() === "after"}>
+            <span
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-x-1.5 bottom-0 h-[2px] rounded-pill bg-fg/70 z-10"
+            />
+          </Show>
           <button
             type="button"
             onClick={() => void battenStore.openThread(thread.id)}
@@ -306,9 +516,9 @@ export function Sidebar() {
     setExpandedThreads((previous) => ({ ...previous, [threadId]: !previous[threadId] }));
   };
 
-  const threadStatus = (
+  function threadStatus(
     threadId: string,
-  ): "running" | "error" | "attention" | "done" | "idle" => {
+  ): "running" | "error" | "attention" | "done" | "idle" {
     if (battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId)) {
       return "attention";
     }
@@ -325,7 +535,7 @@ export function Sidebar() {
       return "done";
     }
     return "idle";
-  };
+  }
 
   const runningThreadBrand = (threadId: string): ProviderBrand => {
     const live = battenStore.state.streamingTurn;
@@ -466,18 +676,160 @@ export function Sidebar() {
           when={battenStore.state.view === "settings"}
           fallback={
             <div class="flex-1 flex flex-col justify-between min-h-0">
-              <div class="flex-1 overflow-y-auto flex flex-col gap-6">
-                <button
-                  type="button"
-                  onClick={() => battenStore.openNewThread()}
-                  class="w-full h-9 rounded-pill bg-action text-action-fg text-[13px] font-medium flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity shrink-0"
-                >
-                  <PlusIcon class="w-3.5 h-3.5" />
-                  <span>New thread</span>
-                </button>
+              <div class="flex-1 overflow-y-auto flex flex-col gap-5">
+                <div class="flex items-center gap-1.5 shrink-0 relative">
+                  <button
+                    type="button"
+                    onClick={() => battenStore.openNewThread()}
+                    class="flex-1 min-w-0 h-9 rounded-pill bg-action text-action-fg text-[13px] font-medium flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity"
+                  >
+                    <PlusIcon class="w-3.5 h-3.5" />
+                    <span>New thread</span>
+                  </button>
+                  <button
+                    ref={sidebarFilterButtonRef}
+                    type="button"
+                    aria-label="Filter and sort threads"
+                    aria-expanded={sidebarFilterOpen()}
+                    aria-haspopup="true"
+                    title="Sort & filter"
+                    onClick={() => setSidebarFilterOpen(!sidebarFilterOpen())}
+                    class={`h-9 min-w-[36px] px-2 rounded-pill flex items-center justify-center gap-1 text-[12px] font-medium transition-colors shrink-0 ${
+                      sidebarFilterOpen() || activeSidebarFilterCount() > 0
+                        ? "bg-action text-action-fg"
+                        : "text-muted hover:text-fg hover:bg-surface-hover"
+                    }`}
+                  >
+                    <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
+                    <Show when={activeSidebarFilterCount() > 0}>
+                      <span class="text-[11px] tabular-nums">{activeSidebarFilterCount()}</span>
+                    </Show>
+                  </button>
+
+                  <Show when={sidebarFilterOpen()}>
+                    <div
+                      ref={sidebarFilterPopoverRef}
+                      role="dialog"
+                      aria-label="Sort and filter sidebar"
+                      class="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-card border border-line bg-surface shadow-glass p-3 flex flex-col gap-3"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[12px] font-medium text-fg">Sort &amp; filter</span>
+                        <Show when={activeSidebarFilterCount() > 0}>
+                          <button
+                            type="button"
+                            onClick={() => resetSidebarFilter()}
+                            class="text-[11.5px] font-medium text-muted hover:text-fg transition-colors"
+                          >
+                            Reset
+                          </button>
+                        </Show>
+                      </div>
+
+                      <div class="h-8 rounded-control border border-line bg-surface px-2.5 flex items-center gap-1.5 focus-within:border-fg">
+                        <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                        <input
+                          ref={sidebarFilterSearchRef}
+                          type="text"
+                          value={sidebarFilter().query}
+                          onInput={(event) =>
+                            updateSidebarFilter({ query: event.currentTarget.value })
+                          }
+                          placeholder="Filter threads..."
+                          aria-label="Filter threads by title"
+                          class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none"
+                        />
+                      </div>
+
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11.5px] text-muted">Sort</span>
+                        <SelectControl
+                          ariaLabel="Sort sidebar threads"
+                          value={sidebarFilter().sort}
+                          onChange={(value) =>
+                            updateSidebarFilter({ sort: value as SidebarSortMode })
+                          }
+                          options={[
+                            { value: "manual", label: "Manual" },
+                            { value: "recent", label: "Recent" },
+                            { value: "oldest", label: "Oldest" },
+                            { value: "name", label: "A-Z" },
+                            { value: "status", label: "Status" },
+                          ]}
+                        />
+                      </div>
+
+                      <div class="flex flex-col gap-1.5">
+                        <span class="text-[11.5px] text-muted">Scope</span>
+                        <div class="flex flex-wrap gap-1">
+                          {(
+                            [
+                              { value: "all", label: "All" },
+                              { value: "projects", label: "Projects" },
+                              { value: "conversations", label: "Chats" },
+                            ] as Array<{ value: SidebarScopeFilter; label: string }>
+                          ).map((choice) => (
+                            <button
+                              type="button"
+                              aria-pressed={sidebarFilter().scope === choice.value}
+                              onClick={() => updateSidebarFilter({ scope: choice.value })}
+                              class={`h-6 px-2.5 rounded-pill text-[11.5px] font-medium transition-colors ${
+                                sidebarFilter().scope === choice.value
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                              }`}
+                            >
+                              {choice.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div class="flex flex-col gap-1.5">
+                        <span class="text-[11.5px] text-muted">Status</span>
+                        <div class="flex flex-wrap gap-1">
+                          {(
+                            [
+                              { value: "all", label: "All" },
+                              { value: "active", label: "Running" },
+                              { value: "pinned", label: "Pinned" },
+                              { value: "attention", label: "Attention" },
+                            ] as Array<{ value: SidebarStatusFilter; label: string }>
+                          ).map((choice) => (
+                            <button
+                              type="button"
+                              aria-pressed={sidebarFilter().status === choice.value}
+                              onClick={() => updateSidebarFilter({ status: choice.value })}
+                              class={`h-6 px-2.5 rounded-pill text-[11.5px] font-medium transition-colors ${
+                                sidebarFilter().status === choice.value
+                                  ? "bg-action text-action-fg"
+                                  : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                              }`}
+                            >
+                              {choice.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </Show>
+                </div>
 
                 <div class="flex flex-col gap-5">
-                  <Show when={projectGroups().length > 0 || generalThreads().length === 0}>
+                  <Show when={!showProjectsSection() && !showConversationsSection()}>
+                    <div class="px-2 py-4 flex flex-col items-start gap-1.5 text-[12px] text-muted">
+                      <span>No matching threads</span>
+                      <button
+                        type="button"
+                        onClick={() => resetSidebarFilter()}
+                        class="text-fg hover:underline font-medium"
+                      >
+                        Reset filters
+                      </button>
+                    </div>
+                  </Show>
+
+                  <Show when={showProjectsSection()}>
                     <div class="flex flex-col gap-1">
                       <div class="px-2 py-1 flex items-center justify-between">
                         <span class="text-[11px] font-medium text-muted tracking-wide">Projects</span>
@@ -505,9 +857,103 @@ export function Sidebar() {
                             const isProjectMenuOpen = () =>
                               battenStore.state.contextMenu?.kind === "project" &&
                               battenStore.state.contextMenu?.projectKey === group.key;
+                            const isProjectDragging = () =>
+                              dragPayload()?.kind === "project" && dragPayload()?.id === group.key;
+                            const projectDropSide = () => {
+                              const indicator = dropIndicator();
+                              if (!indicator || indicator.kind !== "project" || indicator.id !== group.key) {
+                                return null;
+                              }
+                              return indicator.position;
+                            };
+                            const isThreadDropTarget = () => {
+                              const indicator = dropIndicator();
+                              return Boolean(
+                                indicator &&
+                                  indicator.kind === "group" &&
+                                  indicator.id === group.key,
+                              );
+                            };
+                            const groupThreadIds = () => group.threads.map((entry) => entry.id);
                             return (
                               <div class="flex flex-col gap-0.5">
                                 <div
+                                  draggable={true}
+                                  onDragStart={(event) => {
+                                    setDragPayload({
+                                      kind: "project",
+                                      id: group.key,
+                                      groupKey: group.key,
+                                    });
+                                    event.dataTransfer?.setData("text/plain", group.key);
+                                    if (event.dataTransfer) {
+                                      event.dataTransfer.effectAllowed = "move";
+                                    }
+                                  }}
+                                  onDragEnd={clearDragState}
+                                  onDragOver={(event) => {
+                                    const payload = dragPayload();
+                                    if (!payload) {
+                                      return;
+                                    }
+                                    if (payload.kind === "project" && payload.id !== group.key) {
+                                      event.preventDefault();
+                                      setDropIndicator({
+                                        kind: "project",
+                                        id: group.key,
+                                        position: computeInsertPosition(event),
+                                      });
+                                    } else if (payload.kind === "thread" && payload.groupKey !== group.key) {
+                                      event.preventDefault();
+                                      setDropIndicator({
+                                        kind: "group",
+                                        id: group.key,
+                                        position: "before",
+                                      });
+                                    }
+                                  }}
+                                  onDragLeave={() => {
+                                    const indicator = dropIndicator();
+                                    if (
+                                      indicator &&
+                                      (indicator.kind === "project" || indicator.kind === "group") &&
+                                      indicator.id === group.key
+                                    ) {
+                                      setDropIndicator(null);
+                                    }
+                                  }}
+                                  onDrop={(event) => {
+                                    const payload = dragPayload();
+                                    if (!payload) {
+                                      clearDragState();
+                                      return;
+                                    }
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    const position = computeInsertPosition(event);
+                                    clearDragState();
+                                    if (payload.kind === "project" && payload.id !== group.key) {
+                                      if (sidebarFilter().sort !== "manual") {
+                                        updateSidebarFilter({ sort: "manual" });
+                                      }
+                                      battenStore.reorderProjects(
+                                        projectGroups().map((entry) => entry.key),
+                                        payload.id,
+                                        group.key,
+                                        position,
+                                      );
+                                    } else if (payload.kind === "thread" && payload.groupKey !== group.key) {
+                                      if (sidebarFilter().sort !== "manual") {
+                                        updateSidebarFilter({ sort: "manual" });
+                                      }
+                                      void battenStore.moveThreadToGroup(
+                                        payload.id,
+                                        group.directory,
+                                        group.key,
+                                        groupThreadIds(),
+                                      );
+                                    }
+                                  }}
                                   onContextMenu={(event) => {
                                     event.preventDefault();
                                     battenStore.setState("contextMenu", {
@@ -520,12 +966,28 @@ export function Sidebar() {
                                       isGeneral: false,
                                     });
                                   }}
-                                  class={`group w-full rounded-control flex items-center justify-between transition-colors ${
-                                    isProjectMenuOpen()
-                                      ? "bg-surface-hover"
-                                      : "hover:bg-surface-hover"
+                                  class={`group relative w-full rounded-control flex items-center justify-between transition-colors ${
+                                    isProjectDragging() ? "opacity-40" : ""
+                                  } ${
+                                    isThreadDropTarget()
+                                      ? "ring-1 ring-fg/35 bg-surface-hover"
+                                      : isProjectMenuOpen()
+                                        ? "bg-surface-hover"
+                                        : "hover:bg-surface-hover"
                                   }`}
                                 >
+                                  <Show when={projectDropSide() === "before"}>
+                                    <span
+                                      aria-hidden="true"
+                                      class="pointer-events-none absolute inset-x-1.5 top-0 h-[2px] rounded-pill bg-fg/70 z-10"
+                                    />
+                                  </Show>
+                                  <Show when={projectDropSide() === "after"}>
+                                    <span
+                                      aria-hidden="true"
+                                      class="pointer-events-none absolute inset-x-1.5 bottom-0 h-[2px] rounded-pill bg-fg/70 z-10"
+                                    />
+                                  </Show>
                                   <button
                                     type="button"
                                     aria-expanded={!isCollapsed()}
@@ -609,6 +1071,9 @@ export function Sidebar() {
                                           indented: true,
                                           projectLabel: group.label,
                                           isGeneral: false,
+                                          groupKey: group.key,
+                                          targetDirectory: group.directory,
+                                          groupThreadIds: groupThreadIds(),
                                         })
                                       }
                                     </For>
@@ -622,40 +1087,86 @@ export function Sidebar() {
                     </div>
                   </Show>
 
-                  <div class="flex flex-col gap-1">
-                    <div class="px-2 py-1 flex items-center justify-between">
-                      <span class="text-[11px] font-medium text-muted tracking-wide">
-                        Conversations
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="New conversation"
-                        title="New conversation"
-                        onClick={() => battenStore.openNewThread("")}
-                        class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-                      >
-                        <PlusIcon class="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <Show
-                      when={generalThreads().length > 0}
-                      fallback={
-                        <div class="px-2 py-1.5 text-[12px] text-muted">No conversations yet</div>
-                      }
+                  <Show when={showConversationsSection()}>
+                    <div
+                      onDragOver={(event) => {
+                        const payload = dragPayload();
+                        if (payload?.kind === "thread" && payload.groupKey !== GENERAL_GROUP_KEY) {
+                          event.preventDefault();
+                          setDropIndicator({
+                            kind: "group",
+                            id: GENERAL_GROUP_KEY,
+                            position: "before",
+                          });
+                        }
+                      }}
+                      onDragLeave={() => {
+                        const indicator = dropIndicator();
+                        if (indicator?.kind === "group" && indicator.id === GENERAL_GROUP_KEY) {
+                          setDropIndicator(null);
+                        }
+                      }}
+                      onDrop={(event) => {
+                        const payload = dragPayload();
+                        if (!payload || payload.kind !== "thread" || payload.groupKey === GENERAL_GROUP_KEY) {
+                          clearDragState();
+                          return;
+                        }
+                        event.preventDefault();
+                        clearDragState();
+                        if (sidebarFilter().sort !== "manual") {
+                          updateSidebarFilter({ sort: "manual" });
+                        }
+                        void battenStore.moveThreadToGroup(
+                          payload.id,
+                          "",
+                          GENERAL_GROUP_KEY,
+                          generalThreads().map((entry) => entry.id),
+                        );
+                      }}
+                      class={`flex flex-col gap-1 rounded-control transition-colors ${
+                        dropIndicator()?.kind === "group" && dropIndicator()?.id === GENERAL_GROUP_KEY
+                          ? "ring-1 ring-fg/35 bg-surface-hover/50"
+                          : ""
+                      }`}
                     >
-                      <div class="flex flex-col gap-0.5">
-                        <For each={generalThreads()}>
-                          {(thread) =>
-                            renderThreadRow(thread, {
-                              indented: false,
-                              projectLabel: "Conversations",
-                              isGeneral: true,
-                            })
-                          }
-                        </For>
+                      <div class="px-2 py-1 flex items-center justify-between">
+                        <span class="text-[11px] font-medium text-muted tracking-wide">
+                          Conversations
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="New conversation"
+                          title="New conversation"
+                          onClick={() => battenStore.openNewThread("")}
+                          class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                        >
+                          <PlusIcon class="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                    </Show>
-                  </div>
+                      <Show
+                        when={generalThreads().length > 0}
+                        fallback={
+                          <div class="px-2 py-1.5 text-[12px] text-muted">No conversations yet</div>
+                        }
+                      >
+                        <div class="flex flex-col gap-0.5">
+                          <For each={generalThreads()}>
+                            {(thread) =>
+                              renderThreadRow(thread, {
+                                indented: false,
+                                projectLabel: "Conversations",
+                                isGeneral: true,
+                                groupKey: GENERAL_GROUP_KEY,
+                                targetDirectory: "",
+                                groupThreadIds: generalThreads().map((entry) => entry.id),
+                              })
+                            }
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </div>
 

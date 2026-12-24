@@ -1,15 +1,31 @@
 import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import {
+  deleteMcpServer,
   fetchEnvironments,
   fetchPermissionRules,
   importExternalMcp,
+  patchMcpServer,
+  reloadMcpServers,
   revokeAlwaysAllowRule,
   saveProvider,
   saveProviderSecret,
   syncMcp,
   testProvider,
+  upsertMcpServer,
 } from "../lib/api";
+import {
+  formatCompactMcpCommand,
+  resolveMcpClientBrand,
+  resolveMcpServerCategory,
+} from "../lib/mcp-format";
+import {
+  clampUiZoom,
+  formatUiZoomPercent,
+  UI_ZOOM_MAX,
+  UI_ZOOM_MIN,
+  UI_ZOOM_PRESETS,
+} from "../lib/ui-zoom";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
 import {
   DEFAULT_PROVIDER_FILTER_STATE,
@@ -32,6 +48,8 @@ import {
 import type {
   EnvironmentReport,
   ExecutionMode,
+  McpProbeResult,
+  McpUnifiedServerEntry,
   PermissionRulesReport,
   ProviderQuotaSnapshot,
   QuotaBucket,
@@ -42,15 +60,26 @@ import type {
 } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
+  AlertTriangleIcon,
+  BattenMarkIcon,
+  ChatIcon,
+  CheckCircleIcon,
   CheckIcon,
   CloseIcon,
   CopyIcon,
   EditIcon,
   ExternalIcon,
+  FolderIcon,
+  GitBranchIcon,
+  GlobeIcon,
+  ImageIcon,
+  ModelCubeIcon,
+  PlugIcon,
   PlusIcon,
   RetryIcon,
   SearchIcon,
   SlidersIcon,
+  TerminalIcon,
   TrashIcon,
   UndoIcon,
 } from "./Icons";
@@ -441,6 +470,20 @@ export function SettingsView() {
   const [saving, setSaving] = createSignal(false);
   const [syncingMcp, setSyncingMcp] = createSignal(false);
   const [importingMcp, setImportingMcp] = createSignal(false);
+  const [reloadingMcp, setReloadingMcp] = createSignal(false);
+  const [probingMcpServer, setProbingMcpServer] = createSignal<string | null>(null);
+  const [mcpProbeByServer, setMcpProbeByServer] = createSignal<Record<string, McpProbeResult>>({});
+  const [mcpModalOpen, setMcpModalOpen] = createSignal(false);
+  const [editingMcpName, setEditingMcpName] = createSignal<string | null>(null);
+  const [mcpFormName, setMcpFormName] = createSignal("");
+  const [mcpFormTransport, setMcpFormTransport] = createSignal<"stdio" | "http">("stdio");
+  const [mcpFormCommand, setMcpFormCommand] = createSignal("");
+  const [mcpFormArgs, setMcpFormArgs] = createSignal("");
+  const [mcpFormUrl, setMcpFormUrl] = createSignal("");
+  const [mcpFormEnv, setMcpFormEnv] = createSignal("");
+  const [mcpFormEnabled, setMcpFormEnabled] = createSignal(true);
+  const [mcpFormError, setMcpFormError] = createSignal<string | null>(null);
+  const [savingMcp, setSavingMcp] = createSignal(false);
   const [permissionRules, setPermissionRules] = createSignal<PermissionRulesReport | null>(null);
   const [permissionsLoading, setPermissionsLoading] = createSignal(false);
   const [environmentReport, setEnvironmentReport] = createSignal<EnvironmentReport | null>(null);
@@ -461,6 +504,8 @@ export function SettingsView() {
 
   let scrollContainerRef: HTMLElement | undefined;
   let providerDialogRef: HTMLDialogElement | undefined;
+  let mcpDialogRef: HTMLDialogElement | undefined;
+  let mcpNameInputRef: HTMLInputElement | undefined;
   let providerNameInputRef: HTMLInputElement | undefined;
   let manualFolderInputRef: HTMLInputElement | undefined;
   let providerFilterButtonRef: HTMLButtonElement | undefined;
@@ -838,6 +883,185 @@ export function SettingsView() {
     }
   };
 
+  const handleReloadMcp = async (serverName?: string, probe = false) => {
+    if (serverName) {
+      setProbingMcpServer(serverName);
+    } else {
+      setReloadingMcp(true);
+    }
+    try {
+      const response = await reloadMcpServers({ serverName, probe });
+      battenStore.setState("mcpDrift", response.report);
+      if (response.probe && serverName) {
+        setMcpProbeByServer((previous) => ({ ...previous, [serverName]: response.probe! }));
+        battenStore.showToast(
+          response.probe.ok
+            ? `${serverName}: ${response.probe.toolCount} tool${response.probe.toolCount === 1 ? "" : "s"} ready`
+            : `${serverName}: ${response.probe.error ?? "Probe failed"}`,
+        );
+      } else {
+        battenStore.showToast("MCP config reloaded");
+      }
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "MCP reload failed");
+    } finally {
+      if (serverName) {
+        setProbingMcpServer(null);
+      } else {
+        setReloadingMcp(false);
+      }
+    }
+  };
+
+  const openAddMcpModal = () => {
+    setEditingMcpName(null);
+    setMcpFormName("");
+    setMcpFormTransport("stdio");
+    setMcpFormCommand("");
+    setMcpFormArgs("");
+    setMcpFormUrl("");
+    setMcpFormEnv("");
+    setMcpFormEnabled(true);
+    setMcpFormError(null);
+    setMcpModalOpen(true);
+  };
+
+  const openEditMcpModal = (entry: McpUnifiedServerEntry) => {
+    setEditingMcpName(entry.inCanonical ? entry.serverName : null);
+    setMcpFormName(entry.serverName);
+    setMcpFormTransport(entry.transport ?? (entry.url ? "http" : "stdio"));
+    setMcpFormCommand(entry.command ?? "");
+    setMcpFormArgs((entry.args ?? []).join(" "));
+    setMcpFormUrl(entry.url ?? "");
+    setMcpFormEnv("");
+    setMcpFormEnabled(entry.enabled !== false);
+    setMcpFormError(null);
+    setMcpModalOpen(true);
+  };
+
+  const closeMcpModal = () => {
+    setMcpModalOpen(false);
+    setMcpFormError(null);
+  };
+
+  const parseEnvLines = (raw: string): Record<string, string> => {
+    const env: Record<string, string> = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        continue;
+      }
+      const separatorIndex = trimmed.indexOf("=");
+      if (separatorIndex > 0) {
+        const key = trimmed.slice(0, separatorIndex).trim();
+        const value = trimmed.slice(separatorIndex + 1).trim();
+        if (key) {
+          env[key] = value;
+        }
+      }
+    }
+    return env;
+  };
+
+  const handleSaveMcp = async () => {
+    const cleanName = mcpFormName().trim();
+    if (!cleanName) {
+      setMcpFormError("Enter a server name.");
+      return;
+    }
+    const transport = mcpFormTransport();
+    const cleanCommand = mcpFormCommand().trim();
+    const cleanUrl = mcpFormUrl().trim();
+    if (transport === "stdio" && !cleanCommand) {
+      setMcpFormError("Enter a command to launch this MCP server.");
+      return;
+    }
+    if (transport === "http" && !cleanUrl) {
+      setMcpFormError("Enter a valid HTTP(S) URL.");
+      return;
+    }
+    const argsList = mcpFormArgs().trim().split(/\s+/).filter(Boolean);
+    const envMap = parseEnvLines(mcpFormEnv());
+    setMcpFormError(null);
+    setSavingMcp(true);
+    try {
+      const response = await upsertMcpServer({
+        name: cleanName,
+        ...(transport === "stdio"
+          ? { command: cleanCommand, args: argsList }
+          : { url: cleanUrl }),
+        ...(Object.keys(envMap).length > 0 ? { env: envMap } : {}),
+        enabled: mcpFormEnabled(),
+      });
+      battenStore.setState("mcpDrift", response.report);
+      battenStore.showToast(
+        editingMcpName() ? `Updated ${cleanName}` : `Added ${cleanName}`,
+      );
+      closeMcpModal();
+    } catch (error) {
+      setMcpFormError(error instanceof Error ? error.message : "Failed to save MCP server");
+    } finally {
+      setSavingMcp(false);
+    }
+  };
+
+  const handleToggleMcpEnabled = async (entry: McpUnifiedServerEntry) => {
+    const nextEnabled = entry.enabled === false;
+    try {
+      const response = await patchMcpServer(entry.serverName, { enabled: nextEnabled });
+      battenStore.setState("mcpDrift", response.report);
+      battenStore.showToast(`${entry.serverName} ${nextEnabled ? "enabled" : "disabled"}`);
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to update MCP server");
+    }
+  };
+
+  const handleDeleteMcp = (serverName: string) => {
+    battenStore.requestConfirmation({
+      title: `Remove "${serverName}"?`,
+      description: "Deletes this server entry from ~/.batten/mcp.json. External clients are left untouched until you sync.",
+      confirmLabel: "Remove",
+      tone: "danger",
+      onConfirm: async () => {
+        try {
+          const response = await deleteMcpServer(serverName);
+          battenStore.setState("mcpDrift", response.report);
+          battenStore.showToast(`Removed ${serverName}`);
+        } catch (error) {
+          battenStore.showToast(error instanceof Error ? error.message : "Failed to remove MCP server");
+        }
+      },
+    });
+  };
+
+  const renderMcpServerIcon = (serverName: string) => {
+    const category = resolveMcpServerCategory(serverName);
+    if (category === "browser") return <GlobeIcon class="w-4 h-4 text-fg shrink-0" />;
+    if (category === "git") return <GitBranchIcon class="w-4 h-4 text-fg shrink-0" />;
+    if (category === "workspace") return <FolderIcon class="w-4 h-4 text-fg shrink-0" />;
+    if (category === "social") return <ChatIcon class="w-4 h-4 text-fg shrink-0" />;
+    if (category === "terminal") return <TerminalIcon class="w-4 h-4 text-fg shrink-0" />;
+    if (category === "media") return <ImageIcon class="w-4 h-4 text-fg shrink-0" />;
+    if (category === "cube") return <ModelCubeIcon class="w-4 h-4 text-fg shrink-0" />;
+    return <PlugIcon class="w-4 h-4 text-fg shrink-0" />;
+  };
+
+  const renderMcpClientLogo = (sourceLabel: string, sizeClass = "w-3.5 h-3.5") => {
+    const brand = resolveMcpClientBrand(sourceLabel);
+    if (brand === "batten") {
+      return <BattenMarkIcon class={`${sizeClass} text-fg shrink-0`} />;
+    }
+    if (brand === "antigravity" || brand === "openai" || brand === "claude") {
+      return (
+        <ProviderLogo
+          brand={brand}
+          class={`${sizeClass} text-muted shrink-0`}
+        />
+      );
+    }
+    return <PlugIcon class={`${sizeClass} text-muted shrink-0`} />;
+  };
+
   const refreshPermissions = async () => {
     setPermissionsLoading(true);
     try {
@@ -1040,6 +1264,30 @@ export function SettingsView() {
       return;
     }
     const cleanup = attachDialogBackdropDismiss(providerDialogRef, closeProviderModal);
+    onCleanup(cleanup);
+  });
+
+  createEffect(() => {
+    if (!mcpDialogRef) {
+      return;
+    }
+    if (mcpModalOpen()) {
+      if (!mcpDialogRef.open) {
+        mcpDialogRef.showModal();
+      }
+      queueMicrotask(() => {
+        mcpNameInputRef?.focus();
+      });
+    } else if (mcpDialogRef.open) {
+      mcpDialogRef.close();
+    }
+  });
+
+  createEffect(() => {
+    if (!mcpDialogRef || !mcpModalOpen()) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(mcpDialogRef, closeMcpModal);
     onCleanup(cleanup);
   });
 
@@ -2068,46 +2316,31 @@ export function SettingsView() {
         </Show>
 
         <Show when={battenStore.state.settingsTab === "mcp"}>
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <div class="flex flex-col gap-1">
+          <div class="flex items-start justify-between gap-4">
+            <div class="flex flex-col gap-1 min-w-0 flex-1">
               <h1 class="text-[22px] font-medium tracking-tight text-fg">MCP &amp; Tools</h1>
               <p class="text-[13px] text-muted">
-                Keep tool configs aligned across connected AI clients.
+                Manage canonical servers and keep configs aligned across AI clients.
               </p>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-2 shrink-0 flex-nowrap pt-0.5">
               <button
                 type="button"
-                disabled={importingMcp()}
-                onClick={() => void handleImportMcp()}
-                class="rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 text-fg px-3.5 py-2 text-[13px] font-medium transition-colors"
+                disabled={reloadingMcp()}
+                onClick={() => void handleReloadMcp()}
+                class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 text-fg px-3 text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                {importingMcp() ? "Importing..." : "Import external"}
+                <RetryIcon class={`w-3.5 h-3.5 shrink-0 ${reloadingMcp() ? "animate-spin" : ""}`} />
+                <span>Reload</span>
               </button>
               <button
                 type="button"
-                onClick={() => void battenStore.refreshMcp()}
-                class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-2 text-[13px] font-medium flex items-center gap-1.5 transition-colors"
+                onClick={() => openAddMcpModal()}
+                class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12.5px] font-medium flex items-center gap-1.5 whitespace-nowrap hover:opacity-90 transition-opacity"
               >
-                <RetryIcon class="w-3.5 h-3.5" />
-                <span>Refresh</span>
+                <PlusIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>Add server</span>
               </button>
-              <Show
-                when={
-                  battenStore.state.mcpDrift &&
-                  battenStore.state.mcpDrift.canonicalCount > 0 &&
-                  battenStore.state.mcpDrift.targets.some((target) => !target.readOnly)
-                }
-              >
-                <button
-                  type="button"
-                  disabled={syncingMcp()}
-                  onClick={() => void handleSyncMcp()}
-                  class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-2 text-[13px] font-medium hover:opacity-90 transition-opacity"
-                >
-                  {syncingMcp() ? "Syncing..." : "Sync all"}
-                </button>
-              </Show>
             </div>
           </div>
           <Show
@@ -2122,7 +2355,7 @@ export function SettingsView() {
               <div class="flex flex-col gap-5">
                 <SettingsRow
                   title="Canonical config"
-                  description="Codex TOML is read-only. Plugins stay per harness."
+                  description="Auto hot-reloads on edit. Codex TOML is read-only."
                 >
                   <button
                     type="button"
@@ -2142,6 +2375,16 @@ export function SettingsView() {
                 <SettingsSection
                   title="Unified servers"
                   subtitle="Deduplicated across batten and installed AI clients."
+                  action={
+                    <button
+                      type="button"
+                      disabled={importingMcp()}
+                      onClick={() => void handleImportMcp()}
+                      class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 text-fg px-3 text-[12px] font-medium whitespace-nowrap transition-colors"
+                    >
+                      {importingMcp() ? "Importing..." : "Import external"}
+                    </button>
+                  }
                 >
                   <Show
                     when={(report().unifiedServers ?? []).length > 0}
@@ -2153,38 +2396,139 @@ export function SettingsView() {
                   >
                     <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
                       <For each={report().unifiedServers ?? []}>
-                        {(entry) => (
-                          <div class="px-3 py-2.5 rounded-control flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[13px]">
-                            <div class="flex flex-col gap-0.5 min-w-0 flex-1">
-                              <span class="font-medium text-fg truncate">{entry.serverName}</span>
-                              <div class="flex items-center gap-2 text-[11.5px] font-mono text-muted min-w-0">
-                                <span class="shrink-0">{entry.sources.join(", ")}</span>
-                                <Show when={entry.commandPreview}>
-                                  <span class="truncate text-subtle" title={entry.commandPreview!}>
-                                    {entry.commandPreview}
+                        {(entry) => {
+                          const compactCommand = () =>
+                            formatCompactMcpCommand(entry.commandPreview, {
+                              command: entry.command,
+                              args: entry.args,
+                              url: entry.url,
+                            });
+                          const probeInfo = () => mcpProbeByServer()[entry.serverName] ?? null;
+                          const isProbing = () => probingMcpServer() === entry.serverName;
+                          const isDisabled = () => entry.enabled === false;
+                          return (
+                            <div
+                              class={`group px-3 py-2.5 rounded-control hover:bg-surface-2/50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[13px] transition-colors ${
+                                isDisabled() ? "opacity-65" : ""
+                              }`}
+                            >
+                              <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                                <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                                  {renderMcpServerIcon(entry.serverName)}
+                                </div>
+                                <div class="flex flex-col gap-0.5 min-w-0 flex-1">
+                                  <span class="font-medium text-fg truncate">
+                                    {entry.serverName}
                                   </span>
+                                  <div class="flex items-center gap-2 text-[11.5px] text-muted min-w-0">
+                                    <span class="inline-flex items-center gap-1 shrink-0" title={entry.sources.join(", ")}>
+                                      <For each={entry.sources.slice(0, 3)}>
+                                        {(sourceLabel) => renderMcpClientLogo(sourceLabel, "w-3 h-3")}
+                                      </For>
+                                      <span>{entry.sources.join(", ")}</span>
+                                    </span>
+                                    <Show when={compactCommand()}>
+                                      <span
+                                        class="font-mono text-[11px] text-subtle truncate"
+                                        title={entry.commandPreview ?? compactCommand()}
+                                      >
+                                        {compactCommand()}
+                                      </span>
+                                    </Show>
+                                  </div>
+                                </div>
+                              </div>
+                              <div class="flex items-center gap-2 shrink-0">
+                                <div class="hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
+                                  <Show when={entry.inCanonical}>
+                                    <button
+                                      type="button"
+                                      aria-label={`Reload ${entry.serverName}`}
+                                      title="Reload & probe tools"
+                                      disabled={isProbing()}
+                                      onClick={() => void handleReloadMcp(entry.serverName, true)}
+                                      class="w-7 h-7 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors disabled:opacity-50"
+                                    >
+                                      <RetryIcon class={`w-3.5 h-3.5 ${isProbing() ? "animate-spin" : ""}`} />
+                                    </button>
+                                  </Show>
+                                  <button
+                                    type="button"
+                                    aria-label={entry.inCanonical ? `Edit ${entry.serverName}` : `Import ${entry.serverName}`}
+                                    title={entry.inCanonical ? "Edit server" : "Copy to batten config"}
+                                    onClick={() => openEditMcpModal(entry)}
+                                    class="w-7 h-7 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                                  >
+                                    <EditIcon class="w-3.5 h-3.5" />
+                                  </button>
+                                  <Show when={entry.inCanonical}>
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete ${entry.serverName}`}
+                                      title="Remove from batten"
+                                      onClick={() => handleDeleteMcp(entry.serverName)}
+                                      class="w-7 h-7 rounded-pill text-muted hover:text-bad hover:bg-bad/10 flex items-center justify-center transition-colors"
+                                    >
+                                      <TrashIcon class="w-3.5 h-3.5" />
+                                    </button>
+                                  </Show>
+                                </div>
+                                <span
+                                  class={`inline-flex items-center gap-1 text-[12px] font-medium shrink-0 ${
+                                    isDisabled()
+                                      ? "text-subtle"
+                                      : entry.hasConflict
+                                        ? "text-warn"
+                                        : probeInfo() && !probeInfo()!.ok
+                                          ? "text-bad"
+                                          : entry.scope === "shared" || (probeInfo() && probeInfo()!.ok)
+                                            ? "text-ok"
+                                            : "text-muted"
+                                  }`}
+                                  title={
+                                    probeInfo()
+                                      ? probeInfo()!.ok
+                                        ? `${probeInfo()!.toolCount} tools`
+                                        : (probeInfo()!.error ?? "Probe failed")
+                                      : undefined
+                                  }
+                                >
+                                  <Show
+                                    when={!isDisabled()}
+                                    fallback={<span>Disabled</span>}
+                                  >
+                                    <Show when={entry.hasConflict || (probeInfo() && !probeInfo()!.ok)}>
+                                      <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0" />
+                                    </Show>
+                                    <Show when={!entry.hasConflict && !(probeInfo() && !probeInfo()!.ok) && (entry.scope === "shared" || (probeInfo() && probeInfo()!.ok))}>
+                                      <CheckCircleIcon class="w-3.5 h-3.5 shrink-0" />
+                                    </Show>
+                                    <span>
+                                      {entry.hasConflict
+                                        ? `Conflict (${entry.changedKeys.join(", ")})`
+                                        : probeInfo()
+                                          ? probeInfo()!.ok
+                                            ? `${probeInfo()!.toolCount} tools`
+                                            : "Error"
+                                          : entry.scope === "shared"
+                                            ? "Shared"
+                                            : entry.scope === "canonical_only"
+                                              ? "batten only"
+                                              : `${entry.sources[0] ?? "Harness"} only`}
+                                    </span>
+                                  </Show>
+                                </span>
+                                <Show when={entry.inCanonical}>
+                                  <SwitchPill
+                                    checked={!isDisabled()}
+                                    label={`Toggle ${entry.serverName}`}
+                                    onToggle={() => void handleToggleMcpEnabled(entry)}
+                                  />
                                 </Show>
                               </div>
                             </div>
-                            <span
-                              class={`shrink-0 text-[12px] font-medium ${
-                                entry.hasConflict
-                                  ? "text-warn"
-                                  : entry.scope === "shared"
-                                    ? "text-ok"
-                                    : "text-muted"
-                              }`}
-                            >
-                              {entry.hasConflict
-                                ? `Conflict (${entry.changedKeys.join(", ")})`
-                                : entry.scope === "shared"
-                                  ? "Shared"
-                                  : entry.scope === "canonical_only"
-                                    ? "batten only"
-                                    : `${entry.sources[0] ?? "Harness"} only`}
-                            </span>
-                          </div>
-                        )}
+                          );
+                        }}
                       </For>
                     </div>
                   </Show>
@@ -2193,6 +2537,23 @@ export function SettingsView() {
                 <SettingsSection
                   title="Connected clients"
                   subtitle="Writable JSON clients can sync from the canonical config."
+                  action={
+                    <Show
+                      when={
+                        report().canonicalCount > 0 &&
+                        report().targets.some((target) => !target.readOnly)
+                      }
+                    >
+                      <button
+                        type="button"
+                        disabled={syncingMcp()}
+                        onClick={() => void handleSyncMcp()}
+                        class="h-7 rounded-pill bg-action text-action-fg disabled:opacity-50 px-3 text-[12px] font-medium whitespace-nowrap hover:opacity-90 transition-opacity"
+                      >
+                        {syncingMcp() ? "Syncing..." : "Sync all"}
+                      </button>
+                    </Show>
+                  }
                 >
                   <Show
                     when={report().targets.length > 0}
@@ -2206,11 +2567,26 @@ export function SettingsView() {
                       <For each={report().targets}>
                         {(target) => (
                           <div class="px-3 py-2.5 rounded-control flex items-center justify-between gap-3 text-[13px]">
-                            <span class="font-medium text-fg truncate">
-                              {target.label ?? target.id}
-                            </span>
-                            <span class={`shrink-0 text-[12.5px] ${target.inSync ? "text-ok" : "text-warn"}`}>
-                              {summarizeTargetDrift(target)}
+                            <div class="flex items-center gap-2.5 min-w-0">
+                              <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                                {renderMcpClientLogo(target.label ?? target.id, "w-4 h-4")}
+                              </div>
+                              <span class="font-medium text-fg truncate">
+                                {target.label ?? target.id}
+                              </span>
+                            </div>
+                            <span
+                              class={`inline-flex items-center gap-1 shrink-0 text-[12.5px] ${
+                                target.inSync ? "text-ok" : "text-warn"
+                              }`}
+                            >
+                              <Show
+                                when={target.inSync}
+                                fallback={<AlertTriangleIcon class="w-3.5 h-3.5 shrink-0" />}
+                              >
+                                <CheckCircleIcon class="w-3.5 h-3.5 shrink-0" />
+                              </Show>
+                              <span>{summarizeTargetDrift(target)}</span>
                             </span>
                           </div>
                         )}
@@ -2462,6 +2838,62 @@ export function SettingsView() {
                   { value: "large", label: "Large" },
                 ]}
               />
+            </SettingsRow>
+            <SettingsRow
+              title="Interface zoom"
+              description="Zoom the entire interface (Ctrl+=, Ctrl+-, Ctrl+0)."
+            >
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  title="Zoom out (Ctrl+-)"
+                  disabled={(battenStore.state.settings.uiZoom ?? 1) <= UI_ZOOM_MIN}
+                  onClick={() => void battenStore.adjustUiZoom(-1)}
+                  class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-fg flex items-center justify-center text-[14px] leading-none transition-colors"
+                >
+                  −
+                </button>
+                <SelectControl
+                  ariaLabel="Interface zoom"
+                  value={String(clampUiZoom(battenStore.state.settings.uiZoom ?? 1))}
+                  onChange={(value) => {
+                    const parsed = Number(value);
+                    if (Number.isFinite(parsed)) {
+                      void battenStore.updateSettings({ uiZoom: clampUiZoom(parsed) });
+                    }
+                  }}
+                  options={(() => {
+                    const current = clampUiZoom(battenStore.state.settings.uiZoom ?? 1);
+                    const presetValues = Array.from(new Set([...UI_ZOOM_PRESETS, current])).sort(
+                      (left, right) => left - right,
+                    );
+                    return presetValues.map((value) => ({
+                      value: String(value),
+                      label: formatUiZoomPercent(value),
+                    }));
+                  })()}
+                />
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  title="Zoom in (Ctrl+=)"
+                  disabled={(battenStore.state.settings.uiZoom ?? 1) >= UI_ZOOM_MAX}
+                  onClick={() => void battenStore.adjustUiZoom(1)}
+                  class="w-7 h-7 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-fg flex items-center justify-center text-[14px] leading-none transition-colors"
+                >
+                  +
+                </button>
+                <Show when={Math.abs((battenStore.state.settings.uiZoom ?? 1) - 1) > 0.005}>
+                  <button
+                    type="button"
+                    onClick={() => void battenStore.adjustUiZoom(0)}
+                    class="h-7 rounded-pill px-2.5 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-2 transition-colors"
+                  >
+                    Reset
+                  </button>
+                </Show>
+              </div>
             </SettingsRow>
           </SettingsSection>
         </Show>
@@ -3101,6 +3533,181 @@ export function SettingsView() {
               class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
             >
               {saving() ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog
+        ref={mcpDialogRef}
+        aria-label={editingMcpName() ? `Edit ${editingMcpName()}` : "Add MCP server"}
+        class="m-auto w-[min(480px,calc(100vw-32px))] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg backdrop:bg-fg/20"
+      >
+        <div class="p-5 flex flex-col gap-4">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex flex-col gap-0.5">
+              <h2 class="text-[16px] font-medium text-fg">
+                {editingMcpName() ? `Edit ${editingMcpName()}` : "Add MCP server"}
+              </h2>
+              <p class="text-[12.5px] text-muted">
+                Saved to ~/.batten/mcp.json and hot-reloaded automatically.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close MCP modal"
+              onClick={() => closeMcpModal()}
+              class="w-7 h-7 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+            >
+              <CloseIcon class="w-4 h-4" />
+            </button>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-1.5">
+              <label for="mcp-name-input" class="text-[12px] font-medium text-muted">
+                Server name
+              </label>
+              <input
+                ref={mcpNameInputRef}
+                id="mcp-name-input"
+                type="text"
+                disabled={Boolean(editingMcpName())}
+                value={mcpFormName()}
+                placeholder="e.g. context7"
+                onInput={(event) => {
+                  setMcpFormName(event.currentTarget.value);
+                  setMcpFormError(null);
+                }}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg disabled:opacity-60 focus:outline-none focus:border-fg"
+              />
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+              <span class="text-[12px] font-medium text-muted">Transport</span>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={mcpFormTransport() === "stdio"}
+                  onClick={() => setMcpFormTransport("stdio")}
+                  class={`h-7 px-3 rounded-pill text-[12px] font-medium transition-colors ${
+                    mcpFormTransport() === "stdio"
+                      ? "bg-action text-action-fg"
+                      : "bg-surface-2 hover:bg-surface-hover text-fg"
+                  }`}
+                >
+                  Stdio command
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mcpFormTransport() === "http"}
+                  onClick={() => setMcpFormTransport("http")}
+                  class={`h-7 px-3 rounded-pill text-[12px] font-medium transition-colors ${
+                    mcpFormTransport() === "http"
+                      ? "bg-action text-action-fg"
+                      : "bg-surface-2 hover:bg-surface-hover text-fg"
+                  }`}
+                >
+                  HTTP URL
+                </button>
+              </div>
+            </div>
+
+            <Show
+              when={mcpFormTransport() === "stdio"}
+              fallback={
+                <div class="flex flex-col gap-1.5">
+                  <label for="mcp-url-input" class="text-[12px] font-medium text-muted">
+                    Endpoint URL
+                  </label>
+                  <input
+                    id="mcp-url-input"
+                    type="url"
+                    value={mcpFormUrl()}
+                    placeholder="https://mcp.example.com/sse"
+                    onInput={(event) => {
+                      setMcpFormUrl(event.currentTarget.value);
+                      setMcpFormError(null);
+                    }}
+                    class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+                  />
+                </div>
+              }
+            >
+              <div class="flex flex-col gap-1.5">
+                <label for="mcp-command-input" class="text-[12px] font-medium text-muted">
+                  Command
+                </label>
+                <input
+                  id="mcp-command-input"
+                  type="text"
+                  value={mcpFormCommand()}
+                  placeholder="npx.cmd"
+                  onInput={(event) => {
+                    setMcpFormCommand(event.currentTarget.value);
+                    setMcpFormError(null);
+                  }}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+                />
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <label for="mcp-args-input" class="text-[12px] font-medium text-muted">
+                  Arguments (space-separated)
+                </label>
+                <input
+                  id="mcp-args-input"
+                  type="text"
+                  value={mcpFormArgs()}
+                  placeholder="-y @upstash/context7-mcp"
+                  onInput={(event) => setMcpFormArgs(event.currentTarget.value)}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+                />
+              </div>
+            </Show>
+
+            <div class="flex flex-col gap-1.5">
+              <label for="mcp-env-input" class="text-[12px] font-medium text-muted">
+                Environment variables (optional, KEY=VALUE per line)
+              </label>
+              <textarea
+                id="mcp-env-input"
+                rows={2}
+                value={mcpFormEnv()}
+                placeholder="API_KEY=your_value"
+                onInput={(event) => setMcpFormEnv(event.currentTarget.value)}
+                class="rounded-control border border-line bg-surface px-3 py-2 font-mono text-[12px] text-fg focus:outline-none focus:border-fg resize-y"
+              />
+            </div>
+
+            <div class="flex items-center justify-between gap-3 pt-1">
+              <span class="text-[12.5px] text-fg">Enabled</span>
+              <SwitchPill
+                checked={mcpFormEnabled()}
+                label="Enable MCP server"
+                onToggle={() => setMcpFormEnabled((previous) => !previous)}
+              />
+            </div>
+          </div>
+
+          <Show when={mcpFormError()}>
+            {(message) => <div class="text-[12.5px] text-bad">{message()}</div>}
+          </Show>
+
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => closeMcpModal()}
+              class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12.5px] font-medium transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={savingMcp()}
+              onClick={() => void handleSaveMcp()}
+              class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
+            >
+              {savingMcp() ? "Saving..." : "Save"}
             </button>
           </div>
         </div>
