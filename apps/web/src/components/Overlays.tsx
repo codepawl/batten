@@ -2189,14 +2189,16 @@ export function ContextMenus() {
                                 >
                                   Conversation ID
                                 </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => copyText(projectLabel, "Copied project name")}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
-                                >
-                                  Project Name
-                                </button>
+                                <Show when={!isGeneral}>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => copyText(projectLabel, "Copied project name")}
+                                    class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                  >
+                                    Project Name
+                                  </button>
+                                </Show>
                                 <Show when={!isGeneral && thread?.workingDirectory}>
                                   <button
                                     type="button"

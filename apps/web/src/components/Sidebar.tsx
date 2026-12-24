@@ -36,7 +36,6 @@ interface ProjectGroup {
   key: string;
   label: string;
   directory: string;
-  isGeneral: boolean;
   threads: ThreadRecord[];
 }
 
@@ -90,12 +89,25 @@ export function Sidebar() {
     battenStore.state.threads.filter((thread) => !thread.archived),
   );
 
+  const generalThreads = createMemo<ThreadRecord[]>(() =>
+    visibleThreads()
+      .filter((thread) => battenStore.isScratchDirectory(thread.workingDirectory))
+      .sort((left, right) => {
+        if (Boolean(left.pinned) === Boolean(right.pinned)) {
+          return 0;
+        }
+        return left.pinned ? -1 : 1;
+      }),
+  );
+
   const projectGroups = createMemo<ProjectGroup[]>(() => {
     const groups = new Map<string, ProjectGroup>();
     for (const thread of visibleThreads()) {
-      const isGeneral = battenStore.isScratchDirectory(thread.workingDirectory);
-      const label = isGeneral ? "General" : basenameOfPath(thread.workingDirectory);
-      const key = isGeneral ? "__general__" : thread.workingDirectory;
+      if (battenStore.isScratchDirectory(thread.workingDirectory)) {
+        continue;
+      }
+      const label = basenameOfPath(thread.workingDirectory);
+      const key = thread.workingDirectory;
       const existing = groups.get(key);
       if (existing) {
         existing.threads.push(thread);
@@ -104,7 +116,6 @@ export function Sidebar() {
           key,
           label,
           directory: thread.workingDirectory,
-          isGeneral,
           threads: [thread],
         });
       }
@@ -119,6 +130,171 @@ export function Sidebar() {
       return leftPinned ? -1 : 1;
     });
   });
+
+  const renderThreadRow = (
+    thread: ThreadRecord,
+    options: { indented: boolean; projectLabel: string; isGeneral: boolean },
+  ) => {
+    const branches = createMemo(() => battenStore.state.branchesByThread[thread.id] ?? []);
+    const childBranches = createMemo(() =>
+      branches().filter((branch) => branch.forkFromNodeId !== null),
+    );
+    const isActive = () =>
+      battenStore.state.view === "thread" && battenStore.state.activeThreadId === thread.id;
+    const status = createMemo(() => threadStatus(thread.id));
+    const isExpanded = () => Boolean(expandedThreads()[thread.id]);
+    const isThreadMenuOpen = () =>
+      battenStore.state.contextMenu?.kind === "thread" &&
+      battenStore.state.contextMenu?.threadId === thread.id;
+
+    return (
+      <>
+        <div
+          class={`group w-full rounded-control flex items-center justify-between transition-colors ${
+            isActive() || isThreadMenuOpen()
+              ? "bg-surface-hover text-fg font-medium"
+              : "text-fg hover:bg-surface-hover"
+          }`}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            battenStore.setState("contextMenu", {
+              kind: "thread",
+              x: event.clientX,
+              y: event.clientY,
+              threadId: thread.id,
+              projectDirectory: thread.workingDirectory,
+              projectLabel: options.projectLabel,
+              isGeneral: options.isGeneral,
+            });
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => void battenStore.openThread(thread.id)}
+            class={`flex-1 min-w-0 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px] ${
+              options.indented ? "pl-[30px] pr-2.5" : "px-2"
+            }`}
+          >
+            <span class="truncate" title={thread.title}>{thread.title}</span>
+            <span
+              class={`items-center gap-1.5 shrink-0 ${
+                isThreadMenuOpen()
+                  ? "hidden"
+                  : "flex group-hover:hidden group-focus-within:hidden"
+              }`}
+            >
+              <Show when={thread.pinned}>
+                <PinIcon class="w-3 h-3 text-subtle shrink-0" />
+              </Show>
+              <Show when={status() === "running"}>
+                <span title="Running" class="inline-flex shrink-0">
+                  <ProviderLogo
+                    brand={runningThreadBrand(thread.id)}
+                    class="w-3.5 h-3.5 text-fg/80 shrink-0 batten-breath"
+                  />
+                </span>
+              </Show>
+              <Show when={status() === "error"}>
+                <span
+                  role="status"
+                  aria-label="Error"
+                  title="Last turn failed"
+                  class="w-2 h-2 rounded-pill bg-bad ring-2 ring-bad/20 shrink-0"
+                />
+              </Show>
+              <Show when={status() === "attention" || status() === "done"}>
+                <span
+                  role="status"
+                  aria-label={status() === "attention" ? "Needs approval" : "Completed"}
+                  title={status() === "attention" ? "Needs approval" : "Completed"}
+                  class="w-2 h-2 rounded-pill bg-warn ring-2 ring-warn/20 shrink-0"
+                />
+              </Show>
+              <Show when={status() === "idle"}>
+                <span class="font-mono text-[11px] text-muted tabular-nums">
+                  {formatRelativeTime(thread.updatedAt, nowMs())}
+                </span>
+              </Show>
+            </span>
+          </button>
+          <div
+            class={`items-center gap-0.5 pr-1 shrink-0 ${
+              isThreadMenuOpen()
+                ? "flex"
+                : "hidden group-hover:flex group-focus-within:flex"
+            }`}
+          >
+            <button
+              type="button"
+              aria-label={`Archive ${thread.title}`}
+              title="Archive"
+              onClick={(event) => {
+                event.stopPropagation();
+                void battenStore.handleThreadPatch(thread.id, {
+                  archived: true,
+                });
+              }}
+              class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+            >
+              <ArchiveIcon class="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Thread options for ${thread.title}`}
+              title="More options"
+              onClick={(event) => {
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                battenStore.setState("contextMenu", {
+                  kind: "thread",
+                  x: rect.right + 4,
+                  y: rect.top,
+                  threadId: thread.id,
+                  projectDirectory: thread.workingDirectory,
+                  projectLabel: options.projectLabel,
+                  isGeneral: options.isGeneral,
+                });
+              }}
+              class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+            >
+              <MoreVerticalIcon class="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <Show when={childBranches().length > 0}>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleBranches(thread.id);
+              }}
+              class="pr-2 py-1.5 text-[11px] text-muted hover:text-fg shrink-0"
+            >
+              {isExpanded() ? `▾ ${childBranches().length}` : `▸ ${childBranches().length}`}
+            </button>
+          </Show>
+        </div>
+        <Show when={isExpanded()}>
+          <For each={childBranches()}>
+            {(branch) => (
+              <button
+                type="button"
+                onClick={() => void battenStore.handleSwitchBranch(thread.id, branch.id)}
+                class={`w-full pr-2 py-1.5 rounded-control flex items-center gap-2 text-left text-[12px] transition-colors ${
+                  options.indented ? "pl-[44px]" : "pl-[22px]"
+                } ${
+                  battenStore.state.activeBranchId === branch.id
+                    ? "text-fg font-medium bg-surface-2"
+                    : "text-muted hover:text-fg hover:bg-surface-hover"
+                }`}
+              >
+                <span class="truncate" title={branch.label}>{branch.label}</span>
+              </button>
+            )}
+          </For>
+        </Show>
+      </>
+    );
+  };
 
   const toggleProject = (key: string) => {
     setCollapsedProjects((previous) => ({ ...previous, [key]: !previous[key] }));
@@ -278,287 +454,184 @@ export function Sidebar() {
                   <span>New thread</span>
                 </button>
 
-                <div class="flex flex-col gap-1">
-                  <div class="px-2 py-1 text-[11px] font-medium text-muted tracking-wide">Projects</div>
-                  <Show
-                    when={projectGroups().length > 0}
-                    fallback={
-                      <div class="px-2 py-2 text-[12px] text-muted">No threads yet</div>
-                    }
-                  >
-                    <For each={projectGroups()}>
-                      {(group) => {
-                        const isCollapsed = () => Boolean(collapsedProjects()[group.key]);
-                        const isProjectPinned = () =>
-                          battenStore.state.pinnedProjectKeys.includes(group.key);
-                        const isProjectMenuOpen = () =>
-                          battenStore.state.contextMenu?.kind === "project" &&
-                          battenStore.state.contextMenu?.projectKey === group.key;
-                        return (
-                          <div class="flex flex-col gap-0.5">
-                            <div
-                              onContextMenu={(event) => {
-                                event.preventDefault();
-                                battenStore.setState("contextMenu", {
-                                  kind: "project",
-                                  x: event.clientX,
-                                  y: event.clientY,
-                                  projectKey: group.key,
-                                  projectDirectory: group.directory,
-                                  projectLabel: group.label,
-                                  isGeneral: group.isGeneral,
-                                });
-                              }}
-                              class={`group w-full rounded-control flex items-center justify-between transition-colors ${
-                                isProjectMenuOpen()
-                                  ? "bg-surface-hover"
-                                  : "hover:bg-surface-hover"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                aria-expanded={!isCollapsed()}
-                                onClick={() => toggleProject(group.key)}
-                                class="flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[13px] font-medium text-fg text-left"
-                              >
-                                <Show
-                                  when={!isCollapsed()}
-                                  fallback={<FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
-                                >
-                                  <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                                </Show>
-                                <span class="truncate" title={group.label}>{group.label}</span>
-                                <Show when={isProjectPinned()}>
-                                  <PinIcon class="w-3 h-3 text-subtle shrink-0" />
-                                </Show>
-                              </button>
-
-                              <Show when={isCollapsed()}>
-                                <span
-                                  class={`font-mono text-[11px] text-muted pr-2 shrink-0 ${
-                                    isProjectMenuOpen()
-                                      ? "hidden"
-                                      : "group-hover:hidden group-focus-within:hidden"
-                                  }`}
-                                >
-                                  {group.threads.length}
-                                </span>
-                              </Show>
-
-                              <div
-                                class={`items-center gap-0.5 pr-1 shrink-0 ${
-                                  isProjectMenuOpen()
-                                    ? "flex"
-                                    : "hidden group-hover:flex group-focus-within:flex"
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  aria-label={`Project options for ${group.label}`}
-                                  title="Project options"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    const rect = event.currentTarget.getBoundingClientRect();
+                <div class="flex flex-col gap-5">
+                  <Show when={projectGroups().length > 0 || generalThreads().length === 0}>
+                    <div class="flex flex-col gap-1">
+                      <div class="px-2 py-1 flex items-center justify-between">
+                        <span class="text-[11px] font-medium text-muted tracking-wide">Projects</span>
+                        <button
+                          type="button"
+                          aria-label="Open project folder"
+                          title="Open project folder"
+                          onClick={() => void battenStore.pickWorkspaceFolder()}
+                          class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                        >
+                          <PlusIcon class="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <Show
+                        when={projectGroups().length > 0}
+                        fallback={
+                          <div class="px-2 py-1.5 text-[12px] text-muted">No projects yet</div>
+                        }
+                      >
+                        <For each={projectGroups()}>
+                          {(group) => {
+                            const isCollapsed = () => Boolean(collapsedProjects()[group.key]);
+                            const isProjectPinned = () =>
+                              battenStore.state.pinnedProjectKeys.includes(group.key);
+                            const isProjectMenuOpen = () =>
+                              battenStore.state.contextMenu?.kind === "project" &&
+                              battenStore.state.contextMenu?.projectKey === group.key;
+                            return (
+                              <div class="flex flex-col gap-0.5">
+                                <div
+                                  onContextMenu={(event) => {
+                                    event.preventDefault();
                                     battenStore.setState("contextMenu", {
                                       kind: "project",
-                                      x: rect.right + 4,
-                                      y: rect.top,
+                                      x: event.clientX,
+                                      y: event.clientY,
                                       projectKey: group.key,
                                       projectDirectory: group.directory,
                                       projectLabel: group.label,
-                                      isGeneral: group.isGeneral,
+                                      isGeneral: false,
                                     });
                                   }}
-                                  class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                  class={`group w-full rounded-control flex items-center justify-between transition-colors ${
+                                    isProjectMenuOpen()
+                                      ? "bg-surface-hover"
+                                      : "hover:bg-surface-hover"
+                                  }`}
                                 >
-                                  <MoreVerticalIcon class="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={`New thread in ${group.label}`}
-                                  title="New thread in project"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    battenStore.openNewThread(group.isGeneral ? "" : group.directory);
-                                  }}
-                                  class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                                >
-                                  <PlusIcon class="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
+                                  <button
+                                    type="button"
+                                    aria-expanded={!isCollapsed()}
+                                    onClick={() => toggleProject(group.key)}
+                                    class="flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[13px] font-medium text-fg text-left"
+                                  >
+                                    <Show
+                                      when={!isCollapsed()}
+                                      fallback={<FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                                    >
+                                      <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                    </Show>
+                                    <span class="truncate" title={group.label}>{group.label}</span>
+                                    <Show when={isProjectPinned()}>
+                                      <PinIcon class="w-3 h-3 text-subtle shrink-0" />
+                                    </Show>
+                                  </button>
 
-                            <Show when={!isCollapsed()}>
-                              <div class="flex flex-col gap-0.5">
-                                <For each={group.threads}>
-                                  {(thread) => {
-                                    const branches = createMemo(
-                                      () => battenStore.state.branchesByThread[thread.id] ?? [],
-                                    );
-                                    const childBranches = createMemo(() =>
-                                      branches().filter((branch) => branch.forkFromNodeId !== null),
-                                    );
-                                    const isActive = () =>
-                                      battenStore.state.view === "thread" &&
-                                      battenStore.state.activeThreadId === thread.id;
-                                    const status = createMemo(() => threadStatus(thread.id));
-                                    const isExpanded = () => Boolean(expandedThreads()[thread.id]);
-                                    const isThreadMenuOpen = () =>
-                                      battenStore.state.contextMenu?.kind === "thread" &&
-                                      battenStore.state.contextMenu?.threadId === thread.id;
+                                  <Show when={isCollapsed()}>
+                                    <span
+                                      class={`font-mono text-[11px] text-muted pr-2 shrink-0 ${
+                                        isProjectMenuOpen()
+                                          ? "hidden"
+                                          : "group-hover:hidden group-focus-within:hidden"
+                                      }`}
+                                    >
+                                      {group.threads.length}
+                                    </span>
+                                  </Show>
 
-                                    return (
-                                      <>
-                                        <div
-                                          class={`group w-full rounded-control flex items-center justify-between transition-colors ${
-                                            isActive() || isThreadMenuOpen()
-                                              ? "bg-surface-hover text-fg font-medium"
-                                              : "text-fg hover:bg-surface-hover"
-                                          }`}
-                                          onContextMenu={(event) => {
-                                            event.preventDefault();
-                                            battenStore.setState("contextMenu", {
-                                              kind: "thread",
-                                              x: event.clientX,
-                                              y: event.clientY,
-                                              threadId: thread.id,
-                                              projectDirectory: thread.workingDirectory,
-                                              projectLabel: group.label,
-                                              isGeneral: group.isGeneral,
-                                            });
-                                          }}
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() => void battenStore.openThread(thread.id)}
-                                            class="flex-1 min-w-0 pl-[30px] pr-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px]"
-                                          >
-                                            <span class="truncate" title={thread.title}>{thread.title}</span>
-                                            <span
-                                              class={`items-center gap-1.5 shrink-0 ${
-                                                isThreadMenuOpen()
-                                                  ? "hidden"
-                                                  : "flex group-hover:hidden group-focus-within:hidden"
-                                              }`}
-                                            >
-                                              <Show when={thread.pinned}>
-                                                <PinIcon class="w-3 h-3 text-subtle shrink-0" />
-                                              </Show>
-                                              <Show when={status() === "running"}>
-                                                <span title="Running" class="inline-flex shrink-0">
-                                                  <ProviderLogo
-                                                    brand={runningThreadBrand(thread.id)}
-                                                    class="w-3.5 h-3.5 text-fg/80 shrink-0 batten-breath"
-                                                  />
-                                                </span>
-                                              </Show>
-                                              <Show when={status() === "error"}>
-                                                <span
-                                                  role="status"
-                                                  aria-label="Error"
-                                                  title="Last turn failed"
-                                                  class="w-2 h-2 rounded-pill bg-bad ring-2 ring-bad/20 shrink-0"
-                                                />
-                                              </Show>
-                                              <Show when={status() === "attention" || status() === "done"}>
-                                                <span
-                                                  role="status"
-                                                  aria-label={status() === "attention" ? "Needs approval" : "Completed"}
-                                                  title={status() === "attention" ? "Needs approval" : "Completed"}
-                                                  class="w-2 h-2 rounded-pill bg-warn ring-2 ring-warn/20 shrink-0"
-                                                />
-                                              </Show>
-                                              <Show when={status() === "idle"}>
-                                                <span class="font-mono text-[11px] text-muted tabular-nums">
-                                                  {formatRelativeTime(thread.updatedAt, nowMs())}
-                                                </span>
-                                              </Show>
-                                            </span>
-                                          </button>
-                                          <div
-                                            class={`items-center gap-0.5 pr-1 shrink-0 ${
-                                              isThreadMenuOpen()
-                                                ? "flex"
-                                                : "hidden group-hover:flex group-focus-within:flex"
-                                            }`}
-                                          >
-                                            <button
-                                              type="button"
-                                              aria-label={`Archive ${thread.title}`}
-                                              title="Archive"
-                                              onClick={(event) => {
-                                                event.stopPropagation();
-                                                void battenStore.handleThreadPatch(thread.id, {
-                                                  archived: true,
-                                                });
-                                              }}
-                                              class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                                            >
-                                              <ArchiveIcon class="w-3.5 h-3.5" />
-                                            </button>
-                                            <button
-                                              type="button"
-                                              aria-label={`Thread options for ${thread.title}`}
-                                              title="More options"
-                                              onClick={(event) => {
-                                                event.stopPropagation();
-                                                const rect = event.currentTarget.getBoundingClientRect();
-                                                battenStore.setState("contextMenu", {
-                                                  kind: "thread",
-                                                  x: rect.right + 4,
-                                                  y: rect.top,
-                                                  threadId: thread.id,
-                                                  projectDirectory: thread.workingDirectory,
-                                                  projectLabel: group.label,
-                                                  isGeneral: group.isGeneral,
-                                                });
-                                              }}
-                                              class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                                            >
-                                              <MoreVerticalIcon class="w-3.5 h-3.5" />
-                                            </button>
-                                          </div>
-                                          <Show when={childBranches().length > 0}>
-                                            <button
-                                              type="button"
-                                              onClick={(event) => {
-                                                event.stopPropagation();
-                                                toggleBranches(thread.id);
-                                              }}
-                                              class="pr-2 py-1.5 text-[11px] text-muted hover:text-fg shrink-0"
-                                            >
-                                              {isExpanded() ? `▾ ${childBranches().length}` : `▸ ${childBranches().length}`}
-                                            </button>
-                                          </Show>
-                                        </div>
-                                        <Show when={isExpanded()}>
-                                          <For each={childBranches()}>
-                                            {(branch) => (
-                                              <button
-                                                type="button"
-                                                onClick={() => void battenStore.handleSwitchBranch(thread.id, branch.id)}
-                                                class={`w-full pl-[44px] pr-2 py-1.5 rounded-control flex items-center gap-2 text-left text-[12px] transition-colors ${
-                                                  battenStore.state.activeBranchId === branch.id
-                                                    ? "text-fg font-medium bg-surface-2"
-                                                    : "text-muted hover:text-fg hover:bg-surface-hover"
-                                                }`}
-                                              >
-                                                <span class="truncate" title={branch.label}>{branch.label}</span>
-                                              </button>
-                                            )}
-                                          </For>
-                                        </Show>
-                                      </>
-                                    );
-                                  }}
-                                </For>
+                                  <div
+                                    class={`items-center gap-0.5 pr-1 shrink-0 ${
+                                      isProjectMenuOpen()
+                                        ? "flex"
+                                        : "hidden group-hover:flex group-focus-within:flex"
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      aria-label={`Project options for ${group.label}`}
+                                      title="Project options"
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        const rect = event.currentTarget.getBoundingClientRect();
+                                        battenStore.setState("contextMenu", {
+                                          kind: "project",
+                                          x: rect.right + 4,
+                                          y: rect.top,
+                                          projectKey: group.key,
+                                          projectDirectory: group.directory,
+                                          projectLabel: group.label,
+                                          isGeneral: false,
+                                        });
+                                      }}
+                                      class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                    >
+                                      <MoreVerticalIcon class="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`New thread in ${group.label}`}
+                                      title="New thread in project"
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        battenStore.openNewThread(group.directory);
+                                      }}
+                                      class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                                    >
+                                      <PlusIcon class="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <Show when={!isCollapsed()}>
+                                  <div class="flex flex-col gap-0.5">
+                                    <For each={group.threads}>
+                                      {(thread) =>
+                                        renderThreadRow(thread, {
+                                          indented: true,
+                                          projectLabel: group.label,
+                                          isGeneral: false,
+                                        })
+                                      }
+                                    </For>
+                                  </div>
+                                </Show>
                               </div>
-                            </Show>
-                          </div>
-                        );
-                      }}
-                    </For>
+                            );
+                          }}
+                        </For>
+                      </Show>
+                    </div>
                   </Show>
+
+                  <div class="flex flex-col gap-1">
+                    <div class="px-2 py-1 flex items-center justify-between">
+                      <span class="text-[11px] font-medium text-muted tracking-wide">
+                        Conversations
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="New conversation"
+                        title="New conversation"
+                        onClick={() => battenStore.openNewThread("")}
+                        class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                      >
+                        <PlusIcon class="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <Show
+                      when={generalThreads().length > 0}
+                      fallback={
+                        <div class="px-2 py-1.5 text-[12px] text-muted">No conversations yet</div>
+                      }
+                    >
+                      <div class="flex flex-col gap-0.5">
+                        <For each={generalThreads()}>
+                          {(thread) =>
+                            renderThreadRow(thread, {
+                              indented: false,
+                              projectLabel: "Conversations",
+                              isGeneral: true,
+                            })
+                          }
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
                 </div>
               </div>
 
