@@ -17,7 +17,12 @@ import {
   generateEffortBurstParticles,
   type EffortBurstParticle,
 } from "../lib/effort-dither";
-import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
+import {
+  resolveLowQuotaIndicator,
+  resolveModelRowQuota,
+  resolveProviderQuotaSummary,
+  type QuotaTone,
+} from "../lib/quota-indicator";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
@@ -31,7 +36,6 @@ import {
   BookmarkIcon,
   ChatIcon,
   CheckIcon,
-  ChecklistIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -48,15 +52,68 @@ import {
   PinIcon,
   PlusIcon,
   QuestionMarkIcon,
+  RetryIcon,
   SearchIcon,
   SettingsIcon,
   ShieldIcon,
   SlidersIcon,
-  SquareIcon,
   StopCircleIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
+
+function QuotaRing(props: { percent: number; tone: QuotaTone; size?: number }) {
+  const clamped = () => Math.max(0, Math.min(100, props.percent));
+  const size = () => props.size ?? 16;
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = () => circumference * (1 - clamped() / 100);
+  const strokeClass = () =>
+    props.tone === "bad"
+      ? "stroke-bad"
+      : props.tone === "warn"
+        ? "stroke-warn"
+        : "stroke-ok";
+  return (
+    <svg
+      width={size()}
+      height={size()}
+      viewBox="0 0 18 18"
+      class="-rotate-90 shrink-0"
+      aria-hidden="true"
+    >
+      <circle
+        cx="9"
+        cy="9"
+        r={radius}
+        fill="none"
+        stroke-width="2"
+        class="stroke-line"
+      />
+      <circle
+        cx="9"
+        cy="9"
+        r={radius}
+        fill="none"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-dasharray={`${circumference}`}
+        stroke-dashoffset={`${dashOffset()}`}
+        class={strokeClass()}
+      />
+    </svg>
+  );
+}
+
+function formatCompactCount(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (value >= 1_000) {
+    return `${(value / 1_000).toFixed(value >= 100_000 ? 0 : 1).replace(/\.0$/, "")}k`;
+  }
+  return value.toLocaleString();
+}
 
 const PERMISSION_OPTIONS: Array<{
   mode: ExecutionMode;
@@ -107,7 +164,9 @@ export function ModelEffortPopover(props: {
 }) {
   let popoverRef: HTMLDivElement | undefined;
   let modelSearchRef: HTMLInputElement | undefined;
-  const [panel, setPanel] = createSignal<"main" | "models" | "permissions">("main");
+  const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
+  const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
+  const [usageFocusProfileId, setUsageFocusProfileId] = createSignal<string>("all");
   const [modelQuery, setModelQuery] = createSignal("");
   const [selectedProviderFilter, setSelectedProviderFilter] = createSignal<string>("all");
   const [filtersOpen, setFiltersOpen] = createSignal(false);
@@ -531,13 +590,90 @@ export function ModelEffortPopover(props: {
     return Boolean(running.effort && running.effort !== battenStore.state.selectedEffort);
   };
 
+  const openUsagePanel = (returnTo: "main" | "models", focusProfileId = "all") => {
+    setUsageReturnPanel(returnTo);
+    setUsageFocusProfileId(focusProfileId);
+    setPanel("usage");
+    if (!battenStore.state.usageReport) {
+      void battenStore.refreshUsage();
+    }
+  };
+
+  const activeQuotaIndicator = createMemo(() =>
+    resolveLowQuotaIndicator(
+      battenStore.state.usageReport,
+      battenStore.state.selectedProfileId,
+      battenStore.state.selectedModel,
+    ),
+  );
+
+  const activeUsageSummary = createMemo(() =>
+    resolveProviderQuotaSummary(
+      battenStore.state.usageReport,
+      battenStore.state.selectedProfileId,
+    ),
+  );
+
+  const usageSummaries = createMemo(() => {
+    const report = battenStore.state.usageReport;
+    if (!report) {
+      return [];
+    }
+    const orderedIds = new Set<string>();
+    for (const quota of report.quotas ?? []) {
+      orderedIds.add(quota.profileId);
+    }
+    for (const provider of report.providers) {
+      if (provider.turns > 0) {
+        orderedIds.add(provider.profileId);
+      }
+    }
+    const summaries = Array.from(orderedIds)
+      .map((profileId) => resolveProviderQuotaSummary(report, profileId))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    summaries.sort((left, right) => {
+      const leftAvail = left.status === "available" ? 0 : 1;
+      const rightAvail = right.status === "available" ? 0 : 1;
+      if (leftAvail !== rightAvail) {
+        return leftAvail - rightAvail;
+      }
+      return left.displayName.localeCompare(right.displayName);
+    });
+    return summaries;
+  });
+
+  const visibleUsageSummaries = createMemo(() => {
+    const focus = usageFocusProfileId();
+    const all = usageSummaries();
+    if (focus === "all") {
+      return all.filter((entry) => entry.status === "available");
+    }
+    return all.filter((entry) => entry.profileId === focus);
+  });
+
+  const usageButtonTooltip = createMemo(() => {
+    const low = activeQuotaIndicator();
+    if (low) {
+      return `Usage: ${low.tooltip}`;
+    }
+    const summary = activeUsageSummary();
+    if (summary?.status === "available" && summary.lowestPercent !== null) {
+      return `Usage: ${summary.lowestPercent}% left (${summary.displayName})`;
+    }
+    return "View usage";
+  });
+
   return (
     <div
       ref={popoverRef}
       data-popover="model-effort"
       style={{ "max-height": `${maxPopoverHeight()}px` }}
       class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
-        panel() === "main" ? "w-[316px] overflow-visible" : "w-[324px] overflow-hidden"
+        panel() === "main"
+          ? "w-[316px] overflow-visible"
+          : panel() === "usage"
+            ? "w-[336px] overflow-hidden"
+            : "w-[324px] overflow-hidden"
       } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
     >
       <Show when={panel() === "main"}>
@@ -545,30 +681,18 @@ export function ModelEffortPopover(props: {
           <div class="flex items-center justify-between gap-1.5">
             <button
               type="button"
-              aria-label="Toggle auto-run checks"
-              aria-pressed={battenStore.state.settings.autoVerifyAfterEdit}
-              title={
-                battenStore.state.settings.autoVerifyAfterEdit
-                  ? "Auto-run checks: On"
-                  : "Auto-run checks: Off"
-              }
-              onClick={() =>
-                void battenStore.updateSettings({
-                  autoVerifyAfterEdit: !battenStore.state.settings.autoVerifyAfterEdit,
-                })
-              }
-              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors hover:bg-surface-2 ${
-                battenStore.state.settings.autoVerifyAfterEdit
-                  ? "text-ok"
-                  : "text-muted hover:text-fg"
+              aria-label="Select permissions"
+              title={`Permissions: ${activePermissionLabel()}`}
+              onClick={() => setPanel("permissions")}
+              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
+                battenStore.state.selectedMode === "accept-edits"
+                  ? "text-warn hover:bg-warn/10"
+                  : battenStore.state.selectedMode === "plan"
+                    ? "text-info hover:bg-surface-2"
+                    : "text-muted hover:text-fg hover:bg-surface-2"
               }`}
             >
-              <Show
-                when={battenStore.state.settings.autoVerifyAfterEdit}
-                fallback={<SquareIcon class="w-4 h-4" />}
-              >
-                <ChecklistIcon class="w-4 h-4" />
-              </Show>
+              <ShieldIcon class="w-4 h-4" />
             </button>
 
             <button
@@ -586,43 +710,26 @@ export function ModelEffortPopover(props: {
               <Show when={hasEffortSlider() && activeEffortLabel()}>
                 <span class="text-muted shrink-0">{activeEffortLabel()}</span>
               </Show>
-              <Show
-                when={resolveLowQuotaIndicator(
-                  battenStore.state.usageReport,
-                  battenStore.state.selectedProfileId,
-                  battenStore.state.selectedModel,
-                )}
-              >
-                {(quota) => (
-                  <span
-                    title={quota().tooltip}
-                    aria-label={quota().tooltip}
-                    data-quota-level={quota().level}
-                    class={`inline-flex items-center shrink-0 ${
-                      quota().level === "critical" ? "text-bad" : "text-warn"
-                    }`}
-                  >
-                    <GaugeIcon class="w-3.5 h-3.5" />
-                  </span>
-                )}
-              </Show>
               <ChevronRightIcon class="batten-hover-reveal w-3 h-3 text-muted shrink-0" />
             </button>
 
             <button
               type="button"
-              aria-label="Select permissions"
-              title={`Permissions: ${activePermissionLabel()}`}
-              onClick={() => setPanel("permissions")}
-              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
-                battenStore.state.selectedMode === "accept-edits"
-                  ? "text-warn hover:bg-warn/10"
-                  : battenStore.state.selectedMode === "plan"
-                    ? "text-info hover:bg-surface-2"
-                    : "text-muted hover:text-fg hover:bg-surface-2"
+              aria-label="View usage"
+              title={usageButtonTooltip()}
+              data-quota-level={activeQuotaIndicator()?.level ?? "ok"}
+              onClick={() =>
+                openUsagePanel("main", battenStore.state.selectedProfileId || "all")
+              }
+              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors hover:bg-surface-2 ${
+                activeQuotaIndicator()?.level === "critical"
+                  ? "text-bad"
+                  : activeQuotaIndicator()?.level === "warn"
+                    ? "text-warn"
+                    : "text-muted hover:text-fg"
               }`}
             >
-              <ShieldIcon class="w-4 h-4" />
+              <GaugeIcon class="w-4 h-4" />
             </button>
           </div>
 
@@ -985,15 +1092,65 @@ export function ModelEffortPopover(props: {
                             {group.providerName}
                           </span>
                         </span>
-                        <span class="font-mono text-[10.5px] text-subtle tabular-nums shrink-0">
-                          {group.models.length}
-                        </span>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <Show
+                            when={(() => {
+                              const summary = resolveProviderQuotaSummary(
+                                battenStore.state.usageReport,
+                                group.profileId,
+                              );
+                              return summary?.status === "available" && summary.lowestPercent !== null
+                                ? summary
+                                : null;
+                            })()}
+                          >
+                            {(summary) => (
+                              <button
+                                type="button"
+                                aria-label={`View ${group.providerName} usage`}
+                                title={`${summary().lowestPercent}% left (${group.providerName})`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openUsagePanel("models", group.profileId);
+                                }}
+                                class={`rounded-pill px-1.5 py-0.5 hover:bg-surface-2 inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums transition-colors ${
+                                  summary().tone === "bad"
+                                    ? "text-bad font-medium"
+                                    : summary().tone === "warn"
+                                      ? "text-warn font-medium"
+                                      : "text-muted"
+                                }`}
+                              >
+                                <QuotaRing
+                                  percent={summary().lowestPercent!}
+                                  tone={summary().tone}
+                                  size={12}
+                                />
+                                <span>{summary().lowestPercent}%</span>
+                              </button>
+                            )}
+                          </Show>
+                          <span class="font-mono text-[10.5px] text-subtle tabular-nums shrink-0">
+                            {group.models.length}
+                          </span>
+                        </div>
                       </div>
                       <For each={group.models}>
                         {(choice) => {
                           const isSelected = () =>
                             battenStore.state.selectedProfileId === choice.profileId &&
                             battenStore.state.selectedModel === choice.model;
+                          const rowQuota = () => {
+                            const quota = resolveModelRowQuota(
+                              battenStore.state.usageReport,
+                              choice.profileId,
+                              choice.model,
+                            );
+                            if (!quota) {
+                              return null;
+                            }
+                            return quota.hasDistinctGroups || quota.tone !== "ok" ? quota : null;
+                          };
                           return (
                             <button
                               type="button"
@@ -1005,15 +1162,40 @@ export function ModelEffortPopover(props: {
                               }`}
                             >
                               <span
-                                class={`text-[12.5px] truncate ${
+                                class={`text-[12.5px] truncate min-w-0 ${
                                   isSelected() ? "font-medium" : ""
                                 }`}
                               >
                                 {choice.modelName}
                               </span>
-                              <Show when={isSelected()}>
-                                <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
-                              </Show>
+                              <span class="flex items-center gap-1.5 shrink-0">
+                                <Show when={rowQuota()}>
+                                  {(quota) => (
+                                    <span
+                                      title={quota().tooltip}
+                                      class={`inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums ${
+                                        quota().tone === "bad"
+                                          ? "text-bad font-medium"
+                                          : quota().tone === "warn"
+                                            ? "text-warn font-medium"
+                                            : "text-subtle"
+                                      }`}
+                                    >
+                                      <span>{quota().remainingPercent}%</span>
+                                      <QuotaRing
+                                        percent={quota().remainingPercent}
+                                        tone={quota().tone}
+                                        size={12}
+                                      />
+                                    </span>
+                                  )}
+                                </Show>
+                                <span class="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+                                  <Show when={isSelected()}>
+                                    <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
+                                  </Show>
+                                </span>
+                              </span>
                             </button>
                           );
                         }}
@@ -1022,8 +1204,222 @@ export function ModelEffortPopover(props: {
                   )}
                 </For>
               </div>
+              <div class="pt-1 mt-0.5">
+                <button
+                  type="button"
+                  onClick={() => openUsagePanel("models", "all")}
+                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between gap-2 text-[12px] font-medium text-muted hover:text-fg transition-colors"
+                >
+                  <span class="flex items-center gap-2">
+                    <GaugeIcon class="w-3.5 h-3.5 shrink-0" />
+                    <span>View Usage</span>
+                  </span>
+                  <ChevronRightIcon class="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
             </Show>
           </Show>
+        </div>
+      </Show>
+
+      <Show when={panel() === "usage"}>
+        <div class="p-2 flex flex-col gap-2 flex-1 min-h-0 overflow-hidden">
+          <div class="flex items-center justify-between gap-2 px-1">
+            <button
+              type="button"
+              onClick={() => setPanel(usageReturnPanel())}
+              class="flex items-center gap-1 text-[12px] font-medium text-muted hover:text-fg transition-colors"
+            >
+              <ChevronLeftIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Usage</span>
+            </button>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Refresh usage"
+                title="Refresh usage"
+                onClick={() => void battenStore.refreshUsage(battenStore.state.usageWindow, true)}
+                class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+              >
+                <RetryIcon
+                  class={`w-3.5 h-3.5 ${battenStore.state.usageLoading ? "animate-spin" : ""}`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  battenStore.setState("modelPopoverOpen", false);
+                  battenStore.openSettings("usage");
+                }}
+                class="text-[11px] font-medium text-fg/80 hover:text-fg hover:bg-surface-2 rounded-control px-1.5 py-0.5 transition-colors whitespace-nowrap"
+              >
+                Details
+              </button>
+            </div>
+          </div>
+
+          <Show when={usageSummaries().length > 1}>
+            <div class="flex flex-wrap items-center gap-1 px-1">
+              <button
+                type="button"
+                aria-pressed={usageFocusProfileId() === "all"}
+                onClick={() => setUsageFocusProfileId("all")}
+                class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  usageFocusProfileId() === "all"
+                    ? "bg-action text-action-fg"
+                    : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                }`}
+              >
+                All
+              </button>
+              <For each={usageSummaries()}>
+                {(summary) => {
+                  const isFocused = () => usageFocusProfileId() === summary.profileId;
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={isFocused()}
+                      onClick={() => setUsageFocusProfileId(summary.profileId)}
+                      class={`h-6 px-2 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        isFocused()
+                          ? "bg-action text-action-fg"
+                          : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                      }`}
+                    >
+                      {formatShortProviderLabel(summary.displayName)}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
+          <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 px-1 pb-1">
+            <Show
+              when={visibleUsageSummaries().length > 0}
+              fallback={
+                <div class="rounded-control bg-surface-2/60 p-3 flex flex-col gap-2 text-[12px]">
+                  <span class="text-muted">
+                    No live quota limits reported yet.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      battenStore.setState("modelPopoverOpen", false);
+                      battenStore.openSettings("usage");
+                    }}
+                    class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
+                  >
+                    Open Usage in Settings
+                  </button>
+                </div>
+              }
+            >
+              <For each={visibleUsageSummaries()}>
+                {(summary) => {
+                  const matchedProfile = () =>
+                    (battenStore.state.providers?.profiles ?? []).find(
+                      (entry) => entry.id === summary.profileId,
+                    ) ?? null;
+                  return (
+                    <div class="flex flex-col gap-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="flex items-center gap-1.5 min-w-0">
+                          <Show when={matchedProfile()}>
+                            {(profile) => (
+                              <ProviderLogo
+                                profile={profile()}
+                                class="w-3.5 h-3.5 text-fg shrink-0"
+                              />
+                            )}
+                          </Show>
+                          <span class="text-[12px] font-semibold text-fg truncate">
+                            {summary.displayName}
+                          </span>
+                        </span>
+                        <Show when={summary.planLabel}>
+                          <span class="text-[10.5px] text-subtle truncate max-w-[120px]">
+                            {summary.planLabel}
+                          </span>
+                        </Show>
+                      </div>
+
+                      <Show
+                        when={summary.status === "available" && summary.groups.length > 0}
+                        fallback={
+                          <div class="rounded-control bg-surface-2/60 px-2.5 py-2 flex flex-col gap-1 text-[11.5px]">
+                            <span class="text-muted">
+                              {summary.status === "local"
+                                ? "Local provider, no remote quota limit."
+                                : summary.status === "not_configured"
+                                  ? "Quota key not configured yet."
+                                  : "No live quota data reported."}
+                            </span>
+                            <Show when={summary.turns > 0}>
+                              <span class="font-mono text-[11px] text-subtle tabular-nums">
+                                {formatCompactCount(summary.totalTokens)} tokens across{" "}
+                                {summary.turns} {summary.turns === 1 ? "turn" : "turns"}
+                              </span>
+                            </Show>
+                          </div>
+                        }
+                      >
+                        <div class="flex flex-col gap-2.5">
+                          <For each={summary.groups}>
+                            {(group) => (
+                              <div class="flex flex-col gap-1.5">
+                                <Show when={group.groupLabel}>
+                                  <span class="text-[12px] font-medium text-fg">
+                                    {group.groupLabel}
+                                  </span>
+                                </Show>
+                                <div class="flex flex-col gap-2">
+                                  <For each={group.buckets}>
+                                    {(bucket) => (
+                                      <div class="flex items-center justify-between gap-3">
+                                        <div class="flex flex-col min-w-0 leading-tight gap-0.5">
+                                          <span class="text-[12px] text-muted truncate">
+                                            {bucket.label}
+                                          </span>
+                                          <Show when={bucket.resetText}>
+                                            <span class="text-[11px] text-subtle">
+                                              {bucket.resetText}
+                                            </span>
+                                          </Show>
+                                        </div>
+                                        <div class="flex items-center gap-2 shrink-0">
+                                          <span
+                                            class={`text-[12px] font-mono tabular-nums whitespace-nowrap ${
+                                              bucket.tone === "bad"
+                                                ? "text-bad font-medium"
+                                                : bucket.tone === "warn"
+                                                  ? "text-warn font-medium"
+                                                  : "text-muted"
+                                            }`}
+                                          >
+                                            {bucket.remainingPercent}% left
+                                          </span>
+                                          <QuotaRing
+                                            percent={bucket.remainingPercent}
+                                            tone={bucket.tone}
+                                            size={18}
+                                          />
+                                        </div>
+                                      </div>
+                                    )}
+                                  </For>
+                                </div>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
         </div>
       </Show>
 

@@ -1,6 +1,43 @@
 import type { ProviderQuotaSnapshot, QuotaBucket, UsageReport } from "./types";
 
 export type LowQuotaLevel = "warn" | "critical";
+export type QuotaTone = "ok" | "warn" | "bad";
+
+export interface QuotaBucketView {
+  id: string;
+  label: string;
+  remainingPercent: number;
+  tone: QuotaTone;
+  resetText: string | null;
+}
+
+export interface ProviderQuotaGroupView {
+  groupLabel: string | null;
+  buckets: QuotaBucketView[];
+}
+
+export interface ProviderQuotaSummary {
+  profileId: string;
+  displayName: string;
+  status: ProviderQuotaSnapshot["status"];
+  planLabel: string | null;
+  reason: string | null;
+  lowestPercent: number | null;
+  tone: QuotaTone;
+  hasDistinctGroups: boolean;
+  groups: ProviderQuotaGroupView[];
+  turns: number;
+  totalTokens: number;
+}
+
+export interface ModelRowQuota {
+  remainingPercent: number;
+  tone: QuotaTone;
+  label: string;
+  resetText: string | null;
+  tooltip: string;
+  hasDistinctGroups: boolean;
+}
 
 export interface LowQuotaIndicator {
   level: LowQuotaLevel;
@@ -13,6 +50,17 @@ export interface LowQuotaIndicator {
 
 const WARN_THRESHOLD_PERCENT = 25;
 const CRITICAL_THRESHOLD_PERCENT = 5;
+
+export function resolveQuotaTone(remainingPercent: number): QuotaTone {
+  const clamped = Math.max(0, Math.min(100, Math.round(remainingPercent)));
+  if (clamped <= CRITICAL_THRESHOLD_PERCENT) {
+    return "bad";
+  }
+  if (clamped <= WARN_THRESHOLD_PERCENT) {
+    return "warn";
+  }
+  return "ok";
+}
 
 function formatResetCountdown(resetAt: string | null, nowMs: number): string | null {
   if (!resetAt) {
@@ -37,6 +85,17 @@ function formatResetCountdown(resetAt: string | null, nowMs: number): string | n
     return minutes > 0 ? `resets in ${hours}h ${minutes}m` : `resets in ${hours}h`;
   }
   return `resets in ${minutes}m`;
+}
+
+export function formatQuotaResetLabel(
+  resetAt: string | null,
+  nowMs = Date.now(),
+): string | null {
+  const countdown = formatResetCountdown(resetAt, nowMs);
+  if (!countdown) {
+    return null;
+  }
+  return countdown.charAt(0).toUpperCase() + countdown.slice(1);
 }
 
 function matchesModelGroup(groupLabel: string | undefined, modelId: string | null): boolean {
@@ -129,5 +188,144 @@ export function resolveLowQuotaIndicator(
     groupLabel: lowest.groupLabel ?? null,
     resetText,
     tooltip,
+  };
+}
+
+export function resolveProviderQuotaSummary(
+  report: UsageReport | null | undefined,
+  profileId: string | null | undefined,
+  nowMs = Date.now(),
+): ProviderQuotaSummary | null {
+  if (!report || !profileId) {
+    return null;
+  }
+  const snapshot = report.quotas?.find((entry) => entry.profileId === profileId) ?? null;
+  const localProvider = report.providers.find((entry) => entry.profileId === profileId) ?? null;
+  if (!snapshot && !localProvider) {
+    return null;
+  }
+  const turns = localProvider?.turns ?? 0;
+  const totalTokens = localProvider?.totalTokens ?? 0;
+  if (!snapshot) {
+    return {
+      profileId,
+      displayName: localProvider!.displayName,
+      status: "unsupported",
+      planLabel: null,
+      reason: null,
+      lowestPercent: null,
+      tone: "ok",
+      hasDistinctGroups: false,
+      groups: [],
+      turns,
+      totalTokens,
+    };
+  }
+  if (snapshot.status !== "available") {
+    return {
+      profileId: snapshot.profileId,
+      displayName: snapshot.displayName,
+      status: snapshot.status,
+      planLabel: snapshot.planLabel,
+      reason: snapshot.reason,
+      lowestPercent: null,
+      tone: "ok",
+      hasDistinctGroups: false,
+      groups: [],
+      turns,
+      totalTokens,
+    };
+  }
+
+  const active = snapshot.buckets.filter(
+    (bucket) => !bucket.disabled && Number.isFinite(bucket.remainingPercent),
+  );
+  const groupMap = new Map<string, ProviderQuotaGroupView>();
+  let lowestPercent: number | null = null;
+  for (const bucket of active) {
+    const remaining = Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)));
+    if (lowestPercent === null || remaining < lowestPercent) {
+      lowestPercent = remaining;
+    }
+    const key = bucket.groupLabel ?? "__ungrouped__";
+    let group = groupMap.get(key);
+    if (!group) {
+      group = { groupLabel: bucket.groupLabel ?? null, buckets: [] };
+      groupMap.set(key, group);
+    }
+    group.buckets.push({
+      id: bucket.id,
+      label: bucket.label,
+      remainingPercent: remaining,
+      tone: resolveQuotaTone(remaining),
+      resetText: formatQuotaResetLabel(bucket.resetAt, nowMs),
+    });
+  }
+  const groups = Array.from(groupMap.values());
+  const distinctNamedGroups = groups.filter((entry) => Boolean(entry.groupLabel)).length;
+
+  return {
+    profileId: snapshot.profileId,
+    displayName: snapshot.displayName,
+    status: "available",
+    planLabel: snapshot.planLabel,
+    reason: snapshot.reason,
+    lowestPercent,
+    tone: lowestPercent === null ? "ok" : resolveQuotaTone(lowestPercent),
+    hasDistinctGroups: distinctNamedGroups >= 2,
+    groups,
+    turns,
+    totalTokens,
+  };
+}
+
+export function resolveModelRowQuota(
+  report: UsageReport | null | undefined,
+  profileId: string | null | undefined,
+  modelId: string | null | undefined,
+  nowMs = Date.now(),
+): ModelRowQuota | null {
+  if (!report?.quotas || !profileId) {
+    return null;
+  }
+  const snapshot = report.quotas.find(
+    (entry) => entry.profileId === profileId && entry.status === "available",
+  );
+  if (!snapshot) {
+    return null;
+  }
+  const active = snapshot.buckets.filter(
+    (bucket) => !bucket.disabled && Number.isFinite(bucket.remainingPercent),
+  );
+  if (active.length === 0) {
+    return null;
+  }
+  const namedGroups = new Set(
+    active.map((bucket) => bucket.groupLabel).filter((entry): entry is string => Boolean(entry)),
+  );
+  const candidates = selectRelevantBuckets(snapshot, modelId ?? null);
+  if (candidates.length === 0) {
+    return null;
+  }
+  let lowest = candidates[0]!;
+  for (let index = 1; index < candidates.length; index += 1) {
+    const current = candidates[index]!;
+    if (current.remainingPercent < lowest.remainingPercent) {
+      lowest = current;
+    }
+  }
+  const remaining = Math.max(0, Math.min(100, Math.round(lowest.remainingPercent)));
+  const resetText = formatQuotaResetLabel(lowest.resetAt, nowMs);
+  const label = lowest.groupLabel ? `${lowest.groupLabel} ${lowest.label}` : lowest.label;
+  const tooltip = resetText
+    ? `${remaining}% left (${label}, ${resetText.toLowerCase()})`
+    : `${remaining}% left (${label})`;
+  return {
+    remainingPercent: remaining,
+    tone: resolveQuotaTone(remaining),
+    label: lowest.label,
+    resetText,
+    tooltip,
+    hasDistinctGroups: namedGroups.size >= 2,
   };
 }

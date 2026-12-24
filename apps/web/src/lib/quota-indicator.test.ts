@@ -1,5 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { resolveLowQuotaIndicator } from "./quota-indicator";
+import {
+  formatQuotaResetLabel,
+  resolveLowQuotaIndicator,
+  resolveModelRowQuota,
+  resolveProviderQuotaSummary,
+  resolveQuotaTone,
+} from "./quota-indicator";
 import type { ProviderQuotaSnapshot, UsageReport } from "./types";
 
 const NOW_MS = Date.parse("2026-12-24T10:00:00.000Z");
@@ -153,5 +159,73 @@ describe("resolveLowQuotaIndicator", () => {
     expect(claude?.groupLabel).toBe("Claude and GPT models");
     const gpt = resolveLowQuotaIndicator(report, "agy", "gpt-6-luna", NOW_MS);
     expect(gpt?.level).toBe("critical");
+  });
+});
+
+describe("quota summary and model row helpers", () => {
+  it("maps quota tones and formats reset labels cleanly", () => {
+    expect(resolveQuotaTone(0)).toBe("bad");
+    expect(resolveQuotaTone(5)).toBe("bad");
+    expect(resolveQuotaTone(8)).toBe("warn");
+    expect(resolveQuotaTone(25)).toBe("warn");
+    expect(resolveQuotaTone(26)).toBe("ok");
+    expect(formatQuotaResetLabel("2026-12-26T18:00:00.000Z", NOW_MS)).toBe("Resets in 2d 8h");
+    expect(formatQuotaResetLabel("2026-12-24T13:42:00.000Z", NOW_MS)).toBe("Resets in 3h 42m");
+    expect(formatQuotaResetLabel("2026-12-24T09:55:00.000Z", NOW_MS)).toBe("Resetting soon");
+    expect(formatQuotaResetLabel(null, NOW_MS)).toBeNull();
+  });
+
+  it("groups provider quota buckets and resolves per-model row quotas", () => {
+    const report = makeReport([
+      makeSnapshot({
+        buckets: [
+          {
+            id: "gem-weekly",
+            groupLabel: "Gemini Models",
+            label: "Weekly limit",
+            remainingPercent: 8,
+            resetAt: "2026-12-26T18:00:00.000Z",
+          },
+          {
+            id: "gem-5h",
+            groupLabel: "Gemini Models",
+            label: "5h limit",
+            remainingPercent: 90,
+            resetAt: "2026-12-24T13:42:00.000Z",
+          },
+          {
+            id: "claude-weekly",
+            groupLabel: "Claude and GPT models",
+            label: "Weekly limit",
+            remainingPercent: 0,
+            resetAt: "2026-12-24T19:59:00.000Z",
+          },
+          {
+            id: "claude-5h",
+            groupLabel: "Claude and GPT models",
+            label: "5h limit",
+            remainingPercent: 100,
+            resetAt: null,
+          },
+        ],
+      }),
+    ]);
+
+    const summary = resolveProviderQuotaSummary(report, "agy", NOW_MS);
+    expect(summary?.status).toBe("available");
+    expect(summary?.lowestPercent).toBe(0);
+    expect(summary?.tone).toBe("bad");
+    expect(summary?.hasDistinctGroups).toBe(true);
+    expect(summary?.groups).toHaveLength(2);
+    expect(summary?.groups[0]?.buckets[0]?.resetText).toBe("Resets in 2d 8h");
+
+    const geminiRow = resolveModelRowQuota(report, "agy", "gemini-4-neon", NOW_MS);
+    expect(geminiRow?.remainingPercent).toBe(8);
+    expect(geminiRow?.tone).toBe("warn");
+    expect(geminiRow?.hasDistinctGroups).toBe(true);
+
+    const claudeRow = resolveModelRowQuota(report, "agy", "claude-opus-5-5", NOW_MS);
+    expect(claudeRow?.remainingPercent).toBe(0);
+    expect(claudeRow?.tone).toBe("bad");
   });
 });
