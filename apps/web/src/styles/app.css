@@ -964,3 +964,38 @@ html[data-font-size="large"] {
   max-width: 100%;
   border-collapse: collapse;
 }
+
+.batten-scroll-strip {
+  scrollbar-width: none;
+}
+
+.batten-scroll-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.batten-scroll-strip[data-fade-left="false"][data-fade-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, black 0%, black calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, black 0%, black calc(100% - 22px), transparent 100%);
+}
+
+.batten-scroll-strip[data-fade-left="true"][data-fade-right="false"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 22px, black 100%);
+  mask-image: linear-gradient(to right, transparent 0%, black 22px, black 100%);
+}
+
+.batten-scroll-strip[data-fade-left="true"][data-fade-right="true"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 18px,
+    black calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 18px,
+    black calc(100% - 22px),
+    transparent 100%
+  );
+}

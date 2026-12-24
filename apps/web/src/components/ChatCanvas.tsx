@@ -2301,7 +2301,7 @@ export function ChatCanvas() {
             autoScroll.pinToBottom();
             scrollToBottomNow();
           }}
-          class="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-8 h-8 rounded-pill bg-surface border border-line shadow-glass flex items-center justify-center text-muted hover:text-fg hover:bg-surface-2 transition-colors"
+          class="absolute bottom-3 right-4 sm:right-6 z-10 w-8 h-8 rounded-pill bg-surface border border-line shadow-glass flex items-center justify-center text-muted hover:text-fg hover:bg-surface-2 transition-colors"
         >
           <ArrowDownIcon class="w-3.5 h-3.5" />
         </button>

@@ -27,7 +27,7 @@ import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
-import { ProviderLogo } from "./ProviderLogo";
+import { ProviderLogo, resolveBrandFromId } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import {
   ActivityIcon,
@@ -164,9 +164,24 @@ export function ModelEffortPopover(props: {
 }) {
   let popoverRef: HTMLDivElement | undefined;
   let modelSearchRef: HTMLInputElement | undefined;
+  let usageTabsContainer: HTMLDivElement | undefined;
   const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
   const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
   const [usageFocusProfileId, setUsageFocusProfileId] = createSignal<string>("all");
+  const [usageTabsFadeLeft, setUsageTabsFadeLeft] = createSignal(false);
+  const [usageTabsFadeRight, setUsageTabsFadeRight] = createSignal(false);
+
+  const syncUsageTabsFade = () => {
+    const strip = usageTabsContainer;
+    if (!strip) {
+      setUsageTabsFadeLeft(false);
+      setUsageTabsFadeRight(false);
+      return;
+    }
+    const maxScroll = strip.scrollWidth - strip.clientWidth;
+    setUsageTabsFadeLeft(strip.scrollLeft > 2);
+    setUsageTabsFadeRight(maxScroll - strip.scrollLeft > 2);
+  };
   const [modelQuery, setModelQuery] = createSignal("");
   const [selectedProviderFilter, setSelectedProviderFilter] = createSignal<string>("all");
   const [filtersOpen, setFiltersOpen] = createSignal(false);
@@ -213,6 +228,8 @@ export function ModelEffortPopover(props: {
     } else if (panel() === "main") {
       setModelQuery("");
       setFiltersOpen(false);
+    } else if (panel() === "usage") {
+      queueMicrotask(syncUsageTabsFade);
     }
   });
 
@@ -1274,11 +1291,27 @@ export function ModelEffortPopover(props: {
           </div>
 
           <Show when={usageSummaries().length > 1}>
-            <div class="flex flex-nowrap overflow-x-auto items-center gap-1 px-1 pb-0.5 shrink-0">
+            <div
+              ref={(node) => {
+                usageTabsContainer = node;
+                queueMicrotask(syncUsageTabsFade);
+              }}
+              onScroll={syncUsageTabsFade}
+              data-fade-left={usageTabsFadeLeft() ? "true" : "false"}
+              data-fade-right={usageTabsFadeRight() ? "true" : "false"}
+              class="batten-scroll-strip flex flex-nowrap overflow-x-auto items-center gap-1 px-1 pb-0.5 shrink-0"
+            >
               <button
                 type="button"
                 aria-pressed={usageFocusProfileId() === "all"}
-                onClick={() => setUsageFocusProfileId("all")}
+                onClick={(event) => {
+                  setUsageFocusProfileId("all");
+                  event.currentTarget.scrollIntoView({
+                    behavior: "smooth",
+                    inline: "nearest",
+                    block: "nearest",
+                  });
+                }}
                 class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                   usageFocusProfileId() === "all"
                     ? "bg-action text-action-fg"
@@ -1294,7 +1327,14 @@ export function ModelEffortPopover(props: {
                     <button
                       type="button"
                       aria-pressed={isFocused()}
-                      onClick={() => setUsageFocusProfileId(summary.profileId)}
+                      onClick={(event) => {
+                        setUsageFocusProfileId(summary.profileId);
+                        event.currentTarget.scrollIntoView({
+                          behavior: "smooth",
+                          inline: "nearest",
+                          block: "nearest",
+                        });
+                      }}
                       class={`h-6 px-2 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                         isFocused()
                           ? "bg-action text-action-fg"
@@ -1340,14 +1380,11 @@ export function ModelEffortPopover(props: {
                     <div class="flex flex-col gap-2">
                       <div class="flex items-center justify-between gap-2">
                         <span class="flex items-center gap-1.5 min-w-0">
-                          <Show when={matchedProfile()}>
-                            {(profile) => (
-                              <ProviderLogo
-                                profile={profile()}
-                                class="w-3.5 h-3.5 text-fg shrink-0"
-                              />
-                            )}
-                          </Show>
+                          <ProviderLogo
+                            profile={matchedProfile() ?? undefined}
+                            brand={matchedProfile() ? undefined : resolveBrandFromId(summary.profileId)}
+                            class="w-3.5 h-3.5 text-fg shrink-0"
+                          />
                           <span class="text-[12px] font-semibold text-fg truncate">
                             {summary.displayName}
                           </span>
