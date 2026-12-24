@@ -1043,9 +1043,8 @@ export function ChatCanvas() {
                 [step.id]: !isClusterExpanded(),
               }))
             }
-            class="batten-reveal-host self-start flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg transition-colors"
+            class="batten-reveal-host self-start flex items-center gap-1 text-[12.5px] text-muted hover:text-fg transition-colors"
           >
-            <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
             <span>{step.summary}</span>
             <Show
               when={isClusterExpanded()}

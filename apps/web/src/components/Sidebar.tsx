@@ -530,13 +530,15 @@ export function Sidebar() {
                                     type="button"
                                     aria-expanded={!isCollapsed()}
                                     onClick={() => toggleProject(group.key)}
-                                    class="flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[13px] font-medium text-fg text-left"
+                                    class={`flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[12.5px] font-normal text-left transition-colors ${
+                                      isProjectMenuOpen() ? "text-fg" : "text-muted group-hover:text-fg"
+                                    }`}
                                   >
                                     <Show
                                       when={!isCollapsed()}
-                                      fallback={<FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                                      fallback={<FolderIcon class="w-3.5 h-3.5 text-muted/80 group-hover:text-muted transition-colors shrink-0" />}
                                     >
-                                      <FolderOpenIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                                      <FolderOpenIcon class="w-3.5 h-3.5 text-muted/80 group-hover:text-muted transition-colors shrink-0" />
                                     </Show>
                                     <span class="truncate" title={group.label}>{group.label}</span>
                                     <Show when={isProjectPinned()}>
