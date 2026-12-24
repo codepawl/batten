@@ -1,6 +1,10 @@
 export type EffortLevelIndex = 0 | 1 | 2 | 3;
 
 export interface EffortWaveCell {
+  col: number;
+  row: number;
+  centerX: number;
+  centerY: number;
   x: number;
   y: number;
   size: number;
@@ -11,6 +15,7 @@ export interface EffortWaveCell {
 export interface EffortWaveGrid {
   width: number;
   height: number;
+  fillEdgeX: number;
   cells: EffortWaveCell[];
 }
 
@@ -33,6 +38,8 @@ export interface EffortBurstParticle {
 }
 
 const TRACK_HEIGHT_PX = 28;
+const THUMB_DIAMETER_PX = 28;
+const DEFAULT_TRACK_WIDTH_PX = 296;
 const GRID_PITCH_PX = 3.5;
 
 const BAYER_4X4 = [
@@ -41,13 +48,6 @@ const BAYER_4X4 = [
   [3, 11, 1, 9],
   [15, 7, 13, 5],
 ];
-
-const FILL_WIDTH_BY_LEVEL: Record<EffortLevelIndex, number> = {
-  0: 28,
-  1: 118,
-  2: 208,
-  3: 296,
-};
 
 function clamp01(value: number): number {
   if (value <= 0) {
@@ -69,33 +69,36 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-export function buildEffortWaveCells(level: EffortLevelIndex): EffortWaveGrid {
-  const width = FILL_WIDTH_BY_LEVEL[level];
-  if (level === 0) {
-    return { width, height: TRACK_HEIGHT_PX, cells: [] };
+// Stationary world-space Bayer 4x4 halftone lattice:
+// Every (col, row) stays anchored at a fixed track coordinate so dragging unveils
+// and transforms pixels in place without stretching the pattern.
+export function buildEffortWaveCells(
+  progress: number,
+  trackWidth = DEFAULT_TRACK_WIDTH_PX,
+): EffortWaveGrid {
+  const safeWidth = Math.max(THUMB_DIAMETER_PX, Math.round(trackWidth));
+  const clampedProgress = clamp01(progress);
+  const fillEdgeX = THUMB_DIAMETER_PX + (safeWidth - THUMB_DIAMETER_PX) * clampedProgress;
+
+  if (clampedProgress <= 0.05) {
+    return { width: safeWidth, height: TRACK_HEIGHT_PX, fillEdgeX, cells: [] };
   }
 
-  const risePower = level === 1 ? 1.55 : level === 2 ? 1.25 : 1.05;
-  const crestScale = level === 1 ? 0.58 : level === 2 ? 0.86 : 1.08;
-  const waveFreq = level === 1 ? 1.6 : level === 2 ? 2.1 : 2.6;
-  const waveAmp = level === 1 ? 0.14 : level === 2 ? 0.16 : 0.14;
-  const phase = level === 1 ? 0.35 : level === 2 ? 0.7 : 0.25;
-  const levelGain = level === 1 ? 0.72 : level === 2 ? 0.94 : 1.08;
-
-  const columns = Math.floor((width - 2) / GRID_PITCH_PX);
+  const energy = clamp01((clampedProgress - 0.05) / 0.95);
+  const columns = Math.floor((safeWidth - 2) / GRID_PITCH_PX);
   const rows = Math.floor((TRACK_HEIGHT_PX - 2) / GRID_PITCH_PX);
   const cells: EffortWaveCell[] = [];
 
   for (let col = 0; col <= columns; col += 1) {
     const centerX = 2 + col * GRID_PITCH_PX;
-    if (centerX > width - 2) {
-      continue;
+    if (centerX > fillEdgeX - 2) {
+      break;
     }
-    const normalizedX = width > 0 ? clamp01(centerX / width) : 0;
-    const waveRise = Math.pow(normalizedX, risePower);
-    const waveOscillation =
-      Math.sin(normalizedX * Math.PI * waveFreq + phase) * waveAmp * normalizedX;
-    const waveCrest = clamp01(waveRise * crestScale + waveOscillation);
+    const globalX = clamp01(centerX / safeWidth);
+    const localX = clamp01(centerX / Math.max(THUMB_DIAMETER_PX, fillEdgeX));
+    const waveRise = Math.pow(localX, 1.45 - energy * 0.4);
+    const waveOscillation = Math.sin(globalX * Math.PI * 2.5 + 0.3) * 0.14 * localX;
+    const waveCrest = clamp01(waveRise * (0.48 + energy * 0.62) + waveOscillation);
 
     for (let row = 0; row <= rows; row += 1) {
       const centerY = 2 + row * GRID_PITCH_PX;
@@ -103,8 +106,8 @@ export function buildEffortWaveCells(level: EffortLevelIndex): EffortWaveGrid {
         continue;
       }
       const fromBottom = 1 - centerY / TRACK_HEIGHT_PX;
-      const band = clamp01((waveCrest - fromBottom + 0.28) / 0.55);
-      const density = clamp01(band * (0.12 + 0.88 * waveRise) * levelGain);
+      const band = clamp01((waveCrest - fromBottom + 0.26) / 0.54);
+      const density = clamp01(band * (0.1 + 0.9 * waveRise) * (0.58 + energy * 0.54));
       const bayerRow = BAYER_4X4[row & 3]!;
       const bayerThreshold = (bayerRow[col & 3]! + 0.5) / 16;
 
@@ -112,12 +115,17 @@ export function buildEffortWaveCells(level: EffortLevelIndex): EffortWaveGrid {
         continue;
       }
 
-      const size = Number((1.45 + density * 0.95).toFixed(2));
+      const size = Number((1.45 + density * 0.92).toFixed(2));
       const opacity = Number(Math.min(0.96, 0.28 + density * 0.66).toFixed(2));
+      const warmThreshold = 0.68 - Math.max(0, clampedProgress - 0.72) * 0.64;
       const tone: "fg" | "warm" =
-        level === 3 && normalizedX > 0.56 && density > 0.52 ? "warm" : "fg";
+        clampedProgress >= 0.72 && globalX > 0.54 && density > warmThreshold ? "warm" : "fg";
 
       cells.push({
+        col,
+        row,
+        centerX,
+        centerY,
         x: Number((centerX - size / 2).toFixed(2)),
         y: Number((centerY - size / 2).toFixed(2)),
         size,
@@ -127,7 +135,7 @@ export function buildEffortWaveCells(level: EffortLevelIndex): EffortWaveGrid {
     }
   }
 
-  return { width, height: TRACK_HEIGHT_PX, cells };
+  return { width: safeWidth, height: TRACK_HEIGHT_PX, fillEdgeX, cells };
 }
 
 export function generateEffortBurstParticles(seed: number): EffortBurstParticle[] {

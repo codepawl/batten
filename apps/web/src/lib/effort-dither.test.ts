@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { buildEffortWaveCells, generateEffortBurstParticles } from "./effort-dither";
 
-describe("effort-dither wave generator", () => {
-  it("returns empty cells for Low and rises monotonically from Medium to Max", () => {
-    const low = buildEffortWaveCells(0);
-    const medium = buildEffortWaveCells(1);
-    const high = buildEffortWaveCells(2);
-    const max = buildEffortWaveCells(3);
+describe("effort-dither stationary world-space wave generator", () => {
+  it("returns empty cells at Low and grows monotonically with continuous progress", () => {
+    const low = buildEffortWaveCells(0, 296);
+    const medium = buildEffortWaveCells(1 / 3, 296);
+    const high = buildEffortWaveCells(2 / 3, 296);
+    const max = buildEffortWaveCells(1, 296);
 
     expect(low.cells).toHaveLength(0);
     expect(medium.cells.length).toBeGreaterThan(0);
@@ -14,19 +14,44 @@ describe("effort-dither wave generator", () => {
     expect(max.cells.length).toBeGreaterThan(high.cells.length);
   });
 
-  it("concentrates dither wave density on the right half (low-to-high rising wave)", () => {
-    for (const level of [1, 2, 3] as const) {
-      const wave = buildEffortWaveCells(level);
-      const midpoint = wave.width / 2;
-      const leftCount = wave.cells.filter((cell) => cell.x < midpoint).length;
-      const rightCount = wave.cells.filter((cell) => cell.x >= midpoint).length;
+  it("keeps lit cell world coordinates stationary as progress grows (no dough stretching)", () => {
+    const mid = buildEffortWaveCells(0.67, 296);
+    const later = buildEffortWaveCells(0.78, 296);
+    const full = buildEffortWaveCells(1, 296);
+
+    const byKeyLater = new Map(later.cells.map((cell) => [`${cell.col}:${cell.row}`, cell]));
+    const byKeyFull = new Map(full.cells.map((cell) => [`${cell.col}:${cell.row}`, cell]));
+
+    for (const cell of mid.cells.slice(0, 20)) {
+      const key = `${cell.col}:${cell.row}`;
+      const matchLater = byKeyLater.get(key);
+      const matchFull = byKeyFull.get(key);
+      if (matchLater) {
+        expect(matchLater.centerX).toBe(cell.centerX);
+        expect(matchLater.centerY).toBe(cell.centerY);
+      }
+      if (matchFull) {
+        expect(matchFull.centerX).toBe(cell.centerX);
+        expect(matchFull.centerY).toBe(cell.centerY);
+      }
+    }
+    expect(later.width).toBe(296);
+    expect(full.width).toBe(296);
+  });
+
+  it("concentrates wave density on the right half and shifts Max crest to warm gold", () => {
+    for (const progress of [1 / 3, 2 / 3, 1]) {
+      const wave = buildEffortWaveCells(progress, 296);
+      const midpoint = wave.fillEdgeX / 2;
+      const leftCount = wave.cells.filter((cell) => cell.centerX < midpoint).length;
+      const rightCount = wave.cells.filter((cell) => cell.centerX >= midpoint).length;
       expect(rightCount).toBeGreaterThan(leftCount);
     }
 
-    const max = buildEffortWaveCells(3);
+    const max = buildEffortWaveCells(1, 296);
     const warmCells = max.cells.filter((cell) => cell.tone === "warm");
     expect(warmCells.length).toBeGreaterThan(0);
-    expect(warmCells.every((cell) => cell.x > max.width * 0.5)).toBe(true);
+    expect(warmCells.every((cell) => cell.centerX > max.width * 0.5)).toBe(true);
   });
 });
 

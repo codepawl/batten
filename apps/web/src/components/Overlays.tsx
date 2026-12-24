@@ -10,7 +10,6 @@ import {
   buildEffortWaveCells,
   generateEffortBurstParticles,
   type EffortBurstParticle,
-  type EffortLevelIndex,
 } from "../lib/effort-dither";
 import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
@@ -353,12 +352,27 @@ export function ModelEffortPopover(props: {
   const [maxBurstKey, setMaxBurstKey] = createSignal(0);
   const [burstParticles, setBurstParticles] = createSignal<EffortBurstParticle[]>([]);
   const [dragRatio, setDragRatio] = createSignal<number | null>(null);
+  const [trackWidth, setTrackWidth] = createSignal(296);
   let sliderTrackRef: HTMLDivElement | undefined;
   let maxBurstArmed = true;
 
+  const syncTrackWidth = () => {
+    const width = sliderTrackRef?.clientWidth ?? 0;
+    if (width >= 60) {
+      setTrackWidth(width);
+    }
+  };
+
+  createEffect(() => {
+    if (panel() === "main") {
+      queueMicrotask(syncTrackWidth);
+    }
+  });
+
   const displayRatio = createMemo(() => dragRatio() ?? activeEffortIndex() / 3);
+  const quantizedProgress = createMemo(() => Math.round(displayRatio() * 36) / 36);
   const effortWave = createMemo(() =>
-    buildEffortWaveCells(activeEffortIndex() as EffortLevelIndex),
+    buildEffortWaveCells(quantizedProgress(), trackWidth()),
   );
 
   const ratioFromClientX = (clientX: number): number => {
@@ -403,6 +417,7 @@ export function ModelEffortPopover(props: {
       return;
     }
     event.preventDefault();
+    syncTrackWidth();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const ratio = ratioFromClientX(event.clientX);
     maxBurstArmed = activeEffortIndex() < 3 || ratio < 0.78;
@@ -607,8 +622,11 @@ export function ModelEffortPopover(props: {
               <Show when={effortWave().cells.length > 0}>
                 <svg
                   class="batten-effort-wave"
+                  width={effortWave().width}
+                  height={effortWave().height}
                   viewBox={`0 0 ${effortWave().width} ${effortWave().height}`}
-                  preserveAspectRatio="none"
+                  preserveAspectRatio="xMinYMid slice"
+                  style={{ width: `${effortWave().width}px`, height: `${effortWave().height}px` }}
                   aria-hidden="true"
                 >
                   <For each={effortWave().cells}>
