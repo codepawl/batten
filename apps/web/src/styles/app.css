@@ -7,11 +7,11 @@
   --batten-radius-viewport: 14px;
   --batten-radius-composer: 18px;
   --batten-shadow-viewport: 0 1px 2px color-mix(in srgb, var(--ink) 4%, transparent);
-  --chart-1: var(--info);
-  --chart-2: var(--warn);
-  --chart-3: var(--ok);
-  --chart-4: var(--bad);
-  --chart-5: color-mix(in srgb, var(--info) 55%, var(--bad));
+  --chart-1: var(--molten);
+  --chart-2: oklch(57% 0.19 258);
+  --chart-3: oklch(61% 0.15 162);
+  --chart-4: oklch(58% 0.17 290);
+  --chart-5: oklch(60% 0.19 18);
   --shiki-foreground: var(--fg);
   --shiki-background: var(--code-bg);
   --shiki-token-constant: var(--syn-number);
@@ -36,11 +36,21 @@
 :root[data-theme="dark"],
 [data-theme="dark"] {
   --batten-shell: var(--bg);
+  --chart-1: var(--molten);
+  --chart-2: oklch(72% 0.15 252);
+  --chart-3: oklch(74% 0.14 160);
+  --chart-4: oklch(74% 0.15 292);
+  --chart-5: oklch(72% 0.16 18);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --batten-shell: var(--bg);
+    --chart-1: var(--molten);
+    --chart-2: oklch(72% 0.15 252);
+    --chart-3: oklch(74% 0.14 160);
+    --chart-4: oklch(74% 0.15 292);
+    --chart-5: oklch(72% 0.16 18);
   }
 }
 

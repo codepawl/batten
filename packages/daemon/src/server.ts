@@ -29,6 +29,7 @@ import {
   AutoApprovalEngine,
   buildContextBridgePacket,
   buildImmutableTier0Prompt,
+  buildToolOverrideEnv,
   buildTurnReminder,
   checkMcpDrift,
   collectLiveDiff,
@@ -39,18 +40,25 @@ import {
   detectDefaultVerifyChecks,
   detectGitRepoRoot,
   discoverOpenAiModels,
+  findCuratedJudgeModel,
   forkThreadWithBridge,
+  formatAlwaysAllowRuleLabel,
   GUARD_RULE_CATALOG,
   importExternalMcpServers,
   inspectProviderStatus,
+  listAvailableShells,
   listBattenPlaybooks,
   loadMcpConfigFile,
   loadProviderCatalog,
   loadProviderProfiles,
   loadSecretEnvFile,
+  LocalSafetyJudgeManager,
   measureContextBudget,
   readOptInRepoInstructions,
+  resolveConfiguredShellArgs,
+  resolveConfiguredShellPrefix,
   resolveExecutablePath,
+  resolveToolPath,
   runCrossVendorCritic,
   runVerifyGate,
   saveSecretEnvKey,
@@ -71,9 +79,11 @@ import {
   type TraceKind,
 } from "@batten/core";
 import {
+  AgentSoundPresetSchema,
   ApprovalDecisionActionSchema,
   AppSettingsSchema,
   ContextBridgePacketSchema,
+  DefaultShellSchema,
   ExecutionModeSchema,
   ExecutionStrategySchema,
   FontSizeSchema,
@@ -126,6 +136,15 @@ const PatchSettingsBodySchema = z.object({
   fontSize: FontSizeSchema.optional(),
   uiZoom: z.number().min(0.75).max(1.5).optional(),
   agentSound: z.boolean().optional(),
+  agentSoundPreset: AgentSoundPresetSchema.optional(),
+  agentSoundCustomDataUrl: z.string().max(400_000).nullable().optional(),
+  autoJudgeEnabled: z.boolean().optional(),
+  autoJudgeModelId: z.string().min(1).nullable().optional(),
+  defaultShell: DefaultShellSchema.optional(),
+  useNativeGuard: z.boolean().optional(),
+  guardBinaryPath: z.string().min(1).nullable().optional(),
+  toolPathOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
+  customEnvVars: z.record(z.string().min(1), z.string()).optional(),
   disabledMcpServers: z.array(z.string().min(1)).optional(),
   keybindings: z.record(z.string().min(1), z.string().min(1)).optional(),
   disabledGuardRules: z.array(z.string().min(1)).optional(),
@@ -912,14 +931,18 @@ function isFileMutationTool(toolName: string): boolean {
   );
 }
 
-function buildShellArgs(command: string): string[] {
-  if (process.platform === "win32") {
-    return ["powershell.exe", "-NoProfile", "-Command", command];
-  }
-  return ["sh", "-lc", command];
+function buildShellArgs(
+  command: string,
+  defaultShell: AppSettings["defaultShell"] = "auto",
+): string[] {
+  return resolveConfiguredShellArgs(command, defaultShell);
 }
 
-function spawnDetachedExternal(target: "folder" | "terminal", directory: string): void {
+function spawnDetachedExternal(
+  target: "folder" | "terminal",
+  directory: string,
+  defaultShell: AppSettings["defaultShell"] = "auto",
+): void {
   if (process.platform === "win32") {
     if (target === "folder") {
       Bun.spawn(["explorer.exe", directory], {
@@ -928,15 +951,18 @@ function spawnDetachedExternal(target: "folder" | "terminal", directory: string)
         stderr: "ignore",
       }).unref();
     } else {
-      Bun.spawn(
-        ["cmd.exe", "/c", "start", "", "powershell.exe", "-NoExit", "-WorkingDirectory", directory],
-        {
-          cwd: directory,
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        },
-      ).unref();
+      const terminalArgs =
+        defaultShell === "cmd"
+          ? ["cmd.exe", "/c", "start", "", "cmd.exe", "/K", `cd /d "${directory}"`]
+          : defaultShell === "pwsh"
+            ? ["cmd.exe", "/c", "start", "", "pwsh.exe", "-NoExit", "-WorkingDirectory", directory]
+            : ["cmd.exe", "/c", "start", "", "powershell.exe", "-NoExit", "-WorkingDirectory", directory];
+      Bun.spawn(terminalArgs, {
+        cwd: directory,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }).unref();
     }
     return;
   }
@@ -1345,10 +1371,44 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       // Non-fatal persistence failure.
     }
   };
+  const resolveEffectiveGuardBinaryPath = (): string | undefined => {
+    if (!currentSettings.useNativeGuard) {
+      return undefined;
+    }
+    const override = currentSettings.guardBinaryPath?.trim();
+    if (override && override.length > 0) {
+      return override;
+    }
+    return guardBinaryPath;
+  };
+  const resolveEffectiveEnv = (): Record<string, string> =>
+    buildToolOverrideEnv(
+      process.env,
+      currentSettings.toolPathOverrides,
+      currentSettings.customEnvVars,
+    );
+  const judgeManager = new LocalSafetyJudgeManager({
+    dataDirectory,
+    getSettings: () => ({
+      enabled: currentSettings.autoJudgeEnabled,
+      activeModelId: currentSettings.autoJudgeModelId,
+    }),
+  });
+  const liveClassifier: FallbackClassifier = async (input) => {
+    if (options.classifier) {
+      return await options.classifier(input);
+    }
+    return await judgeManager.classify(input);
+  };
   const approvalEngine = new AutoApprovalEngine({
     guardEvaluator: guardClient,
-    disabledGuardRules: options.disabledGuardRules,
-    classifier: options.classifier ?? null,
+    disabledGuardRules: options.disabledGuardRules ?? currentSettings.disabledGuardRules,
+    classifier: options.classifier ?? ((input) => {
+      if (!currentSettings.autoJudgeEnabled || !currentSettings.autoJudgeModelId || !judgeManager.isModelDownloaded(currentSettings.autoJudgeModelId)) {
+        return Promise.resolve(null);
+      }
+      return liveClassifier(input);
+    }),
     classifierTimeoutMs: options.classifierTimeoutMs,
     initialAlwaysAllowedKeys: loadAlwaysAllowedKeys(),
     onAlwaysAllowAdded: () => {
@@ -1548,6 +1608,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     new NativeLlmDriver({
       approvalEngine,
       guardBinaryPath,
+      getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
+      getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
+      getEnv: resolveEffectiveEnv,
       onBeforeFileMutate: (threadId, filePath) => {
         workspaceManager.captureFileSnapshot(threadId, filePath);
       },
@@ -1943,6 +2006,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         const bodyResult = await parseJsonBody(request, PatchSettingsBodySchema);
         if (!bodyResult.ok) {
           return reply({ error: bodyResult.error }, 400);
+        }
+        if (
+          bodyResult.data.autoJudgeModelId !== undefined &&
+          bodyResult.data.autoJudgeModelId !== null &&
+          !findCuratedJudgeModel(bodyResult.data.autoJudgeModelId)
+        ) {
+          return reply({ error: "invalid_judge_model" }, 400);
         }
         currentSettings = AppSettingsSchema.parse({
           ...currentSettings,
@@ -2546,9 +2616,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/permissions/rules" && request.method === "GET") {
+        const alwaysAllowRules = approvalEngine.listAlwaysAllowRules().map((ruleKey) => ({
+          key: ruleKey,
+          label: formatAlwaysAllowRuleLabel(ruleKey),
+        }));
         return reply({
           guardRules: GUARD_RULE_CATALOG,
-          alwaysAllowRules: approvalEngine.listAlwaysAllowRules(),
+          alwaysAllowRules,
           disabledGuardRules: currentSettings.disabledGuardRules,
         });
       }
@@ -2566,28 +2640,133 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         } catch {
           return reply({ error: "invalid_json" }, 400);
         }
+        const serializeRules = () =>
+          approvalEngine.listAlwaysAllowRules().map((ruleKey) => ({
+            key: ruleKey,
+            label: formatAlwaysAllowRuleLabel(ruleKey),
+          }));
         if (key) {
           const removed = approvalEngine.revokeAlwaysAllowRule(key);
-          return reply({ ok: true, removed, alwaysAllowRules: approvalEngine.listAlwaysAllowRules() });
+          return reply({ ok: true, removed, alwaysAllowRules: serializeRules() });
         }
         const clearedCount = approvalEngine.clearAlwaysAllowRules();
-        return reply({ ok: true, clearedCount, alwaysAllowRules: approvalEngine.listAlwaysAllowRules() });
+        return reply({ ok: true, clearedCount, alwaysAllowRules: serializeRules() });
+      }
+
+      if (pathname === "/api/permissions/judge" && request.method === "GET") {
+        return reply(judgeManager.getStatus());
+      }
+
+      if (pathname === "/api/permissions/judge/download" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(
+          request,
+          z.object({ modelId: z.string().min(1) }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        if (!findCuratedJudgeModel(bodyResult.data.modelId)) {
+          return reply({ error: "invalid_judge_model" }, 400);
+        }
+        try {
+          return reply(judgeManager.startDownload(bodyResult.data.modelId));
+        } catch (downloadError) {
+          return reply(
+            {
+              error:
+                downloadError instanceof Error ? downloadError.message : String(downloadError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname === "/api/permissions/judge/cancel" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(
+          request,
+          z.object({ modelId: z.string().min(1) }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const cancelled = judgeManager.cancelDownload(bodyResult.data.modelId);
+        return reply({ ok: true, cancelled, status: judgeManager.getStatus() });
+      }
+
+      if (pathname === "/api/permissions/judge/test" && request.method === "POST") {
+        let commandText: string | undefined;
+        try {
+          const rawBody = await request.text();
+          if (rawBody.trim().length > 0) {
+            const parsed = JSON.parse(rawBody) as { command?: unknown };
+            if (typeof parsed.command === "string") {
+              commandText = parsed.command;
+            }
+          }
+        } catch {
+          return reply({ error: "invalid_json" }, 400);
+        }
+        try {
+          const result = await judgeManager.testActiveJudge(commandText);
+          return reply(result);
+        } catch (testError) {
+          return reply(
+            {
+              ok: false,
+              error: testError instanceof Error ? testError.message : String(testError),
+            },
+            400,
+          );
+        }
+      }
+
+      const deleteJudgeModelMatch = /^\/api\/permissions\/judge\/([^/]+)$/.exec(pathname);
+      if (deleteJudgeModelMatch && request.method === "DELETE") {
+        const modelId = decodeURIComponent(deleteJudgeModelMatch[1] ?? "");
+        if (!findCuratedJudgeModel(modelId)) {
+          return reply({ error: "invalid_judge_model" }, 400);
+        }
+        const deleted = judgeManager.deleteModel(modelId);
+        if (currentSettings.autoJudgeModelId === modelId) {
+          currentSettings = AppSettingsSchema.parse({
+            ...currentSettings,
+            autoJudgeModelId: null,
+            autoJudgeEnabled: false,
+          });
+          saveAppSettings(settingsPath, currentSettings);
+          broadcast({ type: "settings_updated", settings: currentSettings });
+        }
+        return reply({ ok: true, deleted, status: judgeManager.getStatus(), settings: currentSettings });
       }
 
       if (pathname === "/api/environments" && request.method === "GET") {
-        const tools = ["bun", "node", "git", "rg", "uv", "python"].map((name) => ({
-          name,
-          path: resolveExecutablePath(name),
-          available: Boolean(resolveExecutablePath(name)),
-        }));
+        const tools = ["bun", "node", "git", "rg", "uv", "python"].map((name) => {
+          const resolvedTool = resolveToolPath(name, currentSettings.toolPathOverrides);
+          return {
+            name,
+            path: resolvedTool.path,
+            detectedPath: resolvedTool.detectedPath,
+            overridePath: resolvedTool.overridePath,
+            available: resolvedTool.available,
+          };
+        });
+        const activeShellPrefix = resolveConfiguredShellPrefix(currentSettings.defaultShell);
+        const effectiveGuardPath = resolveEffectiveGuardBinaryPath();
+        const guardPathExists = Boolean(effectiveGuardPath && existsSync(effectiveGuardPath));
         const catalog = loadProviderSnapshot();
         return reply({
           platform: process.platform,
           arch: process.arch,
-          shell: process.platform === "win32" ? "powershell.exe" : process.env["SHELL"] ?? "sh",
-          guardAvailable: guardClient.isAvailable(),
+          shell: activeShellPrefix[0] ?? "sh",
+          defaultShell: currentSettings.defaultShell,
+          availableShells: listAvailableShells(),
+          guardAvailable: currentSettings.useNativeGuard ? (guardPathExists || guardClient.isAvailable()) : false,
+          guardEnabled: currentSettings.useNativeGuard,
+          guardBinaryPath: currentSettings.guardBinaryPath ?? guardBinaryPath,
+          guardBinaryOverride: currentSettings.guardBinaryPath,
           activeProvidersCount: catalog.profiles.filter((entry) => entry.enabled).length,
           tools,
+          customEnvVars: currentSettings.customEnvVars,
         });
       }
 
@@ -3453,12 +3632,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         const execId = `term-${randomUUID().slice(0, 8)}`;
         const cwd = bodyResult.data.cwd ? resolve(thread.workingDirectory, bodyResult.data.cwd) : thread.workingDirectory;
-        const shellArgs = buildShellArgs(bodyResult.data.command);
-        const spawnArgs = guardClient.isAvailable()
-          ? [guardBinaryPath, "run", "--parent-pid", String(process.pid), "--", ...shellArgs]
-          : shellArgs;
+        const shellArgs = buildShellArgs(bodyResult.data.command, currentSettings.defaultShell);
+        const effectiveGuardPath = resolveEffectiveGuardBinaryPath();
+        const spawnArgs =
+          effectiveGuardPath && existsSync(effectiveGuardPath)
+            ? [effectiveGuardPath, "run", "--parent-pid", String(process.pid), "--", ...shellArgs]
+            : shellArgs;
         const subprocess = Bun.spawn(spawnArgs, {
           cwd,
+          env: resolveEffectiveEnv(),
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",
@@ -3699,7 +3881,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           );
         }
         try {
-          spawnDetachedExternal(bodyResult.data.target, thread.workingDirectory);
+          spawnDetachedExternal(
+            bodyResult.data.target,
+            thread.workingDirectory,
+            currentSettings.defaultShell,
+          );
           return reply({ ok: true, directory: thread.workingDirectory });
         } catch (openError) {
           return reply(
@@ -4216,6 +4402,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           .filter((entry) => entry.length > 0)
           .join("\n\n");
 
+        const effectiveMode =
+          bodyResult.data.mode ??
+          projectConfig?.defaultMode ??
+          currentSettings.defaultMode;
         const turnStartedAt = performance.now();
         const turnPromise = instance
           .startTurn(
@@ -4225,7 +4415,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               prompt: bodyResult.data.prompt,
               model: bodyResult.data.model,
               reasoningEffort: bodyResult.data.reasoningEffort,
-              mode: bodyResult.data.mode,
+              mode: effectiveMode,
               systemPromptOverride:
                 instance.profile.driver === "native-llm"
                   ? buildImmutableTier0Prompt()
@@ -4680,6 +4870,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       mcpConfigWatcher = null;
     }
     server.stop(true);
+    await judgeManager.dispose();
     await mcpRuntime.shutdownAll();
     await guardClient.dispose();
     store.checkpoint();

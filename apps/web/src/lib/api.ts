@@ -10,6 +10,8 @@ import type {
   EnvironmentReport,
   ExecutionMode,
   HealthResponse,
+  JudgeStatusReport,
+  JudgeTestResult,
   LiveDiffResponse,
   McpDriftResponse,
   McpProbeResult,
@@ -588,6 +590,46 @@ export function revokeAlwaysAllowRule(key?: string): Promise<{
 
 export function fetchEnvironments(): Promise<EnvironmentReport> {
   return requestJson("/api/environments");
+}
+
+export function fetchSafetyJudgeStatus(): Promise<JudgeStatusReport> {
+  return requestJson("/api/permissions/judge");
+}
+
+export function downloadSafetyJudgeModel(modelId: string): Promise<JudgeStatusReport> {
+  return requestJson("/api/permissions/judge/download", {
+    method: "POST",
+    body: JSON.stringify({ modelId }),
+  });
+}
+
+export function cancelSafetyJudgeDownload(modelId: string): Promise<{
+  ok: boolean;
+  cancelled: boolean;
+  status: JudgeStatusReport;
+}> {
+  return requestJson("/api/permissions/judge/cancel", {
+    method: "POST",
+    body: JSON.stringify({ modelId }),
+  });
+}
+
+export function deleteSafetyJudgeModel(modelId: string): Promise<{
+  ok: boolean;
+  deleted: boolean;
+  status: JudgeStatusReport;
+  settings: AppSettings;
+}> {
+  return requestJson(`/api/permissions/judge/${encodeURIComponent(modelId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function testSafetyJudge(command?: string): Promise<JudgeTestResult> {
+  return requestJson("/api/permissions/judge/test", {
+    method: "POST",
+    body: JSON.stringify(command ? { command } : {}),
+  });
 }
 
 export function importExternalMcp(): Promise<{

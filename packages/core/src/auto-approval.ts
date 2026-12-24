@@ -42,7 +42,7 @@ export interface AutoApprovalOutcome {
 
 export type FallbackClassifier = (
   input: AutoApprovalInput,
-) => Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string }>;
+) => Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string } | null>;
 
 export interface ApprovalDecisionTrace {
   input: AutoApprovalInput;
@@ -97,6 +97,10 @@ const WRITE_TOOLS = new Set([
 const SAFE_SHELL_EXACT = new Set([
   "git branch",
   "git tag",
+  "git status",
+  "git stash",
+  "git stash list",
+  "git fetch",
 ]);
 
 const SAFE_SHELL_PREFIXES = [
@@ -105,6 +109,7 @@ const SAFE_SHELL_PREFIXES = [
   "git log",
   "git show",
   "git rev-parse",
+  "git ls-files",
   "git remote -v",
   "git branch --show-current",
   "git branch -a",
@@ -114,16 +119,44 @@ const SAFE_SHELL_PREFIXES = [
   "git branch -vv",
   "git tag -l",
   "git tag --list",
+  "git add",
+  "git commit",
+  "git stash",
+  "git checkout -b",
+  "git switch -c",
+  "git fetch",
   "bun test",
   "bun --version",
   "node --version",
+  "npm test",
+  "pnpm test",
   "cargo test",
   "cargo check",
   "cargo build",
+  "cargo clippy",
   "cargo --version",
   "rustc --version",
+  "go test",
+  "go vet",
+  "go build",
+  "pytest",
   "tsc",
+  "eslint",
+  "biome",
+  "oxlint",
+  "gh run view",
+  "gh run list",
+  "gh run watch",
+  "gh pr view",
+  "gh pr list",
+  "gh pr checks",
+  "gh pr status",
+  "gh issue view",
+  "gh issue list",
+  "gh repo view",
   "rg",
+  "fd",
+  "grep",
   "findstr",
   "cat",
   "type",
@@ -144,6 +177,8 @@ const SAFE_SHELL_PREFIXES = [
   "sls",
   "select-object",
   "select",
+  "where-object",
+  "foreach-object",
   "sort-object",
   "measure-object",
   "measure",
@@ -165,11 +200,64 @@ const SAFE_SHELL_PREFIXES = [
   "ls",
   "dir",
   "echo",
+  "write-output",
   "pwd",
   "whoami",
   "get-location",
   "gl",
 ];
+
+const SAFE_SCRIPT_RUN_NAMES = new Set([
+  "build",
+  "typecheck",
+  "lint",
+  "test",
+  "check",
+  "dev:check",
+  "web:build",
+  "desktop:build",
+]);
+
+const SAFE_UV_SUBCOMMANDS = new Set(["pytest", "ruff", "mypy"]);
+
+const MUTATING_SCRIPTBLOCK_PATTERN =
+  /\b(?:remove-item|del|erase|rmdir|rd|rm|set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|invoke-expression|iex|invoke-webrequest|iwr|invoke-restmethod|irm|start-process|stop-process|kill|curl|wget)\b/i;
+
+const PIPE_TO_SHELL_PATTERN =
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[\s\S]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b|\b(?:invoke-expression|iex)\b/i;
+
+const EXFILTRATION_PATTERN =
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[\s\S]*(?:\s-(?:d|F|T)\b|--data(?:-[a-z]+)?|--upload-file|-Method\s+['"]?(?:POST|PUT|PATCH)|\.env\b|\.ssh\b|credentials\.json|secrets\.env|id_rsa|id_ed25519)/i;
+
+const MULTI_WORD_PREFIX_TOOLS = new Set([
+  "git",
+  "bun",
+  "npm",
+  "pnpm",
+  "yarn",
+  "cargo",
+  "uv",
+  "gh",
+  "docker",
+  "kubectl",
+  "go",
+  "python",
+  "python3",
+  "pytest",
+]);
+
+const GENERIC_SHELL_WRAPPERS = new Set([
+  "powershell",
+  "powershell.exe",
+  "pwsh",
+  "pwsh.exe",
+  "bash",
+  "bash.exe",
+  "sh",
+  "zsh",
+  "cmd",
+  "cmd.exe",
+]);
 
 const ONE_WAY_COMMAND_PATTERNS: Array<{ rule: string; pattern: RegExp; reason: string }> = [
   {
@@ -189,8 +277,8 @@ const ONE_WAY_COMMAND_PATTERNS: Array<{ rule: string; pattern: RegExp; reason: s
   },
   {
     rule: "one_way_publish",
-    pattern: /\bgh\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+(?:pr\s+merge|release\s+create)\b/i,
-    reason: "Merging PRs or publishing releases requires explicit approval.",
+    pattern: /\bgh\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+(?:pr\s+merge|release\s+create|issue\s+create|pr\s+create)\b/i,
+    reason: "Creating PRs/issues, merging PRs, or publishing releases requires explicit approval.",
   },
   {
     rule: "one_way_external",
@@ -207,10 +295,16 @@ const SENSITIVE_PATH_MARKERS = [
   "credentials.json",
   ".aws/credentials",
   ".aws\\credentials",
+  ".gnupg/",
+  ".gnupg\\",
   ".npmrc",
+  "secrets.env",
+  "/etc/shadow",
+  "c:\\windows\\system32",
 ];
 
-const FALLBACK_DESTRUCTIVE_PATTERN = /\b(?:rm\s+-rf|rmdir\s+\/s|rd\s+\/s|remove-item\b.*-recurse|format\s+[a-z]:)\b/i;
+const FALLBACK_DESTRUCTIVE_PATTERN =
+  /\b(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|rm\s+-rf|rmdir\s+\/s|rd\s+\/s|del\s+\/s\s+\/q|remove-item\b.*-recurse|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f[a-z]*d|format\s+[a-z]:|mkfs(?:\.[a-z0-9]+)?|dd\s+if=)\b/i;
 
 function normalizePlatformPath(rawPath: string, baseDirectory?: string): string {
   // Strip ACP/URI-style leading slash on Windows drive paths ("/C:/repo/file.ts" -> "C:/repo/file.ts").
@@ -316,45 +410,311 @@ function touchesSensitivePath(command: string, targetPaths: string[]): string | 
   return null;
 }
 
-function isSafeShellCommand(command: string): boolean {
+export interface ShellAnalysisResult {
+  verdict: "safe" | "gray" | "risky";
+  reason: string;
+  ruleId?: string;
+}
+
+function stripBenignRedirections(command: string): string {
+  return command
+    .replace(/(?:^|\s)[12]>&[12](?=\s|$|[;&|])/g, " ")
+    .replace(/(?:^|\s)(?:[12]?>\s*(?:\/dev\/null|nul|\$null))(?=\s|$|[;&|])/gi, " ");
+}
+
+function splitTopLevelShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let braceDepth = 0;
+
+  for (let index = 0; index < command.length; index += 1) {
+    const ch = command[index]!;
+    const next = command[index + 1] ?? "";
+    const previousChar = command[index - 1] ?? "";
+
+    if (ch === "'" && !inDoubleQuote && previousChar !== "\\") {
+      inSingleQuote = !inSingleQuote;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingleQuote && previousChar !== "\\") {
+      inDoubleQuote = !inDoubleQuote;
+      current += ch;
+      continue;
+    }
+    if (!inSingleQuote && !inDoubleQuote) {
+      if (ch === "{") {
+        braceDepth += 1;
+        current += ch;
+        continue;
+      }
+      if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        current += ch;
+        continue;
+      }
+      if (braceDepth === 0) {
+        if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+          const trimmed = current.trim();
+          if (trimmed.length > 0) {
+            segments.push(trimmed);
+          }
+          current = "";
+          index += 1;
+          continue;
+        }
+        if (ch === ";" || ch === "|" || ch === "\n") {
+          const trimmed = current.trim();
+          if (trimmed.length > 0) {
+            segments.push(trimmed);
+          }
+          current = "";
+          continue;
+        }
+      }
+    }
+    current += ch;
+  }
+
+  const trailing = current.trim();
+  if (trailing.length > 0) {
+    segments.push(trailing);
+  }
+  return segments;
+}
+
+function hasUnsafeRedirectionOutsideQuotes(segment: string): boolean {
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  for (let index = 0; index < segment.length; index += 1) {
+    const ch = segment[index]!;
+    const previousChar = segment[index - 1] ?? "";
+    if (ch === "'" && !inDoubleQuote && previousChar !== "\\") {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (ch === '"' && !inSingleQuote && previousChar !== "\\") {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (!inSingleQuote && !inDoubleQuote && (ch === ">" || ch === "<")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractBraceBlocks(segment: string): string[] {
+  const blocks: string[] = [];
+  let depth = 0;
+  let start = -1;
+  for (let index = 0; index < segment.length; index += 1) {
+    const ch = segment[index]!;
+    if (ch === "{") {
+      if (depth === 0) {
+        start = index + 1;
+      }
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        blocks.push(segment.slice(start, index));
+        start = -1;
+      }
+    }
+  }
+  return blocks;
+}
+
+function isSafeScriptRunSegment(lowered: string): boolean {
+  const runMatch = /^(?:bun|npm|pnpm|yarn)\s+run\s+([a-z0-9:_-]+)(?:\s+.*)?$/i.exec(lowered);
+  if (runMatch?.[1] && SAFE_SCRIPT_RUN_NAMES.has(runMatch[1].toLowerCase())) {
+    return true;
+  }
+  const uvMatch = /^uv\s+run\s+(?:--no-project\s+)?([a-z0-9_.-]+)(?:\s+(.*))?$/i.exec(lowered);
+  if (uvMatch?.[1]) {
+    const tool = uvMatch[1].toLowerCase();
+    const rest = (uvMatch[2] ?? "").trim().toLowerCase();
+    if (SAFE_UV_SUBCOMMANDS.has(tool)) {
+      return true;
+    }
+    if ((tool === "python" || tool === "python3") && /^-(?:m\s+pytest)\b/.test(rest)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSafeShellSegment(segment: string): boolean {
+  const lowered = segment.trim().toLowerCase();
+  if (lowered.length === 0) {
+    return true;
+  }
+  if (lowered.includes("$(") || lowered.includes("`")) {
+    return false;
+  }
+  if (hasUnsafeRedirectionOutsideQuotes(segment)) {
+    return false;
+  }
+  if (/^git\s+branch\b.*\s-d\b/i.test(segment)) {
+    return false;
+  }
+  if (/^find\b/i.test(lowered)) {
+    if (/\s-(?:delete|exec|execdir|ok|okdir)\b/i.test(lowered)) {
+      return false;
+    }
+    return true;
+  }
+  if (segment.includes("{") || segment.includes("}")) {
+    const blocks = extractBraceBlocks(segment);
+    if (blocks.length === 0) {
+      return false;
+    }
+    if (blocks.some((block) => MUTATING_SCRIPTBLOCK_PATTERN.test(block))) {
+      return false;
+    }
+    const baseHead = segment.slice(0, segment.indexOf("{")).trim().toLowerCase();
+    return SAFE_SHELL_PREFIXES.some(
+      (prefix) => baseHead === prefix || baseHead.startsWith(`${prefix} `),
+    );
+  }
+  if (SAFE_SHELL_EXACT.has(lowered)) {
+    return true;
+  }
+  if (isSafeScriptRunSegment(lowered)) {
+    return true;
+  }
+  return SAFE_SHELL_PREFIXES.some(
+    (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
+  );
+}
+
+export function analyzeShellCommand(
+  command: string,
+  _workingDirectory = "",
+): ShellAnalysisResult {
   const trimmed = command.trim();
   if (trimmed.length === 0) {
-    return false;
+    return { verdict: "gray", reason: "Empty shell command." };
   }
-  const sanitized = trimmed.replace(/(?:^|\s)[12]>&[12](?=\s|$|[;&|])/g, " ");
-  if (
-    sanitized.includes(">") ||
-    sanitized.includes("<") ||
-    sanitized.includes("$(") ||
-    sanitized.includes("`") ||
-    sanitized.includes("{") ||
-    sanitized.includes("}")
-  ) {
-    return false;
+
+  const sensitiveReason = touchesSensitivePath(trimmed, []);
+  if (sensitiveReason) {
+    return { verdict: "risky", reason: sensitiveReason, ruleId: "sensitive_path" };
   }
-  const segments = sanitized.split(/[;&|\n]+/).map((segment) => segment.trim()).filter(Boolean);
+  if (PIPE_TO_SHELL_PATTERN.test(trimmed)) {
+    return {
+      verdict: "risky",
+      reason: "Piping remote output or invoking dynamic expressions requires approval.",
+      ruleId: "destructive_command",
+    };
+  }
+  if (EXFILTRATION_PATTERN.test(trimmed)) {
+    return {
+      verdict: "risky",
+      reason: "Network upload or outbound request referencing secrets requires approval.",
+      ruleId: "one_way_external",
+    };
+  }
+  if (FALLBACK_DESTRUCTIVE_PATTERN.test(trimmed)) {
+    return {
+      verdict: "risky",
+      reason: "Destructive delete, reset, or disk format requires explicit approval.",
+      ruleId: "destructive_command",
+    };
+  }
+  for (const candidate of ONE_WAY_COMMAND_PATTERNS) {
+    if (candidate.pattern.test(trimmed)) {
+      return { verdict: "risky", reason: candidate.reason, ruleId: candidate.rule };
+    }
+  }
+
+  const sanitized = stripBenignRedirections(trimmed);
+  const segments = splitTopLevelShellSegments(sanitized);
   if (segments.length === 0) {
-    return false;
+    return { verdict: "gray", reason: "Could not parse shell command segments." };
   }
-  return segments.every((segment) => {
-    const lowered = segment.toLowerCase();
-    return (
-      SAFE_SHELL_EXACT.has(lowered) ||
-      SAFE_SHELL_PREFIXES.some(
-        (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
-      )
-    );
-  });
+
+  const allSafe = segments.every((segment) => isSafeShellSegment(segment));
+  if (allSafe) {
+    return {
+      verdict: "safe",
+      reason: "All shell segments match deterministic safe read, check, or reversible git rules.",
+    };
+  }
+  return {
+    verdict: "gray",
+    reason: "Command contains operations outside deterministic safe rules.",
+  };
+}
+
+function isSafeShellCommand(command: string): boolean {
+  return analyzeShellCommand(command).verdict === "safe";
+}
+
+export function extractAllowCommandPrefix(rawCommand: string): string | null {
+  const trimmed = rawCommand.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const segments = splitTopLevelShellSegments(stripBenignRedirections(trimmed));
+  if (segments.length !== 1) {
+    return null;
+  }
+  const tokens = segments[0]!
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) {
+    return null;
+  }
+  const firstRaw = tokens[0]!.replace(/^['"]|['"]$/g, "");
+  const first = firstRaw.split(/[/\\]/).pop()?.toLowerCase() ?? firstRaw.toLowerCase();
+  if (GENERIC_SHELL_WRAPPERS.has(first)) {
+    return null;
+  }
+  const second = tokens[1]?.replace(/^['"]|['"]$/g, "").toLowerCase() ?? "";
+  if ((first === "node" || first === "python" || first === "python3") && (second === "-e" || second === "-c")) {
+    return null;
+  }
+  if (MULTI_WORD_PREFIX_TOOLS.has(first)) {
+    if (second.length === 0 || second.startsWith("-")) {
+      return null;
+    }
+    return `${first} ${second}`;
+  }
+  return first;
+}
+
+export function formatAlwaysAllowRuleLabel(key: string): string {
+  if (key.startsWith("prefix:")) {
+    return `Allow command prefix: ${key.slice("prefix:".length)}`;
+  }
+  if (key.startsWith("cmd:")) {
+    return `Allow command: ${key.slice("cmd:".length)}`;
+  }
+  const rulePrefixMatch = /^rule:([^:]+):(prefix|cmd|paths|tool):(.*)$/.exec(key);
+  if (rulePrefixMatch) {
+    const [, ruleName, kind, value] = rulePrefixMatch;
+    return `Allow (${ruleName}): ${kind === "prefix" ? `${value}*` : value}`;
+  }
+  return key;
 }
 
 export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null): string {
   const normalizedCommand = input.command?.trim().toLowerCase() ?? "";
+  const commandPrefix = normalizedCommand.length > 0 ? extractAllowCommandPrefix(normalizedCommand) : null;
   const normalizedPaths = (input.targetPaths ?? [])
     .map((entry) => normalizePlatformPath(entry, input.workingDirectory).toLowerCase())
     .sort()
     .join(",");
 
   if (rule) {
+    if (commandPrefix) {
+      return `rule:${rule}:prefix:${commandPrefix}`;
+    }
     if (normalizedCommand.length > 0) {
       return `rule:${rule}:cmd:${normalizedCommand}`;
     }
@@ -362,6 +722,9 @@ export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null)
       return `rule:${rule}:paths:${normalizedPaths}`;
     }
     return `rule:${rule}:tool:${input.toolName.toLowerCase()}`;
+  }
+  if (commandPrefix) {
+    return `prefix:${commandPrefix}`;
   }
   if (normalizedCommand.length > 0) {
     return `cmd:${normalizedCommand}`;
@@ -465,7 +828,7 @@ export class AutoApprovalEngine {
 
   private async runClassifierWithTimeout(
     input: AutoApprovalInput,
-  ): Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string }> {
+  ): Promise<{ outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string } | null> {
     const classifier = this.classifier as FallbackClassifier;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -562,13 +925,60 @@ export class AutoApprovalEngine {
     this.allowedTaskKeys.delete(scopeKey);
   }
 
+  private segmentMatchesPrefixAllow(
+    segment: string,
+    rule: string | null,
+    allowedSet: Set<string>,
+  ): boolean {
+    const prefix = extractAllowCommandPrefix(segment);
+    if (!prefix) {
+      return false;
+    }
+    const candidateKeys = rule
+      ? [`rule:${rule}:prefix:${prefix}`, `prefix:${prefix}`]
+      : [`prefix:${prefix}`];
+    return candidateKeys.some((candidate) => allowedSet.has(candidate));
+  }
+
   private isExplicitlyAllowed(input: AutoApprovalInput, rule: string | null): boolean {
-    const key = buildAllowTaskKey(input, rule);
-    if (this.alwaysAllowedKeys.has(key)) {
+    const taskKeys = this.allowedTaskKeys.get(this.branchKey(input.threadId, input.branchId));
+    const exactKey = buildAllowTaskKey(input, rule);
+    if (this.alwaysAllowedKeys.has(exactKey) || Boolean(taskKeys?.has(exactKey))) {
       return true;
     }
-    const keys = this.allowedTaskKeys.get(this.branchKey(input.threadId, input.branchId));
-    return Boolean(keys?.has(key));
+
+    const normalizedCommand = input.command?.trim().toLowerCase() ?? "";
+    if (normalizedCommand.length === 0) {
+      return false;
+    }
+
+    const legacyCmdKey = rule ? `rule:${rule}:cmd:${normalizedCommand}` : `cmd:${normalizedCommand}`;
+    if (this.alwaysAllowedKeys.has(legacyCmdKey) || Boolean(taskKeys?.has(legacyCmdKey))) {
+      return true;
+    }
+
+    const combinedKeys = new Set<string>(this.alwaysAllowedKeys);
+    if (taskKeys) {
+      for (const entry of taskKeys) {
+        combinedKeys.add(entry);
+      }
+    }
+
+    const segments = splitTopLevelShellSegments(stripBenignRedirections(normalizedCommand));
+    if (segments.length === 0) {
+      return false;
+    }
+    if (segments.length === 1) {
+      return this.segmentMatchesPrefixAllow(segments[0]!, rule, combinedKeys);
+    }
+    // Compound commands match prefix rules only when EVERY segment is either safe or explicitly allowed.
+    if (rule !== null) {
+      return false;
+    }
+    return segments.every(
+      (segment) =>
+        isSafeShellSegment(segment) || this.segmentMatchesPrefixAllow(segment, null, combinedKeys),
+    );
   }
 
   private isAllowedForTask(input: AutoApprovalInput, rule: string | null): boolean {
@@ -663,31 +1073,37 @@ export class AutoApprovalEngine {
       }
     }
 
-    // Step 2: TypeScript Layer 3 fallback (sensitive paths, one-way commands, out-of-workspace writes).
-    const sensitiveReason = touchesSensitivePath(command, targetPaths);
-    if (sensitiveReason) {
-      if (this.isAllowedForTask(input, "sensitive_path")) {
-        this.consecutiveDenials.delete(scopeKey);
+    // Step 2: TypeScript Layer 3 fallback (respecting disabledGuardRules).
+    const disabledRuleSet = new Set(this.disabledGuardRules);
+    if (!disabledRuleSet.has("sensitive_path")) {
+      const sensitiveReason = touchesSensitivePath(command, targetPaths);
+      if (sensitiveReason) {
+        if (this.isAllowedForTask(input, "sensitive_path")) {
+          this.consecutiveDenials.delete(scopeKey);
+          return {
+            layer: 1,
+            outcome: "allow",
+            risk: "reversible",
+            rule: "sensitive_path",
+            reason: "Sensitive path access approved for this task branch.",
+            decidedBy: "guard",
+          };
+        }
         return {
-          layer: 1,
-          outcome: "allow",
-          risk: "reversible",
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
           rule: "sensitive_path",
-          reason: "Sensitive path access approved for this task branch.",
+          reason: sensitiveReason,
           decidedBy: "guard",
         };
       }
-      return {
-        layer: 3,
-        outcome: "ask_user",
-        risk: "one_way",
-        rule: "sensitive_path",
-        reason: sensitiveReason,
-        decidedBy: "guard",
-      };
     }
 
     for (const candidate of ONE_WAY_COMMAND_PATTERNS) {
+      if (disabledRuleSet.has(candidate.rule)) {
+        continue;
+      }
       if (candidate.pattern.test(command)) {
         if (this.isAllowedForTask(input, candidate.rule)) {
           this.consecutiveDenials.delete(scopeKey);
@@ -709,6 +1125,56 @@ export class AutoApprovalEngine {
           decidedBy: "guard",
         };
       }
+    }
+
+    if (!disabledRuleSet.has("destructive_command") && FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
+      if (this.isExplicitlyAllowed(input, "destructive_command")) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: "destructive_command",
+          reason: "Command previously allowed.",
+          decidedBy: "guard",
+        };
+      }
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "destructive_command",
+        reason: "Destructive shell command requires explicit approval.",
+        decidedBy: "guard",
+      };
+    }
+
+    if (
+      !disabledRuleSet.has("destructive_command") &&
+      PIPE_TO_SHELL_PATTERN.test(command)
+    ) {
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "destructive_command",
+        reason: "Piping remote output or invoking dynamic expressions requires explicit approval.",
+        decidedBy: "guard",
+      };
+    }
+
+    if (
+      !disabledRuleSet.has("one_way_external") &&
+      EXFILTRATION_PATTERN.test(command)
+    ) {
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: "one_way_external",
+        reason: "Network upload or outbound request referencing secrets requires explicit approval.",
+        decidedBy: "guard",
+      };
     }
 
     if (WRITE_TOOLS.has(normalizedTool) && targetPaths.length > 0) {
@@ -826,7 +1292,7 @@ export class AutoApprovalEngine {
       }
     }
 
-    if (isSafeShellCommand(command)) {
+    if (command.length > 0 && isSafeShellCommand(command)) {
       this.consecutiveDenials.delete(scopeKey);
       return {
         layer: 1,
@@ -838,9 +1304,21 @@ export class AutoApprovalEngine {
       };
     }
 
+    if (this.isExplicitlyAllowed(input, null)) {
+      this.consecutiveDenials.delete(scopeKey);
+      return {
+        layer: 1,
+        outcome: "allow",
+        risk: "reversible",
+        rule: null,
+        reason: "Matches a saved always-allow rule.",
+        decidedBy: "guard",
+      };
+    }
+
     // Step 4: Unclassified action -> optional classifier (timeout + fail closed), else cautious default.
     if (this.classifier) {
-      let classified: { outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string };
+      let classified: { outcome: "allow" | "deny_and_continue" | "ask_user"; reason: string } | null;
       try {
         classified = await this.runClassifierWithTimeout(input);
       } catch (classifierError) {
@@ -855,50 +1333,52 @@ export class AutoApprovalEngine {
           decidedBy: "classifier",
         };
       }
-      if (classified.outcome === "allow") {
-        this.consecutiveDenials.delete(scopeKey);
-        return {
-          layer: 2,
-          outcome: "allow",
-          risk: "guarded",
-          rule: "classifier",
-          reason: classified.reason,
-          decidedBy: "classifier",
-        };
-      }
-      if (classified.outcome === "deny_and_continue") {
-        const nextCount = (this.consecutiveDenials.get(scopeKey) ?? 0) + 1;
-        this.consecutiveDenials.set(scopeKey, nextCount);
-        if (nextCount >= this.maxConsecutiveDenials) {
+      if (classified !== null) {
+        if (classified.outcome === "allow") {
+          this.consecutiveDenials.delete(scopeKey);
           return {
-            layer: 3,
-            outcome: "ask_user",
-            risk: "one_way",
+            layer: 2,
+            outcome: "allow",
+            risk: "guarded",
             rule: "classifier",
-            reason: `Escalated after ${nextCount} consecutive denials: ${classified.reason}`,
+            reason: classified.reason,
+            decidedBy: "classifier",
+          };
+        }
+        if (classified.outcome === "deny_and_continue") {
+          const nextCount = (this.consecutiveDenials.get(scopeKey) ?? 0) + 1;
+          this.consecutiveDenials.set(scopeKey, nextCount);
+          if (nextCount >= this.maxConsecutiveDenials) {
+            return {
+              layer: 3,
+              outcome: "ask_user",
+              risk: "one_way",
+              rule: "classifier",
+              reason: `Escalated after ${nextCount} consecutive denials: ${classified.reason}`,
+              decidedBy: "classifier",
+            };
+          }
+          return {
+            layer: 2,
+            outcome: "deny_and_continue",
+            risk: "guarded",
+            rule: "classifier",
+            reason: classified.reason,
             decidedBy: "classifier",
           };
         }
         return {
-          layer: 2,
-          outcome: "deny_and_continue",
-          risk: "guarded",
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
           rule: "classifier",
           reason: classified.reason,
           decidedBy: "classifier",
         };
       }
-      return {
-        layer: 3,
-        outcome: "ask_user",
-        risk: "one_way",
-        rule: "classifier",
-        reason: classified.reason,
-        decidedBy: "classifier",
-      };
     }
 
-    if (FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
+    if (!disabledRuleSet.has("destructive_command") && FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
       if (this.isExplicitlyAllowed(input, "destructive_command")) {
         this.consecutiveDenials.delete(scopeKey);
         return {

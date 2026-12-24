@@ -447,17 +447,74 @@ export interface ArtifactView {
   markdown: string;
 }
 
+export interface EnvironmentShellOption {
+  id: "auto" | "powershell" | "pwsh" | "git-bash" | "cmd" | "zsh" | "bash" | "sh";
+  label: string;
+  executable: string;
+  available: boolean;
+}
+
 export interface EnvironmentReport {
   platform: string;
   arch: string;
   shell: string;
+  defaultShell: EnvironmentShellOption["id"];
+  availableShells: EnvironmentShellOption[];
   guardAvailable: boolean;
+  guardEnabled: boolean;
+  guardBinaryPath: string | null;
+  guardBinaryOverride: string | null;
   activeProvidersCount: number;
   tools: Array<{
     name: string;
     path: string | null;
+    detectedPath: string | null;
+    overridePath: string | null;
     available: boolean;
   }>;
+  customEnvVars: Record<string, string>;
+}
+
+export type JudgeModelDownloadState =
+  | "available"
+  | "downloading_runtime"
+  | "downloading"
+  | "downloaded"
+  | "error";
+
+export interface JudgeModelStatus {
+  id: string;
+  name: string;
+  quant: string;
+  license: string;
+  sizeBytes: number;
+  summary: string;
+  filename: string;
+  recommended?: boolean;
+  state: JudgeModelDownloadState;
+  downloadedBytes: number;
+  totalBytes: number;
+  error: string | null;
+  localPath: string;
+}
+
+export interface JudgeStatusReport {
+  enabled: boolean;
+  activeModelId: string | null;
+  runtimeAvailable: boolean;
+  runtimeSource: "path" | "managed" | "none";
+  runtimePath: string | null;
+  models: JudgeModelStatus[];
+}
+
+export interface JudgeTestResult {
+  ok: boolean;
+  modelId?: string;
+  command?: string;
+  verdict?: "allow" | "deny_and_continue" | "ask_user";
+  reason?: string;
+  latencyMs?: number;
+  error?: string;
 }
 
 export interface PermissionRulesReport {

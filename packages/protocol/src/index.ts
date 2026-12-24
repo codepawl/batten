@@ -474,6 +474,28 @@ export type SendShortcut = z.infer<typeof SendShortcutSchema>;
 export const FontSizeSchema = z.enum(["compact", "default", "large"]);
 export type FontSizePreference = z.infer<typeof FontSizeSchema>;
 
+export const AgentSoundPresetSchema = z.enum([
+  "chime",
+  "marimba",
+  "glass",
+  "bell",
+  "ping",
+  "custom",
+]);
+export type AgentSoundPreset = z.infer<typeof AgentSoundPresetSchema>;
+
+export const DefaultShellSchema = z.enum([
+  "auto",
+  "powershell",
+  "pwsh",
+  "git-bash",
+  "cmd",
+  "zsh",
+  "bash",
+  "sh",
+]);
+export type DefaultShell = z.infer<typeof DefaultShellSchema>;
+
 export const ProjectConfigSchema = z.object({
   projectKey: z.string().min(1),
   instructions: z.string().default(""),
@@ -521,6 +543,15 @@ export const AppSettingsSchema = z.object({
   fontSize: FontSizeSchema.default("default"),
   uiZoom: z.number().min(0.75).max(1.5).default(1),
   agentSound: z.boolean().default(false),
+  agentSoundPreset: AgentSoundPresetSchema.default("chime"),
+  agentSoundCustomDataUrl: z.string().max(400_000).nullable().default(null),
+  autoJudgeEnabled: z.boolean().default(false),
+  autoJudgeModelId: z.string().min(1).nullable().default(null),
+  defaultShell: DefaultShellSchema.default("auto"),
+  useNativeGuard: z.boolean().default(true),
+  guardBinaryPath: z.string().min(1).nullable().default(null),
+  toolPathOverrides: z.record(z.string().min(1), z.string().min(1)).default({}),
+  customEnvVars: z.record(z.string().min(1), z.string()).default({}),
   disabledMcpServers: z.array(z.string().min(1)).default([]),
   keybindings: z.record(z.string().min(1), z.string().min(1)).default({}),
   disabledGuardRules: z.array(z.string().min(1)).default([]),

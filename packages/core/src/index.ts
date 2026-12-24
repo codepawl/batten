@@ -1,6 +1,9 @@
 export {
+  analyzeShellCommand,
   AutoApprovalEngine,
   buildAllowTaskKey,
+  extractAllowCommandPrefix,
+  formatAlwaysAllowRuleLabel,
   GUARD_RULE_CATALOG,
   type ApprovalDecisionTrace,
   type AutoApprovalInput,
@@ -9,6 +12,7 @@ export {
   type GuardEvaluation,
   type GuardEvaluator,
   type GuardRuleDescriptor,
+  type ShellAnalysisResult,
 } from "./auto-approval";
 export {
   deleteUserProviderProfile,
@@ -177,3 +181,23 @@ export {
   type VerifiedGoalStatus,
   type VerifiedGoalResult,
 } from "./verified-goal";
+export {
+  CURATED_SAFETY_JUDGE_MODELS,
+  findCuratedJudgeModel,
+  LocalSafetyJudgeManager,
+  parseJudgeVerdictJson,
+  type JudgeManagerOptions,
+  type JudgeModelDownloadState,
+  type JudgeModelStatus,
+  type JudgeStatusReport,
+  type JudgeVerdictResult,
+  type SafetyJudgeModelSpec,
+} from "./safety-judge";
+export {
+  buildToolOverrideEnv,
+  listAvailableShells,
+  resolveConfiguredShellArgs,
+  resolveConfiguredShellPrefix,
+  resolveToolPath,
+  type ShellOptionDescriptor,
+} from "./shell-env";

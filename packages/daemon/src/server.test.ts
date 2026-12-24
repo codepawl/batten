@@ -2744,4 +2744,76 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("serves curated safety judge routes and customizable environment settings", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-judge-env-"));
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempDirectory, "data"),
+      databasePath: ":memory:",
+      providerDirectories: [],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+    const headers = {
+      authorization: `Bearer ${daemon.token}`,
+      origin: daemon.url,
+      "content-type": "application/json",
+    };
+
+    try {
+      const judgeRes = await fetch(`${daemon.url}/api/permissions/judge`, { headers });
+      expect(judgeRes.status).toBe(200);
+      const judgeJson = (await judgeRes.json()) as {
+        enabled: boolean;
+        models: Array<{ id: string }>;
+      };
+      expect(judgeJson.enabled).toBe(false);
+      expect(judgeJson.models.length).toBe(4);
+
+      const badDownload = await fetch(`${daemon.url}/api/permissions/judge/download`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ modelId: "user-arbitrary/model" }),
+      });
+      expect(badDownload.status).toBe(400);
+
+      const badPatch = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ autoJudgeModelId: "user-arbitrary/model" }),
+      });
+      expect(badPatch.status).toBe(400);
+
+      const patchRes = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          agentSoundPreset: "marimba",
+          defaultShell: process.platform === "win32" ? "cmd" : "sh",
+          useNativeGuard: false,
+          toolPathOverrides: { node: process.execPath },
+          customEnvVars: { BATTEN_TEST_ENV: "yes" },
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+
+      const envRes = await fetch(`${daemon.url}/api/environments`, { headers });
+      expect(envRes.status).toBe(200);
+      const envJson = (await envRes.json()) as {
+        defaultShell: string;
+        guardEnabled: boolean;
+        availableShells: Array<{ id: string }>;
+        tools: Array<{ name: string; overridePath: string | null }>;
+        customEnvVars: Record<string, string>;
+      };
+      expect(envJson.defaultShell).toBe(process.platform === "win32" ? "cmd" : "sh");
+      expect(envJson.guardEnabled).toBe(false);
+      expect(envJson.availableShells.length).toBeGreaterThan(1);
+      expect(envJson.tools.find((entry) => entry.name === "node")?.overridePath).toBe(process.execPath);
+      expect(envJson.customEnvVars["BATTEN_TEST_ENV"]).toBe("yes");
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

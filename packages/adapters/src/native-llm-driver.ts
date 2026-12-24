@@ -75,6 +75,9 @@ export interface NativeLlmTransport {
 export interface NativeLlmDriverOptions {
   approvalEngine?: AutoApprovalEngine | null;
   guardBinaryPath?: string;
+  getGuardBinaryPath?: () => string | undefined;
+  getShellPrefix?: () => string[];
+  getEnv?: () => Record<string, string>;
   onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   maxToolSteps?: number;
   fetchImpl?: typeof fetch;
@@ -352,11 +355,17 @@ function computeSimpleDiff(before: string, after: string): {
   };
 }
 
-function buildShellCommand(command: string, guardBinaryPath?: string): string[] {
+function buildShellCommand(
+  command: string,
+  guardBinaryPath?: string,
+  shellPrefix?: string[],
+): string[] {
   const baseShell =
-    process.platform === "win32"
-      ? ["powershell.exe", "-NoProfile", "-Command", command]
-      : ["sh", "-c", command];
+    shellPrefix && shellPrefix.length > 0
+      ? [...shellPrefix, command]
+      : process.platform === "win32"
+        ? ["powershell.exe", "-NoProfile", "-Command", command]
+        : ["sh", "-c", command];
   if (guardBinaryPath && existsSync(guardBinaryPath)) {
     return [guardBinaryPath, "run", "--parent-pid", String(process.pid), "--", ...baseShell];
   }
@@ -790,6 +799,9 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly transport: NativeLlmTransport;
   private readonly approvalEngine: AutoApprovalEngine | null;
   private readonly guardBinaryPath?: string;
+  private readonly getGuardBinaryPath?: () => string | undefined;
+  private readonly getShellPrefix?: () => string[];
+  private readonly getEnv?: () => Record<string, string>;
   private readonly onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   private readonly maxToolSteps: number;
   private readonly mcpToolCatalog: NativeMcpToolCatalogEntry[];
@@ -817,6 +829,9 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.transport = options.transport ?? new HttpSseNativeLlmTransport(options.fetchImpl);
     this.approvalEngine = options.approvalEngine ?? null;
     this.guardBinaryPath = options.guardBinaryPath;
+    this.getGuardBinaryPath = options.getGuardBinaryPath;
+    this.getShellPrefix = options.getShellPrefix;
+    this.getEnv = options.getEnv;
     this.onBeforeFileMutate = options.onBeforeFileMutate;
     this.maxToolSteps = Math.max(1, options.maxToolSteps ?? DEFAULT_MAX_TOOL_STEPS);
     this.mcpToolCatalog = options.mcpToolCatalog ?? [];
@@ -1138,9 +1153,13 @@ export class NativeLlmInstance implements RuntimeInstance {
         typeof call.arguments["timeoutMs"] === "number" && call.arguments["timeoutMs"] > 0
           ? Math.min(300_000, Math.trunc(call.arguments["timeoutMs"]))
           : 60_000;
-      const argv = buildShellCommand(commandText, this.guardBinaryPath);
+      const activeGuardPath = this.getGuardBinaryPath ? this.getGuardBinaryPath() : this.guardBinaryPath;
+      const activeShellPrefix = this.getShellPrefix ? this.getShellPrefix() : undefined;
+      const activeEnv = this.getEnv ? this.getEnv() : undefined;
+      const argv = buildShellCommand(commandText, activeGuardPath, activeShellPrefix);
       const subprocess = Bun.spawn(argv, {
         cwd: input.workingDirectory,
+        env: activeEnv,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",

@@ -1,9 +1,19 @@
-import { formatModelDisplayName, formatProviderDisplayName, type ShortcutActionId } from "@batten/protocol";
+import {
+  formatModelDisplayName,
+  formatProviderDisplayName,
+  type AgentSoundPreset,
+  type DefaultShell,
+  type ShortcutActionId,
+} from "@batten/protocol";
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import {
+  cancelSafetyJudgeDownload,
   deleteMcpServer,
+  deleteSafetyJudgeModel,
+  downloadSafetyJudgeModel,
   fetchEnvironments,
   fetchPermissionRules,
+  fetchSafetyJudgeStatus,
   importExternalMcp,
   patchMcpServer,
   reloadMcpServers,
@@ -12,8 +22,14 @@ import {
   saveProviderSecret,
   syncMcp,
   testProvider,
+  testSafetyJudge,
   upsertMcpServer,
 } from "../lib/api";
+import {
+  AGENT_SOUND_PRESETS,
+  playAgentSound,
+  validateCustomAudioFile,
+} from "../lib/agent-sounds";
 import {
   formatCompactMcpCommand,
   resolveMcpClientBrand,
@@ -48,6 +64,8 @@ import {
 import type {
   EnvironmentReport,
   ExecutionMode,
+  JudgeStatusReport,
+  JudgeTestResult,
   McpProbeResult,
   McpUnifiedServerEntry,
   PermissionRulesReport,
@@ -74,6 +92,7 @@ import {
   GlobeIcon,
   ImageIcon,
   ModelCubeIcon,
+  PlayIcon,
   PlugIcon,
   PlusIcon,
   RetryIcon,
@@ -285,14 +304,16 @@ function SettingsSection(props: {
 }) {
   return (
     <section class="flex flex-col gap-2">
-      <div class="flex items-center justify-between gap-3">
-        <div class="flex flex-col gap-0.5">
+      <div class="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5 min-w-0 flex-1">
           <h2 class="text-[14px] font-semibold text-fg">{props.title}</h2>
           <Show when={props.subtitle}>
             <p class="text-[12.5px] text-muted">{props.subtitle}</p>
           </Show>
         </div>
-        <Show when={props.action}>{props.action}</Show>
+        <Show when={props.action}>
+          <div class="shrink-0 flex items-center justify-end ml-auto">{props.action}</div>
+        </Show>
       </div>
       <div class="flex flex-col gap-0.5">{props.children}</div>
     </section>
@@ -486,8 +507,19 @@ export function SettingsView() {
   const [savingMcp, setSavingMcp] = createSignal(false);
   const [permissionRules, setPermissionRules] = createSignal<PermissionRulesReport | null>(null);
   const [permissionsLoading, setPermissionsLoading] = createSignal(false);
+  const [judgeStatus, setJudgeStatus] = createSignal<JudgeStatusReport | null>(null);
+  const [judgeTesting, setJudgeTesting] = createSignal(false);
+  const [judgeTestResult, setJudgeTestResult] = createSignal<JudgeTestResult | null>(null);
   const [environmentReport, setEnvironmentReport] = createSignal<EnvironmentReport | null>(null);
   const [environmentsLoading, setEnvironmentsLoading] = createSignal(false);
+  const [editingToolName, setEditingToolName] = createSignal<string | null>(null);
+  const [toolOverrideDraft, setToolOverrideDraft] = createSignal("");
+  const [editingGuardPath, setEditingGuardPath] = createSignal(false);
+  const [guardPathDraft, setGuardPathDraft] = createSignal("");
+  const [newEnvKey, setNewEnvKey] = createSignal("");
+  const [newEnvValue, setNewEnvValue] = createSignal("");
+  let customAudioInputRef: HTMLInputElement | undefined;
+  let judgePollTimer: ReturnType<typeof setInterval> | null = null;
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
   const [manualFolderDraft, setManualFolderDraft] = createSignal("");
   const [pickingDefaultFolder, setPickingDefaultFolder] = createSignal(false);
@@ -1062,10 +1094,207 @@ export function SettingsView() {
     return <PlugIcon class={`${sizeClass} text-muted shrink-0`} />;
   };
 
+  const stopJudgePolling = () => {
+    if (judgePollTimer !== null) {
+      clearInterval(judgePollTimer);
+      judgePollTimer = null;
+    }
+  };
+
+  onCleanup(() => {
+    stopJudgePolling();
+  });
+
+  const formatMegabytes = (bytes: number): string => {
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+      return "0 MB";
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
+  };
+
+  const syncJudgePolling = (report: JudgeStatusReport | null) => {
+    const hasActiveDownload = Boolean(
+      report?.models.some(
+        (entry) => entry.state === "downloading" || entry.state === "downloading_runtime",
+      ),
+    );
+    if (hasActiveDownload && judgePollTimer === null) {
+      judgePollTimer = setInterval(() => {
+        void fetchSafetyJudgeStatus()
+          .then((fresh) => {
+            setJudgeStatus(fresh);
+            syncJudgePolling(fresh);
+          })
+          .catch(() => {
+            stopJudgePolling();
+          });
+      }, 800);
+    } else if (!hasActiveDownload) {
+      stopJudgePolling();
+    }
+  };
+
+  const refreshJudgeStatus = async () => {
+    try {
+      const status = await fetchSafetyJudgeStatus();
+      setJudgeStatus(status);
+      syncJudgePolling(status);
+    } catch {
+      // Keep UI responsive when judge status endpoint is unavailable.
+    }
+  };
+
+  const handleDownloadJudge = async (modelId: string) => {
+    try {
+      const status = await downloadSafetyJudgeModel(modelId);
+      setJudgeStatus(status);
+      syncJudgePolling(status);
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to start download");
+    }
+  };
+
+  const handleCancelJudgeDownload = async (modelId: string) => {
+    try {
+      const response = await cancelSafetyJudgeDownload(modelId);
+      setJudgeStatus(response.status);
+      syncJudgePolling(response.status);
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to cancel download");
+    }
+  };
+
+  const handleDeleteJudgeModel = async (modelId: string) => {
+    try {
+      const response = await deleteSafetyJudgeModel(modelId);
+      setJudgeStatus(response.status);
+      syncJudgePolling(response.status);
+      if (battenStore.state.settings.autoJudgeModelId === modelId) {
+        battenStore.setState("settings", response.settings);
+      }
+      setJudgeTestResult(null);
+      battenStore.showToast("Removed local safety judge model");
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to delete model");
+    }
+  };
+
+  const handleTestJudge = async () => {
+    setJudgeTesting(true);
+    setJudgeTestResult(null);
+    try {
+      const result = await testSafetyJudge("bun run typecheck");
+      setJudgeTestResult(result);
+    } catch (error) {
+      setJudgeTestResult({
+        ok: false,
+        error: error instanceof Error ? error.message : "Safety judge test failed",
+      });
+    } finally {
+      setJudgeTesting(false);
+    }
+  };
+
+  const handleCustomAudioUpload = (event: Event) => {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) {
+      return;
+    }
+    const check = validateCustomAudioFile({ type: file.type, size: file.size });
+    if (!check.ok) {
+      battenStore.showToast(check.error ?? "Invalid audio file");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      if (result.startsWith("data:audio/")) {
+        void battenStore.updateSettings({
+          agentSoundPreset: "custom",
+          agentSoundCustomDataUrl: result,
+        });
+        battenStore.showToast(`Loaded custom sound: ${file.name}`);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveToolOverride = async (toolName: string) => {
+    const trimmed = toolOverrideDraft().trim();
+    const nextOverrides = { ...battenStore.state.settings.toolPathOverrides };
+    if (trimmed.length > 0) {
+      nextOverrides[toolName] = trimmed;
+    } else {
+      delete nextOverrides[toolName];
+    }
+    await battenStore.updateSettings({ toolPathOverrides: nextOverrides });
+    setEditingToolName(null);
+    setToolOverrideDraft("");
+    await refreshEnvironments();
+    battenStore.showToast(trimmed ? `Updated ${toolName} path` : `Reset ${toolName} to auto-detect`);
+  };
+
+  const handleSaveGuardPath = async () => {
+    const trimmed = guardPathDraft().trim();
+    await battenStore.updateSettings({ guardBinaryPath: trimmed.length > 0 ? trimmed : null });
+    setEditingGuardPath(false);
+    setGuardPathDraft("");
+    await refreshEnvironments();
+    battenStore.showToast(trimmed ? "Updated guard binary path" : "Reset guard path to default");
+  };
+
+  const handleAddEnvVar = async () => {
+    const key = newEnvKey().trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      battenStore.showToast("Use a valid env key (letters, numbers, underscore)");
+      return;
+    }
+    const nextVars = {
+      ...battenStore.state.settings.customEnvVars,
+      [key]: newEnvValue(),
+    };
+    await battenStore.updateSettings({ customEnvVars: nextVars });
+    setNewEnvKey("");
+    setNewEnvValue("");
+    await refreshEnvironments();
+    battenStore.showToast(`Saved ${key}`);
+  };
+
+  const handleRemoveEnvVar = async (key: string) => {
+    const nextVars = { ...battenStore.state.settings.customEnvVars };
+    delete nextVars[key];
+    await battenStore.updateSettings({ customEnvVars: nextVars });
+    await refreshEnvironments();
+    battenStore.showToast(`Removed ${key}`);
+  };
+
+  const copyDiagnosticsReport = async () => {
+    const lines = [
+      `batten version: ${battenStore.state.health?.version ?? "unknown"}`,
+      `connection: ${battenStore.state.connectionState}`,
+      `host: ${typeof window !== "undefined" ? window.location.origin : "127.0.0.1"}`,
+      `guard: ${battenStore.state.health?.guardAvailable ? "Active" : "Unavailable"}`,
+      `guard latency: ${battenStore.state.metrics ? `${battenStore.state.metrics.guard.p50Ms}ms / ${battenStore.state.metrics.guard.p95Ms}ms` : "n/a"}`,
+      `sessions (active / hibernated): ${battenStore.state.metrics?.activeInstances ?? 0} / ${battenStore.state.metrics?.hibernatedSessions ?? 0}`,
+      `shell: ${battenStore.state.settings.defaultShell}`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      battenStore.showToast("Copied diagnostics");
+    } catch {
+      battenStore.showToast("Could not copy diagnostics");
+    }
+  };
+
   const refreshPermissions = async () => {
     setPermissionsLoading(true);
     try {
-      const report = await fetchPermissionRules();
+      const [report] = await Promise.all([
+        fetchPermissionRules(),
+        refreshJudgeStatus(),
+      ]);
       setPermissionRules(report);
     } catch (error) {
       battenStore.showToast(error instanceof Error ? error.message : "Failed to load permissions");
@@ -1112,7 +1341,10 @@ export function SettingsView() {
     if (tab === "permissions") {
       void refreshPermissions();
     } else if (tab === "environments") {
+      stopJudgePolling();
       void refreshEnvironments();
+    } else {
+      stopJudgePolling();
     }
   });
 
@@ -2065,7 +2297,7 @@ export function SettingsView() {
                         : "Completed local turns appear here."
                     }
                     action={
-                      <div class="flex flex-wrap items-center gap-2">
+                      <div class="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 shrink-0">
                         <div class="flex items-center gap-0.5 shrink-0 flex-nowrap">
                           <For each={USAGE_WINDOW_CHOICES}>
                             {(choice) => {
@@ -2164,7 +2396,7 @@ export function SettingsView() {
                       title="Usage history"
                       subtitle="Compare token and turn share across providers or models."
                       action={
-                        <div class="flex flex-wrap items-center gap-2">
+                        <div class="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 shrink-0">
                           <div class="flex items-center gap-0.5 shrink-0 flex-nowrap">
                             <For each={USAGE_WINDOW_CHOICES}>
                               {(choice) => {
@@ -2603,27 +2835,11 @@ export function SettingsView() {
           <div class="flex flex-col gap-1">
             <h1 class="text-[22px] font-medium tracking-tight text-fg">General</h1>
             <p class="text-[13px] text-muted">
-              Set default permissions, automated checks, and workspace preferences.
+              Set automated checks, reasoning defaults, and workspace preferences.
             </p>
           </div>
 
-          <SettingsSection title="Permissions">
-            <SettingsRow
-              title="Default permissions"
-              description={selectedPermissionMeta().description}
-            >
-              <SelectControl
-                ariaLabel="Default permissions"
-                value={battenStore.state.settings.defaultMode}
-                onChange={(value) =>
-                  void battenStore.updateSettings({ defaultMode: value as ExecutionMode })
-                }
-                options={PERMISSION_CHOICES.map((choice) => ({
-                  value: choice.value,
-                  label: choice.label,
-                }))}
-              />
-            </SettingsRow>
+          <SettingsSection title="Automation">
             <SettingsRow
               title="Auto-run checks after edit"
               description="Runs .batten/verify.toml tests automatically when a turn modifies files."
@@ -2929,6 +3145,77 @@ export function SettingsView() {
               />
             </SettingsRow>
             <SettingsRow
+              title="Sound style"
+              description="Choose a built-in chime or upload your own short audio clip."
+            >
+              <SelectControl
+                ariaLabel="Agent sound style"
+                value={battenStore.state.settings.agentSoundPreset ?? "chime"}
+                onChange={(value) =>
+                  void battenStore.updateSettings({
+                    agentSoundPreset: value as AgentSoundPreset,
+                  })
+                }
+                options={AGENT_SOUND_PRESETS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+              />
+              <button
+                type="button"
+                aria-label="Preview agent sound"
+                onClick={() =>
+                  playAgentSound(
+                    battenStore.state.settings.agentSoundPreset ?? "chime",
+                    battenStore.state.settings.agentSoundCustomDataUrl ?? null,
+                  )
+                }
+                class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12.5px] font-medium text-fg inline-flex items-center gap-1.5 transition-colors"
+              >
+                <PlayIcon class="w-3 h-3" />
+                <span>Play</span>
+              </button>
+            </SettingsRow>
+            <Show when={(battenStore.state.settings.agentSoundPreset ?? "chime") === "custom"}>
+              <SettingsRow
+                title="Custom audio file"
+                description={
+                  battenStore.state.settings.agentSoundCustomDataUrl
+                    ? "Saved locally. Plays when a turn finishes."
+                    : "WAV, MP3, OGG, or M4A up to 250 KB."
+                }
+              >
+                <input
+                  ref={customAudioInputRef}
+                  type="file"
+                  accept="audio/*"
+                  class="hidden"
+                  onChange={handleCustomAudioUpload}
+                />
+                <button
+                  type="button"
+                  onClick={() => customAudioInputRef?.click()}
+                  class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12.5px] font-medium text-fg transition-colors"
+                >
+                  {battenStore.state.settings.agentSoundCustomDataUrl ? "Replace audio" : "Upload audio"}
+                </button>
+                <Show when={battenStore.state.settings.agentSoundCustomDataUrl}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void battenStore.updateSettings({
+                        agentSoundCustomDataUrl: null,
+                        agentSoundPreset: "chime",
+                      })
+                    }
+                    class="h-8 rounded-pill px-2.5 text-[12px] font-medium text-muted hover:text-bad hover:bg-bad/5 transition-colors"
+                  >
+                    Clear
+                  </button>
+                </Show>
+              </SettingsRow>
+            </Show>
+            <SettingsRow
               title="Test notification"
               description="Send a sample notification to confirm browser alerts work."
             >
@@ -3056,7 +3343,7 @@ export function SettingsView() {
           <div class="flex flex-col gap-1">
             <h1 class="text-[22px] font-medium tracking-tight text-fg">Permissions</h1>
             <p class="text-[13px] text-muted">
-              Manage built-in safety guard rules and saved always-allow approvals.
+              Set the default session mode, local auto-approval judge, guard rules, and saved approvals.
             </p>
           </div>
           <Show
@@ -3069,7 +3356,197 @@ export function SettingsView() {
             }
           >
             {(report) => (
-              <div class="flex flex-col gap-5">
+              <div class="flex flex-col gap-6">
+                <SettingsSection
+                  title="Session defaults"
+                  subtitle="Applied to new turns unless overridden per project or thread."
+                >
+                  <SettingsRow
+                    title="Default permissions"
+                    description={selectedPermissionMeta().description}
+                  >
+                    <SelectControl
+                      ariaLabel="Default permissions"
+                      value={battenStore.state.settings.defaultMode}
+                      onChange={(value) =>
+                        void battenStore.updateSettings({ defaultMode: value as ExecutionMode })
+                      }
+                      options={PERMISSION_CHOICES.map((choice) => ({
+                        value: choice.value,
+                        label: choice.label,
+                      }))}
+                    />
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection
+                  title="Local safety judge (Auto mode)"
+                  subtitle="Curated open-weight models run locally only for gray-zone commands. Hard-stop guards always run first."
+                  action={
+                    <Show when={judgeStatus()?.runtimeAvailable}>
+                      <span class="text-[12px] font-medium text-ok">llama.cpp ready</span>
+                    </Show>
+                  }
+                >
+                  <SettingsRow
+                    title="Enable local safety judge"
+                    description={
+                      judgeStatus()?.runtimeAvailable
+                        ? "Classifies unfamiliar commands when Auto mode is active. Fails closed to Ask."
+                        : "Downloads the ~26 MB llama.cpp CPU runtime automatically with your first model."
+                    }
+                  >
+                    <SwitchPill
+                      checked={battenStore.state.settings.autoJudgeEnabled}
+                      label="Enable local safety judge"
+                      onToggle={() =>
+                        void battenStore.updateSettings({
+                          autoJudgeEnabled: !battenStore.state.settings.autoJudgeEnabled,
+                        })
+                      }
+                    />
+                  </SettingsRow>
+                  <Show when={judgeStatus()}>
+                    {(status) => (
+                      <div class="flex flex-col gap-2 pt-1">
+                        <For each={status().models}>
+                          {(model) => {
+                            const isSelected = () =>
+                              battenStore.state.settings.autoJudgeModelId === model.id;
+                            const isDownloading = () =>
+                              model.state === "downloading" || model.state === "downloading_runtime";
+                            const progressPercent = () => {
+                              if (!model.totalBytes || model.totalBytes <= 0) {
+                                return 0;
+                              }
+                              return Math.min(100, Math.round((model.downloadedBytes / model.totalBytes) * 100));
+                            };
+                            return (
+                              <div class="rounded-card border border-line bg-surface px-4 py-3 flex flex-col gap-2">
+                                <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                                  <div class="flex flex-col gap-0.5 min-w-0 flex-1">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                      <span class="text-[13.5px] font-medium text-fg truncate">
+                                        {model.name}
+                                      </span>
+                                      <span class="text-[11.5px] font-mono text-subtle shrink-0">
+                                        {formatMegabytes(model.sizeBytes)}
+                                      </span>
+                                      <Show when={model.recommended}>
+                                        <span class="text-[11.5px] font-medium text-ok shrink-0">
+                                          Recommended
+                                        </span>
+                                      </Show>
+                                    </div>
+                                    <span class="text-[12px] text-muted">{model.summary}</span>
+                                    <Show when={model.error}>
+                                      <span class="text-[12px] text-bad">{model.error}</span>
+                                    </Show>
+                                  </div>
+                                  <div class="flex items-center gap-1.5 shrink-0">
+                                    <Show when={isDownloading()}>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleCancelJudgeDownload(model.id)}
+                                        class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </Show>
+                                    <Show when={model.state === "available" || model.state === "error"}>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDownloadJudge(model.id)}
+                                        class="h-7 rounded-pill bg-action text-action-fg hover:opacity-90 px-3 text-[12px] font-medium transition-opacity"
+                                      >
+                                        Download
+                                      </button>
+                                    </Show>
+                                    <Show when={model.state === "downloaded"}>
+                                      <button
+                                        type="button"
+                                        disabled={isSelected()}
+                                        onClick={() =>
+                                          void battenStore.updateSettings({
+                                            autoJudgeModelId: model.id,
+                                            autoJudgeEnabled: true,
+                                          })
+                                        }
+                                        class={`h-7 rounded-pill px-3 text-[12px] font-medium transition-colors ${
+                                          isSelected()
+                                            ? "bg-surface-2 text-ok"
+                                            : "bg-action text-action-fg hover:opacity-90"
+                                        }`}
+                                      >
+                                        {isSelected() ? "Active" : "Use"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label={`Delete ${model.name}`}
+                                        onClick={() => void handleDeleteJudgeModel(model.id)}
+                                        class="w-7 h-7 rounded-control text-muted hover:text-bad hover:bg-bad/10 flex items-center justify-center transition-colors"
+                                      >
+                                        <TrashIcon class="w-3.5 h-3.5" />
+                                      </button>
+                                    </Show>
+                                  </div>
+                                </div>
+                                <Show when={isDownloading()}>
+                                  <div class="flex flex-col gap-1">
+                                    <div class="h-1.5 w-full rounded-pill bg-surface-2 overflow-hidden">
+                                      <div
+                                        class="h-full rounded-pill bg-action transition-[width]"
+                                        style={{ width: `${Math.max(3, progressPercent())}%` }}
+                                      />
+                                    </div>
+                                    <span class="text-[11.5px] font-mono text-subtle">
+                                      {model.state === "downloading_runtime"
+                                        ? `Downloading llama.cpp runtime (${progressPercent()}%)`
+                                        : `Downloading model (${formatMegabytes(model.downloadedBytes)} / ${formatMegabytes(model.totalBytes)})`}
+                                    </span>
+                                  </div>
+                                </Show>
+                              </div>
+                            );
+                          }}
+                        </For>
+                        <Show
+                          when={
+                            battenStore.state.settings.autoJudgeModelId &&
+                            status().models.some(
+                              (entry) =>
+                                entry.id === battenStore.state.settings.autoJudgeModelId &&
+                                entry.state === "downloaded",
+                            )
+                          }
+                        >
+                          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div class="text-[12px] text-muted">
+                              <Show when={judgeTestResult()}>
+                                {(result) => (
+                                  <span class={result().ok ? "text-ok" : "text-bad"}>
+                                    {result().ok
+                                      ? `${result().verdict === "allow" ? "Allowed" : "Ask user"} in ${result().latencyMs ?? 0}ms (${result().reason ?? ""})`
+                                      : (result().error ?? "Test failed")}
+                                  </span>
+                                )}
+                              </Show>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={judgeTesting()}
+                              onClick={() => void handleTestJudge()}
+                              class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 px-3.5 text-[12.5px] font-medium text-fg transition-colors"
+                            >
+                              {judgeTesting() ? "Testing..." : "Test judge"}
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                </SettingsSection>
+
                 <SettingsSection
                   title="Guard rules"
                   subtitle="Toggle Layer 2/3 guard checks enforced by batten."
@@ -3142,7 +3619,7 @@ export function SettingsView() {
             <div class="flex flex-col gap-1">
               <h1 class="text-[22px] font-medium tracking-tight text-fg">Environments</h1>
               <p class="text-[13px] text-muted">
-                Host OS, shell, native guard status, and detected local CLI tools.
+                Customize your default shell, guard binary, CLI tool paths, and environment variables.
               </p>
             </div>
             <button
@@ -3164,41 +3641,254 @@ export function SettingsView() {
             }
           >
             {(report) => (
-              <div class="flex flex-col gap-5">
-                <SettingsSection title="Runtime host">
-                  <SettingsRow title="Platform" description="Operating system and CPU architecture.">
-                    <span class="font-mono text-[12.5px] text-fg">
-                      {report().platform} / {report().arch}
+              <div class="flex flex-col gap-6">
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] font-mono text-subtle">
+                  <span>{report().platform} / {report().arch}</span>
+                  <span>{report().activeProvidersCount} enabled providers</span>
+                </div>
+
+                <SettingsSection title="Execution runtime">
+                  <SettingsRow
+                    title="Default shell"
+                    description={`Active executable: ${report().shell}`}
+                  >
+                    <SelectControl
+                      ariaLabel="Default shell"
+                      value={battenStore.state.settings.defaultShell}
+                      onChange={(value) => {
+                        void battenStore
+                          .updateSettings({ defaultShell: value as DefaultShell })
+                          .then(() => refreshEnvironments());
+                      }}
+                      options={(report().availableShells ?? []).map((option) => ({
+                        value: option.id,
+                        label: option.available ? option.label : `${option.label} (missing)`,
+                      }))}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="batten-exec guard"
+                    description={
+                      report().guardBinaryOverride
+                        ? `Custom path: ${report().guardBinaryOverride}`
+                        : (report().guardBinaryPath || "Native Rust command isolation and policy guard.")
+                    }
+                  >
+                    <span
+                      class={`text-[12px] font-medium mr-1 ${
+                        !battenStore.state.settings.useNativeGuard
+                          ? "text-subtle"
+                          : report().guardAvailable
+                            ? "text-ok"
+                            : "text-warn"
+                      }`}
+                    >
+                      {!battenStore.state.settings.useNativeGuard
+                        ? "Disabled"
+                        : report().guardAvailable
+                          ? "Available"
+                          : "Missing"}
                     </span>
+                    <button
+                      type="button"
+                      aria-label="Edit guard binary path"
+                      onClick={() => {
+                        const next = !editingGuardPath();
+                        setEditingGuardPath(next);
+                        if (next) {
+                          setGuardPathDraft(report().guardBinaryOverride ?? "");
+                        }
+                      }}
+                      class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                    >
+                      <EditIcon class="w-3.5 h-3.5" />
+                    </button>
+                    <SwitchPill
+                      checked={battenStore.state.settings.useNativeGuard}
+                      label="Enable batten-exec guard"
+                      onToggle={() => {
+                        void battenStore
+                          .updateSettings({
+                            useNativeGuard: !battenStore.state.settings.useNativeGuard,
+                          })
+                          .then(() => refreshEnvironments());
+                      }}
+                    />
                   </SettingsRow>
-                  <SettingsRow title="Shell" description="Default command shell used by tool runs.">
-                    <span class="font-mono text-[12.5px] text-fg">{report().shell}</span>
-                  </SettingsRow>
-                  <SettingsRow title="batten-exec guard" description="Native Rust command isolation and policy guard.">
-                    <span class={`text-[12.5px] font-medium ${report().guardAvailable ? "text-ok" : "text-warn"}`}>
-                      {report().guardAvailable ? "Available" : "Unavailable"}
-                    </span>
-                  </SettingsRow>
-                  <SettingsRow title="Enabled providers" description="Ready runtime profiles configured in batten.">
-                    <span class="font-mono text-[12.5px] text-fg tabular-nums">
-                      {report().activeProvidersCount}
-                    </span>
-                  </SettingsRow>
+                  <Show when={editingGuardPath()}>
+                    <div class="flex items-center gap-2 pb-2">
+                      <input
+                        type="text"
+                        value={guardPathDraft()}
+                        placeholder="Leave empty for bundled guard binary"
+                        onInput={(event) => setGuardPathDraft(event.currentTarget.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void handleSaveGuardPath();
+                          }
+                        }}
+                        class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveGuardPath()}
+                        class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12px] font-medium hover:opacity-90 transition-opacity"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGuardPathDraft("");
+                          void handleSaveGuardPath();
+                        }}
+                        class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </Show>
                 </SettingsSection>
 
-                <SettingsSection title="Detected tools">
+                <SettingsSection
+                  title="CLI tool paths"
+                  subtitle="Override detected binary locations when multiple versions are installed."
+                >
                   <For each={report().tools}>
-                    {(tool) => (
-                      <SettingsRow
-                        title={tool.name}
-                        description={tool.path || "Not found in PATH"}
-                      >
-                        <span class={`text-[12px] font-medium ${tool.available ? "text-ok" : "text-subtle"}`}>
-                          {tool.available ? "Ready" : "Missing"}
-                        </span>
-                      </SettingsRow>
-                    )}
+                    {(tool) => {
+                      const isEditing = () => editingToolName() === tool.name;
+                      return (
+                        <div class="flex flex-col">
+                          <SettingsRow
+                            title={tool.name}
+                            description={tool.path || "Not found in PATH"}
+                          >
+                            <span
+                              class={`text-[12px] font-medium ${
+                                tool.available ? "text-ok" : "text-warn"
+                              }`}
+                            >
+                              {tool.overridePath
+                                ? tool.available
+                                  ? "Custom"
+                                  : "Missing"
+                                : tool.available
+                                  ? "Ready"
+                                  : "Missing"}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Override path for ${tool.name}`}
+                              onClick={() => {
+                                if (isEditing()) {
+                                  setEditingToolName(null);
+                                  setToolOverrideDraft("");
+                                } else {
+                                  setEditingToolName(tool.name);
+                                  setToolOverrideDraft(tool.overridePath ?? tool.detectedPath ?? "");
+                                }
+                              }}
+                              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                            >
+                              <EditIcon class="w-3.5 h-3.5" />
+                            </button>
+                          </SettingsRow>
+                          <Show when={isEditing()}>
+                            <div class="flex items-center gap-2 pb-2">
+                              <input
+                                type="text"
+                                value={toolOverrideDraft()}
+                                placeholder={`Path to ${tool.name} executable`}
+                                onInput={(event) => setToolOverrideDraft(event.currentTarget.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    void handleSaveToolOverride(tool.name);
+                                  }
+                                }}
+                                class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveToolOverride(tool.name)}
+                                class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12px] font-medium hover:opacity-90 transition-opacity"
+                              >
+                                Save
+                              </button>
+                              <Show when={tool.overridePath}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setToolOverrideDraft("");
+                                    void handleSaveToolOverride(tool.name);
+                                  }}
+                                  class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+                                >
+                                  Reset
+                                </button>
+                              </Show>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    }}
                   </For>
+                </SettingsSection>
+
+                <SettingsSection
+                  title="Environment variables"
+                  subtitle="Passed to shell commands and local terminal runs."
+                >
+                  <Show when={Object.keys(battenStore.state.settings.customEnvVars ?? {}).length > 0}>
+                    <div class="flex flex-col gap-1 pb-2">
+                      <For each={Object.entries(battenStore.state.settings.customEnvVars ?? {})}>
+                        {([key, value]) => (
+                          <SettingsRow title={key} description={value}>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${key}`}
+                              onClick={() => void handleRemoveEnvVar(key)}
+                              class="h-7 rounded-pill bg-surface-2 hover:bg-bad/10 hover:text-bad px-3 text-[12px] font-medium text-muted transition-colors"
+                            >
+                              Remove
+                            </button>
+                          </SettingsRow>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                  <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      aria-label="Environment variable name"
+                      value={newEnvKey()}
+                      placeholder="KEY"
+                      onInput={(event) => setNewEnvKey(event.currentTarget.value)}
+                      class="w-36 h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Environment variable value"
+                      value={newEnvValue()}
+                      placeholder="value"
+                      onInput={(event) => setNewEnvValue(event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleAddEnvVar();
+                        }
+                      }}
+                      class="flex-1 min-w-[140px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleAddEnvVar()}
+                      class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12px] font-medium hover:opacity-90 transition-opacity shrink-0"
+                    >
+                      Add
+                    </button>
+                  </div>
                 </SettingsSection>
               </div>
             )}
@@ -3270,14 +3960,24 @@ export function SettingsView() {
             title="Daemon & Diagnostics"
             subtitle="Live status for the connected local daemon."
             action={
-              <button
-                type="button"
-                onClick={() => void battenStore.refreshConnectionStatus()}
-                class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 text-fg px-3 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
-              >
-                <RetryIcon class="w-3.5 h-3.5" />
-                <span>Refresh</span>
-              </button>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void copyDiagnosticsReport()}
+                  class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
+                >
+                  <CopyIcon class="w-3.5 h-3.5" />
+                  <span>Copy diagnostics</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void battenStore.refreshConnectionStatus()}
+                  class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 text-fg px-3 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors shrink-0"
+                >
+                  <RetryIcon class="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
+              </div>
             }
           >
             <SettingsRow title="Connection status">

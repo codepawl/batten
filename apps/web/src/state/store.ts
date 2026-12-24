@@ -1,6 +1,7 @@
 import type { ShortcutActionId } from "@batten/protocol";
 import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
+import { playAgentSound } from "../lib/agent-sounds";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
 import {
   applyUiZoomPreference,
@@ -227,6 +228,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   fontSize: "default",
   uiZoom: 1,
   agentSound: false,
+  agentSoundPreset: "chime",
+  agentSoundCustomDataUrl: null,
+  autoJudgeEnabled: false,
+  autoJudgeModelId: null,
+  defaultShell: "auto",
+  useNativeGuard: true,
+  guardBinaryPath: null,
+  toolPathOverrides: {},
+  customEnvVars: {},
   disabledMcpServers: [],
   keybindings: {},
   disabledGuardRules: [],
@@ -321,30 +331,11 @@ export function applyFontSizePreference(fontSize: AppSettings["fontSize"]): void
   document.documentElement.dataset.fontSize = fontSize;
 }
 
-function playAgentDoneSound(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
-      return;
-    }
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.06, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.26);
-  } catch {
-    // Ignore audio errors when autoplay is blocked.
-  }
+function playAgentDoneSound(
+  preset: AppSettings["agentSoundPreset"],
+  customDataUrl: AppSettings["agentSoundCustomDataUrl"],
+): void {
+  playAgentSound(preset ?? "chime", customDataUrl ?? null);
 }
 
 export function basenameOfPath(rawPath: string): string {
@@ -1781,7 +1772,7 @@ function createBattenStore() {
     if (eventType === "turn_completed" && eventThreadId) {
       setState("streamingTurn", null);
       if (state.settings.agentSound) {
-        playAgentDoneSound();
+        playAgentDoneSound(state.settings.agentSoundPreset, state.settings.agentSoundCustomDataUrl);
       }
       if (
         typeof document !== "undefined" &&

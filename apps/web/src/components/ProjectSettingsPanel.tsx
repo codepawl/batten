@@ -4,8 +4,24 @@ import {
   fetchProjectConfig,
   updateProjectConfig,
 } from "../lib/api";
-import type { ContextBudgetReport, ProjectConfig } from "../lib/types";
+import type { ContextBudgetReport, ExecutionMode, ProjectConfig } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
+import { SelectControl } from "./SelectControl";
+
+const PROJECT_MODE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "__inherit__", label: "Inherit global default" },
+  { value: "plan", label: "Plan (read-only)" },
+  { value: "ask", label: "Ask for approval" },
+  { value: "auto", label: "Approve for me" },
+  { value: "accept-edits", label: "Full access" },
+];
+
+const CONTEXT_BUDGET_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "8000", label: "8,000 tokens" },
+  { value: "16000", label: "16,000 tokens" },
+  { value: "32000", label: "32,000 tokens" },
+  { value: "64000", label: "64,000 tokens" },
+];
 
 export function ProjectSettingsPanel() {
   const activeThreadDirectory = createMemo(() => {
@@ -40,6 +56,7 @@ export function ProjectSettingsPanel() {
   const [config, setConfig] = createSignal<ProjectConfig | null>(null);
   const [instructions, setInstructions] = createSignal("");
   const [readRepoAgentsMd, setReadRepoAgentsMd] = createSignal(false);
+  const [defaultMode, setDefaultMode] = createSignal<string>("__inherit__");
   const [budget, setBudget] = createSignal<ContextBudgetReport | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
@@ -54,6 +71,7 @@ export function ProjectSettingsPanel() {
       setConfig(configRes.config);
       setInstructions(configRes.config.instructions);
       setReadRepoAgentsMd(configRes.config.readRepoAgentsMd);
+      setDefaultMode(configRes.config.defaultMode ?? "__inherit__");
       setBudget(budgetRes.report);
     } catch (error) {
       battenStore.showToast(error instanceof Error ? error.message : "Failed to load project config");
@@ -80,6 +98,8 @@ export function ProjectSettingsPanel() {
         directory: selectedDirectory(),
         instructions: instructions(),
         readRepoAgentsMd: readRepoAgentsMd(),
+        defaultMode:
+          defaultMode() === "__inherit__" ? null : (defaultMode() as ExecutionMode),
       });
       setConfig(updated);
       const { report } = await fetchContextBudget(
@@ -112,23 +132,67 @@ export function ProjectSettingsPanel() {
       </div>
 
       <div class="flex items-center justify-between gap-3">
-        <label for="project-settings-picker" class="text-[12.5px] font-medium text-fg">
+        <span class="text-[12.5px] font-medium text-fg">
           Target project
-        </label>
-        <select
-          id="project-settings-picker"
+        </span>
+        <SelectControl
+          ariaLabel="Target project"
           value={selectedDirectory()}
-          onChange={(event) => {
-            const next = event.currentTarget.value;
+          onChange={(next) => {
             setSelectedDirectory(next);
             battenStore.setState("settingsProjectDirectory", next);
           }}
-          class="h-8 rounded-control border border-line bg-surface px-2.5 text-[12.5px] text-fg outline-none focus:border-fg/40"
-        >
-          <For each={projectOptions()}>
-            {(option) => <option value={option.directory}>{option.label}</option>}
-          </For>
-        </select>
+          options={projectOptions().map((option) => ({
+            value: option.directory,
+            label: option.label,
+          }))}
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5">
+          <span class="text-[12.5px] font-medium text-fg">Default permission mode</span>
+          <span class="text-[12px] text-muted">
+            Override the global permission mode for new turns in this project.
+          </span>
+        </div>
+        <SelectControl
+          ariaLabel="Project default permission mode"
+          value={defaultMode()}
+          onChange={(value) => setDefaultMode(value)}
+          options={PROJECT_MODE_OPTIONS}
+        />
+      </div>
+
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-0.5">
+          <span class="text-[12.5px] font-medium text-fg">Context budget cap</span>
+          <span class="text-[12px] text-muted">
+            Token limit used to flag oversized instructions and rules.
+          </span>
+        </div>
+        <SelectControl
+          ariaLabel="Context budget cap"
+          value={String(battenStore.state.settings.contextBudgetTokens)}
+          onChange={(value) => {
+            const parsed = Number(value);
+            if (Number.isFinite(parsed) && parsed > 0) {
+              void battenStore.updateSettings({ contextBudgetTokens: parsed }).then(() => {
+                void loadForDirectory(selectedDirectory());
+              });
+            }
+          }}
+          options={(() => {
+            const current = String(battenStore.state.settings.contextBudgetTokens);
+            if (CONTEXT_BUDGET_OPTIONS.some((option) => option.value === current)) {
+              return CONTEXT_BUDGET_OPTIONS;
+            }
+            return [
+              ...CONTEXT_BUDGET_OPTIONS,
+              { value: current, label: `${Number(current).toLocaleString()} tokens` },
+            ];
+          })()}
+        />
       </div>
 
       <section class="rounded-card border border-line bg-surface p-4 flex flex-col gap-3">

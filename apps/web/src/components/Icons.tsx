@@ -458,3 +458,14 @@ export const ImageIcon = (props: IconProps) => (
     <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
   </Svg>
 );
+
+export const PlayIcon = (props: IconProps) => (
+  <svg
+    class={props.class ?? "w-4 h-4 shrink-0"}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    <path d="M8 5.5v13l10-6.5-10-6.5z" />
+  </svg>
+);
