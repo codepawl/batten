@@ -19,6 +19,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
   let activeGeneration = 0;
   let hasRendered = false;
   const [isLoading, setIsLoading] = createSignal(false);
+  const [animateReveal, setAnimateReveal] = createSignal(false);
 
   const skeletonRows = () => {
     const count = Math.max(1, props.loadingLines ?? 3);
@@ -42,6 +43,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
       containerRef.textContent = "";
       hasRendered = false;
       setIsLoading(false);
+      setAnimateReveal(false);
       return;
     }
     const cached = getCachedRenderedMarkdown(sourceText);
@@ -49,10 +51,12 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
       void safeSetHTML(containerRef, cached);
       hasRendered = true;
       setIsLoading(false);
+      setAnimateReveal(false);
       return;
     }
     if (!hasRendered) {
       setIsLoading(true);
+      setAnimateReveal(true);
     }
     void renderMarkdownInWorker(sourceText).then(async (html) => {
       if (currentGeneration !== activeGeneration || !containerRef) {
@@ -110,7 +114,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
             }
           }
         }}
-        class={`batten-prose ${props.class ?? ""} ${isLoading() ? "hidden" : "batten-fade-in"}`}
+        class={`batten-prose ${props.class ?? ""} ${isLoading() ? "hidden" : animateReveal() ? "batten-fade-in" : ""}`}
       />
     </>
   );

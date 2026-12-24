@@ -111,6 +111,7 @@ dialog::backdrop {
 
 .batten-scroll-contain {
   contain: layout style paint;
+  overflow-anchor: none;
 }
 
 .batten-prose {
@@ -522,10 +523,13 @@ dialog::backdrop {
   }
 
   .batten-window-drag {
+    app-region: drag;
     -webkit-app-region: drag;
+    user-select: none;
   }
 
   .batten-window-no-drag {
+    app-region: no-drag;
     -webkit-app-region: no-drag;
   }
 

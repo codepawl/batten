@@ -373,8 +373,15 @@ export function Topbar() {
   );
 
   return (
-    <header class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,470px)_minmax(0,1fr)] xl:items-center shrink-0 relative min-w-0">
-      <div class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
+    <header
+      onDblClick={(event) => {
+        if (isDesktop() && event.target === event.currentTarget) {
+          void window.battenDesktop?.toggleMaximizeWindow?.();
+        }
+      }}
+      class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,470px)_minmax(0,1fr)] xl:items-center shrink-0 relative min-w-0"
+    >
+      <div class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative w-fit xl:justify-self-start">
         <button
           ref={appMenuButtonRef}
           type="button"
@@ -531,7 +538,7 @@ export function Topbar() {
         </span>
       </button>
 
-      <div class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 xl:justify-end relative shrink-0">
+      <div class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 w-fit xl:justify-self-end relative shrink-0">
         <button
           type="button"
           aria-label="Open folder"

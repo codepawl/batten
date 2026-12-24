@@ -219,6 +219,7 @@ function groupNodesIntoTimeline(
 export function ChatCanvas() {
   let scrollElementRef: HTMLDivElement | undefined;
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
+  const [isPinnedToBottom, setIsPinnedToBottom] = createSignal(true);
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedToolDetails, setExpandedToolDetails] = createSignal<Record<string, boolean>>({});
@@ -291,8 +292,12 @@ export function ChatCanvas() {
       return timelineItems().length;
     },
     getScrollElement: () => scrollElementRef ?? null,
+    getItemKey: (index) => {
+      const entry = timelineItems()[index];
+      return entry ? `${entry.kind}:${entry.id}` : index;
+    },
     estimateSize: () => 140,
-    overscan: 6,
+    overscan: 8,
   });
 
   const activeApprovals = createMemo(() =>
@@ -350,7 +355,7 @@ export function ChatCanvas() {
       ? live.tools.length + live.reasoning.length + live.text.length
       : 0;
     void streamSignal;
-    if ((itemCount > 0 || approvalCount > 0) && scrollElementRef && (approvalCount > 0 || !showJumpToBottom())) {
+    if ((itemCount > 0 || approvalCount > 0) && scrollElementRef && (approvalCount > 0 || isPinnedToBottom())) {
       const scrollTimer = window.setTimeout(() => {
         if (scrollElementRef) {
           scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
@@ -367,6 +372,7 @@ export function ChatCanvas() {
     }
     const distance =
       scrollElementRef.scrollHeight - scrollElementRef.scrollTop - scrollElementRef.clientHeight;
+    setIsPinnedToBottom(distance <= 24);
     setShowJumpToBottom(distance > 120);
     updateActiveTurnFromScroll();
   };
@@ -1425,21 +1431,15 @@ export function ChatCanvas() {
                 <div
                   data-index={virtualRow.index}
                   ref={(element) => {
-                    queueMicrotask(() => virtualizer.measureElement(element));
-                    if (typeof ResizeObserver !== "undefined") {
-                      const observer = new ResizeObserver(() => {
-                        virtualizer.measureElement(element);
-                      });
-                      observer.observe(element);
-                      onCleanup(() => observer.disconnect());
-                    }
+                    virtualizer.measureElement(element);
+                    onCleanup(() => virtualizer.measureElement(null));
                   }}
                   style={{
                     position: "absolute",
                     top: "0",
                     left: "0",
                     width: "100%",
-                    transform: `translateY(${virtualRow.start}px)`,
+                    transform: `translateY(${Math.round(virtualRow.start)}px)`,
                   }}
                   class={`pb-3.5 transition-[background-color,box-shadow] duration-200 ${
                     highlightedNodeId() && item()?.id === highlightedNodeId()
@@ -1685,6 +1685,7 @@ export function ChatCanvas() {
           onClick={() => {
             if (scrollElementRef) {
               scrollElementRef.scrollTop = scrollElementRef.scrollHeight;
+              setIsPinnedToBottom(true);
               setShowJumpToBottom(false);
             }
           }}
