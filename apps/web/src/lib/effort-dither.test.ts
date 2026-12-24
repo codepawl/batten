@@ -90,6 +90,22 @@ describe("effort-dither stationary world-space wave generator", () => {
     expect(maxHeight).toBeGreaterThanOrEqual(0.88);
     expect(max.cells.some((cell) => cell.row === 0)).toBe(true);
   });
+
+  it("animates wave density smoothly with phaseRad while keeping cell coordinates stationary", () => {
+    const frameZero = buildEffortWaveCells(0.8, 296, 0);
+    const frameLater = buildEffortWaveCells(0.8, 296, 1.6);
+
+    const signature = (cells: ReturnType<typeof buildEffortWaveCells>["cells"]) =>
+      cells.map((cell) => `${cell.col}:${cell.row}:${cell.opacity}`).join("|");
+    expect(signature(frameLater.cells)).not.toBe(signature(frameZero.cells));
+
+    const thumbCenterX = frameLater.fillEdgeX - 14;
+    for (const cell of frameLater.cells) {
+      expect(cell.centerX).toBeCloseTo(2 + cell.col * 3.5, 5);
+      expect(cell.centerY).toBeCloseTo(2 + cell.row * 3.5, 5);
+      expect(Math.hypot(cell.centerX - thumbCenterX, cell.centerY - 14)).toBeGreaterThanOrEqual(14.5);
+    }
+  });
 });
 
 describe("effort-dither organic burst particles", () => {

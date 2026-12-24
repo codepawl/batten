@@ -4,20 +4,63 @@ import {
   clampStoredPanelWidth,
   evaluatePanelDrag,
   LEFT_PANEL,
+  MIN_CENTER_WIDTH,
+  reconcileBothPanelWidths,
   RIGHT_PANEL,
 } from "./panel-resize";
 
 describe("panel-resize", () => {
-  test("clamps left and right widths to configured bounds and preserves center width", () => {
+  test("clamps left and right widths to configured bounds and viewport ratios", () => {
     expect(clampStoredPanelWidth("left", 100)).toBe(LEFT_PANEL.minWidth);
     expect(clampStoredPanelWidth("left", 900)).toBe(LEFT_PANEL.maxWidth);
+    expect(LEFT_PANEL.maxWidth).toBe(340);
     expect(clampStoredPanelWidth("right", 100)).toBe(RIGHT_PANEL.minWidth);
     expect(clampStoredPanelWidth("right", 1200)).toBe(RIGHT_PANEL.maxWidth);
+    expect(RIGHT_PANEL.maxWidth).toBe(560);
+    expect(MIN_CENTER_WIDTH).toBe(480);
 
-    // Tight viewport forces dynamic max so center keeps at least 360px.
-    const tightRightMax = clampPanelWidth("right", 700, 1024, 254);
-    expect(tightRightMax).toBeLessThan(700);
-    expect(1024 - 254 - tightRightMax).toBeGreaterThanOrEqual(360);
+    // Ratio caps apply even on wide viewports when dragging.
+    expect(clampPanelWidth("left", 400, 1000, 0)).toBe(300);
+    expect(clampPanelWidth("right", 560, 1100, 0)).toBe(495);
+
+    // Tight viewport forces dynamic max so center keeps at least 480px.
+    const tightRightMax = clampPanelWidth("right", 560, 1180, 254);
+    expect(tightRightMax).toBeLessThan(560);
+    expect(1180 - 254 - tightRightMax).toBeGreaterThanOrEqual(MIN_CENTER_WIDTH);
+  });
+
+  test("reconciles both open panels without crushing the center column", () => {
+    const tight = reconcileBothPanelWidths({
+      viewportWidth: 1180,
+      sidebarOpen: true,
+      inspectorOpen: true,
+      sidebarWidth: 340,
+      inspectorWidth: 560,
+    });
+    expect(tight.sidebarWidth).toBeLessThanOrEqual(340);
+    expect(tight.inspectorWidth).toBeLessThanOrEqual(531);
+    expect(1180 - tight.sidebarWidth - tight.inspectorWidth - 44).toBeGreaterThanOrEqual(
+      MIN_CENTER_WIDTH,
+    );
+
+    const cramped = reconcileBothPanelWidths({
+      viewportWidth: 1024,
+      sidebarOpen: true,
+      inspectorOpen: true,
+      sidebarWidth: 340,
+      inspectorWidth: 560,
+    });
+    expect(cramped.inspectorWidth).toBe(RIGHT_PANEL.minWidth);
+    expect(cramped.sidebarWidth).toBe(LEFT_PANEL.minWidth);
+
+    const spacious = reconcileBothPanelWidths({
+      viewportWidth: 1440,
+      sidebarOpen: true,
+      inspectorOpen: true,
+      sidebarWidth: 280,
+      inspectorWidth: 460,
+    });
+    expect(spacious).toEqual({ sidebarWidth: 280, inspectorWidth: 460 });
   });
 
   test("arms collapse when dragged at or past threshold and keeps minWidth safe", () => {

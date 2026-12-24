@@ -1,5 +1,6 @@
-import { onCleanup, onMount, Show } from "solid-js";
+import { onCleanup, onMount, Show, createEffect } from "solid-js";
 import { AuthGate } from "./components/AuthGate";
+import { handleMathCopyEvent } from "./lib/math-copy";
 import { ChatCanvas } from "./components/ChatCanvas";
 import { BattenWaveMark } from "./components/Icons";
 import { ImageAnnotatorModal } from "./components/ImageAnnotatorModal";
@@ -184,6 +185,10 @@ export function App() {
       }
     };
 
+    const handleWindowResize = () => {
+      battenStore.reconcilePanelWidthsForViewport(window.innerWidth);
+    };
+    window.addEventListener("resize", handleWindowResize);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("mouseup", handleMouseUp);
@@ -194,7 +199,20 @@ export function App() {
         battenStore.setState("inspectorOpen", false);
       }
     };
+    const compactDesktopQuery = window.matchMedia("(max-width: 1023px)");
+    const handleCompactDesktopChange = (event: MediaQueryListEvent) => {
+      if (
+        event.matches &&
+        window.innerWidth >= 768 &&
+        battenStore.state.sidebarOpen &&
+        battenStore.state.inspectorOpen
+      ) {
+        battenStore.setState("inspectorOpen", false);
+      }
+    };
     mobileQuery.addEventListener("change", handleViewportChange);
+    compactDesktopQuery.addEventListener("change", handleCompactDesktopChange);
+    document.addEventListener("copy", handleMathCopyEvent);
 
     const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const handleThemeTransition = () => {
@@ -216,15 +234,45 @@ export function App() {
     });
 
     onCleanup(() => {
+      window.removeEventListener("resize", handleWindowResize);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("mouseup", handleMouseUp);
       mobileQuery.removeEventListener("change", handleViewportChange);
+      compactDesktopQuery.removeEventListener("change", handleCompactDesktopChange);
+      document.removeEventListener("copy", handleMathCopyEvent);
       colorSchemeQuery.removeEventListener("change", handleThemeTransition);
       themeObserver.disconnect();
       disposeMemoryRelease?.();
       disposeAppNavigate?.();
     });
+  });
+
+  let previousSidebarOpen = battenStore.state.sidebarOpen;
+  let previousInspectorOpen = battenStore.state.inspectorOpen;
+  createEffect(() => {
+    const sidebarOpen = battenStore.state.sidebarOpen;
+    const inspectorOpen = battenStore.state.inspectorOpen;
+    void battenStore.state.view;
+    void battenStore.state.activeThreadId;
+    void battenStore.state.settings.uiZoom;
+    if (typeof window !== "undefined") {
+      if (
+        window.innerWidth >= 768 &&
+        window.innerWidth < 1024 &&
+        sidebarOpen &&
+        inspectorOpen
+      ) {
+        if (inspectorOpen && !previousInspectorOpen) {
+          battenStore.setState("sidebarOpen", false);
+        } else {
+          battenStore.setState("inspectorOpen", false);
+        }
+      }
+      battenStore.reconcilePanelWidthsForViewport(window.innerWidth);
+    }
+    previousSidebarOpen = sidebarOpen;
+    previousInspectorOpen = inspectorOpen;
   });
 
   return (
@@ -252,7 +300,7 @@ export function App() {
                 battenStore.state.inspectorOpen &&
                 battenStore.state.view === "thread" &&
                 Boolean(battenStore.state.activeThreadId)
-                  ? "hidden lg:flex"
+                  ? "hidden md:flex"
                   : ""
               }`}
             >
@@ -282,7 +330,7 @@ export function App() {
                 Boolean(battenStore.state.activeThreadId)
               }
             >
-              <PanelResizeHandle side="right" class="hidden lg:flex" />
+              <PanelResizeHandle side="right" class="hidden md:flex" />
             </Show>
             <InspectorPane />
           </div>

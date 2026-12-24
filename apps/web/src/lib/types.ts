@@ -653,6 +653,7 @@ export interface ContextMenuState {
   kind: "thread" | "project" | "message";
   x: number;
   y: number;
+  anchorRect?: { top: number; bottom: number; left: number; right: number };
   threadId?: string;
   projectKey?: string;
   projectDirectory?: string;

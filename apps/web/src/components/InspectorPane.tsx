@@ -318,7 +318,7 @@ export function InspectorPane() {
     >
       <aside
         style={{ "--batten-inspector-width": `${battenStore.state.inspectorWidth}px` }}
-        class={`flex-1 lg:flex-none lg:w-[var(--batten-inspector-width,448px)] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0 transition-[opacity,transform] duration-150 ${
+        class={`flex-1 md:flex-none md:w-[var(--batten-inspector-width,448px)] shrink-0 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0 transition-[opacity,transform] duration-150 ${
           battenStore.state.inspectorWillCollapse ? "opacity-45 translate-x-1" : ""
         }`}
       >
@@ -459,7 +459,7 @@ export function InspectorPane() {
             type="button"
             aria-label="Close inspector"
             onClick={() => battenStore.setState("inspectorOpen", false)}
-            class="lg:hidden ml-auto w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+            class="md:hidden ml-auto w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
           >
             <CloseIcon class="w-3.5 h-3.5" />
           </button>

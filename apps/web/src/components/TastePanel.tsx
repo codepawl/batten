@@ -1,54 +1,14 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import {
-  exportTasteBrief,
-  fetchTasteStatus,
-  requestTasteNextPair,
-  scoreTasteRender,
-  submitTasteChoice,
-} from "../lib/api";
 import type {
   TasteBriefResponse,
   TasteCritiqueItem,
   TasteDials,
   TastePairCandidate,
-  TastePairResponse,
   TasteScoreResponse,
-  TasteScoringMode,
-  TasteStatusResponse,
 } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
+import { tasteStore } from "../state/taste-store";
 import { PlugIcon, RetryIcon, SparkleIcon } from "./Icons";
-
-const DEFAULT_DIALS: TasteDials = {
-  density: 0.0,
-  warmth: 0.0,
-  maya_kappa: 0.45,
-  anti_slop_eta: 0.8,
-};
-
-function loadSavedDials(): TasteDials {
-  try {
-    const raw = localStorage.getItem("batten-taste-dials-v2");
-    if (!raw) {
-      return DEFAULT_DIALS;
-    }
-    const parsed = JSON.parse(raw) as Partial<TasteDials>;
-    const clampRange = (value: unknown, min: number, max: number, fallback: number): number => {
-      if (typeof value !== "number" || Number.isNaN(value)) {
-        return fallback;
-      }
-      return Math.max(min, Math.min(max, value));
-    };
-    return {
-      density: clampRange(parsed.density, -1, 1, DEFAULT_DIALS.density),
-      warmth: clampRange(parsed.warmth, -1, 1, DEFAULT_DIALS.warmth),
-      maya_kappa: clampRange(parsed.maya_kappa, 0, 1, DEFAULT_DIALS.maya_kappa),
-      anti_slop_eta: clampRange(parsed.anti_slop_eta, 0, 1, DEFAULT_DIALS.anti_slop_eta),
-    };
-  } catch {
-    return DEFAULT_DIALS;
-  }
-}
 
 function resolveCandidatePreview(
   candidate: TastePairCandidate | null,
@@ -209,27 +169,6 @@ function ScaledHtmlPreview(props: { url: string; title: string }) {
 }
 
 export function TastePanel() {
-  const [status, setStatus] = createSignal<TasteStatusResponse | null>(null);
-  const [statusLoading, setStatusLoading] = createSignal(true);
-  const [statusError, setStatusError] = createSignal<string | null>(null);
-  const [scoringMode, setScoringMode] = createSignal<TasteScoringMode>("fast");
-
-  const [currentPair, setCurrentPair] = createSignal<TastePairResponse | null>(null);
-  const [pairLoading, setPairLoading] = createSignal(false);
-  const [choiceSubmitting, setChoiceSubmitting] = createSignal(false);
-  const [choiceNote, setChoiceNote] = createSignal("");
-  const [picksCount, setPicksCount] = createSignal(0);
-  const [confidence, setConfidence] = createSignal<number | null>(null);
-
-  const [dials, setDials] = createSignal<TasteDials>(loadSavedDials());
-  const [brief, setBrief] = createSignal<TasteBriefResponse | null>(null);
-  const [briefLoading, setBriefLoading] = createSignal(false);
-
-  const [scoreTarget, setScoreTarget] = createSignal("http://127.0.0.1:4710");
-  const [scoreResult, setScoreResult] = createSignal<TasteScoreResponse | null>(null);
-  const [scoreLoading, setScoreLoading] = createSignal(false);
-  const [actionError, setActionError] = createSignal<string | null>(null);
-
   const workspaceId = createMemo(() => {
     const activeThread = battenStore.state.threads.find(
       (entry) => entry.id === battenStore.state.activeThreadId,
@@ -239,6 +178,35 @@ export function TastePanel() {
     }
     return basenameOfPath(activeThread.workingDirectory).toLowerCase();
   });
+
+  const session = createMemo(() => tasteStore.getSession(workspaceId()));
+  const status = () => tasteStore.state.status;
+  const statusLoading = () => tasteStore.state.statusLoading;
+  const statusError = () => tasteStore.state.statusError;
+  const dials = () => tasteStore.state.dials;
+
+  const scoringMode = () => session().scoringMode;
+  const setScoringMode = (mode: "fast" | "deep") => {
+    tasteStore.patchSession(workspaceId(), { scoringMode: mode }, true);
+  };
+  const currentPair = () => session().currentPair;
+  const pairLoading = () => session().pairLoading;
+  const choiceSubmitting = () => session().choiceSubmitting;
+  const choiceNote = () => session().choiceNote;
+  const setChoiceNote = (note: string) => {
+    tasteStore.patchSession(workspaceId(), { choiceNote: note });
+  };
+  const picksCount = () => session().picksCount;
+  const confidence = () => session().confidence;
+  const brief = () => session().brief;
+  const briefLoading = () => session().briefLoading;
+  const scoreTarget = () => session().scoreTarget;
+  const setScoreTarget = (target: string) => {
+    tasteStore.patchSession(workspaceId(), { scoreTarget: target }, true);
+  };
+  const scoreResult = () => session().scoreResult;
+  const scoreLoading = () => session().scoreLoading;
+  const actionError = () => session().actionError;
 
   const leftOption = createMemo<TastePairCandidate | null>(() => {
     const pair = currentPair();
@@ -278,104 +246,27 @@ export function TastePanel() {
   });
 
   const refreshStatus = async () => {
-    setStatusLoading(true);
-    setStatusError(null);
-    try {
-      const response = await fetchTasteStatus();
-      setStatus(response);
-    } catch (error) {
-      setStatusError(error instanceof Error ? error.message : "Failed to load taste status");
-    } finally {
-      setStatusLoading(false);
-    }
+    await tasteStore.refreshStatus(true);
   };
 
   const loadNextPair = async () => {
-    setPairLoading(true);
-    setActionError(null);
-    try {
-      const response = await requestTasteNextPair({
-        workspaceId: workspaceId(),
-        context: "ui",
-      });
-      setCurrentPair(response.pair);
-      if (typeof response.pair.confidence === "number") {
-        setConfidence(response.pair.confidence);
-      }
-      if (typeof response.pair.picks === "number") {
-        setPicksCount(response.pair.picks);
-      } else if (typeof response.pair.step === "number") {
-        setPicksCount(Math.max(0, response.pair.step - 1));
-      }
-      await refreshStatus();
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not load next pair");
-    } finally {
-      setPairLoading(false);
-    }
+    await tasteStore.loadNextPair(workspaceId());
   };
 
   const handlePick = async (choiceKey: "a" | "b" | string) => {
     const pairId = activePairId();
-    if (!pairId || choiceSubmitting()) {
-      return;
-    }
-    setChoiceSubmitting(true);
-    setActionError(null);
-    try {
-      const response = await submitTasteChoice({
-        workspaceId: workspaceId(),
-        context: "ui",
-        pairId,
-        winner: choiceKey,
-        note: choiceNote().trim() || undefined,
-      });
-      if (typeof response.result.step === "number") {
-        setPicksCount(response.result.step);
-      } else if (typeof response.result.picks === "number") {
-        setPicksCount(response.result.picks);
-      } else {
-        setPicksCount((previous) => previous + 1);
-      }
-      if (typeof response.result.confidence === "number") {
-        setConfidence(response.result.confidence);
-      }
-      setChoiceNote("");
+    const ok = await tasteStore.submitChoice(workspaceId(), pairId, choiceKey, choiceNote());
+    if (ok) {
       battenStore.showToast("Taste choice recorded");
-      await loadNextPair();
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Failed to record choice");
-    } finally {
-      setChoiceSubmitting(false);
     }
   };
 
   const updateDial = (key: keyof TasteDials, value: number) => {
-    const nextDials = { ...dials(), [key]: value };
-    setDials(nextDials);
-    try {
-      localStorage.setItem("batten-taste-dials-v2", JSON.stringify(nextDials));
-    } catch {
-      // Ignore storage errors.
-    }
+    tasteStore.updateDial(key, value);
   };
 
   const handleExportBrief = async () => {
-    setBriefLoading(true);
-    setActionError(null);
-    try {
-      const response = await exportTasteBrief({
-        workspaceId: workspaceId(),
-        context: "ui",
-        dials: dials(),
-        mode: scoringMode(),
-      });
-      setBrief(response.brief);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Failed to export brief");
-    } finally {
-      setBriefLoading(false);
-    }
+    await tasteStore.loadBrief(workspaceId());
   };
 
   const handleInsertBrief = () => {
@@ -396,30 +287,7 @@ export function TastePanel() {
   };
 
   const handleScoreRender = async () => {
-    const target = scoreTarget().trim();
-    if (!target) {
-      return;
-    }
-    setScoreLoading(true);
-    setActionError(null);
-    try {
-      const response = await scoreTasteRender({
-        workspaceId: workspaceId(),
-        context: "ui",
-        htmlOrUrl: target,
-        mode: scoringMode(),
-      });
-      if (response.score.error) {
-        setActionError(response.score.error);
-      } else {
-        setScoreResult(response.score);
-      }
-      await refreshStatus();
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Failed to score render");
-    } finally {
-      setScoreLoading(false);
-    }
+    await tasteStore.runScore(workspaceId());
   };
 
   const handleSendCritiqueToChat = () => {
@@ -445,7 +313,9 @@ export function TastePanel() {
   };
 
   onMount(() => {
-    void refreshStatus();
+    if (!status()) {
+      void tasteStore.refreshStatus();
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (battenStore.state.inspectorTab !== "taste" || !status()?.configured) {
         return;
@@ -470,13 +340,6 @@ export function TastePanel() {
     };
     window.addEventListener("keydown", handleKeyDown);
     onCleanup(() => window.removeEventListener("keydown", handleKeyDown));
-  });
-
-  createEffect(() => {
-    void battenStore.state.activeThreadId;
-    if (status()?.configured) {
-      void refreshStatus();
-    }
   });
 
   const dialRows: Array<{

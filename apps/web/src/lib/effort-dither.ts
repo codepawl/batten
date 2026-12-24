@@ -77,6 +77,7 @@ function mulberry32(seed: number): () => number {
 export function buildEffortWaveCells(
   progress: number,
   trackWidth = DEFAULT_TRACK_WIDTH_PX,
+  phaseRad = 0,
 ): EffortWaveGrid {
   const safeWidth = Math.max(THUMB_DIAMETER_PX, Math.round(trackWidth));
   const clampedProgress = clamp01(progress);
@@ -103,7 +104,11 @@ export function buildEffortWaveCells(
     const globalX = clamp01(centerX / safeWidth);
     const localX = clamp01(centerX / visibleSpan);
     const waveRise = Math.pow(localX, 1.3 - energy * 0.22);
-    const waveOscillation = Math.sin(globalX * Math.PI * 2.5 + 0.3) * 0.06 * ceilingScale * localX;
+    const waveOscillation =
+      Math.sin(globalX * Math.PI * 2.8 - phaseRad + 0.3) *
+      (0.06 + energy * 0.035) *
+      ceilingScale *
+      localX;
     const localCrest = clamp01((0.2 + 0.8 * waveRise) * ceilingScale + waveOscillation);
 
     for (let row = 0; row <= rows; row += 1) {
@@ -121,7 +126,14 @@ export function buildEffortWaveCells(
       const normalizedHeight = localCrest > 0.001 ? fromBottom / localCrest : 1;
       const verticalFade = Math.pow(clamp01(1 - normalizedHeight * 0.72), 0.62);
       const horizontalGain = 0.24 + 0.76 * Math.pow(localX, 0.88);
-      const density = clamp01(verticalFade * horizontalGain * (0.6 + energy * 0.54));
+      const phaseShimmer =
+        phaseRad === 0
+          ? 0
+          : Math.sin(globalX * Math.PI * 4.4 - phaseRad * 1.35 + row * 0.55) *
+            (0.045 + energy * 0.04);
+      const density = clamp01(
+        verticalFade * horizontalGain * (0.6 + energy * 0.54) + phaseShimmer,
+      );
       const bayerRow = BAYER_4X4[row & 3]!;
       const bayerThreshold = (bayerRow[col & 3]! + 0.5) / 16;
 

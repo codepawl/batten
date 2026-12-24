@@ -2,6 +2,13 @@
 @import "@codepawlhq/theme/tokens.css";
 @import "katex/dist/katex.min.css";
 
+@layer base {
+  :where(button, a, summary, [tabindex], input, textarea, select):focus-visible {
+    outline: 1.5px solid color-mix(in srgb, var(--fg) 38%, transparent);
+    outline-offset: -1.5px;
+  }
+}
+
 :root {
   color-scheme: light dark;
   --batten-shell: color-mix(in srgb, var(--fg) 4%, var(--bg));

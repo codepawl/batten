@@ -9,17 +9,43 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { renderMathExpression } from "../lib/markdown-math";
+import { safeSetHTML } from "../lib/sanitize";
 import {
   createSmoothStreamPacer,
   parseStreamingTailBlock,
   splitStableMarkdownBlocks,
 } from "../lib/smooth-stream";
+import {
+  parseStreamingInlineRuns,
+  parseStreamingTailStructure,
+  type StreamingInlineRun,
+} from "../lib/streaming-inline";
 import { MarkdownBlock } from "./MarkdownBlock";
 
 interface StreamingMarkdownProps {
   markdown: string;
   active: boolean;
   class?: string;
+}
+
+const STREAMING_MATH_CACHE_LIMIT = 200;
+const streamingMathCache = new Map<string, string>();
+
+function getCachedInlineMathHtml(expression: string): string {
+  const cached = streamingMathCache.get(expression);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const html = renderMathExpression(expression, false);
+  if (streamingMathCache.size >= STREAMING_MATH_CACHE_LIMIT) {
+    const oldestKey = streamingMathCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      streamingMathCache.delete(oldestKey);
+    }
+  }
+  streamingMathCache.set(expression, html);
+  return html;
 }
 
 function prefersReducedMotion(): boolean {
@@ -55,6 +81,65 @@ function TailChunkFlow(props: { body: string }) {
   return (
     <For each={chunks()}>
       {(chunk) => <span class="batten-token-reveal">{chunk}</span>}
+    </For>
+  );
+}
+
+function StreamingInlineMath(props: { expression: string }) {
+  let hostElement: HTMLSpanElement | undefined;
+  createEffect(() => {
+    const html = getCachedInlineMathHtml(props.expression);
+    if (hostElement && html) {
+      void safeSetHTML(hostElement, html);
+    }
+  });
+  return <span ref={hostElement} class="batten-streaming-math" />;
+}
+
+function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
+  const runs = createMemo(() => parseStreamingInlineRuns(props.text));
+  const renderRun = (run: StreamingInlineRun, isTrailingTip: boolean) => {
+    if (run.kind === "text") {
+      return isTrailingTip ? <TailChunkFlow body={run.text} /> : <>{run.text}</>;
+    }
+    if (run.kind === "code") {
+      return <code>{run.text}</code>;
+    }
+    if (run.kind === "math") {
+      return <StreamingInlineMath expression={run.expression} />;
+    }
+    if (run.kind === "link") {
+      return (
+        <a href={run.href} target="_blank" rel="noreferrer">
+          {run.label}
+        </a>
+      );
+    }
+    if (run.kind === "strong") {
+      return (
+        <strong>
+          <For each={run.runs}>
+            {(childRun, childIndex) =>
+              renderRun(childRun, isTrailingTip && childIndex() === run.runs.length - 1)
+            }
+          </For>
+        </strong>
+      );
+    }
+    return (
+      <em>
+        <For each={run.runs}>
+          {(childRun, childIndex) =>
+            renderRun(childRun, isTrailingTip && childIndex() === run.runs.length - 1)
+          }
+        </For>
+      </em>
+    );
+  };
+
+  return (
+    <For each={runs()}>
+      {(run, index) => renderRun(run, props.animateTip && index() === runs().length - 1)}
     </For>
   );
 }
@@ -158,6 +243,13 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
   const tailBlock = createMemo(() =>
     split().tail.length > 0 ? parseStreamingTailBlock(split().tail) : null,
   );
+  const tailSections = createMemo(() => {
+    const tail = split().tail;
+    if (!tail || tailBlock()?.kind === "code") {
+      return [];
+    }
+    return parseStreamingTailStructure(tail);
+  });
 
   return (
     <div class={`flex flex-col gap-2 ${props.class ?? ""}`}>
@@ -167,37 +259,126 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
       <Show when={tailBlock()}>
         {(activeTail) => (
           <div class="batten-prose">
-            <Switch>
+            <Switch
+              fallback={
+                <For each={tailSections()}>
+                  {(section, sectionIndex) => {
+                    const isLastSection = () => sectionIndex() === tailSections().length - 1;
+                    return (
+                      <Switch>
+                        <Match when={section.kind === "heading"}>
+                          {(() => {
+                            const heading = section as Extract<typeof section, { kind: "heading" }>;
+                            return (
+                              <Switch>
+                                <Match when={heading.level === 1}>
+                                  <h1>
+                                    <StreamingInlineRuns
+                                      text={heading.text}
+                                      animateTip={isLastSection()}
+                                    />
+                                  </h1>
+                                </Match>
+                                <Match when={heading.level === 2}>
+                                  <h2>
+                                    <StreamingInlineRuns
+                                      text={heading.text}
+                                      animateTip={isLastSection()}
+                                    />
+                                  </h2>
+                                </Match>
+                                <Match when={heading.level === 3}>
+                                  <h3>
+                                    <StreamingInlineRuns
+                                      text={heading.text}
+                                      animateTip={isLastSection()}
+                                    />
+                                  </h3>
+                                </Match>
+                              </Switch>
+                            );
+                          })()}
+                        </Match>
+                        <Match when={section.kind === "unordered_list"}>
+                          {(() => {
+                            const list = section as Extract<typeof section, { kind: "unordered_list" }>;
+                            return (
+                              <ul>
+                                <Index each={list.items}>
+                                  {(item, itemIndex) => (
+                                    <li class="whitespace-pre-wrap">
+                                      <StreamingInlineRuns
+                                        text={item()}
+                                        animateTip={
+                                          isLastSection() && itemIndex === list.items.length - 1
+                                        }
+                                      />
+                                    </li>
+                                  )}
+                                </Index>
+                              </ul>
+                            );
+                          })()}
+                        </Match>
+                        <Match when={section.kind === "ordered_list"}>
+                          {(() => {
+                            const list = section as Extract<typeof section, { kind: "ordered_list" }>;
+                            return (
+                              <ol start={list.start}>
+                                <Index each={list.items}>
+                                  {(item, itemIndex) => (
+                                    <li class="whitespace-pre-wrap">
+                                      <StreamingInlineRuns
+                                        text={item()}
+                                        animateTip={
+                                          isLastSection() && itemIndex === list.items.length - 1
+                                        }
+                                      />
+                                    </li>
+                                  )}
+                                </Index>
+                              </ol>
+                            );
+                          })()}
+                        </Match>
+                        <Match when={section.kind === "blockquote"}>
+                          {(() => {
+                            const quote = section as Extract<typeof section, { kind: "blockquote" }>;
+                            return (
+                              <blockquote class="whitespace-pre-wrap">
+                                <StreamingInlineRuns
+                                  text={quote.text}
+                                  animateTip={isLastSection()}
+                                />
+                              </blockquote>
+                            );
+                          })()}
+                        </Match>
+                        <Match when={section.kind === "paragraph"}>
+                          {(() => {
+                            const paragraph = section as Extract<typeof section, { kind: "paragraph" }>;
+                            return (
+                              <p class="whitespace-pre-wrap">
+                                <StreamingInlineRuns
+                                  text={paragraph.text}
+                                  animateTip={isLastSection()}
+                                />
+                              </p>
+                            );
+                          })()}
+                        </Match>
+                      </Switch>
+                    );
+                  }}
+                </For>
+              }
+            >
               <Match when={activeTail().kind === "code"}>
                 <pre class="overflow-x-auto">
                   <code>
                     <TailChunkFlow body={activeTail().body} />
                   </code>
                 </pre>
-              </Match>
-              <Match when={activeTail().kind === "heading"}>
-                <Switch>
-                  <Match when={activeTail().headingLevel === 1}>
-                    <h1>
-                      <TailChunkFlow body={activeTail().body} />
-                    </h1>
-                  </Match>
-                  <Match when={activeTail().headingLevel === 2}>
-                    <h2>
-                      <TailChunkFlow body={activeTail().body} />
-                    </h2>
-                  </Match>
-                  <Match when={activeTail().headingLevel === 3}>
-                    <h3>
-                      <TailChunkFlow body={activeTail().body} />
-                    </h3>
-                  </Match>
-                </Switch>
-              </Match>
-              <Match when={activeTail().kind === "prose"}>
-                <p class="whitespace-pre-wrap">
-                  <TailChunkFlow body={activeTail().body} />
-                </p>
               </Match>
             </Switch>
           </div>

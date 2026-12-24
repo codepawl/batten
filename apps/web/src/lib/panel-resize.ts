@@ -4,6 +4,7 @@ export interface PanelBounds {
   defaultWidth: number;
   minWidth: number;
   maxWidth: number;
+  maxViewportRatio: number;
   collapseThreshold: number;
   storageKey: string;
 }
@@ -11,7 +12,8 @@ export interface PanelBounds {
 export const LEFT_PANEL: PanelBounds = {
   defaultWidth: 254,
   minWidth: 200,
-  maxWidth: 420,
+  maxWidth: 340,
+  maxViewportRatio: 0.3,
   collapseThreshold: 148,
   storageKey: "batten-sidebar-width",
 };
@@ -19,12 +21,13 @@ export const LEFT_PANEL: PanelBounds = {
 export const RIGHT_PANEL: PanelBounds = {
   defaultWidth: 448,
   minWidth: 300,
-  maxWidth: 720,
+  maxWidth: 560,
+  maxViewportRatio: 0.45,
   collapseThreshold: 210,
   storageKey: "batten-inspector-width",
 };
 
-export const MIN_CENTER_WIDTH = 360;
+export const MIN_CENTER_WIDTH = 480;
 const PANEL_LAYOUT_GUTTER = 44;
 
 export function getPanelBounds(side: PanelSide): PanelBounds {
@@ -46,10 +49,12 @@ export function clampPanelWidth(
   otherPanelWidth: number,
 ): number {
   const bounds = getPanelBounds(side);
+  const ratioCap = Math.floor(viewportWidth * bounds.maxViewportRatio);
   const dynamicMax = Math.max(
     bounds.minWidth,
     Math.min(
       bounds.maxWidth,
+      ratioCap,
       viewportWidth - otherPanelWidth - MIN_CENTER_WIDTH - PANEL_LAYOUT_GUTTER,
     ),
   );
@@ -57,6 +62,64 @@ export function clampPanelWidth(
     return Math.min(bounds.defaultWidth, dynamicMax);
   }
   return Math.round(Math.min(dynamicMax, Math.max(bounds.minWidth, width)));
+}
+
+export function reconcileBothPanelWidths(input: {
+  viewportWidth: number;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  sidebarWidth: number;
+  inspectorWidth: number;
+}): { sidebarWidth: number; inspectorWidth: number } {
+  const { viewportWidth, sidebarOpen, inspectorOpen } = input;
+  if (!sidebarOpen && !inspectorOpen) {
+    return {
+      sidebarWidth: input.sidebarWidth,
+      inspectorWidth: input.inspectorWidth,
+    };
+  }
+  if (sidebarOpen && !inspectorOpen) {
+    return {
+      sidebarWidth: clampPanelWidth("left", input.sidebarWidth, viewportWidth, 0),
+      inspectorWidth: input.inspectorWidth,
+    };
+  }
+  if (!sidebarOpen && inspectorOpen) {
+    return {
+      sidebarWidth: input.sidebarWidth,
+      inspectorWidth: clampPanelWidth("right", input.inspectorWidth, viewportWidth, 0),
+    };
+  }
+
+  const leftCap = Math.max(
+    LEFT_PANEL.minWidth,
+    Math.min(LEFT_PANEL.maxWidth, Math.floor(viewportWidth * LEFT_PANEL.maxViewportRatio)),
+  );
+  const rightCap = Math.max(
+    RIGHT_PANEL.minWidth,
+    Math.min(RIGHT_PANEL.maxWidth, Math.floor(viewportWidth * RIGHT_PANEL.maxViewportRatio)),
+  );
+  let nextLeft = Math.round(Math.min(leftCap, Math.max(LEFT_PANEL.minWidth, input.sidebarWidth)));
+  let nextRight = Math.round(
+    Math.min(rightCap, Math.max(RIGHT_PANEL.minWidth, input.inspectorWidth)),
+  );
+
+  const overflow =
+    nextLeft + nextRight + MIN_CENTER_WIDTH + PANEL_LAYOUT_GUTTER - viewportWidth;
+  if (overflow > 0) {
+    const rightShrink = Math.min(overflow, nextRight - RIGHT_PANEL.minWidth);
+    nextRight -= rightShrink;
+    const remainingOverflow = overflow - rightShrink;
+    if (remainingOverflow > 0) {
+      const leftShrink = Math.min(remainingOverflow, nextLeft - LEFT_PANEL.minWidth);
+      nextLeft -= leftShrink;
+    }
+  }
+
+  return {
+    sidebarWidth: nextLeft,
+    inspectorWidth: nextRight,
+  };
 }
 
 export function evaluatePanelDrag(

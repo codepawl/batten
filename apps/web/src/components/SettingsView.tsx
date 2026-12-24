@@ -5,7 +5,7 @@ import {
   type DefaultShell,
   type ShortcutActionId,
 } from "@batten/protocol";
-import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import {
   cancelSafetyJudgeDownload,
   deleteMcpServer,
@@ -472,7 +472,15 @@ function formatNotificationHint(): string {
   return "Browser will ask permission when enabled.";
 }
 
+const persistedSettingsResults = createRoot(() => {
+  const [mcpProbeByServer, setMcpProbeByServer] = createSignal<Record<string, McpProbeResult>>({});
+  const [judgeTestResult, setJudgeTestResult] = createSignal<JudgeTestResult | null>(null);
+  return { mcpProbeByServer, setMcpProbeByServer, judgeTestResult, setJudgeTestResult };
+});
+
 export function SettingsView() {
+  const { mcpProbeByServer, setMcpProbeByServer, judgeTestResult, setJudgeTestResult } =
+    persistedSettingsResults;
   const [templateChoice, setTemplateChoice] = createSignal<TemplateChoice>("local");
   const [providerModalOpen, setProviderModalOpen] = createSignal(false);
   const [editingProviderId, setEditingProviderId] = createSignal<string | null>(null);
@@ -493,7 +501,6 @@ export function SettingsView() {
   const [importingMcp, setImportingMcp] = createSignal(false);
   const [reloadingMcp, setReloadingMcp] = createSignal(false);
   const [probingMcpServer, setProbingMcpServer] = createSignal<string | null>(null);
-  const [mcpProbeByServer, setMcpProbeByServer] = createSignal<Record<string, McpProbeResult>>({});
   const [mcpModalOpen, setMcpModalOpen] = createSignal(false);
   const [editingMcpName, setEditingMcpName] = createSignal<string | null>(null);
   const [mcpFormName, setMcpFormName] = createSignal("");
@@ -509,7 +516,6 @@ export function SettingsView() {
   const [permissionsLoading, setPermissionsLoading] = createSignal(false);
   const [judgeStatus, setJudgeStatus] = createSignal<JudgeStatusReport | null>(null);
   const [judgeTesting, setJudgeTesting] = createSignal(false);
-  const [judgeTestResult, setJudgeTestResult] = createSignal<JudgeTestResult | null>(null);
   const [environmentReport, setEnvironmentReport] = createSignal<EnvironmentReport | null>(null);
   const [environmentsLoading, setEnvironmentsLoading] = createSignal(false);
   const [editingToolName, setEditingToolName] = createSignal<string | null>(null);

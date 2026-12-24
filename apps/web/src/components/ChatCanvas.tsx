@@ -1783,6 +1783,12 @@ export function ChatCanvas() {
                     kind: "message",
                     x: rect.left,
                     y: rect.bottom + 6,
+                    anchorRect: {
+                      top: rect.top,
+                      bottom: rect.bottom,
+                      left: rect.left,
+                      right: rect.right,
+                    },
                     threadId: battenStore.state.activeThreadId ?? undefined,
                     messageNodeId: assistant.id,
                     messageText: text,

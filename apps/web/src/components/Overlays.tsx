@@ -458,9 +458,33 @@ export function ModelEffortPopover(props: {
     const maxIndex = maxEffortIndex();
     return maxIndex > 0 ? activeEffortIndex() / maxIndex : 0;
   });
+  const [ditherPhase, setDitherPhase] = createSignal(0);
   const quantizedProgress = createMemo(() => Math.round(displayRatio() * 36) / 36);
+  const isDitherActive = createMemo(
+    () => panel() === "main" && hasEffortSlider() && displayRatio() > 0.05,
+  );
+  createEffect(() => {
+    if (!isDitherActive()) {
+      return;
+    }
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      const step = 0.18 + displayRatio() * 0.2;
+      setDitherPhase((previous) => (previous + step) % (Math.PI * 200));
+    }, 90);
+    onCleanup(() => window.clearInterval(timer));
+  });
   const effortWave = createMemo(() =>
-    buildEffortWaveCells(quantizedProgress(), trackWidth()),
+    buildEffortWaveCells(quantizedProgress(), trackWidth(), ditherPhase()),
   );
 
   const ratioFromClientX = (clientX: number): number => {
@@ -2477,6 +2501,11 @@ export function ContextMenus() {
   const menu = () => battenStore.state.contextMenu;
   const [copySubmenuOpen, setCopySubmenuOpen] = createSignal(false);
   const [exportSubmenuOpen, setExportSubmenuOpen] = createSignal(false);
+  const [menuSize, setMenuSize] = createSignal<{ width: number; height: number }>({
+    width: 220,
+    height: 168,
+  });
+  let menuContainerElement: HTMLDivElement | undefined;
   const closeMenu = () => {
     setCopySubmenuOpen(false);
     setExportSubmenuOpen(false);
@@ -2490,6 +2519,14 @@ export function ContextMenus() {
     if (!activeMenu) {
       return;
     }
+    queueMicrotask(() => {
+      if (!menuContainerElement) {
+        return;
+      }
+      const measuredWidth = menuContainerElement.offsetWidth || 220;
+      const measuredHeight = menuContainerElement.offsetHeight || 168;
+      setMenuSize({ width: measuredWidth, height: measuredHeight });
+    });
     const releaseDragLock = acquireOverlayDragLock();
     const handleKeyDown = (event: KeyboardEvent) => {
       const lowered = event.key.toLowerCase();
@@ -2540,13 +2577,57 @@ export function ContextMenus() {
   return (
     <Show when={menu()}>
       {(current) => {
-        const menuLeft = () => Math.max(8, Math.min(current().x, window.innerWidth - 236));
-        const menuTop = () => Math.max(8, Math.min(current().y, window.innerHeight - 360));
+        const edgeMargin = 8;
+        const readCssZoom = () => {
+          if (typeof document === "undefined") {
+            return 1;
+          }
+          const rawZoom = Number.parseFloat(document.documentElement.style.zoom || "1");
+          return Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+        };
+        const toCssPx = (visualPx: number) => visualPx / readCssZoom();
+        const viewportWidthCss = () => window.innerWidth / readCssZoom();
+        const viewportHeightCss = () => window.innerHeight / readCssZoom();
+        const menuLeft = () => {
+          const { width } = menuSize();
+          const viewWidth = viewportWidthCss();
+          const anchor = current().anchorRect;
+          if (anchor && current().x >= anchor.right) {
+            const rightCandidate = toCssPx(anchor.right) + 4;
+            if (rightCandidate + width <= viewWidth - edgeMargin) {
+              return rightCandidate;
+            }
+            return Math.max(edgeMargin, toCssPx(anchor.left) - 4 - width);
+          }
+          const cursorX = toCssPx(current().x);
+          if (!anchor && cursorX + width > viewWidth - edgeMargin) {
+            return Math.max(edgeMargin, cursorX - width);
+          }
+          return Math.max(edgeMargin, Math.min(cursorX, viewWidth - width - edgeMargin));
+        };
+        const menuTop = () => {
+          const { height } = menuSize();
+          const viewHeight = viewportHeightCss();
+          const bottomReserve = current().kind === "message" ? 112 : edgeMargin;
+          const anchor = current().anchorRect;
+          if (anchor && current().y >= anchor.bottom) {
+            const belowCandidate = toCssPx(anchor.bottom) + 6;
+            if (belowCandidate + height <= viewHeight - bottomReserve) {
+              return belowCandidate;
+            }
+            return Math.max(edgeMargin, toCssPx(anchor.top) - 6 - height);
+          }
+          const cursorY = toCssPx(current().y);
+          if (!anchor && cursorY + height > viewHeight - bottomReserve) {
+            return Math.max(edgeMargin, cursorY - height);
+          }
+          return Math.max(edgeMargin, Math.min(cursorY, viewHeight - height - bottomReserve));
+        };
         const positionStyle = () => ({
-          left: `${menuLeft()}px`,
-          top: `${menuTop()}px`,
+          left: `${Math.round(menuLeft())}px`,
+          top: `${Math.round(menuTop())}px`,
         });
-        const submenuFlipLeft = () => menuLeft() + 220 + 196 > window.innerWidth - 8;
+        const submenuFlipLeft = () => menuLeft() + menuSize().width + 196 > viewportWidthCss() - 8;
         const copyText = (value: string, toastLabel: string) => {
           closeMenu();
           void navigator.clipboard?.writeText(value);
@@ -2580,6 +2661,18 @@ export function ContextMenus() {
             }}
           >
             <div
+              ref={(element) => {
+                menuContainerElement = element;
+                queueMicrotask(() => {
+                  if (!menuContainerElement) {
+                    return;
+                  }
+                  setMenuSize({
+                    width: menuContainerElement.offsetWidth || 220,
+                    height: menuContainerElement.offsetHeight || 168,
+                  });
+                });
+              }}
               role="menu"
               style={positionStyle()}
               onPointerDown={(event) => event.stopPropagation()}

@@ -1,12 +1,21 @@
 type DomPurifyModule = typeof import("dompurify")["default"];
 
 let domPurifyPromise: Promise<DomPurifyModule> | null = null;
+const ALLOWED_MATH_DATA_ATTRS = new Set(["data-tex", "data-math-display"]);
 
 function loadDomPurify(): Promise<DomPurifyModule> {
   if (!domPurifyPromise) {
     domPurifyPromise = import("dompurify").then((moduleEntry) => {
       const candidate = moduleEntry as { default?: DomPurifyModule };
-      return candidate.default ?? (moduleEntry as unknown as DomPurifyModule);
+      const instance = candidate.default ?? (moduleEntry as unknown as DomPurifyModule);
+      if (typeof instance.addHook === "function") {
+        instance.addHook("uponSanitizeAttribute", (_node, data) => {
+          if (data.attrName.startsWith("data-") && !ALLOWED_MATH_DATA_ATTRS.has(data.attrName)) {
+            data.keepAttr = false;
+          }
+        });
+      }
+      return instance;
     });
   }
   return domPurifyPromise;
@@ -66,6 +75,8 @@ const ALLOWED_ATTRIBUTES = [
   "y1",
   "x2",
   "y2",
+  "data-tex",
+  "data-math-display",
 ];
 
 interface NativeSanitizerElement extends Element {
@@ -99,7 +110,7 @@ export async function safeSetHTML(element: HTMLElement, rawHtml: string): Promis
     ALLOWED_TAGS: [...ALLOWED_ELEMENTS, "#text"],
     ALLOWED_ATTR: ALLOWED_ATTRIBUTES,
     ALLOW_ARIA_ATTR: hasKatexMarkup,
-    ALLOW_DATA_ATTR: false,
+    ALLOW_DATA_ATTR: hasKatexMarkup,
     KEEP_CONTENT: false,
   });
   element.innerHTML = cleanHtml;

@@ -21,6 +21,9 @@ describe("markdown-math", () => {
     expect(html).toContain('class="katex"');
     expect(html).toContain("katex-display");
     expect(html).toContain("batten-math-display");
+    expect(html).toContain('data-tex="2^k"');
+    expect(html).toContain('data-tex="b_1 = 1 \\cdot 10^n + a_n = 2^n(5^n + q)"');
+    expect(html).toContain('data-math-display="true"');
   });
 
   test("unwraps standalone display math paragraphs cleanly", () => {

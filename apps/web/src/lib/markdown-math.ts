@@ -19,18 +19,31 @@ function isEscapedAt(source: string, index: number): boolean {
   return backslashCount % 2 === 1;
 }
 
+function escapeHtmlAttribute(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
 export function renderMathExpression(expression: string, displayMode: boolean): string {
   const trimmed = expression.trim();
   if (!trimmed) {
     return "";
   }
-  return katex.renderToString(trimmed, {
+  const rendered = katex.renderToString(trimmed, {
     displayMode,
     output: "html",
     throwOnError: false,
     strict: "ignore",
     trust: false,
   });
+  const escapedTex = escapeHtmlAttribute(trimmed);
+  if (displayMode) {
+    return `<span class="batten-math" data-tex="${escapedTex}" data-math-display="true">${rendered}</span>`;
+  }
+  return `<span class="batten-math" data-tex="${escapedTex}">${rendered}</span>`;
 }
 
 function maskCodeSegments(source: string): { masked: string; restoreCode: (input: string) => string } {

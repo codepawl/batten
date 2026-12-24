@@ -24,6 +24,7 @@ import {
   LEFT_PANEL,
   persistPanelWidth,
   readStoredPanelWidth,
+  reconcileBothPanelWidths,
   RIGHT_PANEL,
 } from "../lib/panel-resize";
 import {
@@ -2881,8 +2882,12 @@ function createBattenStore() {
     }
   };
 
+  let preferredSidebarWidth = readStoredPanelWidth("left");
+  let preferredInspectorWidth = readStoredPanelWidth("right");
+
   const setSidebarWidth = (width: number, persist = false): void => {
     const clamped = clampStoredPanelWidth("left", width);
+    preferredSidebarWidth = clamped;
     setState("sidebarWidth", clamped);
     if (persist) {
       persistPanelWidth("left", clamped);
@@ -2891,9 +2896,30 @@ function createBattenStore() {
 
   const setInspectorWidth = (width: number, persist = false): void => {
     const clamped = clampStoredPanelWidth("right", width);
+    preferredInspectorWidth = clamped;
     setState("inspectorWidth", clamped);
     if (persist) {
       persistPanelWidth("right", clamped);
+    }
+  };
+
+  const reconcilePanelWidthsForViewport = (viewportWidth?: number): void => {
+    const width =
+      viewportWidth ?? (typeof window !== "undefined" ? window.innerWidth : 1440);
+    const inspectorVisible =
+      state.inspectorOpen && state.view === "thread" && Boolean(state.activeThreadId);
+    const next = reconcileBothPanelWidths({
+      viewportWidth: width,
+      sidebarOpen: state.sidebarOpen,
+      inspectorOpen: inspectorVisible,
+      sidebarWidth: preferredSidebarWidth,
+      inspectorWidth: preferredInspectorWidth,
+    });
+    if (next.sidebarWidth !== state.sidebarWidth) {
+      setState("sidebarWidth", next.sidebarWidth);
+    }
+    if (next.inspectorWidth !== state.inspectorWidth) {
+      setState("inspectorWidth", next.inspectorWidth);
     }
   };
 
@@ -3221,6 +3247,7 @@ function createBattenStore() {
     handleToggleSidebar,
     setSidebarWidth,
     setInspectorWidth,
+    reconcilePanelWidthsForViewport,
     resetSidebarWidth,
     resetInspectorWidth,
     handleForkConfirm,

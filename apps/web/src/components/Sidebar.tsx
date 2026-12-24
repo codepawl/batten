@@ -418,7 +418,12 @@ export function Sidebar() {
           </Show>
           <button
             type="button"
-            onClick={() => void battenStore.openThread(thread.id)}
+            onClick={(event) => {
+              if (event.detail > 0) {
+                event.currentTarget.blur();
+              }
+              void battenStore.openThread(thread.id);
+            }}
             class={`flex-1 min-w-0 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] ${
               options.indented ? "pl-[30px] pr-2.5" : "px-2"
             }`}
@@ -497,6 +502,12 @@ export function Sidebar() {
                   kind: "thread",
                   x: rect.right + 4,
                   y: rect.top,
+                  anchorRect: {
+                    top: rect.top,
+                    bottom: rect.bottom,
+                    left: rect.left,
+                    right: rect.right,
+                  },
                   threadId: thread.id,
                   projectDirectory: thread.workingDirectory,
                   projectLabel: options.projectLabel,
@@ -930,7 +941,12 @@ export function Sidebar() {
                                   <button
                                     type="button"
                                     aria-expanded={!isCollapsed()}
-                                    onClick={() => toggleProject(group.key)}
+                                    onClick={(event) => {
+                                      if (event.detail > 0) {
+                                        event.currentTarget.blur();
+                                      }
+                                      toggleProject(group.key);
+                                    }}
                                     class={`flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[12.5px] font-normal text-left transition-colors ${
                                       isProjectMenuOpen() ? "text-fg" : "text-muted group-hover:text-fg"
                                     }`}
@@ -977,6 +993,12 @@ export function Sidebar() {
                                           kind: "project",
                                           x: rect.right + 4,
                                           y: rect.top,
+                                          anchorRect: {
+                                            top: rect.top,
+                                            bottom: rect.bottom,
+                                            left: rect.left,
+                                            right: rect.right,
+                                          },
                                           projectKey: group.key,
                                           projectDirectory: group.directory,
                                           projectLabel: group.label,
