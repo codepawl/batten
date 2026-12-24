@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import { attachDismissHandlers } from "../lib/dismiss";
 import {
   countActiveSidebarFilters,
@@ -7,7 +8,6 @@ import {
   sortProjectGroups,
   type DropInsertPosition,
   type SidebarFilterState,
-  type SidebarScopeFilter,
   type SidebarSortMode,
   type SidebarStatusFilter,
 } from "../lib/sidebar-list";
@@ -94,44 +94,103 @@ interface DropIndicator {
 
 const GENERAL_GROUP_KEY = "__general__";
 
+type SidebarFilterSection = "projects" | "conversations";
+
+interface OpenFilterMenuState {
+  section: SidebarFilterSection;
+  left: number;
+  top: number;
+}
+
+const POPOVER_WIDTH_PX = 264;
+const POPOVER_ESTIMATED_HEIGHT_PX = 250;
+
 export function Sidebar() {
   const [collapsedProjects, setCollapsedProjects] = createSignal<Record<string, boolean>>({});
   const [expandedThreads, setExpandedThreads] = createSignal<Record<string, boolean>>({});
   const [nowMs, setNowMs] = createSignal(Date.now());
-  const [sidebarFilterOpen, setSidebarFilterOpen] = createSignal(false);
-  const [sidebarFilter, setSidebarFilter] = createSignal<SidebarFilterState>(
+  const [openFilterMenu, setOpenFilterMenu] = createSignal<OpenFilterMenuState | null>(null);
+  const [projectsFilter, setProjectsFilter] = createSignal<SidebarFilterState>(
+    DEFAULT_SIDEBAR_FILTER_STATE,
+  );
+  const [conversationsFilter, setConversationsFilter] = createSignal<SidebarFilterState>(
     DEFAULT_SIDEBAR_FILTER_STATE,
   );
   const [dragPayload, setDragPayload] = createSignal<DragPayload | null>(null);
   const [dropIndicator, setDropIndicator] = createSignal<DropIndicator | null>(null);
-  let sidebarFilterButtonRef: HTMLButtonElement | undefined;
-  let sidebarFilterPopoverRef: HTMLDivElement | undefined;
-  let sidebarFilterSearchRef: HTMLInputElement | undefined;
+  let sidebarAsideRef: HTMLElement | undefined;
+  let projectsFilterButtonRef: HTMLButtonElement | undefined;
+  let conversationsFilterButtonRef: HTMLButtonElement | undefined;
+  let filterPopoverRef: HTMLDivElement | undefined;
+  let filterSearchInputRef: HTMLInputElement | undefined;
 
-  const activeSidebarFilterCount = createMemo(() =>
-    countActiveSidebarFilters(sidebarFilter()),
+  const activeProjectsFilterCount = createMemo(() =>
+    countActiveSidebarFilters(projectsFilter()),
+  );
+  const activeConversationsFilterCount = createMemo(() =>
+    countActiveSidebarFilters(conversationsFilter()),
   );
 
-  const updateSidebarFilter = (patch: Partial<SidebarFilterState>) => {
-    setSidebarFilter((current) => ({ ...current, ...patch }));
+  const getSectionFilter = (section: SidebarFilterSection): SidebarFilterState =>
+    section === "projects" ? projectsFilter() : conversationsFilter();
+
+  const updateSectionFilter = (
+    section: SidebarFilterSection,
+    patch: Partial<SidebarFilterState>,
+  ) => {
+    if (section === "projects") {
+      setProjectsFilter((current) => ({ ...current, ...patch }));
+    } else {
+      setConversationsFilter((current) => ({ ...current, ...patch }));
+    }
   };
 
-  const resetSidebarFilter = () => {
-    setSidebarFilter(DEFAULT_SIDEBAR_FILTER_STATE);
+  const resetSectionFilter = (section: SidebarFilterSection) => {
+    if (section === "projects") {
+      setProjectsFilter(DEFAULT_SIDEBAR_FILTER_STATE);
+    } else {
+      setConversationsFilter(DEFAULT_SIDEBAR_FILTER_STATE);
+    }
+  };
+
+  const toggleSectionFilterMenu = (
+    section: SidebarFilterSection,
+    buttonElement: HTMLButtonElement,
+  ) => {
+    const current = openFilterMenu();
+    if (current?.section === section) {
+      setOpenFilterMenu(null);
+      return;
+    }
+    const buttonRect = buttonElement.getBoundingClientRect();
+    const sidebarRect = sidebarAsideRef?.getBoundingClientRect() ?? buttonRect;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const preferredLeft = sidebarRect.right + 10;
+    const maxLeft = Math.max(8, viewportWidth - POPOVER_WIDTH_PX - 12);
+    const left = Math.min(preferredLeft, maxLeft);
+    const maxTop = Math.max(52, viewportHeight - POPOVER_ESTIMATED_HEIGHT_PX - 12);
+    const top = Math.max(52, Math.min(buttonRect.top - 4, maxTop));
+    setOpenFilterMenu({ section, left, top });
   };
 
   createEffect(() => {
-    if (!sidebarFilterOpen()) {
+    if (!openFilterMenu()) {
       return;
     }
     queueMicrotask(() => {
-      sidebarFilterSearchRef?.focus();
+      filterSearchInputRef?.focus();
     });
+    const handleResize = () => setOpenFilterMenu(null);
+    window.addEventListener("resize", handleResize);
     const cleanup = attachDismissHandlers(
-      () => [sidebarFilterPopoverRef, sidebarFilterButtonRef],
-      () => setSidebarFilterOpen(false),
+      () => [filterPopoverRef, projectsFilterButtonRef, conversationsFilterButtonRef],
+      () => setOpenFilterMenu(null),
     );
-    onCleanup(cleanup);
+    onCleanup(() => {
+      window.removeEventListener("resize", handleResize);
+      cleanup();
+    });
   });
 
   const clearDragState = () => {
@@ -164,31 +223,21 @@ export function Sidebar() {
     document.removeEventListener("visibilitychange", handleVisibilityChange);
   });
 
-  const visibleThreads = createMemo(() =>
-    battenStore.state.threads.filter((thread) => !thread.archived),
-  );
-
   const generalThreads = createMemo<ThreadRecord[]>(() => {
-    const filter = sidebarFilter();
-    if (filter.scope === "projects") {
-      return [];
-    }
-    const base = visibleThreads().filter((thread) =>
+    const base = battenStore.state.threads.filter((thread) =>
       battenStore.isScratchDirectory(thread.workingDirectory),
     );
-    return filterAndSortThreads(base, filter, {
+    return filterAndSortThreads(base, conversationsFilter(), {
       orderIds: battenStore.state.threadOrderByGroup[GENERAL_GROUP_KEY] ?? [],
       statusById: (threadId) => threadStatus(threadId),
     });
   });
 
   const projectGroups = createMemo<ProjectGroup[]>(() => {
-    const filter = sidebarFilter();
-    if (filter.scope === "conversations") {
-      return [];
-    }
+    const filter = projectsFilter();
+    const normalizedQuery = filter.query.trim().toLowerCase();
     const groups = new Map<string, ProjectGroup>();
-    for (const thread of visibleThreads()) {
+    for (const thread of battenStore.state.threads) {
       if (battenStore.isScratchDirectory(thread.workingDirectory)) {
         continue;
       }
@@ -208,11 +257,14 @@ export function Sidebar() {
     }
     const filteredGroups: ProjectGroup[] = [];
     const hasNarrowingFilter =
-      filter.query.trim().length > 0 || filter.status !== "all";
+      normalizedQuery.length > 0 || filter.status !== "all" || filter.archivedOnly;
     for (const group of groups.values()) {
+      const projectLabelMatch =
+        normalizedQuery.length > 0 && group.label.toLowerCase().includes(normalizedQuery);
       const sortedThreads = filterAndSortThreads(group.threads, filter, {
         orderIds: battenStore.state.threadOrderByGroup[group.key] ?? [],
         statusById: (threadId) => threadStatus(threadId),
+        projectLabelMatch,
       });
       if (hasNarrowingFilter && sortedThreads.length === 0) {
         continue;
@@ -226,25 +278,8 @@ export function Sidebar() {
   });
 
   const showProjectsSection = createMemo(() => {
-    const filter = sidebarFilter();
-    if (filter.scope === "conversations") {
-      return false;
-    }
-    if (filter.query.trim().length > 0 || filter.status !== "all") {
-      return projectGroups().length > 0;
-    }
-    return projectGroups().length > 0 || generalThreads().length === 0;
-  });
-
-  const showConversationsSection = createMemo(() => {
-    const filter = sidebarFilter();
-    if (filter.scope === "projects") {
-      return false;
-    }
-    if (filter.query.trim().length > 0 || filter.status !== "all") {
-      return generalThreads().length > 0;
-    }
-    return true;
+    const hasFilter = activeProjectsFilterCount() > 0;
+    return hasFilter || projectGroups().length > 0 || generalThreads().length === 0;
   });
 
   const renderThreadRow = (
@@ -326,8 +361,9 @@ export function Sidebar() {
             event.stopPropagation();
             const position = computeInsertPosition(event);
             clearDragState();
-            if (sidebarFilter().sort !== "manual") {
-              updateSidebarFilter({ sort: "manual" });
+            const targetSection: SidebarFilterSection = options.isGeneral ? "conversations" : "projects";
+            if (getSectionFilter(targetSection).sort !== "manual") {
+              updateSectionFilter(targetSection, { sort: "manual" });
             }
             if (payload.groupKey === options.groupKey) {
               battenStore.reorderThreadsInGroup(
@@ -667,6 +703,7 @@ export function Sidebar() {
         class="fixed md:hidden inset-x-0 top-[44px] bottom-0 z-20 bg-fg/15"
       />
       <aside
+        ref={sidebarAsideRef}
         style={{ "--batten-sidebar-width": `${battenStore.state.sidebarWidth}px` }}
         class={`fixed md:static top-[44px] bottom-0 left-0 z-30 w-[254px] md:w-[var(--batten-sidebar-width,254px)] shrink-0 bg-shell flex flex-col pt-0 pb-2 md:pb-0 px-2 md:px-0 min-h-0 shadow-glass md:shadow-none transition-[opacity,transform] duration-150 ${
           battenStore.state.sidebarWillCollapse ? "opacity-45 -translate-x-1" : ""
@@ -677,176 +714,78 @@ export function Sidebar() {
           fallback={
             <div class="flex-1 flex flex-col justify-between min-h-0">
               <div class="flex-1 overflow-y-auto flex flex-col gap-5">
-                <div class="flex items-center gap-1.5 shrink-0 relative">
-                  <button
-                    type="button"
-                    onClick={() => battenStore.openNewThread()}
-                    class="flex-1 min-w-0 h-9 rounded-pill bg-action text-action-fg text-[13px] font-medium flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity"
-                  >
-                    <PlusIcon class="w-3.5 h-3.5" />
-                    <span>New thread</span>
-                  </button>
-                  <button
-                    ref={sidebarFilterButtonRef}
-                    type="button"
-                    aria-label="Filter and sort threads"
-                    aria-expanded={sidebarFilterOpen()}
-                    aria-haspopup="true"
-                    title="Sort & filter"
-                    onClick={() => setSidebarFilterOpen(!sidebarFilterOpen())}
-                    class={`h-9 min-w-[36px] px-2 rounded-pill flex items-center justify-center gap-1 text-[12px] font-medium transition-colors shrink-0 ${
-                      sidebarFilterOpen() || activeSidebarFilterCount() > 0
-                        ? "bg-action text-action-fg"
-                        : "text-muted hover:text-fg hover:bg-surface-hover"
-                    }`}
-                  >
-                    <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
-                    <Show when={activeSidebarFilterCount() > 0}>
-                      <span class="text-[11px] tabular-nums">{activeSidebarFilterCount()}</span>
-                    </Show>
-                  </button>
-
-                  <Show when={sidebarFilterOpen()}>
-                    <div
-                      ref={sidebarFilterPopoverRef}
-                      role="dialog"
-                      aria-label="Sort and filter sidebar"
-                      class="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-card border border-line bg-surface shadow-glass p-3 flex flex-col gap-3"
-                    >
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="text-[12px] font-medium text-fg">Sort &amp; filter</span>
-                        <Show when={activeSidebarFilterCount() > 0}>
-                          <button
-                            type="button"
-                            onClick={() => resetSidebarFilter()}
-                            class="text-[11.5px] font-medium text-muted hover:text-fg transition-colors"
-                          >
-                            Reset
-                          </button>
-                        </Show>
-                      </div>
-
-                      <div class="h-8 rounded-control border border-line bg-surface px-2.5 flex items-center gap-1.5 focus-within:border-fg">
-                        <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                        <input
-                          ref={sidebarFilterSearchRef}
-                          type="text"
-                          value={sidebarFilter().query}
-                          onInput={(event) =>
-                            updateSidebarFilter({ query: event.currentTarget.value })
-                          }
-                          placeholder="Filter threads..."
-                          aria-label="Filter threads by title"
-                          class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none"
-                        />
-                      </div>
-
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="text-[11.5px] text-muted">Sort</span>
-                        <SelectControl
-                          ariaLabel="Sort sidebar threads"
-                          value={sidebarFilter().sort}
-                          onChange={(value) =>
-                            updateSidebarFilter({ sort: value as SidebarSortMode })
-                          }
-                          options={[
-                            { value: "manual", label: "Manual" },
-                            { value: "recent", label: "Recent" },
-                            { value: "oldest", label: "Oldest" },
-                            { value: "name", label: "A-Z" },
-                            { value: "status", label: "Status" },
-                          ]}
-                        />
-                      </div>
-
-                      <div class="flex flex-col gap-1.5">
-                        <span class="text-[11.5px] text-muted">Scope</span>
-                        <div class="flex flex-wrap gap-1">
-                          {(
-                            [
-                              { value: "all", label: "All" },
-                              { value: "projects", label: "Projects" },
-                              { value: "conversations", label: "Chats" },
-                            ] as Array<{ value: SidebarScopeFilter; label: string }>
-                          ).map((choice) => (
-                            <button
-                              type="button"
-                              aria-pressed={sidebarFilter().scope === choice.value}
-                              onClick={() => updateSidebarFilter({ scope: choice.value })}
-                              class={`h-6 px-2.5 rounded-pill text-[11.5px] font-medium transition-colors ${
-                                sidebarFilter().scope === choice.value
-                                  ? "bg-action text-action-fg"
-                                  : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
-                              }`}
-                            >
-                              {choice.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div class="flex flex-col gap-1.5">
-                        <span class="text-[11.5px] text-muted">Status</span>
-                        <div class="flex flex-wrap gap-1">
-                          {(
-                            [
-                              { value: "all", label: "All" },
-                              { value: "active", label: "Running" },
-                              { value: "pinned", label: "Pinned" },
-                              { value: "attention", label: "Attention" },
-                            ] as Array<{ value: SidebarStatusFilter; label: string }>
-                          ).map((choice) => (
-                            <button
-                              type="button"
-                              aria-pressed={sidebarFilter().status === choice.value}
-                              onClick={() => updateSidebarFilter({ status: choice.value })}
-                              class={`h-6 px-2.5 rounded-pill text-[11.5px] font-medium transition-colors ${
-                                sidebarFilter().status === choice.value
-                                  ? "bg-action text-action-fg"
-                                  : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
-                              }`}
-                            >
-                              {choice.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  </Show>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => battenStore.openNewThread()}
+                  class="w-full h-9 rounded-pill bg-action text-action-fg text-[13px] font-medium flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity shrink-0"
+                >
+                  <PlusIcon class="w-3.5 h-3.5" />
+                  <span>New thread</span>
+                </button>
 
                 <div class="flex flex-col gap-5">
-                  <Show when={!showProjectsSection() && !showConversationsSection()}>
-                    <div class="px-2 py-4 flex flex-col items-start gap-1.5 text-[12px] text-muted">
-                      <span>No matching threads</span>
-                      <button
-                        type="button"
-                        onClick={() => resetSidebarFilter()}
-                        class="text-fg hover:underline font-medium"
-                      >
-                        Reset filters
-                      </button>
-                    </div>
-                  </Show>
-
                   <Show when={showProjectsSection()}>
                     <div class="flex flex-col gap-1">
                       <div class="px-2 py-1 flex items-center justify-between">
                         <span class="text-[11px] font-medium text-muted tracking-wide">Projects</span>
-                        <button
-                          type="button"
-                          aria-label="Open project folder"
-                          title="Open project folder"
-                          onClick={() => void battenStore.pickWorkspaceFolder()}
-                          class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-                        >
-                          <PlusIcon class="w-3.5 h-3.5" />
-                        </button>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button
+                            ref={projectsFilterButtonRef}
+                            type="button"
+                            aria-label="Filter and sort projects"
+                            aria-expanded={openFilterMenu()?.section === "projects"}
+                            aria-haspopup="true"
+                            title="Sort & filter projects"
+                            onClick={(event) =>
+                              toggleSectionFilterMenu("projects", event.currentTarget)
+                            }
+                            class={`h-6 min-w-[24px] px-1 rounded-pill flex items-center justify-center gap-0.5 transition-colors ${
+                              openFilterMenu()?.section === "projects" ||
+                              activeProjectsFilterCount() > 0
+                                ? "bg-action text-action-fg"
+                                : "text-muted hover:text-fg hover:bg-surface-hover"
+                            }`}
+                          >
+                            <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
+                            <Show when={activeProjectsFilterCount() > 0}>
+                              <span class="text-[10px] tabular-nums leading-none">
+                                {activeProjectsFilterCount()}
+                              </span>
+                            </Show>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="New project thread"
+                            title="New session in folder"
+                            onClick={() => {
+                              battenStore.openNewThread();
+                              void battenStore.pickWorkspaceFolder();
+                            }}
+                            class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                          >
+                            <PlusIcon class="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <Show
                         when={projectGroups().length > 0}
                         fallback={
-                          <div class="px-2 py-1.5 text-[12px] text-muted">No projects yet</div>
+                          <div class="px-2 py-1.5 flex items-center justify-between gap-2 text-[12px] text-muted">
+                            <span>
+                              {activeProjectsFilterCount() > 0
+                                ? "No matching projects"
+                                : "No projects yet"}
+                            </span>
+                            <Show when={activeProjectsFilterCount() > 0}>
+                              <button
+                                type="button"
+                                onClick={() => resetSectionFilter("projects")}
+                                class="text-fg hover:underline font-medium shrink-0"
+                              >
+                                Reset
+                              </button>
+                            </Show>
+                          </div>
                         }
                       >
                         <For each={projectGroups()}>
@@ -933,8 +872,8 @@ export function Sidebar() {
                                     const position = computeInsertPosition(event);
                                     clearDragState();
                                     if (payload.kind === "project" && payload.id !== group.key) {
-                                      if (sidebarFilter().sort !== "manual") {
-                                        updateSidebarFilter({ sort: "manual" });
+                                      if (projectsFilter().sort !== "manual") {
+                                        updateSectionFilter("projects", { sort: "manual" });
                                       }
                                       battenStore.reorderProjects(
                                         projectGroups().map((entry) => entry.key),
@@ -943,8 +882,8 @@ export function Sidebar() {
                                         position,
                                       );
                                     } else if (payload.kind === "thread" && payload.groupKey !== group.key) {
-                                      if (sidebarFilter().sort !== "manual") {
-                                        updateSidebarFilter({ sort: "manual" });
+                                      if (projectsFilter().sort !== "manual") {
+                                        updateSectionFilter("projects", { sort: "manual" });
                                       }
                                       void battenStore.moveThreadToGroup(
                                         payload.id,
@@ -1087,86 +1026,125 @@ export function Sidebar() {
                     </div>
                   </Show>
 
-                  <Show when={showConversationsSection()}>
-                    <div
-                      onDragOver={(event) => {
-                        const payload = dragPayload();
-                        if (payload?.kind === "thread" && payload.groupKey !== GENERAL_GROUP_KEY) {
-                          event.preventDefault();
-                          setDropIndicator({
-                            kind: "group",
-                            id: GENERAL_GROUP_KEY,
-                            position: "before",
-                          });
-                        }
-                      }}
-                      onDragLeave={() => {
-                        const indicator = dropIndicator();
-                        if (indicator?.kind === "group" && indicator.id === GENERAL_GROUP_KEY) {
-                          setDropIndicator(null);
-                        }
-                      }}
-                      onDrop={(event) => {
-                        const payload = dragPayload();
-                        if (!payload || payload.kind !== "thread" || payload.groupKey === GENERAL_GROUP_KEY) {
-                          clearDragState();
-                          return;
-                        }
+                  <div
+                    onDragOver={(event) => {
+                      const payload = dragPayload();
+                      if (payload?.kind === "thread" && payload.groupKey !== GENERAL_GROUP_KEY) {
                         event.preventDefault();
+                        setDropIndicator({
+                          kind: "group",
+                          id: GENERAL_GROUP_KEY,
+                          position: "before",
+                        });
+                      }
+                    }}
+                    onDragLeave={() => {
+                      const indicator = dropIndicator();
+                      if (indicator?.kind === "group" && indicator.id === GENERAL_GROUP_KEY) {
+                        setDropIndicator(null);
+                      }
+                    }}
+                    onDrop={(event) => {
+                      const payload = dragPayload();
+                      if (!payload || payload.kind !== "thread" || payload.groupKey === GENERAL_GROUP_KEY) {
                         clearDragState();
-                        if (sidebarFilter().sort !== "manual") {
-                          updateSidebarFilter({ sort: "manual" });
-                        }
-                        void battenStore.moveThreadToGroup(
-                          payload.id,
-                          "",
-                          GENERAL_GROUP_KEY,
-                          generalThreads().map((entry) => entry.id),
-                        );
-                      }}
-                      class={`flex flex-col gap-1 rounded-control transition-colors ${
-                        dropIndicator()?.kind === "group" && dropIndicator()?.id === GENERAL_GROUP_KEY
-                          ? "ring-1 ring-fg/35 bg-surface-hover/50"
-                          : ""
-                      }`}
-                    >
-                      <div class="px-2 py-1 flex items-center justify-between">
-                        <span class="text-[11px] font-medium text-muted tracking-wide">
-                          Conversations
-                        </span>
+                        return;
+                      }
+                      event.preventDefault();
+                      clearDragState();
+                      if (conversationsFilter().sort !== "manual") {
+                        updateSectionFilter("conversations", { sort: "manual" });
+                      }
+                      void battenStore.moveThreadToGroup(
+                        payload.id,
+                        "",
+                        GENERAL_GROUP_KEY,
+                        generalThreads().map((entry) => entry.id),
+                      );
+                    }}
+                    class={`flex flex-col gap-1 rounded-control transition-colors ${
+                      dropIndicator()?.kind === "group" && dropIndicator()?.id === GENERAL_GROUP_KEY
+                        ? "ring-1 ring-fg/35 bg-surface-hover/50"
+                        : ""
+                    }`}
+                  >
+                    <div class="px-2 py-1 flex items-center justify-between">
+                      <span class="text-[11px] font-medium text-muted tracking-wide">
+                        Conversations
+                      </span>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          ref={conversationsFilterButtonRef}
+                          type="button"
+                          aria-label="Filter and sort conversations"
+                          aria-expanded={openFilterMenu()?.section === "conversations"}
+                          aria-haspopup="true"
+                          title="Sort & filter conversations"
+                          onClick={(event) =>
+                            toggleSectionFilterMenu("conversations", event.currentTarget)
+                          }
+                          class={`h-6 min-w-[24px] px-1 rounded-pill flex items-center justify-center gap-0.5 transition-colors ${
+                            openFilterMenu()?.section === "conversations" ||
+                            activeConversationsFilterCount() > 0
+                              ? "bg-action text-action-fg"
+                              : "text-muted hover:text-fg hover:bg-surface-hover"
+                          }`}
+                        >
+                          <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
+                          <Show when={activeConversationsFilterCount() > 0}>
+                            <span class="text-[10px] tabular-nums leading-none">
+                              {activeConversationsFilterCount()}
+                            </span>
+                          </Show>
+                        </button>
                         <button
                           type="button"
                           aria-label="New conversation"
                           title="New conversation"
                           onClick={() => battenStore.openNewThread("")}
-                          class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                          class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
                         >
                           <PlusIcon class="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <Show
-                        when={generalThreads().length > 0}
-                        fallback={
-                          <div class="px-2 py-1.5 text-[12px] text-muted">No conversations yet</div>
-                        }
-                      >
-                        <div class="flex flex-col gap-0.5">
-                          <For each={generalThreads()}>
-                            {(thread) =>
-                              renderThreadRow(thread, {
-                                indented: false,
-                                projectLabel: "Conversations",
-                                isGeneral: true,
-                                groupKey: GENERAL_GROUP_KEY,
-                                targetDirectory: "",
-                                groupThreadIds: generalThreads().map((entry) => entry.id),
-                              })
-                            }
-                          </For>
-                        </div>
-                      </Show>
                     </div>
-                  </Show>
+                    <Show
+                      when={generalThreads().length > 0}
+                      fallback={
+                        <div class="px-2 py-1.5 flex items-center justify-between gap-2 text-[12px] text-muted">
+                          <span>
+                            {activeConversationsFilterCount() > 0
+                              ? "No matching chats"
+                              : "No conversations yet"}
+                          </span>
+                          <Show when={activeConversationsFilterCount() > 0}>
+                            <button
+                              type="button"
+                              onClick={() => resetSectionFilter("conversations")}
+                              class="text-fg hover:underline font-medium shrink-0"
+                            >
+                              Reset
+                            </button>
+                          </Show>
+                        </div>
+                      }
+                    >
+                      <div class="flex flex-col gap-0.5">
+                        <For each={generalThreads()}>
+                          {(thread) =>
+                            renderThreadRow(thread, {
+                              indented: false,
+                              projectLabel: "Conversations",
+                              isGeneral: true,
+                              groupKey: GENERAL_GROUP_KEY,
+                              targetDirectory: "",
+                              groupThreadIds: generalThreads().map((entry) => entry.id),
+                            })
+                          }
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
                 </div>
               </div>
 
@@ -1193,6 +1171,130 @@ export function Sidebar() {
           </div>
         </Show>
       </aside>
+      <Show when={openFilterMenu()}>
+        {(menuState) => {
+          const section = () => menuState().section;
+          const activeFilter = () => getSectionFilter(section());
+          const activeCount = () => countActiveSidebarFilters(activeFilter());
+          const sectionLabel = () => (section() === "projects" ? "Projects" : "Conversations");
+          return (
+            <Portal>
+              <div
+                ref={filterPopoverRef}
+                role="dialog"
+                aria-label={`Sort and filter ${sectionLabel()}`}
+                style={{
+                  left: `${menuState().left}px`,
+                  top: `${menuState().top}px`,
+                  width: `${POPOVER_WIDTH_PX}px`,
+                }}
+                class="fixed z-50 rounded-card border border-line bg-surface shadow-glass p-3 flex flex-col gap-3"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[12px] font-medium text-fg">{sectionLabel()}</span>
+                  <Show when={activeCount() > 0}>
+                    <button
+                      type="button"
+                      onClick={() => resetSectionFilter(section())}
+                      class="text-[11.5px] font-medium text-muted hover:text-fg transition-colors"
+                    >
+                      Reset
+                    </button>
+                  </Show>
+                </div>
+
+                <div class="h-8 rounded-control border border-line bg-surface px-2.5 flex items-center gap-1.5 focus-within:border-fg">
+                  <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  <input
+                    ref={filterSearchInputRef}
+                    type="text"
+                    value={activeFilter().query}
+                    onInput={(event) =>
+                      updateSectionFilter(section(), { query: event.currentTarget.value })
+                    }
+                    placeholder={
+                      section() === "projects" ? "Filter projects..." : "Filter conversations..."
+                    }
+                    aria-label={`Filter ${sectionLabel().toLowerCase()}`}
+                    class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none"
+                  />
+                </div>
+
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11.5px] text-muted">Sort by</span>
+                  <SelectControl
+                    ariaLabel={`Sort ${sectionLabel().toLowerCase()}`}
+                    value={activeFilter().sort}
+                    onChange={(value) =>
+                      updateSectionFilter(section(), { sort: value as SidebarSortMode })
+                    }
+                    options={[
+                      { value: "manual", label: "Manual" },
+                      { value: "recent", label: "Recent" },
+                      { value: "oldest", label: "Oldest" },
+                      { value: "name", label: "A-Z" },
+                      { value: "status", label: "Status" },
+                    ]}
+                  />
+                </div>
+
+                <div class="flex flex-col gap-1.5">
+                  <span class="text-[11.5px] text-muted">Status</span>
+                  <div class="flex items-center gap-1 flex-nowrap">
+                    {(
+                      [
+                        { value: "all", label: "All" },
+                        { value: "active", label: "Running" },
+                        { value: "pinned", label: "Pinned" },
+                        { value: "attention", label: "Attention" },
+                      ] as Array<{ value: SidebarStatusFilter; label: string }>
+                    ).map((choice) => (
+                      <button
+                        type="button"
+                        aria-pressed={activeFilter().status === choice.value}
+                        onClick={() => updateSectionFilter(section(), { status: choice.value })}
+                        class={`h-6 px-2 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          activeFilter().status === choice.value
+                            ? "bg-action text-action-fg"
+                            : "bg-surface-2 hover:bg-surface-hover text-muted hover:text-fg"
+                        }`}
+                      >
+                        {choice.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between gap-2 pt-0.5">
+                  <span class="text-[12px] text-fg">Archived only</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Archived only"
+                    aria-checked={activeFilter().archivedOnly}
+                    onClick={() =>
+                      updateSectionFilter(section(), {
+                        archivedOnly: !activeFilter().archivedOnly,
+                      })
+                    }
+                    class={`w-8 h-[18px] rounded-pill p-0.5 flex items-center transition-colors shrink-0 ${
+                      activeFilter().archivedOnly
+                        ? "bg-action justify-end"
+                        : "bg-line border border-fg/15 justify-start"
+                    }`}
+                  >
+                    <span
+                      class={`w-3.5 h-3.5 rounded-pill transition-transform ${
+                        activeFilter().archivedOnly ? "bg-action-fg" : "bg-surface"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </Portal>
+          );
+        }}
+      </Show>
     </Show>
   );
 }

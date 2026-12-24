@@ -1,7 +1,6 @@
 import type { ThreadRecord } from "./types";
 
 export type SidebarSortMode = "manual" | "recent" | "oldest" | "name" | "status";
-export type SidebarScopeFilter = "all" | "projects" | "conversations";
 export type SidebarStatusFilter = "all" | "active" | "pinned" | "attention";
 export type SidebarThreadRuntimeStatus = "running" | "error" | "attention" | "done" | "idle";
 export type DropInsertPosition = "before" | "after";
@@ -9,15 +8,15 @@ export type DropInsertPosition = "before" | "after";
 export interface SidebarFilterState {
   query: string;
   sort: SidebarSortMode;
-  scope: SidebarScopeFilter;
   status: SidebarStatusFilter;
+  archivedOnly: boolean;
 }
 
 export const DEFAULT_SIDEBAR_FILTER_STATE: SidebarFilterState = {
   query: "",
   sort: "manual",
-  scope: "all",
   status: "all",
+  archivedOnly: false,
 };
 
 const STATUS_PRIORITY: Record<SidebarThreadRuntimeStatus, number> = {
@@ -36,10 +35,10 @@ export function countActiveSidebarFilters(state: SidebarFilterState): number {
   if (state.sort !== "manual") {
     count += 1;
   }
-  if (state.scope !== "all") {
+  if (state.status !== "all") {
     count += 1;
   }
-  if (state.status !== "all") {
+  if (state.archivedOnly) {
     count += 1;
   }
   return count;
@@ -95,6 +94,7 @@ export function filterAndSortThreads(
   options: {
     orderIds: readonly string[];
     statusById: (threadId: string) => SidebarThreadRuntimeStatus;
+    projectLabelMatch?: boolean;
   },
 ): ThreadRecord[] {
   const normalizedQuery = filter.query.trim().toLowerCase();
@@ -104,7 +104,14 @@ export function filterAndSortThreads(
   });
 
   const filtered = threads.filter((thread) => {
-    if (normalizedQuery.length > 0 && !thread.title.toLowerCase().includes(normalizedQuery)) {
+    if (Boolean(thread.archived) !== filter.archivedOnly) {
+      return false;
+    }
+    if (
+      normalizedQuery.length > 0 &&
+      !options.projectLabelMatch &&
+      !thread.title.toLowerCase().includes(normalizedQuery)
+    ) {
       return false;
     }
     const status = options.statusById(thread.id);

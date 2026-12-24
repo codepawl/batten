@@ -38,8 +38,8 @@ describe("sidebar-list helpers", () => {
       countActiveSidebarFilters({
         query: "mcp",
         sort: "name",
-        scope: "projects",
         status: "pinned",
+        archivedOnly: true,
       }),
     ).toBe(4);
   });
@@ -131,6 +131,31 @@ describe("sidebar-list helpers", () => {
         { orderIds: [], statusById },
       ).map((entry) => entry.id),
     ).toEqual(["t1"]);
+
+    const archivedThread = makeThread("t4", "Old archived", "2026-12-20T10:00:00.000Z", {
+      archived: true,
+    });
+    expect(
+      filterAndSortThreads(
+        [...threads, archivedThread],
+        { ...DEFAULT_SIDEBAR_FILTER_STATE, archivedOnly: true },
+        { orderIds: [], statusById },
+      ).map((entry) => entry.id),
+    ).toEqual(["t4"]);
+    expect(
+      filterAndSortThreads(
+        [...threads, archivedThread],
+        DEFAULT_SIDEBAR_FILTER_STATE,
+        { orderIds: [], statusById },
+      ).some((entry) => entry.id === "t4"),
+    ).toBe(false);
+    expect(
+      filterAndSortThreads(
+        threads,
+        { ...DEFAULT_SIDEBAR_FILTER_STATE, query: "repo-name" },
+        { orderIds: [], statusById, projectLabelMatch: true },
+      ).length,
+    ).toBe(3);
   });
 
   test("sorts project groups honoring pins, manual order, name, and recency", () => {

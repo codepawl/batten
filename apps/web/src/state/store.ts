@@ -1394,7 +1394,8 @@ function createBattenStore() {
       setState("sidebarOpen", false);
     }
     if (directory) {
-      setState("newThreadDirectory", isScratchDirectory(directory) ? "" : directory);
+      const targetDirectory = isScratchDirectory(directory) ? "" : directory;
+      void selectNewThreadProject(targetDirectory);
     } else {
       setState("newThreadDirectory", state.settings.defaultWorkingDirectory ?? "");
     }
@@ -2555,7 +2556,11 @@ function createBattenStore() {
       const initialDirectory = state.newThreadDirectory.trim() || undefined;
       const result = await pickFolder(initialDirectory);
       if (!result.cancelled && result.path) {
-        await selectNewThreadProject(result.path);
+        if (state.view !== "new-thread") {
+          openNewThread(result.path);
+        } else {
+          await selectNewThreadProject(result.path);
+        }
         void refreshProjects();
         return "picked";
       }
