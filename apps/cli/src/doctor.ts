@@ -74,19 +74,6 @@ function defaultGuardBinaryPath(): string {
   );
 }
 
-function defaultHookDispatcherPath(): string {
-  const executableName =
-    process.platform === "win32" ? "hook-dispatcher.exe" : "hook-dispatcher";
-  return join(
-    homedir(),
-    ".agents",
-    "hooks",
-    "dispatcher-rs",
-    "bin",
-    executableName,
-  );
-}
-
 async function probeAgy(): Promise<ProbeStatus> {
   const executable = resolveExecutablePath("agy");
   if (!executable) {
@@ -229,7 +216,6 @@ async function probeBattenExec(): Promise<ProbeStatus> {
 
 export async function runDoctor(): Promise<DoctorReport> {
   const gitOutput = await runWithTimeout(["git", "--version"], 4000);
-  const hookDispatcherPath = defaultHookDispatcherPath();
   const providerDirectories = [
     join(import.meta.dir, "../../../templates/providers"),
     join(homedir(), ".batten", "providers"),
@@ -252,14 +238,6 @@ export async function runDoctor(): Promise<DoctorReport> {
       detail: gitOutput.stdout.trim() || "missing",
     },
     battenExecStatus,
-    {
-      name: "hook-dispatcher",
-      ok: existsSync(hookDispatcherPath),
-      optional: true,
-      detail: existsSync(hookDispatcherPath)
-        ? hookDispatcherPath
-        : "not found (optional)",
-    },
     {
       name: "providers",
       ok: providerResult.errors.length === 0 && providerResult.profiles.length > 0,

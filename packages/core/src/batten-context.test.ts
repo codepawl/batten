@@ -1,0 +1,124 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  buildImmutableTier0Prompt,
+  buildTurnReminder,
+  computePrefixHash,
+  estimateTokenCount,
+  listBattenPlaybooks,
+  matchLeadingPlaybook,
+  measureContextBudget,
+  readOptInRepoInstructions,
+} from "./batten-context";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("batten-context", () => {
+  it("keeps Tier-0 system prompt under 200 tokens and byte-identical with escape hatch", () => {
+    const first = buildImmutableTier0Prompt();
+    const second = buildImmutableTier0Prompt();
+    expect(first).toBe(second);
+    expect(estimateTokenCount(first)).toBeLessThan(200);
+    expect(first.toLowerCase()).toContain("stop");
+    expect(first.toLowerCase()).toContain("contradiction");
+    expect(first.toLowerCase()).toContain("verification");
+    expect(computePrefixHash(first, ["a", "b"])).toBe(computePrefixHash(second, ["a", "b"]));
+  });
+
+  it("loads playbooks with project > global > builtin precedence and ignores .agents/skills", () => {
+    const builtinDir = makeTempDir("batten-builtin-");
+    const globalDir = makeTempDir("batten-global-");
+    const projectDir = makeTempDir("batten-project-");
+
+    mkdirSync(join(builtinDir, "code"), { recursive: true });
+    writeFileSync(
+      join(builtinDir, "code", "SKILL.md"),
+      "---\nname: code\ndescription: builtin code\n---\n# Builtin\n",
+      "utf8",
+    );
+    mkdirSync(join(globalDir, "code"), { recursive: true });
+    writeFileSync(
+      join(globalDir, "code", "SKILL.md"),
+      "---\nname: code\ndescription: global code\n---\n# Global\n",
+      "utf8",
+    );
+    mkdirSync(join(projectDir, ".batten", "skills", "code"), { recursive: true });
+    writeFileSync(
+      join(projectDir, ".batten", "skills", "code", "SKILL.md"),
+      "---\nname: code\ndescription: project code\n---\n# Project\n",
+      "utf8",
+    );
+    // Decoy external .agents/skills entry must never be loaded.
+    mkdirSync(join(projectDir, ".agents", "skills", "foreign-skill"), { recursive: true });
+    writeFileSync(
+      join(projectDir, ".agents", "skills", "foreign-skill", "SKILL.md"),
+      "---\nname: foreign-skill\ndescription: should stay ignored\n---\n",
+      "utf8",
+    );
+
+    const playbooks = listBattenPlaybooks({ builtinDir, globalDir, projectDir });
+    expect(playbooks.map((entry) => entry.name)).toEqual(["code"]);
+    expect(playbooks[0]?.source).toBe("project");
+    expect(playbooks[0]?.description).toBe("project code");
+    expect(matchLeadingPlaybook("/code fix bug", playbooks)?.name).toBe("code");
+    expect(matchLeadingPlaybook("/unknown fix", playbooks)).toBeNull();
+  });
+
+  it("ships 4 lean built-in playbooks with Sibling Pattern Sweep in /code", () => {
+    const playbooks = listBattenPlaybooks({
+      globalDir: makeTempDir("batten-empty-global-"),
+      projectDir: makeTempDir("batten-empty-project-"),
+    });
+    expect(playbooks.map((entry) => entry.name)).toEqual(["code", "goal", "research", "tasks"]);
+    const codePlaybook = playbooks.find((entry) => entry.name === "code");
+    expect(codePlaybook?.content.toLowerCase()).toContain("sibling");
+  });
+
+  it("keeps repo AGENTS.md opt-in and reports accurate context budget breakdown", () => {
+    const projectDir = makeTempDir("batten-budget-");
+    writeFileSync(join(projectDir, "AGENTS.md"), "A".repeat(9_000), "utf8");
+
+    expect(readOptInRepoInstructions(projectDir, false)).toBeNull();
+    const optedIn = readOptInRepoInstructions(projectDir, true, 2_000);
+    expect(optedIn?.overCap).toBe(true);
+    expect(optedIn?.truncated).toBe(true);
+
+    const reminder = buildTurnReminder({
+      workingDirectory: projectDir,
+      mode: "auto",
+      strategy: "goal",
+      repoInstructions: optedIn,
+      dynamicNotes: ["run tests after edit"],
+    });
+    expect(reminder).toContain("<batten-reminder>");
+    expect(reminder).toContain("</batten-reminder>");
+    expect(reminder).toContain("strategy: goal");
+
+    const budget = measureContextBudget({
+      workingDirectory: projectDir,
+      readRepoAgentsMd: true,
+      globalSkillsDir: makeTempDir("batten-empty-g-"),
+      sortedTools: [{ name: "read" }],
+      mcpServerCount: 2,
+      budgetTokens: 2_000,
+    });
+    expect(budget.overBudget).toBe(true);
+    expect(budget.prefixStable).toBe(true);
+    expect(budget.sections.some((section) => section.id === "repo" && section.overCap)).toBe(true);
+  });
+});

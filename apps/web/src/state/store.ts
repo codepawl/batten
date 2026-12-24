@@ -186,6 +186,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifications: true,
   disabledMcpServers: [],
   keybindings: {},
+  disabledGuardRules: [],
+  readRepoAgentsMd: false,
+  contextBudgetTokens: 16_000,
+  defaultStrategy: "direct",
+  escalationProfileId: null,
+  escalationModel: null,
 };
 
 let themeSwitchFrameOne: number | null = null;

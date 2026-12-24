@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { AutoApprovalEngine } from "@batten/core";
 import type { ContextBridgePacket, RuntimeProfile, ThreadEvent } from "@batten/protocol";
 import { GuardClient } from "../../daemon/src/guard-client";
-import { NativeLlmDriver } from "./native-llm-driver";
+import {
+  getSortedCoreTools,
+  maskOldToolObservations,
+  NativeLlmDriver,
+  runIsolatedNativeSubagent,
+} from "./native-llm-driver";
 
 function sseResponse(lines: string[]): Response {
   const payload = lines.join("\n") + "\n\n";
@@ -167,8 +172,15 @@ describe("NativeLlmDriver", () => {
       expect(readFileSync(join(workDir, "created.txt"), "utf8")).toBe("line1\n");
       expect(mutatedPaths.length).toBe(2);
 
-      const firstMessages = recordedBodies[0]?.["messages"] as Array<{ content?: string }>;
-      expect(firstMessages?.[0]?.content).toContain("[Batten Context Bridge]");
+      const firstMessages = recordedBodies[0]?.["messages"] as Array<{ role?: string; content?: string }>;
+      expect(firstMessages?.[0]?.role).toBe("system");
+      expect(firstMessages?.[1]?.content).toContain("[Batten Context Bridge]");
+      const firstTools = recordedBodies[0]?.["tools"] as Array<{ function?: { name?: string } }>;
+      const toolNames = firstTools.map((tool) => tool.function?.name);
+      expect(toolNames).toEqual(["bash", "edit", "glob", "grep", "read", "write"]);
+      expect(
+        getSortedCoreTools({ includeToolSearch: true }).some((tool) => tool.name === "tool_search"),
+      ).toBe(true);
 
       const toolFinishedEvents = events.filter((event) => event.type === "tool_finished");
       expect(toolFinishedEvents.find((event) => event.callId === "c4")?.status).toBe("blocked");
@@ -361,5 +373,92 @@ describe("NativeLlmDriver", () => {
       mockServer.stop(true);
       rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  test("supports glob, grep, tool_search, observation masking, and isolated read-only subagent", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "batten-native-phase1-"));
+    writeFileSync(join(workDir, "alpha.ts"), "export const needle = 42;\n", "utf8");
+    writeFileSync(join(workDir, "beta.md"), "no match here\n", "utf8");
+
+    expect(getSortedCoreTools({ readOnly: true }).map((tool) => tool.name)).toEqual([
+      "glob",
+      "grep",
+      "read",
+    ]);
+
+    const bulky = "x".repeat(2_000);
+    const masked = maskOldToolObservations(
+      [
+        { role: "user", content: "hi" },
+        { role: "tool", toolCallId: "t1", toolName: "read", content: bulky },
+        { role: "tool", toolCallId: "t2", toolName: "read", content: bulky },
+        { role: "tool", toolCallId: "t3", toolName: "read", content: bulky },
+        { role: "tool", toolCallId: "t4", toolName: "read", content: bulky },
+        { role: "tool", toolCallId: "t5", toolName: "read", content: bulky },
+      ],
+      2,
+    );
+    expect(masked[1]?.role === "tool" && masked[1].content).toContain("[masked tool output:");
+    expect(masked[5]?.role === "tool" && masked[5].content).toBe(bulky);
+
+    let step = 0;
+    const seenToolNames: string[][] = [];
+    const subResult = await runIsolatedNativeSubagent({
+      profile: {
+        id: "mock-sub",
+        label: "Mock Subagent",
+        driver: "native-llm",
+        apiFormat: "openai",
+        baseUrl: "http://127.0.0.1:9/v1",
+        envKeys: [],
+        defaultModel: "mock",
+        models: ["mock"],
+        supportedEfforts: [],
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: false,
+          hooks: false,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: false,
+          resume: true,
+        },
+      },
+      workingDirectory: workDir,
+      prompt: "Find needle",
+      driverOptions: {
+        mcpToolCatalog: [{ serverName: "docs", toolName: "search_docs", description: "Search docs" }],
+        transport: {
+          async complete(request) {
+            seenToolNames.push(request.tools.map((tool) => tool.name));
+            step += 1;
+            if (step === 1) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  { id: "g1", name: "glob", arguments: { pattern: "**/*.ts" } },
+                  { id: "g2", name: "grep", arguments: { pattern: "needle" } },
+                ],
+                usage: { inputTokens: 100, outputTokens: 20, cachedTokens: 80 },
+              };
+            }
+            return {
+              text: "Found needle in alpha.ts",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 120, outputTokens: 10, cachedTokens: 100 },
+            };
+          },
+        },
+      },
+    });
+    expect(subResult.status).toBe("completed");
+    expect(subResult.toolCallsCount).toBe(2);
+    expect(subResult.usage.cacheHitPercent).toBe(81.8);
+    expect(seenToolNames[0]).toEqual(["glob", "grep", "read"]);
+    rmSync(workDir, { recursive: true, force: true });
   });
 });

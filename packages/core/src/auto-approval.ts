@@ -370,12 +370,46 @@ export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null)
   return `tool:${input.toolName.toLowerCase()}`;
 }
 
+export interface GuardRuleDescriptor {
+  id: string;
+  label: string;
+  description: string;
+  risk: ApprovalRisk;
+}
+
+export const GUARD_RULE_CATALOG: GuardRuleDescriptor[] = [
+  {
+    id: "one_way_publish",
+    label: "Publish and deploy commands",
+    description: "Requires approval before git push, package publish, deploy, or release creation.",
+    risk: "one_way",
+  },
+  {
+    id: "one_way_external",
+    label: "External sends and posts",
+    description: "Requires approval before sending emails or publishing social posts.",
+    risk: "one_way",
+  },
+  {
+    id: "destructive_command",
+    label: "Recursive delete or format",
+    description: "Requires approval before rm -rf, rmdir /s, Remove-Item -Recurse, or disk format.",
+    risk: "one_way",
+  },
+  {
+    id: "sensitive_path",
+    label: "Sensitive credential paths",
+    description: "Protects SSH keys, cloud credentials, and .npmrc from unapproved access.",
+    risk: "guarded",
+  },
+];
+
 const DEFAULT_CLASSIFIER_TIMEOUT_MS = 8000;
 
 export class AutoApprovalEngine {
   private readonly guardEvaluator: GuardEvaluator | null;
   private readonly maxConsecutiveDenials: number;
-  private readonly disabledGuardRules: string[];
+  private disabledGuardRules: string[];
   private readonly classifier: FallbackClassifier | null;
   private readonly classifierTimeoutMs: number;
   private readonly onDecision: ((record: ApprovalDecisionTrace) => void) | null;
@@ -476,6 +510,48 @@ export class AutoApprovalEngine {
 
   getAlwaysAllowedKeys(): string[] {
     return Array.from(this.alwaysAllowedKeys);
+  }
+
+  listAlwaysAllowRules(): string[] {
+    return Array.from(this.alwaysAllowedKeys).sort((left, right) => left.localeCompare(right));
+  }
+
+  revokeAlwaysAllowRule(key: string): boolean {
+    const removed = this.alwaysAllowedKeys.delete(key);
+    if (removed && this.onAlwaysAllowAdded) {
+      try {
+        this.onAlwaysAllowAdded(key);
+      } catch {
+        // Persistence errors must never break security decisions.
+      }
+    }
+    return removed;
+  }
+
+  clearAlwaysAllowRules(): number {
+    const count = this.alwaysAllowedKeys.size;
+    if (count === 0) {
+      return 0;
+    }
+    this.alwaysAllowedKeys.clear();
+    if (this.onAlwaysAllowAdded) {
+      try {
+        this.onAlwaysAllowAdded("*");
+      } catch {
+        // Persistence errors must never break security decisions.
+      }
+    }
+    return count;
+  }
+
+  getDisabledGuardRules(): string[] {
+    return [...this.disabledGuardRules];
+  }
+
+  setDisabledGuardRules(rules: string[]): void {
+    this.disabledGuardRules = Array.from(
+      new Set(rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0)),
+    );
   }
 
   resetBranch(threadId: string, branchId: string): void {

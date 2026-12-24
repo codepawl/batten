@@ -15,6 +15,7 @@ import {
   AcpDriver,
   CodexRpcDriver,
   DriverRegistry,
+  getSortedCoreTools,
   McpRuntimeManager,
   NativeLlmDriver,
   resolvePlanishLaunchSpec,
@@ -24,6 +25,8 @@ import {
 import {
   AutoApprovalEngine,
   buildContextBridgePacket,
+  buildImmutableTier0Prompt,
+  buildTurnReminder,
   checkMcpDrift,
   collectLiveDiff,
   collectProviderQuotas,
@@ -33,10 +36,16 @@ import {
   detectGitRepoRoot,
   discoverOpenAiModels,
   forkThreadWithBridge,
+  GUARD_RULE_CATALOG,
+  importExternalMcpServers,
   inspectProviderStatus,
+  listBattenPlaybooks,
   loadProviderCatalog,
   loadProviderProfiles,
   loadSecretEnvFile,
+  measureContextBudget,
+  readOptInRepoInstructions,
+  resolveExecutablePath,
   runCrossVendorCritic,
   runVerifyGate,
   saveSecretEnvKey,
@@ -59,6 +68,7 @@ import {
   AppSettingsSchema,
   ContextBridgePacketSchema,
   ExecutionModeSchema,
+  ExecutionStrategySchema,
   formatProviderDisplayName,
   NodeKindSchema,
   ReasoningEffortSchema,
@@ -104,6 +114,12 @@ const PatchSettingsBodySchema = z.object({
   notifications: z.boolean().optional(),
   disabledMcpServers: z.array(z.string().min(1)).optional(),
   keybindings: z.record(z.string().min(1), z.string().min(1)).optional(),
+  disabledGuardRules: z.array(z.string().min(1)).optional(),
+  readRepoAgentsMd: z.boolean().optional(),
+  contextBudgetTokens: z.number().int().positive().max(200_000).optional(),
+  defaultStrategy: ExecutionStrategySchema.optional(),
+  escalationProfileId: z.string().min(1).nullable().optional(),
+  escalationModel: z.string().min(1).nullable().optional(),
 });
 
 const UndoBodySchema = z.object({
@@ -666,43 +682,30 @@ export function resolvePromptSkillDirectives(
     return { matchedSkills: [], injectedBlock: "" };
   }
 
-  const workspaceRoot = workingDirectory.trim()
-    ? join(resolve(workingDirectory.trim()), ".agents", "skills")
-    : null;
-  const globalRoot = options.globalSkillsDir ?? join(homedir(), ".agents", "skills");
+  const playbooks = listBattenPlaybooks({
+    globalDir: options.globalSkillsDir,
+    projectDir: workingDirectory.trim() || undefined,
+  });
+  const byName = new Map(playbooks.map((entry) => [entry.name.toLowerCase(), entry]));
   const shouldInline = INLINE_SKILL_DRIVERS.has(options.driver ?? "");
   const matchedSkills: Array<{ name: string; path: string; source: "Workspace" | "Global" }> = [];
   const blocks: string[] = [];
 
   for (const name of candidates) {
-    const workspaceFile = workspaceRoot ? join(workspaceRoot, name, "SKILL.md") : null;
-    const globalFile = join(globalRoot, name, "SKILL.md");
-    let resolvedPath: string | null = null;
-    let source: "Workspace" | "Global" = "Global";
-    if (workspaceFile && existsSync(workspaceFile)) {
-      resolvedPath = workspaceFile;
-      source = "Workspace";
-    } else if (existsSync(globalFile)) {
-      resolvedPath = globalFile;
-      source = "Global";
-    }
-    if (!resolvedPath) {
+    const playbook = byName.get(name);
+    if (!playbook) {
       continue;
     }
-    matchedSkills.push({ name, path: resolvedPath, source });
+    const source: "Workspace" | "Global" = playbook.source === "project" ? "Workspace" : "Global";
+    matchedSkills.push({ name: playbook.name, path: playbook.path, source });
     if (shouldInline) {
-      try {
-        const rawContent = readFileSync(resolvedPath, "utf8").trim();
-        const trimmedContent =
-          rawContent.length > MAX_SKILL_CONTENT_CHARS
-            ? `${rawContent.slice(0, MAX_SKILL_CONTENT_CHARS)}\n[...truncated]`
-            : rawContent;
-        blocks.push(`[Batten Skill: ${name} (${resolvedPath})]\n${trimmedContent}`);
-      } catch {
-        blocks.push(`[Batten Skill: ${name}] Follow the skill instructions at ${resolvedPath}.`);
-      }
+      const trimmedContent =
+        playbook.content.length > MAX_SKILL_CONTENT_CHARS
+          ? `${playbook.content.slice(0, MAX_SKILL_CONTENT_CHARS)}\n[...truncated]`
+          : playbook.content.trim();
+      blocks.push(`[Batten Playbook: ${playbook.name} (${playbook.path})]\n${trimmedContent}`);
     } else {
-      blocks.push(`[Batten Skill: ${name}] Follow the skill instructions at ${resolvedPath}.`);
+      blocks.push(`[Batten Playbook: ${playbook.name}] Follow the playbook instructions at ${playbook.path}.`);
     }
   }
 
@@ -719,21 +722,39 @@ export function buildTurnSystemPromptAppend(input: {
   workingDirectory: string;
   userSystemPromptAppend?: string;
   globalSkillsDir?: string;
+  mode?: "auto" | "plan" | "ask" | "accept-edits";
+  readRepoAgentsMd?: boolean;
 }): string {
-  const parts: string[] = [
-    `Runtime context: You are running inside batten (CodePawl multi-harness orchestrator) via driver "${input.driver}" (profile "${input.profileId}"). batten manages session storage, 3-layer auto-approval/Rust guards, workspace isolation, and cross-provider handoffs.`,
+  const dynamicNotes: string[] = [
+    `Runtime context: running inside batten via driver "${input.driver}" (profile "${input.profileId}").`,
   ];
   const resolvedSkills = resolvePromptSkillDirectives(input.prompt, input.workingDirectory, {
     driver: input.driver,
     globalSkillsDir: input.globalSkillsDir,
   });
   if (resolvedSkills.injectedBlock) {
-    parts.push(resolvedSkills.injectedBlock);
+    dynamicNotes.push(resolvedSkills.injectedBlock);
   }
   if (input.userSystemPromptAppend && input.userSystemPromptAppend.trim().length > 0) {
-    parts.push(input.userSystemPromptAppend.trim());
+    dynamicNotes.push(input.userSystemPromptAppend.trim());
   }
-  return parts.join("\n\n");
+  const repoInstructions = readOptInRepoInstructions(
+    input.workingDirectory,
+    Boolean(input.readRepoAgentsMd),
+  );
+  if (input.driver === "native-llm") {
+    return buildTurnReminder({
+      workingDirectory: input.workingDirectory,
+      mode: input.mode,
+      strategy: "direct",
+      repoInstructions,
+      dynamicNotes,
+    });
+  }
+  if (repoInstructions) {
+    dynamicNotes.push(repoInstructions.content);
+  }
+  return dynamicNotes.join("\n\n");
 }
 
 function detectDefaultMcpTargets(canonicalPath: string): McpTargetSpec[] {
@@ -777,52 +798,20 @@ function detectDefaultMcpTargets(canonicalPath: string): McpTargetSpec[] {
 
 function listInstalledSkills(
   projectDirectory?: string,
-): Array<{ name: string; description: string; source: "Workspace" | "Global" }> {
-  const skillsByKey = new Map<
-    string,
-    { name: string; description: string; source: "Workspace" | "Global" }
-  >();
-  const scanRoot = (rootPath: string, source: "Workspace" | "Global") => {
-    try {
-      if (!existsSync(rootPath) || !statSync(rootPath).isDirectory()) {
-        return;
-      }
-      const entries = readdirSync(rootPath, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isDirectory()) {
-          continue;
-        }
-        const skillFilePath = join(rootPath, entry.name, "SKILL.md");
-        if (!existsSync(skillFilePath)) {
-          continue;
-        }
-        try {
-          const snippet = readFileSync(skillFilePath, "utf8").slice(0, 1536);
-          const parsed = parseSkillFrontmatter(snippet, entry.name);
-          const key = parsed.name.toLowerCase();
-          if (source === "Workspace" || !skillsByKey.has(key)) {
-            skillsByKey.set(key, {
-              name: parsed.name,
-              description: parsed.description,
-              source,
-            });
-          }
-        } catch {
-          // Skip unreadable skill files.
-        }
-      }
-    } catch {
-      // Ignore missing or unreadable skills directory.
-    }
-  };
-
-  if (projectDirectory && projectDirectory.trim()) {
-    scanRoot(join(resolve(projectDirectory.trim()), ".agents", "skills"), "Workspace");
-  }
-  scanRoot(join(homedir(), ".agents", "skills"), "Global");
-
-  return Array.from(skillsByKey.values())
-    .sort((left, right) => left.name.localeCompare(right.name))
+): Array<{ name: string; description: string; source: "Workspace" | "Global" | "Builtin"; estimatedTokens: number }> {
+  return listBattenPlaybooks({
+    projectDir: projectDirectory && projectDirectory.trim() ? projectDirectory.trim() : undefined,
+  })
+    .map((entry) => ({
+      name: entry.name,
+      description: entry.description,
+      source: (entry.source === "project"
+        ? "Workspace"
+        : entry.source === "global"
+          ? "Global"
+          : "Builtin") as "Workspace" | "Global" | "Builtin",
+      estimatedTokens: entry.estimatedTokens,
+    }))
     .slice(0, MAX_INSTALLED_SKILLS);
 }
 
@@ -1888,6 +1877,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           ...bodyResult.data,
         });
         saveAppSettings(settingsPath, currentSettings);
+        approvalEngine.setDisabledGuardRules(currentSettings.disabledGuardRules);
         broadcast({ type: "settings_updated", settings: currentSettings });
         return reply({ settings: currentSettings });
       }
@@ -2201,6 +2191,88 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             400,
           );
         }
+      }
+
+      if (pathname === "/api/mcp/import" && request.method === "POST") {
+        try {
+          const result = importExternalMcpServers({
+            canonicalPath: mcpCanonicalPath,
+            sources: mcpTargets,
+            overwriteExisting: false,
+            traceBus,
+          });
+          return reply({ result });
+        } catch (mcpError) {
+          return reply(
+            {
+              error: mcpError instanceof Error ? mcpError.message : String(mcpError),
+            },
+            400,
+          );
+        }
+      }
+
+      if (pathname === "/api/context/budget" && request.method === "GET") {
+        const directory = requestUrl.searchParams.get("directory") ?? undefined;
+        const drift = checkMcpDrift({
+          canonicalPath: mcpCanonicalPath,
+          targets: [],
+          traceBus: null,
+        });
+        const report = measureContextBudget({
+          workingDirectory: directory,
+          readRepoAgentsMd: currentSettings.readRepoAgentsMd,
+          budgetTokens: currentSettings.contextBudgetTokens,
+          sortedTools: getSortedCoreTools(),
+          mcpServerCount: drift.canonicalCount,
+        });
+        return reply({ report });
+      }
+
+      if (pathname === "/api/permissions/rules" && request.method === "GET") {
+        return reply({
+          guardRules: GUARD_RULE_CATALOG,
+          alwaysAllowRules: approvalEngine.listAlwaysAllowRules(),
+          disabledGuardRules: currentSettings.disabledGuardRules,
+        });
+      }
+
+      if (pathname === "/api/permissions/always-allow" && request.method === "DELETE") {
+        let key: string | undefined;
+        try {
+          const rawBody = await request.text();
+          if (rawBody.trim().length > 0) {
+            const parsed = JSON.parse(rawBody) as { key?: unknown };
+            if (typeof parsed.key === "string" && parsed.key.trim().length > 0) {
+              key = parsed.key.trim();
+            }
+          }
+        } catch {
+          return reply({ error: "invalid_json" }, 400);
+        }
+        if (key) {
+          const removed = approvalEngine.revokeAlwaysAllowRule(key);
+          return reply({ ok: true, removed, alwaysAllowRules: approvalEngine.listAlwaysAllowRules() });
+        }
+        const clearedCount = approvalEngine.clearAlwaysAllowRules();
+        return reply({ ok: true, clearedCount, alwaysAllowRules: approvalEngine.listAlwaysAllowRules() });
+      }
+
+      if (pathname === "/api/environments" && request.method === "GET") {
+        const tools = ["bun", "node", "git", "rg", "uv", "python"].map((name) => ({
+          name,
+          path: resolveExecutablePath(name),
+          available: Boolean(resolveExecutablePath(name)),
+        }));
+        const catalog = loadProviderSnapshot();
+        return reply({
+          platform: process.platform,
+          arch: process.arch,
+          shell: process.platform === "win32" ? "powershell.exe" : process.env["SHELL"] ?? "sh",
+          guardAvailable: guardClient.isAvailable(),
+          activeProvidersCount: catalog.profiles.filter((entry) => entry.enabled).length,
+          tools,
+        });
       }
 
       if (pathname === "/api/taste/status" && request.method === "GET") {
@@ -3589,12 +3661,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               model: bodyResult.data.model,
               reasoningEffort: bodyResult.data.reasoningEffort,
               mode: bodyResult.data.mode,
+              systemPromptOverride:
+                instance.profile.driver === "native-llm"
+                  ? buildImmutableTier0Prompt()
+                  : undefined,
               systemPromptAppend: buildTurnSystemPromptAppend({
                 profileId: bodyResult.data.profileId,
                 driver: instance.profile.driver,
                 prompt: bodyResult.data.prompt,
                 workingDirectory: thread.workingDirectory,
                 userSystemPromptAppend: bodyResult.data.systemPromptAppend,
+                mode: bodyResult.data.mode,
+                readRepoAgentsMd: currentSettings.readRepoAgentsMd,
               }),
               additionalDirectories: bodyResult.data.additionalDirectories,
               timeoutMs: bodyResult.data.timeoutMs,

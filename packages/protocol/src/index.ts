@@ -137,9 +137,50 @@ export const TokenUsageSchema = z.object({
   inputTokens: z.number().int().nonnegative().default(0),
   outputTokens: z.number().int().nonnegative().default(0),
   cachedTokens: z.number().int().nonnegative().default(0),
+  cacheHitPercent: z.number().min(0).max(100).optional(),
 });
 
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
+
+export const ExecutionStrategySchema = z.enum([
+  "direct",
+  "goal",
+  "replay-fork",
+  "shift-tasks",
+]);
+
+export type ExecutionStrategy = z.infer<typeof ExecutionStrategySchema>;
+
+export const PlaybookMetadataSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().default(""),
+  source: z.enum(["builtin", "global", "project"]),
+  path: z.string().min(1),
+  estimatedTokens: z.number().int().nonnegative(),
+});
+
+export type PlaybookMetadata = z.infer<typeof PlaybookMetadataSchema>;
+
+export const ContextBudgetSectionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  tokens: z.number().int().nonnegative(),
+  path: z.string().optional(),
+  overCap: z.boolean().optional(),
+});
+
+export type ContextBudgetSection = z.infer<typeof ContextBudgetSectionSchema>;
+
+export const ContextBudgetReportSchema = z.object({
+  totalTokens: z.number().int().nonnegative(),
+  budgetTokens: z.number().int().positive(),
+  overBudget: z.boolean(),
+  sections: z.array(ContextBudgetSectionSchema),
+  prefixHash: z.string().min(1),
+  prefixStable: z.boolean(),
+});
+
+export type ContextBudgetReport = z.infer<typeof ContextBudgetReportSchema>;
 
 const BaseThreadEventFields = {
   threadId: z.string().min(1),
@@ -349,6 +390,12 @@ export const AppSettingsSchema = z.object({
   notifications: z.boolean().default(true),
   disabledMcpServers: z.array(z.string().min(1)).default([]),
   keybindings: z.record(z.string().min(1), z.string().min(1)).default({}),
+  disabledGuardRules: z.array(z.string().min(1)).default([]),
+  readRepoAgentsMd: z.boolean().default(false),
+  contextBudgetTokens: z.number().int().positive().max(200_000).default(16_000),
+  defaultStrategy: ExecutionStrategySchema.default("direct"),
+  escalationProfileId: z.string().min(1).nullable().default(null),
+  escalationModel: z.string().min(1).nullable().default(null),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -437,6 +484,12 @@ export const TurnOptionsSchema = z.object({
   model: z.string().min(1).optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   mode: ExecutionModeSchema.optional(),
+  strategy: ExecutionStrategySchema.optional(),
+  maxGoalRounds: z.number().int().positive().max(10).optional(),
+  verifyCommand: z.string().min(1).optional(),
+  readOnly: z.boolean().optional(),
+  allowedTools: z.array(z.string().min(1)).optional(),
+  systemPromptOverride: z.string().optional(),
   systemPromptAppend: z.string().optional(),
   additionalDirectories: z.array(z.string().min(1)).optional(),
   timeoutMs: z.number().int().positive().max(3_600_000).optional(),

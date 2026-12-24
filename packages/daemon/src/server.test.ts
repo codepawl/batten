@@ -1795,7 +1795,7 @@ for (const entry of events) {
     const tempDirectory = mkdtempSync(join(tmpdir(), "batten-composer-"));
     const providersDirectory = join(tempDirectory, "providers");
     const projectDirectory = join(tempDirectory, "demo-project");
-    const skillDirectory = join(projectDirectory, ".agents", "skills", "custom-audit");
+    const skillDirectory = join(projectDirectory, ".batten", "skills", "custom-audit");
     mkdirSync(providersDirectory, { recursive: true });
     mkdirSync(join(projectDirectory, "src", "components"), { recursive: true });
     mkdirSync(skillDirectory, { recursive: true });
@@ -2063,12 +2063,19 @@ for (const entry of events) {
     const globalSkillsDir = join(tempDirectory, "global-skills");
 
     try {
-      mkdirSync(join(workspaceDir, ".agents", "skills", "shared-skill"), { recursive: true });
+      mkdirSync(join(workspaceDir, ".batten", "skills", "shared-skill"), { recursive: true });
       mkdirSync(join(globalSkillsDir, "shared-skill"), { recursive: true });
       mkdirSync(join(globalSkillsDir, "global-only"), { recursive: true });
+      // Verify foreign .agents/skills is ignored by batten native context.
+      mkdirSync(join(workspaceDir, ".agents", "skills", "foreign-skill"), { recursive: true });
+      writeFileSync(
+        join(workspaceDir, ".agents", "skills", "foreign-skill", "SKILL.md"),
+        "Foreign skill body",
+        "utf8",
+      );
 
       writeFileSync(
-        join(workspaceDir, ".agents", "skills", "shared-skill", "SKILL.md"),
+        join(workspaceDir, ".batten", "skills", "shared-skill", "SKILL.md"),
         "Workspace skill body",
         "utf8",
       );
@@ -2083,9 +2090,9 @@ for (const entry of events) {
         "utf8",
       );
 
-      // ACP / Codex already mount ~/.agents/skills -> compact pointer only (no duplicate dump).
+      // ACP / Codex receive compact pointer only (no duplicate dump) and ignore .agents/skills.
       const acpResolved = resolvePromptSkillDirectives(
-        "Use /shared-skill and /global-only plus /nonexistent",
+        "Use /shared-skill and /global-only plus /foreign-skill plus /nonexistent",
         workspaceDir,
         { driver: "acp", globalSkillsDir },
       );
@@ -2093,10 +2100,10 @@ for (const entry of events) {
         "shared-skill:Workspace",
         "global-only:Global",
       ]);
-      expect(acpResolved.injectedBlock).toContain("Follow the skill instructions at");
+      expect(acpResolved.injectedBlock).toContain("Follow the playbook instructions at");
       expect(acpResolved.injectedBlock).not.toContain("Workspace skill body");
 
-      // Native LLM / Stream CLI inline the skill body directly.
+      // Native LLM / Stream CLI inline the playbook body directly inside <batten-reminder>.
       const nativeAppend = buildTurnSystemPromptAppend({
         profileId: "ollama-local",
         driver: "native-llm",
@@ -2105,7 +2112,7 @@ for (const entry of events) {
         userSystemPromptAppend: "Be concise.",
         globalSkillsDir,
       });
-      expect(nativeAppend).toContain('running inside batten');
+      expect(nativeAppend).toContain("<batten-reminder>");
       expect(nativeAppend).toContain('driver "native-llm"');
       expect(nativeAppend).toContain("Workspace skill body");
       expect(nativeAppend).not.toContain("Global skill body");

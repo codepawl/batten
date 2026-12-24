@@ -413,3 +413,64 @@ export function syncMcpTargets(input: {
 
   return results;
 }
+
+export interface McpImportResult {
+  canonicalPath: string;
+  imported: Array<{ serverName: string; sourceId: string }>;
+  skippedExisting: string[];
+  totalCanonical: number;
+}
+
+// Explicit 1-way import into ~/.batten/mcp.json without writing back to external harnesses.
+export function importExternalMcpServers(input: {
+  canonicalPath: string;
+  sources: McpTargetSpec[];
+  overwriteExisting?: boolean;
+  traceBus?: TraceBus | null;
+}): McpImportResult {
+  const startedAt = performance.now();
+  const canonicalLoaded = loadMcpConfigFile(input.canonicalPath);
+  const nextServers: Record<string, McpServerConfig> = { ...canonicalLoaded.servers };
+  const imported: Array<{ serverName: string; sourceId: string }> = [];
+  const skippedExisting: string[] = [];
+
+  for (const source of input.sources) {
+    const loaded = loadMcpConfigFile(source.filePath);
+    if (!loaded.exists) {
+      continue;
+    }
+    for (const [serverName, config] of Object.entries(loaded.servers)) {
+      if (serverName in nextServers && !input.overwriteExisting) {
+        if (!skippedExisting.includes(serverName)) {
+          skippedExisting.push(serverName);
+        }
+        continue;
+      }
+      nextServers[serverName] = config;
+      imported.push({ serverName, sourceId: source.id });
+    }
+  }
+
+  if (imported.length > 0) {
+    mkdirSync(dirname(input.canonicalPath), { recursive: true });
+    const nextRoot: Record<string, unknown> = {
+      ...canonicalLoaded.root,
+      mcpServers: nextServers,
+    };
+    writeFileSync(input.canonicalPath, `${JSON.stringify(nextRoot, null, 2)}\n`, "utf8");
+  }
+
+  input.traceBus?.emit({
+    kind: "mcp_sync",
+    durationMs: Number((performance.now() - startedAt).toFixed(3)),
+    outcome: imported.length > 0 ? "imported" : "unchanged",
+    detail: `import_1way sources=${input.sources.length} imported=${imported.length}`,
+  });
+
+  return {
+    canonicalPath: input.canonicalPath,
+    imported,
+    skippedExisting,
+    totalCanonical: Object.keys(nextServers).length,
+  };
+}

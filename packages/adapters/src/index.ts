@@ -27,16 +27,23 @@ export {
   type McpToolDescriptor,
 } from "./mcp-runtime";
 export {
+  getSortedCoreTools,
   HttpSseNativeLlmTransport,
+  maskOldToolObservations,
   NativeLlmDriver,
   NativeLlmInstance,
+  runIsolatedNativeSubagent,
+  type IsolatedNativeSubagentResult,
   type NativeLlmDriverOptions,
   type NativeLlmTransport,
+  type NativeMcpToolCatalogEntry,
   type NativeMessage,
   type NativeToolCall,
   type NativeToolDefinition,
+  type NativeToolName,
   type NativeTransportRequest,
   type NativeTransportResponse,
+  type RunIsolatedNativeSubagentInput,
 } from "./native-llm-driver";
 export {
   StreamCliDriver,

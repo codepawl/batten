@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   buildAllowTaskKey,
+  buildImmutableTier0Prompt,
   formatBridgePrompt,
   type AutoApprovalEngine,
 } from "@batten/core";
@@ -19,10 +20,18 @@ import type {
   TokenUsage,
 } from "@batten/protocol";
 
+export type NativeToolName = "bash" | "edit" | "glob" | "grep" | "read" | "tool_search" | "write";
+
 export interface NativeToolDefinition {
-  name: "read" | "write" | "edit" | "bash";
+  name: NativeToolName;
   description: string;
   inputSchema: Record<string, unknown>;
+}
+
+export interface NativeMcpToolCatalogEntry {
+  serverName: string;
+  toolName: string;
+  description: string;
 }
 
 export interface NativeToolCall {
@@ -66,16 +75,76 @@ export interface NativeLlmDriverOptions {
   maxToolSteps?: number;
   fetchImpl?: typeof fetch;
   transport?: NativeLlmTransport;
+  mcpToolCatalog?: NativeMcpToolCatalogEntry[];
+  maskKeepRecent?: number;
 }
 
-const MAX_READ_BYTES = 40_000;
+const MAX_READ_BYTES = 50 * 1024;
+const MAX_READ_LINES = 2_000;
+const MASK_MIN_CHARS = 1_200;
+const MASK_TOTAL_TRIGGER_CHARS = 8_000;
+const DEFAULT_MASK_KEEP_RECENT = 4;
 const DEFAULT_MAX_TOOL_STEPS = 16;
+const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".next", "dist", "target"]);
 const decoder = new TextDecoder();
 
+// Deterministically sorted alphabetically for stable KV prefix caching across turns.
 const CORE_TOOLS: NativeToolDefinition[] = [
   {
+    name: "bash",
+    description: "Execute a shell command inside the workspace directory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "Shell command to run." },
+        timeoutMs: { type: "integer", description: "Timeout in milliseconds (default 60000)." },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "edit",
+    description: "Replace an exact text snippet inside an existing file (search-replace).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Target file path." },
+        target: { type: "string", description: "Exact existing text to replace." },
+        replacement: { type: "string", description: "Replacement text." },
+      },
+      required: ["path", "target", "replacement"],
+    },
+  },
+  {
+    name: "glob",
+    description: "Find files matching a glob pattern inside the workspace (skips .git and node_modules).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Glob pattern (for example **/*.ts)." },
+        cwd: { type: "string", description: "Optional subdirectory relative to workspace." },
+        limit: { type: "integer", description: "Max files to return (default 200, max 2000)." },
+      },
+      required: ["pattern"],
+    },
+  },
+  {
+    name: "grep",
+    description: "Search UTF-8 text files inside the workspace for a literal or regex pattern.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Regex or literal string to search for." },
+        path: { type: "string", description: "Optional file or subdirectory relative to workspace." },
+        caseSensitive: { type: "boolean", description: "Case-sensitive match (default false)." },
+        limit: { type: "integer", description: "Max matches to return (default 200, max 2000)." },
+      },
+      required: ["pattern"],
+    },
+  },
+  {
     name: "read",
-    description: "Read a UTF-8 text file relative to the workspace root (optional line range).",
+    description: "Read a UTF-8 text file relative to the workspace root (optional line range, capped at 2000 lines / 50 KiB).",
     inputSchema: {
       type: "object",
       properties: {
@@ -84,6 +153,17 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         endLine: { type: "integer", description: "1-based end line (inclusive)." },
       },
       required: ["path"],
+    },
+  },
+  {
+    name: "tool_search",
+    description: "Search deferred MCP tool metadata by keyword without loading all MCP schemas into the prefix.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keyword to search in registered MCP tool names and descriptions." },
+      },
+      required: ["query"],
     },
   },
   {
@@ -98,32 +178,134 @@ const CORE_TOOLS: NativeToolDefinition[] = [
       required: ["path", "content"],
     },
   },
-  {
-    name: "edit",
-    description: "Replace an exact text snippet inside an existing file.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Target file path." },
-        target: { type: "string", description: "Exact existing text to replace." },
-        replacement: { type: "string", description: "Replacement text." },
-      },
-      required: ["path", "target", "replacement"],
-    },
-  },
-  {
-    name: "bash",
-    description: "Execute a shell command inside the workspace directory.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        command: { type: "string", description: "Shell command to run." },
-        timeoutMs: { type: "integer", description: "Timeout in milliseconds (default 60000)." },
-      },
-      required: ["command"],
-    },
-  },
 ];
+
+export function getSortedCoreTools(options?: {
+  readOnly?: boolean;
+  allowedTools?: string[];
+  includeToolSearch?: boolean;
+}): NativeToolDefinition[] {
+  let pool = CORE_TOOLS;
+  if (options?.includeToolSearch === false) {
+    pool = pool.filter((tool) => tool.name !== "tool_search");
+  }
+  if (options?.allowedTools && options.allowedTools.length > 0) {
+    const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
+    pool = pool.filter((tool) => allowedSet.has(tool.name));
+  } else if (options?.readOnly) {
+    pool = pool.filter(
+      (tool) => tool.name === "glob" || tool.name === "grep" || tool.name === "read",
+    );
+  }
+  return [...pool].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function capLinesAndBytes(text: string, maxLines = MAX_READ_LINES, maxBytes = MAX_READ_BYTES): string {
+  const lines = text.split(/\r?\n/);
+  const lineCapped = lines.length > maxLines;
+  const joined = lineCapped ? lines.slice(0, maxLines).join("\n") : text;
+  if (Buffer.byteLength(joined, "utf8") > maxBytes) {
+    return `${joined.slice(0, maxBytes)}\n... [truncated at 50 KiB]`;
+  }
+  if (lineCapped) {
+    return `${joined}\n... [truncated at ${maxLines} lines]`;
+  }
+  return joined;
+}
+
+function computeCacheHitPercent(usage: TokenUsage): number {
+  if (usage.inputTokens <= 0) {
+    return 0;
+  }
+  return Math.round((usage.cachedTokens / usage.inputTokens) * 1000) / 10;
+}
+
+export function maskOldToolObservations(
+  messages: NativeMessage[],
+  keepRecent = DEFAULT_MASK_KEEP_RECENT,
+): NativeMessage[] {
+  const toolIndices: number[] = [];
+  let totalToolChars = 0;
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message && message.role === "tool") {
+      toolIndices.push(index);
+      totalToolChars += message.content.length;
+    }
+  }
+  if (toolIndices.length <= keepRecent || totalToolChars < MASK_TOTAL_TRIGGER_CHARS) {
+    return messages;
+  }
+  const maskCutoff = toolIndices.length - keepRecent;
+  const indicesToMask = new Set(toolIndices.slice(0, maskCutoff));
+  return messages.map((message, index) => {
+    if (!indicesToMask.has(index) || message.role !== "tool") {
+      return message;
+    }
+    if (message.content.length <= MASK_MIN_CHARS) {
+      return message;
+    }
+    const lineCount = message.content.split(/\r?\n/).length;
+    return {
+      ...message,
+      content: `[masked tool output: ${message.toolName} (${message.content.length} chars, ${lineCount} lines), re-read if needed]`,
+    };
+  });
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const normalized = pattern.replace(/\\/g, "/");
+  let source = "^";
+  for (let index = 0; index < normalized.length; index += 1) {
+    const char = normalized[index]!;
+    const next = normalized[index + 1];
+    if (char === "*" && next === "*") {
+      if (normalized[index + 2] === "/") {
+        source += "(?:.*/)?";
+        index += 2;
+      } else {
+        source += ".*";
+        index += 1;
+      }
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(char)) {
+      source += `\\${char}`;
+    } else {
+      source += char;
+    }
+  }
+  source += "$";
+  return new RegExp(source, "i");
+}
+
+function walkWorkspaceFiles(rootDir: string, currentDir: string, output: string[], limit: number): void {
+  if (output.length >= limit) {
+    return;
+  }
+  let entries;
+  try {
+    entries = readdirSync(currentDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    if (output.length >= limit) {
+      return;
+    }
+    if (entry.isDirectory()) {
+      if (SKIP_SCAN_DIRS.has(entry.name)) {
+        continue;
+      }
+      walkWorkspaceFiles(rootDir, resolve(currentDir, entry.name), output, limit);
+    } else if (entry.isFile()) {
+      output.push(relative(rootDir, resolve(currentDir, entry.name)).replace(/\\/g, "/"));
+    }
+  }
+}
 
 function joinBaseUrl(baseUrl: string, suffix: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${suffix}`;
@@ -556,6 +738,8 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly guardBinaryPath?: string;
   private readonly onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   private readonly maxToolSteps: number;
+  private readonly mcpToolCatalog: NativeMcpToolCatalogEntry[];
+  private readonly maskKeepRecent: number;
   private readonly messages: NativeMessage[] = [];
   private readonly pendingApprovals = new Map<
     string,
@@ -581,6 +765,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.guardBinaryPath = options.guardBinaryPath;
     this.onBeforeFileMutate = options.onBeforeFileMutate;
     this.maxToolSteps = Math.max(1, options.maxToolSteps ?? DEFAULT_MAX_TOOL_STEPS);
+    this.mcpToolCatalog = options.mcpToolCatalog ?? [];
+    this.maskKeepRecent = Math.max(1, options.maskKeepRecent ?? DEFAULT_MASK_KEEP_RECENT);
   }
 
   private async requestUserApproval(
@@ -707,6 +893,109 @@ export class NativeLlmInstance implements RuntimeInstance {
       }
     }
 
+    if (call.name === "glob") {
+      const pattern = typeof call.arguments["pattern"] === "string" ? call.arguments["pattern"].trim() : "";
+      if (!pattern) {
+        return { status: "error", content: "Missing glob pattern", summary: "invalid_args" };
+      }
+      const cwdArg = typeof call.arguments["cwd"] === "string" ? call.arguments["cwd"].trim() : "";
+      const searchRoot = cwdArg ? resolve(input.workingDirectory, cwdArg) : input.workingDirectory;
+      if (!existsSync(searchRoot)) {
+        return { status: "error", content: `Directory not found: ${cwdArg || "."}`, summary: "dir_not_found" };
+      }
+      const limit =
+        typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
+          ? Math.min(MAX_READ_LINES, Math.trunc(call.arguments["limit"]))
+          : 200;
+      const matcher = globToRegExp(pattern);
+      const candidates: string[] = [];
+      walkWorkspaceFiles(input.workingDirectory, searchRoot, candidates, 10_000);
+      const matched = candidates.filter((filePath) => matcher.test(filePath)).slice(0, limit);
+      const body = matched.length > 0 ? capLinesAndBytes(matched.join("\n")) : "(no matches)";
+      return { status: "ok", content: body, summary: `glob ${pattern} (${matched.length})` };
+    }
+
+    if (call.name === "grep") {
+      const pattern = typeof call.arguments["pattern"] === "string" ? call.arguments["pattern"] : "";
+      if (!pattern) {
+        return { status: "error", content: "Missing grep pattern", summary: "invalid_args" };
+      }
+      const pathArg = typeof call.arguments["path"] === "string" ? call.arguments["path"].trim() : "";
+      const targetRoot = pathArg ? resolve(input.workingDirectory, pathArg) : input.workingDirectory;
+      if (!existsSync(targetRoot)) {
+        return { status: "error", content: `Path not found: ${pathArg || "."}`, summary: "path_not_found" };
+      }
+      const caseSensitive = Boolean(call.arguments["caseSensitive"]);
+      const limit =
+        typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
+          ? Math.min(MAX_READ_LINES, Math.trunc(call.arguments["limit"]))
+          : 200;
+      let regex: RegExp;
+      try {
+        regex = new RegExp(pattern, caseSensitive ? "" : "i");
+      } catch {
+        const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        regex = new RegExp(escaped, caseSensitive ? "" : "i");
+      }
+      const fileList: string[] = [];
+      if (statSync(targetRoot).isFile()) {
+        fileList.push(relative(input.workingDirectory, targetRoot).replace(/\\/g, "/"));
+      } else {
+        walkWorkspaceFiles(input.workingDirectory, targetRoot, fileList, 5_000);
+      }
+      const hits: string[] = [];
+      for (const relPath of fileList) {
+        if (hits.length >= limit) {
+          break;
+        }
+        const fullPath = resolve(input.workingDirectory, relPath);
+        let text: string;
+        try {
+          if (statSync(fullPath).size > 2 * 1024 * 1024) {
+            continue;
+          }
+          text = readFileSync(fullPath, "utf8");
+        } catch {
+          continue;
+        }
+        if (text.includes("\u0000")) {
+          continue;
+        }
+        const lines = text.split(/\r?\n/);
+        for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+          const line = lines[lineIndex]!;
+          if (regex.test(line)) {
+            hits.push(`${relPath}:${lineIndex + 1}:${line.slice(0, 240)}`);
+            if (hits.length >= limit) {
+              break;
+            }
+          }
+        }
+      }
+      const body = hits.length > 0 ? capLinesAndBytes(hits.join("\n")) : "(no matches)";
+      return { status: "ok", content: body, summary: `grep ${pattern} (${hits.length})` };
+    }
+
+    if (call.name === "tool_search") {
+      const query = typeof call.arguments["query"] === "string" ? call.arguments["query"].trim().toLowerCase() : "";
+      if (!query) {
+        return { status: "error", content: "Missing search query", summary: "invalid_args" };
+      }
+      const matches = this.mcpToolCatalog
+        .filter(
+          (entry) =>
+            entry.toolName.toLowerCase().includes(query) ||
+            entry.serverName.toLowerCase().includes(query) ||
+            entry.description.toLowerCase().includes(query),
+        )
+        .slice(0, 20);
+      return {
+        status: "ok",
+        content: matches.length > 0 ? JSON.stringify(matches, null, 2) : "(no matching MCP tools)",
+        summary: `tool_search ${query} (${matches.length})`,
+      };
+    }
+
     if (call.name === "read") {
       if (!resolvedPath || !existsSync(resolvedPath)) {
         return { status: "error", content: `File not found: ${rawPath}`, summary: "file_not_found" };
@@ -722,8 +1011,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           ? Math.min(lines.length, Math.trunc(call.arguments["endLine"]))
           : lines.length;
       const slice = lines.slice(start - 1, end).join("\n");
-      const capped =
-        slice.length > MAX_READ_BYTES ? `${slice.slice(0, MAX_READ_BYTES)}\n... [truncated]` : slice;
+      const capped = capLinesAndBytes(slice, MAX_READ_LINES, MAX_READ_BYTES);
       return { status: "ok", content: capped, summary: `read ${rawPath}` };
     }
 
@@ -883,9 +1171,18 @@ export class NativeLlmInstance implements RuntimeInstance {
       ? setTimeout(() => abortController.abort(new Error("Turn timed out")), input.timeoutMs)
       : null;
 
-    const effectivePrompt = input.bridgePacket
+    const basePrompt = input.bridgePacket
       ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
       : input.prompt;
+    const effectivePrompt = input.systemPromptAppend
+      ? `<batten-reminder>\n${input.systemPromptAppend.trim()}\n</batten-reminder>\n\n${basePrompt}`
+      : basePrompt;
+    const immutableSystemPrompt = input.systemPromptOverride ?? buildImmutableTier0Prompt();
+    const sortedTools = getSortedCoreTools({
+      readOnly: input.readOnly,
+      allowedTools: input.allowedTools,
+      includeToolSearch: this.mcpToolCatalog.length > 0,
+    });
     this.messages.push({ role: "user", content: effectivePrompt });
 
     onEvent({
@@ -898,11 +1195,12 @@ export class NativeLlmInstance implements RuntimeInstance {
       timestamp: new Date().toISOString(),
     });
 
-    const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+    const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
 
     try {
       for (let step = 0; step < this.maxToolSteps; step += 1) {
         if (abortController.signal.aborted) {
+          totalUsage.cacheHitPercent = computeCacheHitPercent(totalUsage);
           onEvent({
             type: "turn_completed",
             threadId: input.threadId,
@@ -915,12 +1213,13 @@ export class NativeLlmInstance implements RuntimeInstance {
           return;
         }
 
+        const effectiveMessages = maskOldToolObservations(this.messages, this.maskKeepRecent);
         const result = await this.transport.complete({
           profile: this.profile,
           model: chosenModel,
-          systemPrompt: input.systemPromptAppend,
-          messages: this.messages,
-          tools: CORE_TOOLS,
+          systemPrompt: immutableSystemPrompt,
+          messages: effectiveMessages,
+          tools: sortedTools,
           effort: input.reasoningEffort,
           signal: abortController.signal,
           onTextDelta: (delta) => {
@@ -948,6 +1247,7 @@ export class NativeLlmInstance implements RuntimeInstance {
         totalUsage.inputTokens += result.usage.inputTokens;
         totalUsage.outputTokens += result.usage.outputTokens;
         totalUsage.cachedTokens += result.usage.cachedTokens;
+        totalUsage.cacheHitPercent = computeCacheHitPercent(totalUsage);
 
         this.messages.push({
           role: "assistant",
@@ -1093,4 +1393,83 @@ export class NativeLlmDriver implements RuntimeDriver {
   ): Promise<RuntimeInstance> {
     return new NativeLlmInstance(profile, this.options, options.vendorSessionId);
   }
+}
+
+export interface RunIsolatedNativeSubagentInput {
+  profile: RuntimeProfile;
+  model?: string;
+  workingDirectory: string;
+  prompt: string;
+  systemPrompt?: string;
+  allowBash?: boolean;
+  maxToolSteps?: number;
+  timeoutMs?: number;
+  driverOptions?: Omit<NativeLlmDriverOptions, "maxToolSteps">;
+}
+
+export interface IsolatedNativeSubagentResult {
+  text: string;
+  usage: TokenUsage;
+  durationMs: number;
+  toolCallsCount: number;
+  status: "completed" | "cancelled" | "failed";
+  errorMessage?: string;
+}
+
+export async function runIsolatedNativeSubagent(
+  input: RunIsolatedNativeSubagentInput,
+): Promise<IsolatedNativeSubagentResult> {
+  const startedAt = performance.now();
+  const instance = new NativeLlmInstance(input.profile, {
+    ...input.driverOptions,
+    maxToolSteps: input.maxToolSteps ?? 8,
+  });
+  let text = "";
+  let toolCallsCount = 0;
+  let usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
+  let status: IsolatedNativeSubagentResult["status"] = "completed";
+  let errorMessage: string | undefined;
+
+  try {
+    const allowedTools = input.allowBash
+      ? ["bash", "glob", "grep", "read"]
+      : ["glob", "grep", "read"];
+    await instance.startTurn(
+      {
+        threadId: `subagent-${randomUUID()}`,
+        branchId: "isolated",
+        prompt: input.prompt,
+        workingDirectory: input.workingDirectory,
+        model: input.model,
+        readOnly: !input.allowBash,
+        allowedTools,
+        systemPromptOverride: input.systemPrompt,
+        timeoutMs: input.timeoutMs ?? 90_000,
+      },
+      (event) => {
+        if (event.type === "text_delta") {
+          text += event.delta;
+        } else if (event.type === "tool_started") {
+          toolCallsCount += 1;
+        } else if (event.type === "turn_completed") {
+          status = event.status;
+          if (event.usage) {
+            usage = event.usage;
+          }
+          errorMessage = event.errorMessage;
+        }
+      },
+    );
+  } finally {
+    await instance.dispose();
+  }
+
+  return {
+    text,
+    usage,
+    durationMs: Math.round(performance.now() - startedAt),
+    toolCallsCount,
+    status,
+    errorMessage,
+  };
 }
