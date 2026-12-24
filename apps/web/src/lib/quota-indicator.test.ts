@@ -1,0 +1,157 @@
+import { describe, expect, it } from "bun:test";
+import { resolveLowQuotaIndicator } from "./quota-indicator";
+import type { ProviderQuotaSnapshot, UsageReport } from "./types";
+
+const NOW_MS = Date.parse("2026-12-24T10:00:00.000Z");
+
+function makeReport(quotas: ProviderQuotaSnapshot[]): UsageReport {
+  return {
+    window: "30d",
+    sinceIso: null,
+    totals: {
+      turns: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      totalTokens: 0,
+      threadsCount: 0,
+    },
+    quotas,
+    providers: [],
+    recent: [],
+  };
+}
+
+function makeSnapshot(overrides: Partial<ProviderQuotaSnapshot>): ProviderQuotaSnapshot {
+  return {
+    profileId: "agy",
+    displayName: "Antigravity",
+    driver: "acp",
+    ready: true,
+    status: "available",
+    planLabel: "Google AI Ultra",
+    reason: null,
+    buckets: [],
+    fetchedAt: "2026-12-24T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("resolveLowQuotaIndicator", () => {
+  it("returns null when report is missing, local, error, or healthy", () => {
+    expect(resolveLowQuotaIndicator(null, "agy", "gemini-4-neon", NOW_MS)).toBeNull();
+    expect(
+      resolveLowQuotaIndicator(
+        makeReport([makeSnapshot({ status: "local", buckets: [{ id: "b1", label: "Local", remainingPercent: 0, resetAt: null }] })]),
+        "agy",
+        "gemini-4-neon",
+        NOW_MS,
+      ),
+    ).toBeNull();
+    expect(
+      resolveLowQuotaIndicator(
+        makeReport([makeSnapshot({ status: "error" })]),
+        "agy",
+        "gemini-4-neon",
+        NOW_MS,
+      ),
+    ).toBeNull();
+    expect(
+      resolveLowQuotaIndicator(
+        makeReport([
+          makeSnapshot({
+            buckets: [{ id: "b1", label: "Weekly", remainingPercent: 26, resetAt: null }],
+          }),
+        ]),
+        "agy",
+        "gemini-4-neon",
+        NOW_MS,
+      ),
+    ).toBeNull();
+  });
+
+  it("returns warn for <= 25% and critical for <= 5% or 0%", () => {
+    const warnReport = makeReport([
+      makeSnapshot({
+        buckets: [
+          {
+            id: "weekly",
+            groupLabel: "Gemini Models",
+            label: "Weekly Limit Remaining",
+            remainingPercent: 17,
+            resetAt: "2026-12-27T03:00:00.000Z",
+          },
+          {
+            id: "5h",
+            groupLabel: "Gemini Models",
+            label: "Five Hour Limit Remaining",
+            remainingPercent: 88,
+            resetAt: "2026-12-24T12:31:00.000Z",
+          },
+        ],
+      }),
+    ]);
+
+    const warn = resolveLowQuotaIndicator(warnReport, "agy", "gemini-4-neon", NOW_MS);
+    expect(warn).not.toBeNull();
+    expect(warn?.level).toBe("warn");
+    expect(warn?.remainingPercent).toBe(17);
+    expect(warn?.tooltip).toContain("Quota low: 17% remaining");
+    expect(warn?.tooltip).toContain("resets in 2d 17h");
+
+    const criticalReport = makeReport([
+      makeSnapshot({
+        buckets: [
+          {
+            id: "weekly",
+            label: "Weekly Limit Remaining",
+            remainingPercent: 0,
+            resetAt: "2026-12-25T04:48:00.000Z",
+          },
+        ],
+      }),
+    ]);
+    const critical = resolveLowQuotaIndicator(criticalReport, "agy", "claude-opus-5-6", NOW_MS);
+    expect(critical?.level).toBe("critical");
+    expect(critical?.remainingPercent).toBe(0);
+    expect(critical?.tooltip).toContain("Quota exhausted: 0% remaining");
+  });
+
+  it("filters quota buckets by model family and ignores disabled buckets", () => {
+    const report = makeReport([
+      makeSnapshot({
+        buckets: [
+          {
+            id: "gem-weekly",
+            groupLabel: "Gemini Models",
+            label: "Weekly Limit Remaining",
+            remainingPercent: 60,
+            resetAt: null,
+          },
+          {
+            id: "claude-weekly",
+            groupLabel: "Claude and GPT models",
+            label: "Weekly Limit Remaining",
+            remainingPercent: 0,
+            resetAt: null,
+          },
+          {
+            id: "gem-disabled",
+            groupLabel: "Gemini Models",
+            label: "Bonus Pool",
+            remainingPercent: 0,
+            resetAt: null,
+            disabled: true,
+          },
+        ],
+      }),
+    ]);
+
+    expect(resolveLowQuotaIndicator(report, "agy", "gemini-4-neon", NOW_MS)).toBeNull();
+    const claude = resolveLowQuotaIndicator(report, "agy", "claude-sonnet-5-6", NOW_MS);
+    expect(claude?.level).toBe("critical");
+    expect(claude?.groupLabel).toBe("Claude and GPT models");
+    const gpt = resolveLowQuotaIndicator(report, "agy", "gpt-6-luna", NOW_MS);
+    expect(gpt?.level).toBe("critical");
+  });
+});

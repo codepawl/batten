@@ -1617,6 +1617,7 @@ function createBattenStore() {
       void refreshSkills(state.newThreadDirectory.trim() || undefined);
       void refreshMcp();
       void refreshMetrics();
+      void refreshUsage();
       startSocket();
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {

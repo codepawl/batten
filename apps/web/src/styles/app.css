@@ -655,15 +655,167 @@ dialog::backdrop {
   animation: batten-token-reveal 120ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
+/* Tactile effort slider filled bar (strictly clipped to the dark pill) */
+.batten-effort-fill {
+  background-color: var(--action);
+  transition: width 150ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)), background-color 180ms ease;
+}
+
+.batten-effort-fill::before,
+.batten-effort-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+/* Halftone dither texture overlay */
+.batten-effort-fill::before {
+  opacity: 0;
+  transition: opacity 180ms ease;
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--action-fg) 22%, transparent) 0.9px, transparent 1.05px),
+    radial-gradient(circle, color-mix(in srgb, var(--action-fg) 14%, transparent) 0.85px, transparent 1px);
+  background-size: 5px 5px;
+  background-position: 0 0, 2.5px 2.5px;
+}
+
+/* Optical edge sheen */
+.batten-effort-fill::after {
+  opacity: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    color-mix(in srgb, var(--action-fg) 16%, transparent) 50%,
+    transparent 80%
+  );
+  transition: opacity 180ms ease;
+}
+
+.batten-effort-fill[data-effort-level="1"]::before {
+  opacity: 0.42;
+  background-size: 6px 6px;
+  background-position: 0 0, 3px 3px;
+}
+
+.batten-effort-fill[data-effort-level="2"] {
+  background-image: linear-gradient(
+    90deg,
+    var(--action) 0%,
+    var(--action) 64%,
+    color-mix(in srgb, var(--action-fg) 14%, var(--action)) 100%
+  );
+}
+
+.batten-effort-fill[data-effort-level="2"]::before {
+  opacity: 0.72;
+  background-size: 4.5px 4.5px;
+  background-position: 0 0, 2.25px 2.25px;
+}
+
+@keyframes batten-effort-sheen {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(130%); }
+}
+
+.batten-effort-fill[data-effort-level="2"]::after {
+  opacity: 0.55;
+  animation: batten-effort-sheen 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.batten-effort-fill[data-effort-level="3"] {
+  background-image: linear-gradient(
+    90deg,
+    var(--action) 0%,
+    var(--action) 48%,
+    color-mix(in srgb, var(--warn) 36%, var(--action)) 88%,
+    color-mix(in srgb, var(--warn) 54%, var(--action)) 100%
+  );
+  box-shadow: inset -1.5px 0 0 color-mix(in srgb, var(--warn) 68%, var(--action-fg));
+}
+
+.batten-effort-fill[data-effort-level="3"]::before {
+  opacity: 0.96;
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--warn) 44%, var(--action-fg)) 0.95px, transparent 1.15px),
+    radial-gradient(circle, color-mix(in srgb, var(--action-fg) 22%, transparent) 0.85px, transparent 1px);
+  background-size: 4px 4px;
+  background-position: 0 0, 2px 2px;
+}
+
+.batten-effort-fill[data-effort-level="3"]::after {
+  opacity: 0.9;
+  background: linear-gradient(
+    105deg,
+    transparent 24%,
+    color-mix(in srgb, var(--warn) 26%, var(--action-fg)) 50%,
+    transparent 76%
+  );
+  animation: batten-effort-sheen 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* One-shot radial spark rays when snapping to Max right edge */
+.batten-effort-burst {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+
+@keyframes batten-effort-ray-burst {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) rotate(var(--ray-angle)) translateX(8px) scaleX(0.3);
+  }
+  22% {
+    opacity: 1;
+    transform: translateY(-50%) rotate(var(--ray-angle)) translateX(13px) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-50%) rotate(var(--ray-angle)) translateX(var(--ray-dist, 24px)) scaleX(0.2);
+  }
+}
+
+.batten-effort-ray {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--ray-len, 8px);
+  height: 1.75px;
+  border-radius: 999px;
+  transform-origin: left center;
+  background: var(--fg);
+  opacity: 0;
+  animation: batten-effort-ray-burst 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.batten-effort-ray--warm {
+  background: var(--warn);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-spin,
   .batten-skeleton-bar::after,
   .batten-fade-in,
   .batten-token-reveal,
+  .batten-effort-fill::after,
+  .batten-effort-ray,
   .batten-sail-wave path,
   .batten-breath,
   .batten-shimmer-text {
     animation: none;
+  }
+
+  .batten-effort-fill::after,
+  .batten-effort-ray {
+    display: none;
   }
 
   .batten-skeleton-bar::after {

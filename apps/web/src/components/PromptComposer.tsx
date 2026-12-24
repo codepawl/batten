@@ -22,6 +22,7 @@ import {
   type PromptTokenKind,
   tokenizePastedText,
 } from "../lib/prompt-tokens";
+import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
 import type { WorkspaceEntry } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -33,6 +34,7 @@ import {
   CommentIcon,
   CornerDownRightIcon,
   FolderIcon,
+  GaugeIcon,
   PaperclipIcon,
   PlugIcon,
   PlusIcon,
@@ -1427,6 +1429,26 @@ export function PromptComposer(props: {
               </Show>
               <span class="font-medium text-fg">{activeModelLabel()}</span>
               <span>{EFFORT_LABELS[battenStore.state.selectedEffort] ?? "Medium"}</span>
+              <Show
+                when={resolveLowQuotaIndicator(
+                  battenStore.state.usageReport,
+                  battenStore.state.selectedProfileId,
+                  battenStore.state.selectedModel,
+                )}
+              >
+                {(quota) => (
+                  <span
+                    title={quota().tooltip}
+                    aria-label={quota().tooltip}
+                    data-quota-level={quota().level}
+                    class={`inline-flex items-center shrink-0 ${
+                      quota().level === "critical" ? "text-bad" : "text-warn"
+                    }`}
+                  >
+                    <GaugeIcon class="w-3.5 h-3.5" />
+                  </span>
+                )}
+              </Show>
               <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
             </button>
 

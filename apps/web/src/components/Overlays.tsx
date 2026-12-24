@@ -2,6 +2,7 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@batten/proto
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { exportThread, searchNodes } from "../lib/api";
 import { attachDialogBackdropDismiss, attachDismissHandlers } from "../lib/dismiss";
+import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
@@ -27,6 +28,7 @@ import {
   FileIcon,
   FolderIcon,
   ForkIcon,
+  GaugeIcon,
   MoveFolderIcon,
   PinIcon,
   PlusIcon,
@@ -338,10 +340,26 @@ export function ModelEffortPopover(props: {
       "Auto",
   );
 
+  const [maxBurstKey, setMaxBurstKey] = createSignal(0);
+
+  const EFFORT_BURST_RAYS: Array<{ angle: string; len: string; dist: string; warm?: boolean }> = [
+    { angle: "-72deg", len: "7px", dist: "21px", warm: true },
+    { angle: "-46deg", len: "9px", dist: "26px" },
+    { angle: "-22deg", len: "8px", dist: "24px", warm: true },
+    { angle: "0deg", len: "10px", dist: "28px" },
+    { angle: "22deg", len: "8px", dist: "24px", warm: true },
+    { angle: "46deg", len: "9px", dist: "26px" },
+    { angle: "72deg", len: "7px", dist: "21px", warm: true },
+  ];
+
   const handleEffortIndex = (indexValue: number) => {
     const choice = EFFORT_CHOICES[indexValue] ?? EFFORT_CHOICES[1];
     if (!choice) {
       return;
+    }
+    const previousIndex = activeEffortIndex();
+    if (indexValue === 3 && previousIndex !== 3) {
+      setMaxBurstKey((count) => count + 1);
     }
     const nextEffort = resolveEffortValue(choice.key, activeSupportedEfforts());
     battenStore.setState("selectedEffort", nextEffort);
@@ -411,8 +429,8 @@ export function ModelEffortPopover(props: {
       ref={popoverRef}
       data-popover="model-effort"
       style={{ "max-height": `${maxPopoverHeight()}px` }}
-      class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] overflow-hidden flex flex-col transition-[width] ${
-        panel() === "main" ? "w-[316px]" : "w-[324px]"
+      class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
+        panel() === "main" ? "w-[316px] overflow-visible" : "w-[324px] overflow-hidden"
       } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
     >
       <Show when={panel() === "main"}>
@@ -459,6 +477,26 @@ export function ModelEffortPopover(props: {
               </Show>
               <span class="font-medium text-fg truncate">{activeModelLabel()}</span>
               <span class="text-muted shrink-0">{activeEffortLabel()}</span>
+              <Show
+                when={resolveLowQuotaIndicator(
+                  battenStore.state.usageReport,
+                  battenStore.state.selectedProfileId,
+                  battenStore.state.selectedModel,
+                )}
+              >
+                {(quota) => (
+                  <span
+                    title={quota().tooltip}
+                    aria-label={quota().tooltip}
+                    data-quota-level={quota().level}
+                    class={`inline-flex items-center shrink-0 ${
+                      quota().level === "critical" ? "text-bad" : "text-warn"
+                    }`}
+                  >
+                    <GaugeIcon class="w-3.5 h-3.5" />
+                  </span>
+                )}
+              </Show>
               <ChevronRightIcon class="batten-hover-reveal w-3 h-3 text-muted shrink-0" />
             </button>
 
@@ -479,11 +517,32 @@ export function ModelEffortPopover(props: {
             </button>
           </div>
 
-          <div class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none">
+          <div class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible">
             <div
-              class="absolute inset-y-0 left-0 rounded-pill bg-action pointer-events-none transition-[width] duration-150"
+              data-effort-level={String(activeEffortIndex())}
+              class="batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none"
               style={{ width: `calc(28px + (100% - 28px) * ${activeEffortIndex()} / 3)` }}
             />
+            <Show when={maxBurstKey() > 0 && activeEffortIndex() === 3}>
+              <For each={[maxBurstKey()]}>
+                {() => (
+                  <span class="batten-effort-burst" aria-hidden="true">
+                    <For each={EFFORT_BURST_RAYS}>
+                      {(ray) => (
+                        <span
+                          class={`batten-effort-ray${ray.warm ? " batten-effort-ray--warm" : ""}`}
+                          style={{
+                            "--ray-angle": ray.angle,
+                            "--ray-len": ray.len,
+                            "--ray-dist": ray.dist,
+                          }}
+                        />
+                      )}
+                    </For>
+                  </span>
+                )}
+              </For>
+            </Show>
             <For each={[0, 1, 2, 3]}>
               {(dotIndex) => (
                 <span
