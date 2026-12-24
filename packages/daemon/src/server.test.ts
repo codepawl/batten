@@ -1286,7 +1286,13 @@ for (const entry of events) {
         body: JSON.stringify({ profileId: "mock-alpha", prompt: "update answer" }),
       });
       expect(turn1.status).toBe(200);
-      await Bun.sleep(40);
+      const verifyDeadlineMs = Date.now() + 2_500;
+      while (
+        Date.now() < verifyDeadlineMs &&
+        !wsEvents.some((entry) => entry["type"] === "verify_completed")
+      ) {
+        await Bun.sleep(25);
+      }
       expect(wsEvents.some((entry) => entry["type"] === "verify_completed")).toBe(true);
 
       const diffRes = (await (
@@ -1338,7 +1344,7 @@ for (const entry of events) {
       await daemon.close();
       rmSync(tempDirectory, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   test("picks folders via loopback-only POST /api/fs/pick-folder", async () => {
     const tempDirectory = mkdtempSync(join(tmpdir(), "batten-pick-"));
