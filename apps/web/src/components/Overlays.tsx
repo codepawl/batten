@@ -19,7 +19,6 @@ import {
 } from "../lib/effort-dither";
 import {
   resolveLowQuotaIndicator,
-  resolveModelRowQuota,
   resolveProviderQuotaSummary,
   type QuotaTone,
 } from "../lib/quota-indicator";
@@ -164,6 +163,7 @@ export function ModelEffortPopover(props: {
 }) {
   let popoverRef: HTMLDivElement | undefined;
   let modelSearchRef: HTMLInputElement | undefined;
+  let modelListRef: HTMLDivElement | undefined;
   let usageTabsContainer: HTMLDivElement | undefined;
   const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
   const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
@@ -231,9 +231,25 @@ export function ModelEffortPopover(props: {
     const activePanel = panel();
     queueMicrotask(updateMaxPopoverHeight);
     if (activePanel === "models") {
-      queueMicrotask(() => {
-        modelSearchRef?.focus();
-      });
+      const scrollTimer = setTimeout(() => {
+        updateMaxPopoverHeight();
+        modelSearchRef?.focus({ preventScroll: true });
+        if (!modelListRef) {
+          return;
+        }
+        const selected = modelListRef.querySelector<HTMLElement>('[data-selected-model="true"]');
+        if (!selected) {
+          return;
+        }
+        const rawZoom = Number.parseFloat(document.documentElement.style.zoom || "1");
+        const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+        const listRect = modelListRef.getBoundingClientRect();
+        const selectedRect = selected.getBoundingClientRect();
+        const delta =
+          (selectedRect.top - listRect.top - (listRect.height - selectedRect.height) / 2) / zoom;
+        modelListRef.scrollTop = Math.max(0, Math.round(modelListRef.scrollTop + delta));
+      }, 0);
+      onCleanup(() => clearTimeout(scrollTimer));
     } else if (activePanel === "main") {
       setModelQuery("");
       setFiltersOpen(false);
@@ -1140,7 +1156,7 @@ export function ModelEffortPopover(props: {
                 </div>
               }
             >
-              <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pt-0.5">
+              <div ref={modelListRef} class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pt-0.5">
                 <For each={filteredModelGroups()}>
                   {(group) => (
                     <div data-provider-group={group.profileId} class="flex flex-col gap-0.5">
@@ -1219,20 +1235,10 @@ export function ModelEffortPopover(props: {
                           const isSelected = () =>
                             battenStore.state.selectedProfileId === choice.profileId &&
                             battenStore.state.selectedModel === choice.model;
-                          const rowQuota = () => {
-                            const quota = resolveModelRowQuota(
-                              battenStore.state.usageReport,
-                              choice.profileId,
-                              choice.model,
-                            );
-                            if (!quota) {
-                              return null;
-                            }
-                            return quota.hasDistinctGroups || quota.tone !== "ok" ? quota : null;
-                          };
                           return (
                             <button
                               type="button"
+                              data-selected-model={isSelected() ? "true" : undefined}
                               onClick={() => handleSelectModel(choice)}
                               class={`w-full pl-[30px] pr-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
                                 isSelected()
@@ -1247,33 +1253,10 @@ export function ModelEffortPopover(props: {
                               >
                                 {choice.modelName}
                               </span>
-                              <span class="flex items-center gap-1.5 shrink-0">
-                                <Show when={rowQuota()}>
-                                  {(quota) => (
-                                    <span
-                                      title={quota().tooltip}
-                                      class={`inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums ${
-                                        quota().tone === "bad"
-                                          ? "text-bad font-medium"
-                                          : quota().tone === "warn"
-                                            ? "text-warn font-medium"
-                                            : "text-subtle"
-                                      }`}
-                                    >
-                                      <span>{quota().remainingPercent}%</span>
-                                      <QuotaRing
-                                        percent={quota().remainingPercent}
-                                        tone={quota().tone}
-                                        size={12}
-                                      />
-                                    </span>
-                                  )}
+                              <span class="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+                                <Show when={isSelected()}>
+                                  <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
                                 </Show>
-                                <span class="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-                                  <Show when={isSelected()}>
-                                    <CheckIcon class="w-3.5 h-3.5 text-fg shrink-0" />
-                                  </Show>
-                                </span>
                               </span>
                             </button>
                           );
