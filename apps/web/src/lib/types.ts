@@ -766,6 +766,27 @@ export interface PendingNativeQuestion {
   multiSelect: boolean;
 }
 
+export interface DiffCommentItem {
+  id: string;
+  filePath: string;
+  lineNumber: number;
+  codeLine: string;
+  comment: string;
+}
+
+export interface GitShipStatusResponse {
+  isGitRepo: boolean;
+  repoRoot: string | null;
+  branch: string | null;
+  baseBranch: string | null;
+  ahead: number;
+  behind: number;
+  changedCount: number;
+  ghAvailable: boolean;
+  remoteUrl: string | null;
+  suggestedMessage: string;
+}
+
 export interface ConfirmModalState {
   title: string;
   description: string;

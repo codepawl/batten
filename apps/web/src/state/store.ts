@@ -39,13 +39,20 @@ import {
   ApiError,
   cancelThreadGoal,
   cancelTurn,
+  commitThreadGit,
+  compactThread,
   connectDaemonSocket,
   createAuthSession,
   createThread,
   deleteProvider,
   deleteThread,
   discardWorktree,
+  fetchGitShipStatus,
+  pushThreadGitPr,
+  revertThreadDiffHunk,
   runThreadGoal,
+  timeTravelRedo,
+  timeTravelUndo,
   execTerminalCommand,
   extractAndExchangeHashToken,
   fetchApprovals,
@@ -104,7 +111,9 @@ import type {
   ContextMenuState,
   CriticReviewResult,
   DaemonMetrics,
+  DiffCommentItem,
   ExecutionMode,
+  GitShipStatusResponse,
   GoalLedgerState,
   HealthResponse,
   InspectorTab,
@@ -171,6 +180,8 @@ export interface BattenState {
   queuedPromptsByThread: QueuedPromptsByThread;
   pendingApprovals: ApprovalRequest[];
   liveDiff: LiveDiffResponse | null;
+  gitShipStatus: GitShipStatusResponse | null;
+  diffComments: DiffCommentItem[];
   latestVerify: VerifyGateReport | null;
   latestCritic: CriticReviewResult | null;
   goalLedger: GoalLedgerState | null;
@@ -271,6 +282,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   escalationModel: null,
   webSearchProvider: "auto",
   searxngUrl: null,
+  autoCompactEnabled: true,
+  compactThresholdRatio: 0.75,
+  compactionModel: null,
+  preventSleepWhileRunning: true,
 };
 
 let themeSwitchFrameOne: number | null = null;
@@ -422,6 +437,8 @@ function createBattenStore() {
     ),
     pendingApprovals: [],
     liveDiff: null,
+    gitShipStatus: null,
+    diffComments: [],
     latestVerify: null,
     latestCritic: null,
     goalLedger: null,
@@ -1536,6 +1553,8 @@ function createBattenStore() {
     if (previousThreadId !== threadId) {
       setState("nodes", []);
       setState("liveDiff", null);
+      setState("gitShipStatus", null);
+      setState("diffComments", []);
       setState("latestVerify", null);
       setState("latestCritic", null);
       setState("goalLedger", null);
@@ -2213,6 +2232,123 @@ function createBattenStore() {
     }
   };
 
+  const addDiffComment = (item: Omit<DiffCommentItem, "id">): void => {
+    const id = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setState("diffComments", (previous) => [...previous, { ...item, id }]);
+    showToast(`Added comment on ${item.filePath}:${item.lineNumber}`);
+  };
+
+  const removeDiffComment = (commentId: string): void => {
+    setState("diffComments", (previous) => previous.filter((entry) => entry.id !== commentId));
+  };
+
+  const refreshGitShipStatus = async (threadId: string): Promise<void> => {
+    try {
+      const status = await fetchGitShipStatus(threadId);
+      if (state.activeThreadId === threadId) {
+        setState("gitShipStatus", status);
+      }
+    } catch {
+      // Ignore transient status fetch failures.
+    }
+  };
+
+  const handleRevertDiffHunk = async (
+    threadId: string,
+    filePath: string,
+    hunkPatch: string,
+  ): Promise<void> => {
+    try {
+      await revertThreadDiffHunk(threadId, filePath, hunkPatch);
+      showToast("Reverted hunk");
+      await refreshDiff(threadId);
+      void refreshGitShipStatus(threadId);
+    } catch (revertError) {
+      showToast(revertError instanceof Error ? revertError.message : "Failed to revert hunk");
+    }
+  };
+
+  const handleGitCommit = async (threadId: string, message: string): Promise<boolean> => {
+    try {
+      const result = await commitThreadGit(threadId, { message });
+      showToast(`Committed ${result.sha ?? ""} on ${result.branch ?? "branch"}`.trim());
+      await refreshDiff(threadId);
+      void refreshGitShipStatus(threadId);
+      return true;
+    } catch (commitError) {
+      showToast(commitError instanceof Error ? commitError.message : "Commit failed");
+      return false;
+    }
+  };
+
+  const handleGitPushPr = async (
+    threadId: string,
+    input: { title?: string; body?: string; draft?: boolean; createPr?: boolean },
+  ): Promise<void> => {
+    try {
+      const result = await pushThreadGitPr(threadId, input);
+      if (result.prUrl) {
+        showToast(`PR created: ${result.prUrl}`);
+        void navigator.clipboard?.writeText(result.prUrl);
+      } else if (result.error) {
+        showToast(result.error);
+      } else {
+        showToast(`Pushed ${result.branch ?? "branch"}`);
+      }
+      void refreshGitShipStatus(threadId);
+    } catch (pushError) {
+      showToast(pushError instanceof Error ? pushError.message : "Push failed");
+    }
+  };
+
+  const handleTimeTravelUndo = async (
+    threadId: string,
+    targetUserNodeId?: string,
+  ): Promise<void> => {
+    try {
+      const result = await timeTravelUndo(threadId, targetUserNodeId);
+      setState("nodes", result.nodes);
+      setState("composerDraft", result.promptText);
+      showToast(
+        result.filesRestored
+          ? "Undid turn and restored files to composer"
+          : "Undid turn and restored prompt to composer",
+      );
+      await refreshDiff(threadId);
+      void refreshGitShipStatus(threadId);
+    } catch (undoError) {
+      showToast(undoError instanceof Error ? undoError.message : "Nothing to undo");
+    }
+  };
+
+  const handleTimeTravelRedo = async (threadId: string): Promise<void> => {
+    try {
+      const result = await timeTravelRedo(threadId);
+      setState("nodes", result.nodes);
+      showToast(result.filesRestored ? "Redid turn and restored files" : "Redid turn");
+      await refreshDiff(threadId);
+      void refreshGitShipStatus(threadId);
+    } catch (redoError) {
+      showToast(redoError instanceof Error ? redoError.message : "Nothing to redo");
+    }
+  };
+
+  const handleCompactThread = async (threadId: string): Promise<void> => {
+    try {
+      const result = await compactThread(threadId);
+      if (!result.compacted) {
+        showToast(result.reason ?? "Nothing to compact yet");
+        return;
+      }
+      if (result.node) {
+        setState("nodes", (previous) => [...previous, result.node!]);
+      }
+      showToast("Compacted conversation context");
+    } catch (compactError) {
+      showToast(compactError instanceof Error ? compactError.message : "Failed to compact");
+    }
+  };
+
   const appendComposerDraft = (snippet: string): void => {
     const trimmed = snippet.trim();
     if (!trimmed) {
@@ -2320,6 +2456,27 @@ function createBattenStore() {
       }
       return;
     }
+    if (rawDraftText === "/undo") {
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        await handleTimeTravelUndo(state.activeThreadId);
+      }
+      return;
+    }
+    if (rawDraftText === "/redo") {
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        await handleTimeTravelRedo(state.activeThreadId);
+      }
+      return;
+    }
+    if (rawDraftText === "/compact") {
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        await handleCompactThread(state.activeThreadId);
+      }
+      return;
+    }
     if (rawDraftText.startsWith("/goal ") || rawDraftText === "/goal") {
       const goalBody = rawDraftText.slice("/goal".length).trim();
       if (!goalBody) {
@@ -2368,7 +2525,17 @@ function createBattenStore() {
     }
 
     const pendingQuote = explicitText ? null : state.quotedReply;
+    const pendingDiffComments = explicitText ? [] : state.diffComments;
     const quotePrefix = pendingQuote ? `> ${pendingQuote.preview}\n\n` : "";
+    const diffCommentBlock =
+      pendingDiffComments.length > 0
+        ? `[Inline diff comments]\n${pendingDiffComments
+            .map(
+              (item) =>
+                `- ${item.filePath}:${item.lineNumber} (\`${item.codeLine.trim().slice(0, 80)}\`): ${item.comment}`,
+            )
+            .join("\n")}`
+        : "";
     const attachmentRefs = pendingAttachments
       .filter((entry) => Boolean(entry.stagedPath))
       .map((entry) =>
@@ -2377,7 +2544,7 @@ function createBattenStore() {
           : `[Attached file: ${entry.stagedPath}]`,
       );
     const annotationBlock = formatAnnotationsForPrompt(pendingAnnotations);
-    const promptText = [quotePrefix + rawDraftText, ...attachmentRefs, annotationBlock]
+    const promptText = [quotePrefix + rawDraftText, diffCommentBlock, ...attachmentRefs, annotationBlock]
       .filter(Boolean)
       .join("\n\n");
 
@@ -2409,6 +2576,7 @@ function createBattenStore() {
     const savedAnnotations = [...pendingAnnotations];
     setState("composerDraft", "");
     setState("quotedReply", null);
+    setState("diffComments", []);
     clearComposerAttachments(false);
     clearImageAnnotations(false);
 
@@ -3375,6 +3543,15 @@ function createBattenStore() {
     refreshBackgroundTasks,
     stopBackgroundTask,
     appendComposerDraft,
+    addDiffComment,
+    removeDiffComment,
+    refreshGitShipStatus,
+    handleRevertDiffHunk,
+    handleGitCommit,
+    handleGitPushPr,
+    handleTimeTravelUndo,
+    handleTimeTravelRedo,
+    handleCompactThread,
     startGoal,
     stopGoal,
     submitNativeQuestionAnswer,

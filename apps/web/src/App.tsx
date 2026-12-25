@@ -37,6 +37,7 @@ declare global {
       onWindowMaximizedChange?: (callback: (maximized: boolean) => void) => () => void;
       onAppNavigate?: (callback: (delta: -1 | 1) => void) => () => void;
       setZoomFactor?: (factor: number) => Promise<void>;
+      setPreventSleep?: (enabled: boolean) => Promise<boolean>;
     };
   }
 }
@@ -246,6 +247,15 @@ export function App() {
     themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
+    });
+    createEffect(() => {
+      const enabled = battenStore.state.settings.preventSleepWhileRunning;
+      const hasRunning =
+        Object.keys(battenStore.state.runningThreadIds).length > 0 ||
+        battenStore.state.goalRunning;
+      if (typeof window.battenDesktop?.setPreventSleep === "function") {
+        void window.battenDesktop.setPreventSleep(Boolean(enabled && hasRunning));
+      }
     });
     const disposeMemoryRelease = window.battenDesktop?.onMemoryRelease(() => {
       battenStore.releaseTransientMemory();

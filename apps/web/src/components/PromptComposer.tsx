@@ -61,6 +61,9 @@ const BUILTIN_ACTIONS: BuiltinActionItem[] = [
   { command: "/research", name: "research", description: "Read-only investigation with primary citations", source: "Action", immediate: false },
   { command: "/code", name: "code", description: "Targeted edit with sibling pattern sweep", source: "Action", immediate: false },
   { command: "/goal", name: "goal", description: "Verified goal loop (up to 3 rounds)", source: "Action", immediate: false },
+  { command: "/undo", name: "undo", description: "Undo last turn and restore files + prompt", source: "Action", immediate: true },
+  { command: "/redo", name: "redo", description: "Redo last undone turn and files", source: "Action", immediate: true },
+  { command: "/compact", name: "compact", description: "Compact older context into a checkpoint", source: "Action", immediate: true },
   { command: "/tasks", name: "tasks", description: "Open persistent default-FAIL task checklist", source: "Action", immediate: true },
   { command: "/checks", name: "checks", description: "Run workspace verification checks", source: "Action", immediate: true },
   { command: "/review", name: "review", description: "Run cross-vendor code review on diff", source: "Action", immediate: true },
@@ -1102,6 +1105,29 @@ export function PromptComposer(props: {
       />
 
       {props.topBanner}
+
+      <Show when={battenStore.state.diffComments.length > 0}>
+        <div class="mx-2 mt-2 flex flex-wrap items-center gap-1.5">
+          <For each={battenStore.state.diffComments}>
+            {(commentItem) => (
+              <span class="inline-flex items-center gap-1.5 rounded-pill bg-surface-2 border border-line px-2.5 py-0.5 text-[11px] text-fg max-w-full">
+                <span class="font-mono text-muted shrink-0">
+                  {commentItem.filePath}:{commentItem.lineNumber}
+                </span>
+                <span class="truncate max-w-[180px]">{commentItem.comment}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove diff comment on ${commentItem.filePath}:${commentItem.lineNumber}`}
+                  onClick={() => battenStore.removeDiffComment(commentItem.id)}
+                  class="text-muted hover:text-fg shrink-0"
+                >
+                  <CloseIcon class="w-3 h-3" />
+                </button>
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
 
       <Show when={battenStore.state.quotedReply}>
         {(quote) => (

@@ -3039,4 +3039,159 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("supports Git Ship status/commit, hunk revert, time-travel undo/redo, and /compact", async () => {
+    const dataDirectory = mkdtempSync(join(tmpdir(), "batten-phase2-data-"));
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-phase2-repo-"));
+    const initGit = Bun.spawnSync(["git", "init"], { cwd: tempDirectory, stdout: "pipe", stderr: "pipe" });
+    expect(initGit.exitCode).toBe(0);
+    Bun.spawnSync(["git", "config", "user.email", "test@example.com"], { cwd: tempDirectory });
+    Bun.spawnSync(["git", "config", "user.name", "Test User"], { cwd: tempDirectory });
+    writeFileSync(join(tempDirectory, "app.txt"), "line1\nline2\nline3\n", "utf8");
+    Bun.spawnSync(["git", "add", "app.txt"], { cwd: tempDirectory });
+    Bun.spawnSync(["git", "commit", "-m", "initial"], { cwd: tempDirectory });
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [join(import.meta.dir, "../../../templates/providers")],
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = (authResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      const createThreadResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "Phase 2 workflow",
+          workingDirectory: tempDirectory,
+        }),
+      });
+      const created = (await createThreadResponse.json()) as {
+        thread: { id: string; activeBranchId: string };
+      };
+      const threadId = created.thread.id;
+      const branchId = created.thread.activeBranchId;
+
+      // Capture pre-edit snapshot, edit file, capture post-edit snapshot, create checkpoint
+      const { captureTurnSnapshot } = await import("@batten/core");
+      const preSnap = captureTurnSnapshot(tempDirectory, threadId);
+      expect(preSnap?.ref.startsWith("git-tree:")).toBe(true);
+
+      const userNode = daemon.store.appendNode({
+        threadId,
+        branchId,
+        kind: "user_message",
+        payload: { text: "Change line2" },
+      });
+      const checkpoint = daemon.store.createTurnCheckpoint({
+        threadId,
+        branchId,
+        turnId: "turn-p2",
+        userNodeId: userNode.id,
+        preSnapshotRef: preSnap?.ref ?? null,
+        promptText: "Change line2",
+      });
+
+      writeFileSync(join(tempDirectory, "app.txt"), "line1\nline2-edited\nline3\n", "utf8");
+      const assistantNode = daemon.store.appendNode({
+        threadId,
+        branchId,
+        kind: "assistant_message",
+        payload: { text: "Edited line2" },
+      });
+      const postSnap = captureTurnSnapshot(tempDirectory, threadId);
+      daemon.store.completeTurnCheckpoint(checkpoint.id, {
+        assistantNodeId: assistantNode.id,
+        postSnapshotRef: postSnap?.ref ?? null,
+      });
+
+      const gitStatus = (await (
+        await fetch(`${daemon.url}/api/threads/${encodeURIComponent(threadId)}/git/status`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { isGitRepo: boolean; changedCount: number; suggestedMessage: string };
+      expect(gitStatus.isGitRepo).toBe(true);
+      expect(gitStatus.changedCount).toBe(1);
+      expect(gitStatus.suggestedMessage).toContain("app.txt");
+
+      // Time-travel undo restores file & prompt and hides turn nodes
+      const undoResponse = (await (
+        await fetch(`${daemon.url}/api/threads/${encodeURIComponent(threadId)}/time-travel/undo`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({}),
+        })
+      ).json()) as { ok: boolean; promptText: string; filesRestored: boolean; nodes: unknown[] };
+      expect(undoResponse.ok).toBe(true);
+      expect(undoResponse.promptText).toBe("Change line2");
+      expect(undoResponse.filesRestored).toBe(true);
+      expect(readFileSync(join(tempDirectory, "app.txt"), "utf8").replace(/\r\n/g, "\n")).toBe("line1\nline2\nline3\n");
+      expect(undoResponse.nodes.length).toBe(0);
+
+      // Time-travel redo restores file & nodes
+      const redoResponse = (await (
+        await fetch(`${daemon.url}/api/threads/${encodeURIComponent(threadId)}/time-travel/redo`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({}),
+        })
+      ).json()) as { ok: boolean; filesRestored: boolean; nodes: unknown[] };
+      expect(redoResponse.ok).toBe(true);
+      expect(redoResponse.filesRestored).toBe(true);
+      expect(readFileSync(join(tempDirectory, "app.txt"), "utf8").replace(/\r\n/g, "\n")).toBe("line1\nline2-edited\nline3\n");
+      expect(redoResponse.nodes.length).toBe(2);
+
+      // Commit via Git Ship
+      const commitResponse = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/git/commit`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ message: "feat: edit line2" }),
+        },
+      );
+      expect(commitResponse.status).toBe(200);
+      const commitPayload = (await commitResponse.json()) as { committed: boolean; sha: string | null };
+      expect(commitPayload.committed).toBe(true);
+      expect(commitPayload.sha).toBeTruthy();
+
+      // Compact endpoint creates compaction_checkpoint node
+      daemon.store.appendNode({
+        threadId,
+        branchId,
+        kind: "user_message",
+        payload: { text: "A".repeat(8000) },
+      });
+      daemon.store.appendNode({
+        threadId,
+        branchId,
+        kind: "assistant_message",
+        payload: { text: "B".repeat(8000) },
+      });
+      const compactResponse = (await (
+        await fetch(`${daemon.url}/api/threads/${encodeURIComponent(threadId)}/compact`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ keepRecentTokens: 1000 }),
+        })
+      ).json()) as { ok: boolean; compacted: boolean; node?: { kind: string } };
+      expect(compactResponse.ok).toBe(true);
+      expect(compactResponse.compacted).toBe(true);
+      expect(compactResponse.node?.kind).toBe("compaction_checkpoint");
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
+  });
 });

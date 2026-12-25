@@ -584,6 +584,10 @@ export const AppSettingsSchema = z.object({
   escalationModel: z.string().min(1).nullable().default(null),
   webSearchProvider: WebSearchProviderSchema.default("auto"),
   searxngUrl: z.string().min(1).nullable().default(null),
+  autoCompactEnabled: z.boolean().default(true),
+  compactThresholdRatio: z.number().min(0.4).max(0.95).default(0.75),
+  compactionModel: z.string().min(1).nullable().default(null),
+  preventSleepWhileRunning: z.boolean().default(true),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

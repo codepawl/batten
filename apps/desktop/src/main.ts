@@ -9,6 +9,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  powerSaveBlocker,
   shell,
   Tray,
 } from "electron";
@@ -32,6 +33,7 @@ const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
 const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
 const SET_ZOOM_FACTOR_CHANNEL = "batten:set-zoom-factor";
+const SET_PREVENT_SLEEP_CHANNEL = "batten:set-prevent-sleep";
 
 try {
   const enableCache = (
@@ -53,6 +55,7 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let daemonHandle: DaemonHandle | null = null;
 let desktopNetBridge: DesktopNetBridgeHandle | null = null;
+let sleepBlockerId: number | null = null;
 let isQuitting = false;
 
 function resolveAssetPath(filename: string): string {
@@ -337,6 +340,21 @@ if (!hasLock) {
     mainWindow.webContents.setZoomFactor(clamped);
   });
 
+  ipcMain.handle(SET_PREVENT_SLEEP_CHANNEL, (_event, rawEnabled: unknown) => {
+    const enabled = Boolean(rawEnabled);
+    if (enabled) {
+      if (sleepBlockerId === null || !powerSaveBlocker.isStarted(sleepBlockerId)) {
+        sleepBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+      }
+      return true;
+    }
+    if (sleepBlockerId !== null && powerSaveBlocker.isStarted(sleepBlockerId)) {
+      powerSaveBlocker.stop(sleepBlockerId);
+    }
+    sleepBlockerId = null;
+    return false;
+  });
+
   app.on("before-quit", (event) => {
     if (isQuitting && daemonHandle === null) {
       return;
@@ -345,6 +363,10 @@ if (!hasLock) {
       isQuitting = true;
     }
     memoryReleaser.dispose();
+    if (sleepBlockerId !== null && powerSaveBlocker.isStarted(sleepBlockerId)) {
+      powerSaveBlocker.stop(sleepBlockerId);
+      sleepBlockerId = null;
+    }
     if (desktopNetBridge) {
       const bridgeToStop = desktopNetBridge;
       desktopNetBridge = null;

@@ -43,6 +43,20 @@ export interface BranchRecord {
   createdAt: string;
 }
 
+export interface TurnCheckpointRecord {
+  id: string;
+  threadId: string;
+  branchId: string;
+  turnId: string;
+  userNodeId: string;
+  assistantNodeId: string | null;
+  preSnapshotRef: string | null;
+  postSnapshotRef: string | null;
+  promptText: string;
+  state: "active" | "undone";
+  createdAt: string;
+}
+
 export interface CreateThreadInput {
   id?: string;
   title: string;
@@ -396,6 +410,23 @@ export class SqliteSessionStore {
 
       CREATE INDEX IF NOT EXISTS index_thread_tasks_thread
         ON thread_tasks(thread_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS turn_checkpoints (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        user_node_id TEXT NOT NULL,
+        assistant_node_id TEXT,
+        pre_snapshot_ref TEXT,
+        post_snapshot_ref TEXT,
+        prompt_text TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_turn_checkpoints_thread_branch
+        ON turn_checkpoints(thread_id, branch_id, created_at);
     `);
 
     const threadColumns = this.database
@@ -407,6 +438,14 @@ export class SqliteSessionStore {
     }
     if (!existingColumns.has("archived")) {
       this.database.exec("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;");
+    }
+
+    const nodeColumns = this.database
+      .query("PRAGMA table_info(nodes)")
+      .all() as Array<{ name: string }>;
+    const existingNodeColumns = new Set(nodeColumns.map((column) => column.name));
+    if (!existingNodeColumns.has("undone_by_checkpoint_id")) {
+      this.database.exec("ALTER TABLE nodes ADD COLUMN undone_by_checkpoint_id TEXT;");
     }
   }
 
@@ -662,7 +701,8 @@ export class SqliteSessionStore {
     return row ? mapNodeRow(row) : null;
   }
 
-  getBranchPath(nodeId: string): SessionNode[] {
+  getBranchPath(nodeId: string, includeUndone = false): SessionNode[] {
+    const filterClause = includeUndone ? "" : "WHERE undone_by_checkpoint_id IS NULL";
     const rows = this.database
       .query(
         `WITH RECURSIVE lineage AS (
@@ -675,13 +715,14 @@ export class SqliteSessionStore {
          SELECT id, thread_id, branch_id, parent_id, kind, profile_id, model,
                 created_at, search_text, payload_codec, payload_data
          FROM lineage
+         ${filterClause}
          ORDER BY depth DESC`,
       )
       .all(nodeId) as StoredNodeRow[];
     return rows.map(mapNodeRow);
   }
 
-  getBranchNodes(threadId: string, branchId?: string): SessionNode[] {
+  getBranchNodes(threadId: string, branchId?: string, includeUndone = false): SessionNode[] {
     const targetBranchId = branchId ?? this.getThread(threadId)?.activeBranchId;
     if (!targetBranchId) {
       return [];
@@ -692,7 +733,7 @@ export class SqliteSessionStore {
     if (!branchRow || !branchRow.head_node_id) {
       return [];
     }
-    return this.getBranchPath(branchRow.head_node_id);
+    return this.getBranchPath(branchRow.head_node_id, includeUndone);
   }
 
   updateNodePayload(nodeId: string, payload: Record<string, unknown>): boolean {
@@ -1671,6 +1712,158 @@ export class SqliteSessionStore {
       .query("DELETE FROM thread_tasks WHERE id = ? AND thread_id = ?")
       .run(taskId, threadId);
     return result.changes > 0;
+  }
+
+  createTurnCheckpoint(input: {
+    threadId: string;
+    branchId: string;
+    turnId: string;
+    userNodeId: string;
+    preSnapshotRef: string | null;
+    promptText: string;
+  }): TurnCheckpointRecord {
+    const id = `ckpt-${randomUUID()}`;
+    const createdAt = new Date().toISOString();
+    this.database
+      .query(
+        `INSERT INTO turn_checkpoints
+         (id, thread_id, branch_id, turn_id, user_node_id, assistant_node_id, pre_snapshot_ref, post_snapshot_ref, prompt_text, state, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, 'active', ?)`,
+      )
+      .run(
+        id,
+        input.threadId,
+        input.branchId,
+        input.turnId,
+        input.userNodeId,
+        input.preSnapshotRef,
+        input.promptText,
+        createdAt,
+      );
+    return {
+      id,
+      threadId: input.threadId,
+      branchId: input.branchId,
+      turnId: input.turnId,
+      userNodeId: input.userNodeId,
+      assistantNodeId: null,
+      preSnapshotRef: input.preSnapshotRef,
+      postSnapshotRef: null,
+      promptText: input.promptText,
+      state: "active",
+      createdAt,
+    };
+  }
+
+  completeTurnCheckpoint(
+    checkpointId: string,
+    input: { assistantNodeId: string | null; postSnapshotRef: string | null },
+  ): void {
+    this.database
+      .query(
+        `UPDATE turn_checkpoints
+         SET assistant_node_id = ?, post_snapshot_ref = ?
+         WHERE id = ?`,
+      )
+      .run(input.assistantNodeId, input.postSnapshotRef, checkpointId);
+  }
+
+  listTurnCheckpoints(threadId: string, branchId: string): TurnCheckpointRecord[] {
+    const rows = this.database
+      .query(
+        `SELECT * FROM turn_checkpoints
+         WHERE thread_id = ? AND branch_id = ?
+         ORDER BY created_at ASC`,
+      )
+      .all(threadId, branchId) as Array<{
+      id: string;
+      thread_id: string;
+      branch_id: string;
+      turn_id: string;
+      user_node_id: string;
+      assistant_node_id: string | null;
+      pre_snapshot_ref: string | null;
+      post_snapshot_ref: string | null;
+      prompt_text: string;
+      state: "active" | "undone";
+      created_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      threadId: row.thread_id,
+      branchId: row.branch_id,
+      turnId: row.turn_id,
+      userNodeId: row.user_node_id,
+      assistantNodeId: row.assistant_node_id,
+      preSnapshotRef: row.pre_snapshot_ref,
+      postSnapshotRef: row.post_snapshot_ref,
+      promptText: row.prompt_text,
+      state: row.state,
+      createdAt: row.created_at,
+    }));
+  }
+
+  undoLatestTurnCheckpoint(
+    threadId: string,
+    branchId: string,
+    targetUserNodeId?: string,
+  ): { checkpoint: TurnCheckpointRecord; undoneCount: number } | null {
+    const checkpoints = this.listTurnCheckpoints(threadId, branchId);
+    const active = checkpoints.filter((entry) => entry.state === "active");
+    if (active.length === 0) {
+      return null;
+    }
+    const targetIndex = targetUserNodeId
+      ? active.findIndex((entry) => entry.userNodeId === targetUserNodeId)
+      : active.length - 1;
+    if (targetIndex < 0) {
+      return null;
+    }
+    const targetCheckpoint = active[targetIndex]!;
+    const allNodes = this.getBranchNodes(threadId, branchId, true);
+    const startNodeIndex = allNodes.findIndex((node) => node.id === targetCheckpoint.userNodeId);
+    const affectedNodeIds =
+      startNodeIndex >= 0 ? allNodes.slice(startNodeIndex).map((node) => node.id) : [];
+
+    const runUndo = this.database.transaction(() => {
+      for (let index = targetIndex; index < active.length; index += 1) {
+        const entry = active[index]!;
+        this.database
+          .query("UPDATE turn_checkpoints SET state = 'undone' WHERE id = ?")
+          .run(entry.id);
+      }
+      for (const nodeId of affectedNodeIds) {
+        this.database
+          .query("UPDATE nodes SET undone_by_checkpoint_id = ? WHERE id = ? AND undone_by_checkpoint_id IS NULL")
+          .run(targetCheckpoint.id, nodeId);
+      }
+    });
+    runUndo();
+    return { checkpoint: { ...targetCheckpoint, state: "undone" }, undoneCount: affectedNodeIds.length };
+  }
+
+  redoLatestTurnCheckpoint(
+    threadId: string,
+    branchId: string,
+  ): { checkpoint: TurnCheckpointRecord; restoredCount: number } | null {
+    const checkpoints = this.listTurnCheckpoints(threadId, branchId);
+    const undone = checkpoints.filter((entry) => entry.state === "undone");
+    if (undone.length === 0) {
+      return null;
+    }
+    const targetCheckpoint = undone[0]!;
+    let restoredCount = 0;
+    const runRedo = this.database.transaction(() => {
+      this.database
+        .query("UPDATE turn_checkpoints SET state = 'active' WHERE id = ?")
+        .run(targetCheckpoint.id);
+      const updateResult = this.database
+        .query("UPDATE nodes SET undone_by_checkpoint_id = NULL WHERE undone_by_checkpoint_id = ?")
+        .run(targetCheckpoint.id);
+      restoredCount = updateResult.changes;
+    });
+    runRedo();
+    return { checkpoint: { ...targetCheckpoint, state: "active" }, restoredCount };
   }
 
   checkpoint(): void {

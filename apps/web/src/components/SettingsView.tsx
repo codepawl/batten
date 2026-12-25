@@ -3086,6 +3086,51 @@ export function SettingsView() {
                 }
               />
             </SettingsRow>
+            <SettingsRow
+              title="Auto-compact long sessions"
+              description="Builds a background checkpoint once a conversation crosses 75% context usage."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.autoCompactEnabled}
+                label="Auto-compact long sessions"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    autoCompactEnabled: !battenStore.state.settings.autoCompactEnabled,
+                  })
+                }
+              />
+            </SettingsRow>
+            <Show when={battenStore.state.settings.autoCompactEnabled}>
+              <SettingsRow
+                title="Compaction model"
+                description="Optional model ID for summarizing older turns (leave blank for fast deterministic summary)."
+              >
+                <input
+                  type="text"
+                  value={battenStore.state.settings.compactionModel ?? ""}
+                  placeholder="Optional model ID"
+                  onBlur={(event) => {
+                    const value = event.currentTarget.value.trim();
+                    void battenStore.updateSettings({ compactionModel: value || null });
+                  }}
+                  class="h-8 w-[180px] rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle outline-none focus:border-fg/40"
+                />
+              </SettingsRow>
+            </Show>
+            <SettingsRow
+              title="Prevent sleep while turns run"
+              description="Keeps your desktop awake while an active agent turn is executing."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.preventSleepWhileRunning}
+                label="Prevent sleep while turns run"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    preventSleepWhileRunning: !battenStore.state.settings.preventSleepWhileRunning,
+                  })
+                }
+              />
+            </SettingsRow>
           </SettingsSection>
 
           <SettingsSection title="Workspace">

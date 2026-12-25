@@ -9,6 +9,7 @@ import type {
   DaemonMetrics,
   EnvironmentReport,
   ExecutionMode,
+  GitShipStatusResponse,
   HealthResponse,
   JudgeStatusReport,
   JudgeTestResult,
@@ -84,6 +85,89 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(response.status, errorCode);
   }
   return parsed as T;
+}
+
+export function fetchGitShipStatus(threadId: string): Promise<GitShipStatusResponse> {
+  return requestJson<GitShipStatusResponse>(
+    `/api/threads/${encodeURIComponent(threadId)}/git/status`,
+  );
+}
+
+export function revertThreadDiffHunk(
+  threadId: string,
+  filePath: string,
+  hunkPatch: string,
+): Promise<{ ok: boolean; message: string }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/diff/revert-hunk`, {
+    method: "POST",
+    body: JSON.stringify({ filePath, hunkPatch }),
+  });
+}
+
+export function commitThreadGit(
+  threadId: string,
+  input: { message: string; files?: string[] },
+): Promise<{ committed: boolean; sha: string | null; branch: string | null; message: string }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/git/commit`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function pushThreadGitPr(
+  threadId: string,
+  input: { title?: string; body?: string; draft?: boolean; baseBranch?: string; createPr?: boolean },
+): Promise<{ pushed: boolean; prUrl: string | null; branch: string | null; error?: string }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/git/pr`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function timeTravelUndo(
+  threadId: string,
+  targetUserNodeId?: string,
+): Promise<{
+  ok: boolean;
+  checkpointId: string;
+  promptText: string;
+  undoneCount: number;
+  filesRestored: boolean;
+  nodes: SessionNode[];
+}> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/time-travel/undo`, {
+    method: "POST",
+    body: JSON.stringify(targetUserNodeId ? { targetUserNodeId } : {}),
+  });
+}
+
+export function timeTravelRedo(threadId: string): Promise<{
+  ok: boolean;
+  checkpointId: string;
+  restoredCount: number;
+  filesRestored: boolean;
+  nodes: SessionNode[];
+}> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/time-travel/redo`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function compactThread(
+  threadId: string,
+  keepRecentTokens?: number,
+): Promise<{
+  ok: boolean;
+  compacted: boolean;
+  reason?: string;
+  node?: SessionNode;
+  checkpoint?: Record<string, unknown>;
+}> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/compact`, {
+    method: "POST",
+    body: JSON.stringify(keepRecentTokens ? { keepRecentTokens } : {}),
+  });
 }
 
 export function runThreadGoal(

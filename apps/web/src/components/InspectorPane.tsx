@@ -57,11 +57,48 @@ function criticVerdictTone(review: { verdict?: string; status?: string }): strin
 
 export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
+  const [commitPopoverOpen, setCommitPopoverOpen] = createSignal(false);
+  const [commitMessageDraft, setCommitMessageDraft] = createSignal("");
+  const [commentTarget, setCommentTarget] = createSignal<{
+    filePath: string;
+    lineNumber: number;
+    codeLine: string;
+  } | null>(null);
+  const [commentDraft, setCommentDraft] = createSignal("");
 
   createEffect(() => {
-    void battenStore.state.activeThreadId;
+    const threadId = battenStore.state.activeThreadId;
     setCollapsedFiles({});
+    setCommitPopoverOpen(false);
+    setCommentTarget(null);
+    if (threadId && battenStore.state.inspectorOpen && battenStore.state.inspectorTab === "diff") {
+      void battenStore.refreshGitShipStatus(threadId);
+    }
   });
+
+  const parseDiffHunks = (patch: string): Array<{ header: string; rawLines: string[]; startLine: number }> => {
+    const lines = patch.split(/\r?\n/).slice(0, 220);
+    const hunks: Array<{ header: string; rawLines: string[]; startLine: number }> = [];
+    let current: { header: string; rawLines: string[]; startLine: number } | null = null;
+    for (const line of lines) {
+      if (line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("---") || line.startsWith("+++")) {
+        continue;
+      }
+      if (line.startsWith("@@")) {
+        const match = /\+(\d+)/.exec(line);
+        const startLine = match ? Number.parseInt(match[1] ?? "1", 10) : 1;
+        current = { header: line, rawLines: [line], startLine };
+        hunks.push(current);
+        continue;
+      }
+      if (!current) {
+        current = { header: "", rawLines: [], startLine: 1 };
+        hunks.push(current);
+      }
+      current.rawLines.push(line);
+    }
+    return hunks;
+  };
 
   const diff = () => battenStore.state.liveDiff;
   const fileCount = createMemo(() => diff()?.files.length ?? 0);
@@ -545,6 +582,92 @@ export function InspectorPane() {
           </div>
 
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain">
+            <Show when={battenStore.state.gitShipStatus?.isGitRepo && battenStore.state.activeThreadId}>
+              {(() => {
+                const ship = () => battenStore.state.gitShipStatus!;
+                const threadId = () => battenStore.state.activeThreadId!;
+                return (
+                  <div class="shrink-0 rounded-card border border-line bg-surface p-2.5 flex flex-col gap-2">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                      <span class="font-mono text-[11.5px] text-muted truncate">
+                        {ship().branch ?? "HEAD"}
+                        {ship().ahead > 0 ? ` (+${ship().ahead})` : ""}
+                      </span>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={ship().changedCount === 0}
+                          onClick={() => {
+                            if (!commitPopoverOpen()) {
+                              setCommitMessageDraft(ship().suggestedMessage || "chore: update workspace");
+                            }
+                            setCommitPopoverOpen(!commitPopoverOpen());
+                          }}
+                          class="h-6 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-[11px] font-medium text-fg transition-colors"
+                        >
+                          Commit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={ship().ahead === 0}
+                          onClick={() => void battenStore.handleGitPushPr(threadId(), { createPr: false })}
+                          class="h-6 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-[11px] font-medium text-fg transition-colors"
+                        >
+                          Push
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!ship().ghAvailable}
+                          title={ship().ghAvailable ? "Push and open a GitHub PR" : "Install and authenticate gh CLI to create PRs"}
+                          onClick={() =>
+                            void battenStore.handleGitPushPr(threadId(), {
+                              title: ship().suggestedMessage || ship().branch || "Update",
+                              createPr: true,
+                            })
+                          }
+                          class="h-6 px-2.5 rounded-pill bg-action text-action-fg hover:opacity-90 disabled:opacity-40 text-[11px] font-medium transition-opacity"
+                        >
+                          Create PR
+                        </button>
+                      </div>
+                    </div>
+                    <Show when={commitPopoverOpen()}>
+                      <form
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const message = commitMessageDraft().trim();
+                          if (!message) {
+                            return;
+                          }
+                          void battenStore.handleGitCommit(threadId(), message).then((ok) => {
+                            if (ok) {
+                              setCommitPopoverOpen(false);
+                              setCommitMessageDraft("");
+                            }
+                          });
+                        }}
+                        class="flex items-center gap-1.5"
+                      >
+                        <input
+                          type="text"
+                          value={commitMessageDraft()}
+                          onInput={(event) => setCommitMessageDraft(event.currentTarget.value)}
+                          placeholder="Commit message..."
+                          class="flex-1 min-w-0 h-7 rounded-control border border-line bg-surface-2/50 px-2 text-[11.5px] text-fg outline-none focus:border-fg/40"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!commitMessageDraft().trim()}
+                          class="h-7 px-2.5 rounded-pill bg-action text-action-fg disabled:opacity-40 text-[11px] font-medium shrink-0"
+                        >
+                          Save
+                        </button>
+                      </form>
+                    </Show>
+                  </div>
+                );
+              })()}
+            </Show>
             <Show when={shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
             <Show
               when={!isDiffInitialLoading()}
@@ -633,31 +756,124 @@ export function InspectorPane() {
                       </div>
                       <Show when={!isCollapsed()}>
                         <div class="font-mono text-[11px] leading-relaxed bg-code-bg py-1.5 overflow-x-auto">
-                          <For each={file.patch.split(/\r?\n/).slice(0, 200)}>
-                            {(line) => {
-                              const isMeta = line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("---") || line.startsWith("+++");
-                              if (isMeta) {
-                                return null;
-                              }
-                              const isHunk = line.startsWith("@@");
-                              const isAdd = line.startsWith("+");
-                              const isDel = line.startsWith("-");
-                              return (
-                                <div
-                                  class={`px-3 whitespace-pre-wrap break-words ${
-                                    isHunk
-                                      ? "text-subtle"
-                                      : isAdd
-                                        ? "bg-ok/[0.08] text-fg"
-                                        : isDel
-                                          ? "bg-bad/[0.08] text-bad"
-                                          : "text-muted"
-                                  }`}
-                                >
-                                  {line || " "}
-                                </div>
-                              );
-                            }}
+                          <For each={parseDiffHunks(file.patch)}>
+                            {(hunk) => (
+                              <div class="flex flex-col">
+                                <Show when={hunk.header.startsWith("@@")}>
+                                  <div class="px-3 py-0.5 flex items-center justify-between gap-2 bg-surface-2/40">
+                                    <span class="text-subtle truncate">{hunk.header}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (battenStore.state.activeThreadId) {
+                                          void battenStore.handleRevertDiffHunk(
+                                            battenStore.state.activeThreadId,
+                                            file.filePath,
+                                            hunk.rawLines.join("\n"),
+                                          );
+                                        }
+                                      }}
+                                      class="text-[10.5px] font-sans font-medium text-muted hover:text-bad shrink-0 transition-colors"
+                                    >
+                                      Revert hunk
+                                    </button>
+                                  </div>
+                                </Show>
+                                <For each={hunk.rawLines.filter((line) => !line.startsWith("@@"))}>
+                                  {(line, lineOffset) => {
+                                    const isAdd = line.startsWith("+");
+                                    const isDel = line.startsWith("-");
+                                    const displayLineNumber = () => hunk.startLine + lineOffset();
+                                    const isCommentingHere = () => {
+                                      const target = commentTarget();
+                                      return Boolean(
+                                        target &&
+                                          target.filePath === file.filePath &&
+                                          target.lineNumber === displayLineNumber(),
+                                      );
+                                    };
+                                    return (
+                                      <>
+                                        <div
+                                          role="button"
+                                          tabIndex={0}
+                                          title="Click to add inline comment to composer"
+                                          onClick={() => {
+                                            setCommentTarget({
+                                              filePath: file.filePath,
+                                              lineNumber: displayLineNumber(),
+                                              codeLine: line,
+                                            });
+                                            setCommentDraft("");
+                                          }}
+                                          onKeyDown={(event) => {
+                                            if (event.key === "Enter") {
+                                              setCommentTarget({
+                                                filePath: file.filePath,
+                                                lineNumber: displayLineNumber(),
+                                                codeLine: line,
+                                              });
+                                              setCommentDraft("");
+                                            }
+                                          }}
+                                          class={`px-3 whitespace-pre-wrap break-words cursor-pointer hover:brightness-95 ${
+                                            isAdd
+                                              ? "bg-ok/[0.08] text-fg"
+                                              : isDel
+                                                ? "bg-bad/[0.08] text-bad"
+                                                : "text-muted"
+                                          }`}
+                                        >
+                                          {line || " "}
+                                        </div>
+                                        <Show when={isCommentingHere()}>
+                                          <form
+                                            onSubmit={(event) => {
+                                              event.preventDefault();
+                                              const note = commentDraft().trim();
+                                              if (!note) {
+                                                return;
+                                              }
+                                              battenStore.addDiffComment({
+                                                filePath: file.filePath,
+                                                lineNumber: displayLineNumber(),
+                                                codeLine: line,
+                                                comment: note,
+                                              });
+                                              setCommentTarget(null);
+                                              setCommentDraft("");
+                                            }}
+                                            class="px-3 py-1.5 bg-surface flex items-center gap-1.5 font-sans"
+                                          >
+                                            <input
+                                              type="text"
+                                              value={commentDraft()}
+                                              onInput={(event) => setCommentDraft(event.currentTarget.value)}
+                                              placeholder={`Comment on line ${displayLineNumber()}...`}
+                                              class="flex-1 min-w-0 h-6 rounded-control border border-line bg-surface-2/50 px-2 text-[11px] text-fg outline-none focus:border-fg/40"
+                                            />
+                                            <button
+                                              type="submit"
+                                              disabled={!commentDraft().trim()}
+                                              class="h-6 px-2 rounded-pill bg-action text-action-fg text-[10.5px] font-medium disabled:opacity-40"
+                                            >
+                                              Add
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setCommentTarget(null)}
+                                              class="h-6 px-2 rounded-pill bg-surface-2 text-muted text-[10.5px]"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </form>
+                                        </Show>
+                                      </>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            )}
                           </For>
                         </div>
                       </Show>

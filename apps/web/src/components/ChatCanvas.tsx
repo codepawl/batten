@@ -1893,6 +1893,21 @@ export function ChatCanvas() {
               >
                 <RetryIcon class="w-3.5 h-3.5" />
               </button>
+              <button
+                type="button"
+                aria-label="Undo turn"
+                title="Undo turn (restore files & prompt)"
+                onClick={() => {
+                  const threadId = battenStore.state.activeThreadId;
+                  const targetUser = findPrecedingUserNode();
+                  if (threadId && targetUser) {
+                    void battenStore.handleTimeTravelUndo(threadId, targetUser.id);
+                  }
+                }}
+                class="w-6 h-6 rounded-control hover:bg-surface-2 hover:text-fg flex items-center justify-center transition-colors"
+              >
+                <UndoIcon class="w-3.5 h-3.5" />
+              </button>
               <div class="relative inline-flex items-center">
                 <button
                   ref={(node) => {

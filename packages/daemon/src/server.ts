@@ -29,21 +29,26 @@ import {
 import {
   AutoApprovalEngine,
   buildContextBridgePacket,
+  buildDeterministicCompactionCheckpoint,
   buildImmutableTier0Prompt,
   buildToolOverrideEnv,
   buildTurnReminder,
+  captureTurnSnapshot,
   checkMcpDrift,
   collectLiveDiff,
   collectProviderQuotas,
+  commitWorkspaceChanges,
   DEFAULT_CRITIC_OPTIONS,
   deleteCanonicalMcpServer,
   deleteUserProviderProfile,
   detectDefaultVerifyChecks,
   detectGitRepoRoot,
   discoverOpenAiModels,
+  estimateNodesTokens,
   findCuratedJudgeModel,
   forkThreadWithBridge,
   formatAlwaysAllowRuleLabel,
+  getGitShipStatus,
   getWebSearchConfiguredKeys,
   GUARD_RULE_CATALOG,
   importExternalMcpServers,
@@ -56,13 +61,17 @@ import {
   loadSecretEnvFile,
   LocalSafetyJudgeManager,
   measureContextBudget,
+  parseSkepticJson,
+  planContextCompaction,
+  pushAndCreatePullRequest,
   readOptInRepoInstructions,
   resolveActiveWebSearchProvider,
   resolveConfiguredShellArgs,
   resolveConfiguredShellPrefix,
   resolveExecutablePath,
   resolveToolPath,
-  parseSkepticJson,
+  restoreTurnSnapshot,
+  revertDiffHunk,
   runCrossVendorCritic,
   runReplayFork,
   runVerifiedGoal,
@@ -70,7 +79,9 @@ import {
   saveSecretEnvKey,
   saveUserProviderProfile,
   setCanonicalMcpServerEnabled,
+  shouldTriggerBackgroundCompaction,
   SqliteSessionStore,
+  suggestCommitMessage,
   syncMcpTargets,
   TraceBus,
   TurnReceiptCollector,
@@ -276,6 +287,32 @@ const RunGoalBodySchema = z.object({
 
 const AnswerQuestionBodySchema = z.object({
   answer: z.string(),
+});
+
+const RevertDiffHunkBodySchema = z.object({
+  filePath: z.string().min(1),
+  hunkPatch: z.string().min(1),
+});
+
+const GitCommitBodySchema = z.object({
+  message: z.string().min(1),
+  files: z.array(z.string().min(1)).optional(),
+});
+
+const GitPrBodySchema = z.object({
+  title: z.string().optional(),
+  body: z.string().optional(),
+  draft: z.boolean().optional(),
+  baseBranch: z.string().optional(),
+  createPr: z.boolean().optional(),
+});
+
+const TimeTravelUndoBodySchema = z.object({
+  targetUserNodeId: z.string().min(1).optional(),
+});
+
+const CompactThreadBodySchema = z.object({
+  keepRecentTokens: z.number().int().min(1_000).max(100_000).optional(),
 });
 
 const PatchProjectConfigBodySchema = z.object({
@@ -1890,6 +1927,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const activeTurns = new Set<string>();
   const activeGoalControllers = new Map<string, AbortController>();
   const activeGoalPromises = new Map<string, Promise<void>>();
+  const activeCompactions = new Set<string>();
   const pendingQuestions = new Map<
     string,
     { request: AskUserRequest; resolve: (answer: string) => void }
@@ -4773,8 +4811,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         };
 
         const projectConfig = store.getProjectConfig(resolve(thread.workingDirectory));
+        const latestCompactionNode = [...existingBranchNodes]
+          .reverse()
+          .find((node) => node.kind === "compaction_checkpoint");
+        const compactionSummary =
+          latestCompactionNode && typeof latestCompactionNode.payload["summary"] === "string"
+            ? `[Compacted context checkpoint]\n${latestCompactionNode.payload["summary"]}`
+            : "";
         const combinedUserSystemPrompt = [
           projectConfig?.instructions?.trim() ?? "",
+          compactionSummary,
           bodyResult.data.systemPromptAppend?.trim() ?? "",
         ]
           .filter((entry) => entry.length > 0)
@@ -4785,6 +4831,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           projectConfig?.defaultMode ??
           (currentSettings.defaultMode !== "auto" ? currentSettings.defaultMode : undefined);
         const turnStartedAt = performance.now();
+        const preSnapshot = captureTurnSnapshot(thread.workingDirectory, threadId);
+        const initialCheckpoint = store.createTurnCheckpoint({
+          threadId,
+          branchId,
+          turnId: `pending-${userNode.id}`,
+          userNodeId: userNode.id,
+          preSnapshotRef: preSnapshot?.ref ?? null,
+          promptText: bodyResult.data.prompt,
+        });
         const turnPromise = instance
           .startTurn(
             {
@@ -5126,6 +5181,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             } else if (finalStatus === "cancelled") {
               store.reconcileInterruptedTurns("user_stopped", threadId);
             }
+            const postSnapshot = captureTurnSnapshot(thread.workingDirectory, threadId);
+            store.completeTurnCheckpoint(initialCheckpoint.id, {
+              assistantNodeId: lastAssistantNodeId,
+              postSnapshotRef: postSnapshot?.ref ?? null,
+            });
           })
           .finally(() => {
             instanceLastActiveAt.set(
@@ -5134,6 +5194,58 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             );
             activeTurns.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
+            if (
+              finalStatus === "completed" &&
+              currentSettings.autoCompactEnabled &&
+              !activeCompactions.has(threadId)
+            ) {
+              const contextWindow = 128_000;
+              const currentNodes = store.getBranchNodes(threadId, branchId);
+              const usedTokens = estimateNodesTokens(currentNodes);
+              if (
+                shouldTriggerBackgroundCompaction(
+                  usedTokens,
+                  contextWindow,
+                  currentSettings.compactThresholdRatio,
+                )
+              ) {
+                activeCompactions.add(threadId);
+                void (async () => {
+                  try {
+                    const plan = planContextCompaction(currentNodes);
+                    if (plan.shouldCompact) {
+                      const checkpoint = buildDeterministicCompactionCheckpoint(plan.olderNodes, {
+                        tokensBefore: plan.tokensBefore,
+                        modelUsed: currentSettings.compactionModel,
+                      });
+                      const compactedNode = store.appendNode({
+                        threadId,
+                        branchId,
+                        kind: "compaction_checkpoint",
+                        profileId: bodyResult.data.profileId,
+                        model: currentSettings.compactionModel ?? bodyResult.data.model ?? null,
+                        searchText: checkpoint.goal,
+                        payload: {
+                          ...(checkpoint as unknown as Record<string, unknown>),
+                          background: true,
+                        },
+                      });
+                      broadcast({
+                        type: "context_compacted",
+                        threadId,
+                        branchId,
+                        nodeId: compactedNode.id,
+                        summary: checkpoint.summary,
+                        tokensBefore: checkpoint.tokensBefore,
+                        tokensAfter: checkpoint.tokensAfter,
+                      });
+                    }
+                  } finally {
+                    activeCompactions.delete(threadId);
+                  }
+                })();
+              }
+            }
             if (
               finalStatus === "completed" &&
               mutatedFilesInTurn &&
@@ -5252,6 +5364,216 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           },
           202,
         );
+      }
+
+      const gitStatusMatch = /^\/api\/threads\/([^/]+)\/git\/status$/.exec(pathname);
+      if (gitStatusMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(gitStatusMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const status = getGitShipStatus(thread.workingDirectory);
+        const suggestedMessage = status.isGitRepo
+          ? suggestCommitMessage(thread.workingDirectory)
+          : "";
+        return reply({ ...status, suggestedMessage });
+      }
+
+      const revertHunkMatch = /^\/api\/threads\/([^/]+)\/diff\/revert-hunk$/.exec(pathname);
+      if (revertHunkMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(revertHunkMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, RevertDiffHunkBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const outcome = revertDiffHunk(
+          thread.workingDirectory,
+          bodyResult.data.filePath,
+          bodyResult.data.hunkPatch,
+        );
+        if (!outcome.reverted) {
+          return reply({ error: outcome.message }, 400);
+        }
+        broadcast({ type: "workspace_updated", threadId, action: "hunk_reverted" });
+        return reply({ ok: true, message: outcome.message });
+      }
+
+      const gitCommitMatch = /^\/api\/threads\/([^/]+)\/git\/commit$/.exec(pathname);
+      if (gitCommitMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(gitCommitMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, GitCommitBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const result = commitWorkspaceChanges(thread.workingDirectory, bodyResult.data);
+          broadcast({ type: "workspace_updated", threadId, action: "committed" });
+          return reply(result);
+        } catch (commitError) {
+          return reply(
+            { error: commitError instanceof Error ? commitError.message : String(commitError) },
+            400,
+          );
+        }
+      }
+
+      const gitPrMatch = /^\/api\/threads\/([^/]+)\/git\/pr$/.exec(pathname);
+      if (gitPrMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(gitPrMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, GitPrBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const result = pushAndCreatePullRequest(thread.workingDirectory, bodyResult.data);
+        if (!result.pushed) {
+          return reply({ error: result.error ?? "Push failed", ...result }, 400);
+        }
+        broadcast({ type: "workspace_updated", threadId, action: "pushed" });
+        return reply(result);
+      }
+
+      const timeTravelUndoMatch = /^\/api\/threads\/([^/]+)\/time-travel\/undo$/.exec(pathname);
+      if (timeTravelUndoMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(timeTravelUndoMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, TimeTravelUndoBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const undone = store.undoLatestTurnCheckpoint(
+          threadId,
+          thread.activeBranchId,
+          bodyResult.data.targetUserNodeId,
+        );
+        if (!undone) {
+          return reply({ error: "nothing_to_undo" }, 404);
+        }
+        let filesRestored = false;
+        if (undone.checkpoint.preSnapshotRef) {
+          const restoreResult = restoreTurnSnapshot(
+            thread.workingDirectory,
+            undone.checkpoint.preSnapshotRef,
+          );
+          filesRestored = restoreResult.restored;
+        }
+        const nodes = store.getBranchNodes(threadId, thread.activeBranchId);
+        broadcast({
+          type: "branch_truncated",
+          threadId,
+          branchId: thread.activeBranchId,
+          nodes,
+        });
+        broadcast({ type: "workspace_updated", threadId, action: "time_travel_undo" });
+        return reply({
+          ok: true,
+          checkpointId: undone.checkpoint.id,
+          promptText: undone.checkpoint.promptText,
+          undoneCount: undone.undoneCount,
+          filesRestored,
+          nodes,
+        });
+      }
+
+      const timeTravelRedoMatch = /^\/api\/threads\/([^/]+)\/time-travel\/redo$/.exec(pathname);
+      if (timeTravelRedoMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(timeTravelRedoMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const redone = store.redoLatestTurnCheckpoint(threadId, thread.activeBranchId);
+        if (!redone) {
+          return reply({ error: "nothing_to_redo" }, 404);
+        }
+        let filesRestored = false;
+        if (redone.checkpoint.postSnapshotRef) {
+          const restoreResult = restoreTurnSnapshot(
+            thread.workingDirectory,
+            redone.checkpoint.postSnapshotRef,
+          );
+          filesRestored = restoreResult.restored;
+        }
+        const nodes = store.getBranchNodes(threadId, thread.activeBranchId);
+        broadcast({
+          type: "branch_truncated",
+          threadId,
+          branchId: thread.activeBranchId,
+          nodes,
+        });
+        broadcast({ type: "workspace_updated", threadId, action: "time_travel_redo" });
+        return reply({
+          ok: true,
+          checkpointId: redone.checkpoint.id,
+          restoredCount: redone.restoredCount,
+          filesRestored,
+          nodes,
+        });
+      }
+
+      const compactMatch = /^\/api\/threads\/([^/]+)\/compact$/.exec(pathname);
+      if (compactMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(compactMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, CompactThreadBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const branchId = thread.activeBranchId;
+        const currentNodes = store.getBranchNodes(threadId, branchId);
+        const plan = planContextCompaction(currentNodes, {
+          keepRecentTokens: bodyResult.data.keepRecentTokens,
+          minOlderNodes: 2,
+        });
+        if (!plan.shouldCompact) {
+          return reply({ ok: true, compacted: false, reason: "Nothing to compact yet." });
+        }
+        const checkpoint = buildDeterministicCompactionCheckpoint(plan.olderNodes, {
+          tokensBefore: plan.tokensBefore,
+          modelUsed: currentSettings.compactionModel,
+        });
+        const node = store.appendNode({
+          threadId,
+          branchId,
+          kind: "compaction_checkpoint",
+          profileId: currentSettings.defaultProfileId,
+          model: currentSettings.compactionModel,
+          searchText: checkpoint.goal,
+          payload: checkpoint as unknown as Record<string, unknown>,
+        });
+        broadcast({
+          type: "context_compacted",
+          threadId,
+          branchId,
+          nodeId: node.id,
+          summary: checkpoint.summary,
+          tokensBefore: checkpoint.tokensBefore,
+          tokensAfter: checkpoint.tokensAfter,
+        });
+        return reply({
+          ok: true,
+          compacted: true,
+          node,
+          checkpoint,
+        });
       }
 
       const answerQuestionMatch = /^\/api\/threads\/([^/]+)\/questions\/([^/]+)\/answer$/.exec(pathname);
@@ -5468,16 +5790,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               }
             },
             captureSnapshot: async (dir) => {
-              const snapshotId = `snap-${randomUUID().slice(0, 8)}`;
-              try {
-                snapshots.set(snapshotId, collectLiveDiff(dir).files.map((file) => file.filePath).join("\n"));
-              } catch {
-                snapshots.set(snapshotId, "");
+              const snap = captureTurnSnapshot(dir, threadId);
+              if (snap) {
+                snapshots.set(snap.ref, snap.ref);
+                return snap.ref;
               }
-              return snapshotId;
+              return `snap-${randomUUID().slice(0, 8)}`;
             },
-            rollbackSnapshot: async () => {
-              // Lightweight fallback; full turn snapshot restore lands in Phase 2.2.
+            rollbackSnapshot: async (dir, snapshotId) => {
+              if (snapshotId.startsWith("git-tree:")) {
+                restoreTurnSnapshot(dir, snapshotId);
+              }
             },
             runSkeptic: async (skepticInput) => {
               if (abortController.signal.aborted) {

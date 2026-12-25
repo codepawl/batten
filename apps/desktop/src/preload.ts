@@ -9,6 +9,7 @@ const WINDOW_IS_MAXIMIZED_CHANNEL = "batten:window-is-maximized";
 const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
 const SET_ZOOM_FACTOR_CHANNEL = "batten:set-zoom-factor";
+const SET_PREVENT_SLEEP_CHANNEL = "batten:set-prevent-sleep";
 
 contextBridge.exposeInMainWorld("battenDesktop", {
   isDesktop: true,
@@ -57,5 +58,8 @@ contextBridge.exposeInMainWorld("battenDesktop", {
   },
   setZoomFactor(factor: number): Promise<void> {
     return ipcRenderer.invoke(SET_ZOOM_FACTOR_CHANNEL, factor) as Promise<void>;
+  },
+  setPreventSleep(enabled: boolean): Promise<boolean> {
+    return ipcRenderer.invoke(SET_PREVENT_SLEEP_CHANNEL, enabled) as Promise<boolean>;
   },
 });
