@@ -1,4 +1,9 @@
-import type { FollowUpBehavior, ShortcutActionId } from "@batten/protocol";
+import {
+  clampEffortToSupported,
+  resolveModelSupportedEfforts,
+  type FollowUpBehavior,
+  type ShortcutActionId,
+} from "@batten/protocol";
 import { createRoot } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { playAgentSound } from "../lib/agent-sounds";
@@ -20,6 +25,16 @@ import {
 } from "../lib/ui-zoom";
 import { reorderIdList, type DropInsertPosition } from "../lib/sidebar-list";
 import { readCachedUsageReport, writeCachedUsageReport } from "../lib/quota-indicator";
+import {
+  loadLastGlobalModel,
+  loadRecentModels,
+  pushRecentModel,
+  resolveThreadModelSelection,
+  saveLastGlobalModel,
+  saveRecentModels,
+  type RecentModelEntry,
+  type SessionModelChoice,
+} from "../lib/session-model";
 import {
   clampStoredPanelWidth,
   LEFT_PANEL,
@@ -222,6 +237,7 @@ export interface BattenState {
   selectedModel: string;
   selectedEffort: ReasoningEffort;
   selectedMode: ExecutionMode;
+  recentModels: RecentModelEntry[];
   newThreadDirectory: string;
   newThreadWorkspaceMode: "default" | "auto-worktree";
   newThreadProjectInfo: ProjectInspection | null;
@@ -479,6 +495,7 @@ function createBattenStore() {
     selectedModel: "",
     selectedEffort: "medium",
     selectedMode: "auto",
+    recentModels: loadRecentModels(),
     newThreadDirectory: "",
     newThreadWorkspaceMode: "default",
     newThreadProjectInfo: null,
@@ -582,6 +599,102 @@ function createBattenStore() {
   let activeThreadLoadId = 0;
   let activeDiffLoadId = 0;
   let activeTracesLoadId = 0;
+  let lastGlobalSelection: SessionModelChoice | null = loadLastGlobalModel();
+  let pendingThreadModelRestoreId: string | null = null;
+
+  const applySelectionLocally = (choice: SessionModelChoice): void => {
+    setState("selectedProfileId", choice.profileId);
+    setState("selectedModel", choice.model);
+    setState("selectedEffort", choice.effort);
+  };
+
+  const recordRecentSelection = (choice: SessionModelChoice): void => {
+    lastGlobalSelection = choice;
+    saveLastGlobalModel(choice);
+    const nextRecent = pushRecentModel(state.recentModels, choice);
+    setState("recentModels", nextRecent);
+    saveRecentModels(nextRecent);
+  };
+
+  const updateLocalThreadModelFields = (
+    threadId: string,
+    profileId: string,
+    model: string,
+    effort: ReasoningEffort,
+  ): void => {
+    setState(
+      produce((draft) => {
+        const target = draft.threads.find((entry) => entry.id === threadId);
+        if (!target) {
+          return;
+        }
+        const pairChanged =
+          Boolean(target.lastProfileId) &&
+          (target.lastProfileId !== profileId || (target.lastModel ?? "") !== model);
+        if (pairChanged) {
+          target.previousProfileId = target.lastProfileId ?? null;
+          target.previousModel = target.lastModel ?? null;
+          target.previousEffort = target.lastEffort ?? null;
+        }
+        target.lastProfileId = profileId;
+        target.lastModel = model;
+        target.lastEffort = effort;
+      }),
+    );
+  };
+
+  const selectSessionModel = (
+    profileId: string,
+    model: string,
+    effort?: ReasoningEffort,
+  ): void => {
+    const profile = (state.providers?.profiles ?? []).find((entry) => entry.id === profileId);
+    const supported = profile ? resolveModelSupportedEfforts(profile, model) : [];
+    const nextEffort =
+      clampEffortToSupported(effort ?? state.selectedEffort, supported) ??
+      profile?.defaultEffort ??
+      state.selectedEffort;
+    const choice: SessionModelChoice = {
+      profileId,
+      model,
+      effort: nextEffort,
+    };
+    applySelectionLocally(choice);
+    recordRecentSelection(choice);
+    if (state.activeThreadId) {
+      const threadId = state.activeThreadId;
+      updateLocalThreadModelFields(threadId, profileId, model, nextEffort);
+      void patchThread(threadId, {
+        lastProfileId: profileId,
+        lastModel: model,
+        lastEffort: nextEffort,
+      }).catch(() => {
+        // Ignore transient persistence errors; turn start also records selection server-side.
+      });
+    }
+  };
+
+  const selectSessionEffort = (effort: ReasoningEffort): void => {
+    const profileId = state.selectedProfileId;
+    const model = state.selectedModel;
+    setState("selectedEffort", effort);
+    if (!profileId) {
+      return;
+    }
+    const choice: SessionModelChoice = { profileId, model, effort };
+    recordRecentSelection(choice);
+    if (state.activeThreadId) {
+      const threadId = state.activeThreadId;
+      updateLocalThreadModelFields(threadId, profileId, model, effort);
+      void patchThread(threadId, {
+        lastProfileId: profileId,
+        lastModel: model,
+        lastEffort: effort,
+      }).catch(() => {
+        // Ignore transient persistence errors.
+      });
+    }
+  };
 
   const safeSessionStorage = (): Storage | null =>
     typeof sessionStorage !== "undefined" ? sessionStorage : null;
@@ -808,6 +921,22 @@ function createBattenStore() {
   };
 
   const pickDefaultProvider = (catalog: ProviderCatalogResponse, settings: AppSettings): void => {
+    if (state.activeThreadId && pendingThreadModelRestoreId === state.activeThreadId) {
+      const pendingThread =
+        state.threads.find((entry) => entry.id === state.activeThreadId) ?? null;
+      const restored = resolveThreadModelSelection({
+        thread: pendingThread,
+        nodes: state.nodes,
+        profiles: catalog.profiles,
+        fallbackEffort: settings.defaultEffort ?? state.selectedEffort,
+      });
+      if (restored) {
+        applySelectionLocally(restored);
+        pendingThreadModelRestoreId = null;
+        return;
+      }
+      pendingThreadModelRestoreId = null;
+    }
     const ready = catalog.statuses.filter((entry) => entry.ready);
     const chosen =
       ready.find((entry) => entry.profile.id === settings.defaultProfileId)?.profile ??
@@ -818,9 +947,28 @@ function createBattenStore() {
       return;
     }
     if (!state.selectedProfileId || !catalog.profiles.some((profile) => profile.id === state.selectedProfileId)) {
-      setState("selectedProfileId", chosen.id);
-      setState("selectedModel", settings.defaultModel ?? chosen.defaultModel ?? "");
-      setState("selectedEffort", settings.defaultEffort ?? chosen.defaultEffort ?? "medium");
+      if (
+        lastGlobalSelection &&
+        catalog.profiles.some((profile) => profile.id === lastGlobalSelection!.profileId)
+      ) {
+        const profile = catalog.profiles.find(
+          (entry) => entry.id === lastGlobalSelection!.profileId,
+        )!;
+        const model = lastGlobalSelection.model || profile.defaultModel || "";
+        const effort =
+          clampEffortToSupported(
+            lastGlobalSelection.effort,
+            resolveModelSupportedEfforts(profile, model),
+          ) ??
+          profile.defaultEffort ??
+          settings.defaultEffort ??
+          "medium";
+        applySelectionLocally({ profileId: profile.id, model, effort });
+      } else {
+        setState("selectedProfileId", chosen.id);
+        setState("selectedModel", settings.defaultModel ?? chosen.defaultModel ?? "");
+        setState("selectedEffort", settings.defaultEffort ?? chosen.defaultEffort ?? "medium");
+      }
       setState("selectedMode", settings.defaultMode ?? chosen.defaultMode ?? "auto");
     }
   };
@@ -1550,6 +1698,25 @@ function createBattenStore() {
     setState("activeThreadId", threadId);
     setState("activeBranchId", branchId ?? null);
     const requestId = ++activeThreadLoadId;
+    const loadedProfiles = state.providers?.profiles ?? [];
+    if (previousThreadId !== threadId) {
+      if (loadedProfiles.length > 0) {
+        const restored = resolveThreadModelSelection({
+          thread: targetThread ?? null,
+          nodes: [],
+          profiles: loadedProfiles,
+          fallbackEffort: state.selectedEffort,
+        });
+        if (restored) {
+          applySelectionLocally(restored);
+          pendingThreadModelRestoreId = null;
+        } else {
+          pendingThreadModelRestoreId = null;
+        }
+      } else {
+        pendingThreadModelRestoreId = threadId;
+      }
+    }
     if (previousThreadId !== threadId) {
       setState("nodes", []);
       setState("liveDiff", null);
@@ -1608,6 +1775,30 @@ function createBattenStore() {
       setState("nodes", nodeRes.nodes);
       extractLatestReports(nodeRes.nodes, previousThreadId === threadId);
       setState("pendingApprovals", approvalsRes.approvals);
+      const currentThreadRecord =
+        state.threads.find((entry) => entry.id === threadId) ?? targetThread ?? null;
+      const profilesAfterLoad = state.providers?.profiles ?? [];
+      if (
+        previousThreadId !== threadId &&
+        !currentThreadRecord?.lastProfileId &&
+        profilesAfterLoad.length > 0
+      ) {
+        const fallbackChoice = resolveThreadModelSelection({
+          thread: currentThreadRecord,
+          nodes: nodeRes.nodes,
+          profiles: profilesAfterLoad,
+          fallbackEffort: state.selectedEffort,
+        });
+        if (fallbackChoice) {
+          applySelectionLocally(fallbackChoice);
+          updateLocalThreadModelFields(
+            threadId,
+            fallbackChoice.profileId,
+            fallbackChoice.model,
+            fallbackChoice.effort,
+          );
+        }
+      }
     } catch (error) {
       if (requestId === activeThreadLoadId) {
         showToast(error instanceof Error ? error.message : "Failed to load thread");
@@ -1645,6 +1836,13 @@ function createBattenStore() {
       void selectNewThreadProject(targetDirectory);
     } else {
       setState("newThreadDirectory", state.settings.defaultWorkingDirectory ?? "");
+      const profiles = state.providers?.profiles ?? [];
+      if (
+        lastGlobalSelection &&
+        profiles.some((entry) => entry.id === lastGlobalSelection!.profileId)
+      ) {
+        applySelectionLocally(lastGlobalSelection);
+      }
     }
     pushHistory({ view: "new-thread", threadId: null, settingsTab: state.settingsTab });
   };
@@ -2587,6 +2785,9 @@ function createBattenStore() {
         const title = promptText.slice(0, 64);
         const created = await createThread({
           title,
+          lastProfileId: state.selectedProfileId,
+          lastModel: state.selectedModel || undefined,
+          lastEffort: state.selectedEffort,
           ...(targetDir
             ? {
                 workingDirectory: targetDir,
@@ -2730,6 +2931,17 @@ function createBattenStore() {
       compactedCount: 0,
     });
     localSubmittingThreadIds.add(threadId);
+    recordRecentSelection({
+      profileId: state.selectedProfileId,
+      model: state.selectedModel,
+      effort: state.selectedEffort,
+    });
+    updateLocalThreadModelFields(
+      threadId,
+      state.selectedProfileId,
+      state.selectedModel,
+      state.selectedEffort,
+    );
     try {
       await startTurn(threadId, {
         profileId: state.selectedProfileId,
@@ -3563,6 +3775,8 @@ function createBattenStore() {
     refreshWebSearchStatus,
     openThread,
     openNewThread,
+    selectSessionModel,
+    selectSessionEffort,
     openSettings,
     navigateHistory,
     submitPrompt,

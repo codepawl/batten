@@ -48,4 +48,73 @@ describe("streaming-inline parser", () => {
       "blockquote",
     ]);
   });
+
+  test("suppresses lone pipe prefix and promotes partial header immediately to table", () => {
+    expect(parseStreamingTailStructure("|")).toEqual([]);
+    expect(parseStreamingTailStructure("| |")).toEqual([]);
+
+    const partialHeader = parseStreamingTailStructure("| Model | Speed");
+    expect(partialHeader).toEqual([
+      {
+        kind: "table",
+        headers: ["Model", "Speed"],
+        alignments: [null, null],
+        rows: [],
+      },
+    ]);
+  });
+
+  test("swallows partial separator dashes without rendering raw pipes or dashes", () => {
+    const partialSep = parseStreamingTailStructure("| Model | Speed |\n| --- | --");
+    expect(partialSep).toEqual([
+      {
+        kind: "table",
+        headers: ["Model", "Speed"],
+        alignments: [null, null],
+        rows: [],
+      },
+    ]);
+  });
+
+  test("parses full aligned GFM table, pads mid-stream rows, and preserves escaped/code pipes", () => {
+    const sample = [
+      "| Model | Align | Score |",
+      "| :--- | :---: | ---: |",
+      "| **Gemini** | `a | b` | 99 |",
+      "| Escaped \\| pipe | Fas",
+      "|",
+    ].join("\n");
+    const sections = parseStreamingTailStructure(sample);
+    expect(sections).toEqual([
+      {
+        kind: "table",
+        headers: ["Model", "Align", "Score"],
+        alignments: ["left", "center", "right"],
+        rows: [
+          ["**Gemini**", "`a | b`", "99"],
+          ["Escaped | pipe", "Fas", ""],
+        ],
+      },
+    ]);
+  });
+
+  test("handles non-leading-pipe tables, hr lines, and keeps plain prose with pipe intact", () => {
+    const noLeadingPipe = parseStreamingTailStructure("Col A | Col B\n--- | ---\n1 | 2");
+    expect(noLeadingPipe).toEqual([
+      {
+        kind: "table",
+        headers: ["Col A", "Col B"],
+        alignments: [null, null],
+        rows: [["1", "2"]],
+      },
+    ]);
+
+    const proseWithPipe = parseStreamingTailStructure("Use foo | bar in shell commands");
+    expect(proseWithPipe).toEqual([
+      { kind: "paragraph", text: "Use foo | bar in shell commands" },
+    ]);
+
+    const withHr = parseStreamingTailStructure("# Heading\n---");
+    expect(withHr.map((section) => section.kind)).toEqual(["heading", "hr"]);
+  });
 });

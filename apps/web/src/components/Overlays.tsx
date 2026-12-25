@@ -22,6 +22,7 @@ import {
   resolveProviderQuotaSummary,
   type QuotaTone,
 } from "../lib/quota-indicator";
+import { resolveThreadPreviousModel } from "../lib/session-model";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
@@ -548,7 +549,7 @@ export function ModelEffortPopover(props: {
       triggerMaxBurst();
       maxBurstArmed = false;
     }
-    battenStore.setState("selectedEffort", nextEffort);
+    battenStore.selectSessionEffort(nextEffort);
   };
 
   const handleEffortIndex = (indexValue: number) => {
@@ -607,17 +608,68 @@ export function ModelEffortPopover(props: {
     model: string;
     supportedEfforts: ReasoningEffort[];
   }) => {
-    battenStore.setState("selectedProfileId", choice.profileId);
-    battenStore.setState("selectedModel", choice.model);
     const clampedEffort = clampEffortToSupported(
       battenStore.state.selectedEffort,
       choice.supportedEfforts,
     );
-    if (clampedEffort) {
-      battenStore.setState("selectedEffort", clampedEffort);
-    }
+    battenStore.selectSessionModel(choice.profileId, choice.model, clampedEffort ?? undefined);
     setPanel("main");
   };
+
+  const quickSwitchModels = createMemo(() => {
+    if (
+      modelQuery().trim().length > 0 ||
+      selectedProviderFilter() !== "all" ||
+      filterReasoning() ||
+      filterImages() ||
+      filterLocal()
+    ) {
+      return [];
+    }
+    const choices = modelChoices();
+    const byKey = new Map(choices.map((entry) => [entry.key, entry]));
+    const currentKey = `${battenStore.state.selectedProfileId}:${battenStore.state.selectedModel}`;
+    const results: Array<(typeof choices)[number] & { label: string }> = [];
+    const seen = new Set<string>([currentKey]);
+
+    const activeThread = battenStore.state.activeThreadId
+      ? battenStore.state.threads.find((entry) => entry.id === battenStore.state.activeThreadId) ?? null
+      : null;
+    const profiles = battenStore.state.providers?.profiles ?? [];
+    const previousRef = resolveThreadPreviousModel({
+      thread: activeThread,
+      nodes: battenStore.state.nodes,
+      profiles,
+      currentProfileId: battenStore.state.selectedProfileId,
+      currentModel: battenStore.state.selectedModel,
+    });
+    if (previousRef) {
+      const prevKey = `${previousRef.profileId}:${previousRef.model}`;
+      const prevChoice = byKey.get(prevKey);
+      if (prevChoice && !seen.has(prevKey)) {
+        seen.add(prevKey);
+        results.push({ ...prevChoice, label: "Previous" });
+      }
+    }
+
+    for (const recent of battenStore.state.recentModels) {
+      if (results.length >= 3) {
+        break;
+      }
+      const key = `${recent.profileId}:${recent.model}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      const choice = byKey.get(key);
+      if (!choice) {
+        continue;
+      }
+      seen.add(key);
+      results.push({ ...choice, label: choice.providerName });
+    }
+
+    return results;
+  });
 
   const renderPermissionIcon = (mode: ExecutionMode) => (
     <>
@@ -1157,6 +1209,36 @@ export function ModelEffortPopover(props: {
               }
             >
               <div ref={modelListRef} class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pt-0.5">
+                <Show when={quickSwitchModels().length > 0}>
+                  <div data-model-recent-group="true" class="flex flex-col gap-0.5 pb-1">
+                    <div class="px-2 py-1 text-[11px] font-medium text-subtle">
+                      Recent
+                    </div>
+                    <For each={quickSwitchModels()}>
+                      {(choice) => (
+                        <button
+                          type="button"
+                          data-recent-model={`${choice.profileId}:${choice.model}`}
+                          onClick={() => handleSelectModel(choice)}
+                          class="w-full px-2 py-1.5 rounded-control flex items-center justify-between gap-2 text-left text-fg hover:bg-surface-2 transition-colors"
+                        >
+                          <span class="flex items-center gap-2 min-w-0">
+                            <ProviderLogo
+                              profile={choice.profile}
+                              class="w-3.5 h-3.5 text-muted shrink-0"
+                            />
+                            <span class="text-[12.5px] truncate min-w-0">
+                              {choice.modelName}
+                            </span>
+                          </span>
+                          <span class="text-[11px] text-muted shrink-0">
+                            {choice.label}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
                 <For each={filteredModelGroups()}>
                   {(group) => (
                     <div data-provider-group={group.profileId} class="flex flex-col gap-0.5">

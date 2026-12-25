@@ -3095,4 +3095,98 @@ for (const entry of events) {
       rmSync(dataDirectory, { recursive: true, force: true });
     }
   });
+  test("persists per-thread model selection across create, patch, and turn start", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-thread-model-"));
+    const providerDir = join(tempRoot, "providers");
+    const workDir = join(tempRoot, "work");
+    const dataDir = join(tempRoot, "data");
+    mkdirSync(providerDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    const daemon = await startBattenDaemon({
+      port: 0,
+      dataDirectory: dataDir,
+      providerDirectories: [providerDir],
+      databasePath: ":memory:",
+      token: "model-test-token",
+    });
+    const headers = {
+      Authorization: "Bearer model-test-token",
+      "Content-Type": "application/json",
+    };
+
+    try {
+      const createRes = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "Model tracking",
+          workingDirectory: workDir,
+          lastProfileId: "antigravity",
+          lastModel: "gemini-helium",
+          lastEffort: "medium",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const createdJson = (await createRes.json()) as {
+        thread: {
+          id: string;
+          updatedAt: string;
+          lastProfileId: string | null;
+          lastModel: string | null;
+          lastEffort: string | null;
+          previousProfileId: string | null;
+          previousModel: string | null;
+          previousEffort: string | null;
+        };
+      };
+      expect(createdJson.thread.lastProfileId).toBe("antigravity");
+      expect(createdJson.thread.lastModel).toBe("gemini-helium");
+      expect(createdJson.thread.lastEffort).toBe("medium");
+      expect(createdJson.thread.previousProfileId).toBeNull();
+
+      const patchRes = await fetch(`${daemon.url}/api/threads/${createdJson.thread.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          lastProfileId: "codex",
+          lastModel: "gpt-6.3-astra",
+          lastEffort: "high",
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patchedJson = (await patchRes.json()) as {
+        thread: {
+          updatedAt: string;
+          lastProfileId: string | null;
+          lastModel: string | null;
+          lastEffort: string | null;
+          previousProfileId: string | null;
+          previousModel: string | null;
+          previousEffort: string | null;
+        };
+      };
+      expect(patchedJson.thread.lastProfileId).toBe("codex");
+      expect(patchedJson.thread.lastModel).toBe("gpt-6.3-astra");
+      expect(patchedJson.thread.lastEffort).toBe("high");
+      expect(patchedJson.thread.previousProfileId).toBe("antigravity");
+      expect(patchedJson.thread.previousModel).toBe("gemini-helium");
+      expect(patchedJson.thread.previousEffort).toBe("medium");
+      expect(patchedJson.thread.updatedAt).toBe(createdJson.thread.updatedAt);
+
+      const getRes = await fetch(`${daemon.url}/api/threads/${createdJson.thread.id}`, {
+        headers,
+      });
+      expect(getRes.status).toBe(200);
+      const fetchedJson = (await getRes.json()) as {
+        thread: { lastProfileId: string | null; previousProfileId: string | null };
+      };
+      expect(fetchedJson.thread.lastProfileId).toBe("codex");
+      expect(fetchedJson.thread.previousProfileId).toBe("antigravity");
+    } finally {
+      await daemon.close();
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
 });

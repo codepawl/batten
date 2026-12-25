@@ -22,6 +22,12 @@ export interface ThreadRecord {
   activeBranchId: string;
   pinned: boolean;
   archived: boolean;
+  lastProfileId?: string | null;
+  lastModel?: string | null;
+  lastEffort?: ReasoningEffort | null;
+  previousProfileId?: string | null;
+  previousModel?: string | null;
+  previousEffort?: ReasoningEffort | null;
   createdAt: string;
   updatedAt: string;
 }

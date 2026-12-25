@@ -137,6 +137,9 @@ const CreateThreadBodySchema = z.object({
   title: z.string().min(1),
   workingDirectory: z.string().trim().min(1).optional(),
   workspaceMode: WorkspaceModeSchema.optional(),
+  lastProfileId: z.string().min(1).optional(),
+  lastModel: z.string().optional(),
+  lastEffort: ReasoningEffortSchema.optional(),
 });
 
 const PatchThreadBodySchema = z.object({
@@ -144,6 +147,9 @@ const PatchThreadBodySchema = z.object({
   pinned: z.boolean().optional(),
   archived: z.boolean().optional(),
   workingDirectory: z.string().min(1).optional(),
+  lastProfileId: z.string().min(1).nullable().optional(),
+  lastModel: z.string().nullable().optional(),
+  lastEffort: ReasoningEffortSchema.nullable().optional(),
 });
 
 const PatchSettingsBodySchema = z.object({
@@ -3379,6 +3385,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           title: bodyResult.data.title,
           workingDirectory: lease.effectiveDirectory,
           workspaceMode: lease.mode,
+          lastProfileId: bodyResult.data.lastProfileId ?? null,
+          lastModel: bodyResult.data.lastModel ?? null,
+          lastEffort: bodyResult.data.lastEffort ?? null,
         });
         return reply({ thread, workspace: lease }, 201);
       }
@@ -4249,6 +4258,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 title: `${thread.title} (fork)`,
                 workingDirectory: lease.effectiveDirectory,
                 workspaceMode: lease.mode,
+                lastProfileId: bodyResult.data.targetProfileId ?? thread.lastProfileId,
+                lastModel:
+                  bodyResult.data.targetProfileId &&
+                  bodyResult.data.targetProfileId !== thread.lastProfileId
+                    ? null
+                    : thread.lastModel,
+                lastEffort: thread.lastEffort,
               });
               const nodeIdMap = new Map<string, string>();
               for (const sourceNode of slicedNodes) {
@@ -4477,6 +4493,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               400,
             );
           }
+        }
+
+        const updatedThreadModel = store.recordThreadModelSelection(threadId, {
+          profileId: bodyResult.data.profileId,
+          model: bodyResult.data.model ?? instance.profile.defaultModel ?? null,
+          effort: bodyResult.data.reasoningEffort ?? null,
+        });
+        if (updatedThreadModel) {
+          broadcast({ type: "thread_updated", thread: updatedThreadModel });
         }
 
         const waitForCompletion = requestUrl.searchParams.get("wait") === "true";

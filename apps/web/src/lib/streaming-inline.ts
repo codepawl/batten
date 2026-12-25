@@ -6,17 +6,25 @@ export type StreamingInlineRun =
   | { kind: "link"; label: string; href: string }
   | { kind: "math"; expression: string };
 
+export type TableColumnAlign = "left" | "center" | "right" | null;
+
 export type StreamingTailSection =
   | { kind: "heading"; level: 1 | 2 | 3; text: string }
   | { kind: "unordered_list"; items: string[] }
   | { kind: "ordered_list"; start: number; items: string[] }
   | { kind: "blockquote"; text: string }
+  | { kind: "table"; headers: string[]; alignments: TableColumnAlign[]; rows: string[][] }
+  | { kind: "hr" }
   | { kind: "paragraph"; text: string };
 
 const HEADING_LINE_RE = /^(#{1,3})\s+(.*)$/;
 const UNORDERED_ITEM_RE = /^\s*[-*+]\s+(.*)$/;
 const ORDERED_ITEM_RE = /^\s*(\d+)\.\s+(.*)$/;
 const BLOCKQUOTE_LINE_RE = /^\s*>\s?(.*)$/;
+const HR_LINE_RE = /^([-*_])(\s*\1){2,}$/;
+const PARTIAL_SEPARATOR_CHARS_RE = /^[|\-:\s]+$/;
+const PIPE_ONLY_LINE_RE = /^\|[\s|]*$/;
+const COMPLETE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 
 function isSafeLinkHref(rawHref: string): boolean {
   const trimmed = rawHref.trim().toLowerCase();
@@ -188,6 +196,133 @@ export function parseStreamingInlineRuns(text: string): StreamingInlineRun[] {
   return runs;
 }
 
+function hasUnescapedPipeOutsideCode(rawLine: string): boolean {
+  let inBackticks = 0;
+  for (let index = 0; index < rawLine.length; index += 1) {
+    const ch = rawLine[index]!;
+    if (ch === "`" && !isEscaped(rawLine, index)) {
+      let count = 0;
+      while (rawLine[index + count] === "`") {
+        count += 1;
+      }
+      if (inBackticks === 0) {
+        inBackticks = count;
+      } else if (inBackticks === count) {
+        inBackticks = 0;
+      }
+      index += count - 1;
+      continue;
+    }
+    if (inBackticks === 0 && ch === "|" && !isEscaped(rawLine, index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function splitTableCells(rawLine: string): string[] {
+  let trimmed = rawLine.trim();
+  if (trimmed.startsWith("|")) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed.endsWith("|") && !isEscaped(trimmed, trimmed.length - 1)) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let buffer = "";
+  let inBackticks = 0;
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const ch = trimmed[index]!;
+    if (ch === "`" && !isEscaped(trimmed, index)) {
+      let count = 0;
+      while (trimmed[index + count] === "`") {
+        count += 1;
+      }
+      if (inBackticks === 0) {
+        inBackticks = count;
+      } else if (inBackticks === count) {
+        inBackticks = 0;
+      }
+      buffer += trimmed.slice(index, index + count);
+      index += count - 1;
+      continue;
+    }
+    if (inBackticks === 0 && ch === "|" && !isEscaped(trimmed, index)) {
+      cells.push(buffer.trim().replace(/\\\|/g, "|"));
+      buffer = "";
+      continue;
+    }
+    buffer += ch;
+  }
+  cells.push(buffer.trim().replace(/\\\|/g, "|"));
+  return cells;
+}
+
+function isCompleteTableSeparatorLine(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed || !PARTIAL_SEPARATOR_CHARS_RE.test(trimmed) || !trimmed.includes("-")) {
+    return false;
+  }
+  const cells = splitTableCells(trimmed);
+  if (cells.length === 0) {
+    return false;
+  }
+  if (!trimmed.includes("|") && cells.length < 2) {
+    return false;
+  }
+  return cells.every((cell) => COMPLETE_SEPARATOR_CELL_RE.test(cell));
+}
+
+function isPartialTableSeparatorLine(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const first = trimmed[0];
+  if (first !== "|" && first !== "-" && first !== ":") {
+    return false;
+  }
+  if (!PARTIAL_SEPARATOR_CHARS_RE.test(trimmed)) {
+    return false;
+  }
+  return trimmed.includes("|") || trimmed.includes("-");
+}
+
+function parseTableAlignments(rawLine: string): TableColumnAlign[] {
+  return splitTableCells(rawLine).map((cell) => {
+    const startsColon = cell.startsWith(":");
+    const endsColon = cell.endsWith(":");
+    if (startsColon && endsColon) {
+      return "center";
+    }
+    if (endsColon) {
+      return "right";
+    }
+    if (startsColon) {
+      return "left";
+    }
+    return null;
+  });
+}
+
+function isPipeHeaderCandidate(rawLine: string, nextLine: string | undefined): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed.startsWith("|")) {
+    return !PIPE_ONLY_LINE_RE.test(trimmed);
+  }
+  if (!hasUnescapedPipeOutsideCode(trimmed) || !nextLine) {
+    return false;
+  }
+  return isCompleteTableSeparatorLine(nextLine) || isPartialTableSeparatorLine(nextLine);
+}
+
+function isStandaloneHrLine(rawLine: string): boolean {
+  return HR_LINE_RE.test(rawLine.trim());
+}
+
 export function parseStreamingTailStructure(tail: string): StreamingTailSection[] {
   if (!tail) {
     return [];
@@ -196,7 +331,91 @@ export function parseStreamingTailStructure(tail: string): StreamingTailSection[
   const lines = normalized.split("\n");
   const sections: StreamingTailSection[] = [];
 
-  for (const rawLine of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const rawLine = lines[lineIndex] ?? "";
+    const trimmed = rawLine.trim();
+    const nextLine = lineIndex + 1 < lines.length ? lines[lineIndex + 1] : undefined;
+
+    if (PIPE_ONLY_LINE_RE.test(trimmed)) {
+      continue;
+    }
+
+    if (isPipeHeaderCandidate(rawLine, nextLine)) {
+      const headers = splitTableCells(rawLine);
+      const hasHeaderText = headers.some((cell) => cell.length > 0);
+      if (!hasHeaderText) {
+        continue;
+      }
+
+      let alignments: TableColumnAlign[] = headers.map(() => null);
+      if (nextLine !== undefined) {
+        if (isCompleteTableSeparatorLine(nextLine)) {
+          alignments = parseTableAlignments(nextLine);
+          lineIndex += 1;
+        } else if (isPartialTableSeparatorLine(nextLine)) {
+          lineIndex += 1;
+        }
+      }
+
+      const rows: string[][] = [];
+      let columnCount = headers.length;
+      while (lineIndex + 1 < lines.length) {
+        const candidateBodyLine = lines[lineIndex + 1] ?? "";
+        const candidateTrimmed = candidateBodyLine.trim();
+        if (!candidateTrimmed) {
+          break;
+        }
+        if (isCompleteTableSeparatorLine(candidateBodyLine) || isPartialTableSeparatorLine(candidateBodyLine)) {
+          if (isCompleteTableSeparatorLine(candidateBodyLine) && rows.length === 0) {
+            alignments = parseTableAlignments(candidateBodyLine);
+          }
+          lineIndex += 1;
+          continue;
+        }
+        if (!candidateTrimmed.startsWith("|") && !hasUnescapedPipeOutsideCode(candidateTrimmed)) {
+          break;
+        }
+        lineIndex += 1;
+        if (PIPE_ONLY_LINE_RE.test(candidateTrimmed)) {
+          continue;
+        }
+        const rawCells = splitTableCells(candidateBodyLine);
+        if (rawCells.every((cell) => cell.length === 0)) {
+          continue;
+        }
+        columnCount = Math.max(columnCount, rawCells.length);
+        rows.push(rawCells);
+      }
+
+      while (headers.length < columnCount) {
+        headers.push("");
+      }
+      while (alignments.length < columnCount) {
+        alignments.push(null);
+      }
+      const normalizedRows = rows.map((row) => {
+        const copy = row.slice();
+        while (copy.length < columnCount) {
+          copy.push("");
+        }
+        return copy;
+      });
+
+      sections.push({
+        kind: "table",
+        headers,
+        alignments: alignments.slice(0, columnCount),
+        rows: normalizedRows,
+      });
+      continue;
+    }
+
+    const last = sections[sections.length - 1];
+    if (isStandaloneHrLine(trimmed) && last?.kind !== "paragraph") {
+      sections.push({ kind: "hr" });
+      continue;
+    }
+
     const headingMatch = HEADING_LINE_RE.exec(rawLine);
     if (headingMatch && headingMatch[1]) {
       const level = Math.min(3, Math.max(1, headingMatch[1].length)) as 1 | 2 | 3;
@@ -207,7 +426,6 @@ export function parseStreamingTailStructure(tail: string): StreamingTailSection[
     const unorderedMatch = UNORDERED_ITEM_RE.exec(rawLine);
     if (unorderedMatch) {
       const itemText = unorderedMatch[1] ?? "";
-      const last = sections[sections.length - 1];
       if (last && last.kind === "unordered_list") {
         last.items.push(itemText);
       } else {
@@ -220,7 +438,6 @@ export function parseStreamingTailStructure(tail: string): StreamingTailSection[
     if (orderedMatch && orderedMatch[1]) {
       const start = Math.max(1, Number(orderedMatch[1]));
       const itemText = orderedMatch[2] ?? "";
-      const last = sections[sections.length - 1];
       if (last && last.kind === "ordered_list") {
         last.items.push(itemText);
       } else {
@@ -232,7 +449,6 @@ export function parseStreamingTailStructure(tail: string): StreamingTailSection[
     const quoteMatch = BLOCKQUOTE_LINE_RE.exec(rawLine);
     if (quoteMatch) {
       const quoteText = quoteMatch[1] ?? "";
-      const last = sections[sections.length - 1];
       if (last && last.kind === "blockquote") {
         last.text = `${last.text}\n${quoteText}`;
       } else {
@@ -241,7 +457,6 @@ export function parseStreamingTailStructure(tail: string): StreamingTailSection[
       continue;
     }
 
-    const last = sections[sections.length - 1];
     if (last && (last.kind === "unordered_list" || last.kind === "ordered_list") && last.items.length > 0) {
       const currentLast = last.items[last.items.length - 1]!;
       last.items[last.items.length - 1] = currentLast.length > 0

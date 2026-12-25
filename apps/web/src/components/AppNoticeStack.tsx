@@ -1,5 +1,10 @@
 import { Show } from "solid-js";
 import { battenStore } from "../state/store";
+import { AlertTriangleIcon, CheckIcon } from "./Icons";
+
+function isErrorToast(message: string): boolean {
+  return /\b(fail|failed|error|cannot|unable|blocked|invalid|denied)\b/i.test(message);
+}
 
 export function AppNoticeStack(props: { floating?: boolean }) {
   return (
@@ -10,9 +15,17 @@ export function AppNoticeStack(props: { floating?: boolean }) {
             role="status"
             aria-live="polite"
             data-app-toast="true"
-            class="pointer-events-auto rounded-card bg-action text-action-fg px-3 py-2 text-[12px] font-medium leading-snug shadow-glass break-words"
+            class={`pointer-events-auto rounded-control bg-surface border border-line text-fg px-2.5 py-2 text-[12px] font-medium leading-snug flex items-center gap-2 break-words ${
+              props.floating ? "shadow-glass" : "shadow-viewport"
+            }`}
           >
-            {battenStore.state.toast}
+            <Show
+              when={isErrorToast(battenStore.state.toast!)}
+              fallback={<CheckIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+            >
+              <AlertTriangleIcon class="w-3.5 h-3.5 text-bad shrink-0" />
+            </Show>
+            <span class="min-w-0 flex-1">{battenStore.state.toast}</span>
           </div>
         </Show>
         <Show when={battenStore.state.updateAvailable}>

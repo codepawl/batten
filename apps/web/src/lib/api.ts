@@ -428,6 +428,9 @@ export function createThread(input: {
   title: string;
   workingDirectory?: string;
   workspaceMode?: WorkspaceMode;
+  lastProfileId?: string;
+  lastModel?: string;
+  lastEffort?: ReasoningEffort;
 }): Promise<{ thread: ThreadRecord; workspace: WorkspaceLease }> {
   return requestJson("/api/threads", {
     method: "POST",
@@ -437,7 +440,15 @@ export function createThread(input: {
 
 export function patchThread(
   threadId: string,
-  patch: { title?: string; pinned?: boolean; archived?: boolean; workingDirectory?: string },
+  patch: {
+    title?: string;
+    pinned?: boolean;
+    archived?: boolean;
+    workingDirectory?: string;
+    lastProfileId?: string | null;
+    lastModel?: string | null;
+    lastEffort?: ReasoningEffort | null;
+  },
 ): Promise<{ thread: ThreadRecord }> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}`, {
     method: "PATCH",

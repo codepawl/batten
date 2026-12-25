@@ -576,4 +576,53 @@ describe("loadProviderProfiles and catalog", () => {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+  test("persists per-thread model selection, rotates previous model, and preserves updatedAt", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const created = store.createThread({
+        title: "Model memory thread",
+        workingDirectory: "/tmp/model-memory",
+        lastProfileId: "antigravity",
+        lastModel: "gemini-helium",
+        lastEffort: "medium",
+      });
+      expect(created.lastProfileId).toBe("antigravity");
+      expect(created.lastModel).toBe("gemini-helium");
+      expect(created.lastEffort).toBe("medium");
+      expect(created.previousProfileId).toBeNull();
+      expect(created.previousModel).toBeNull();
+      expect(created.previousEffort).toBeNull();
+
+      // Changing only effort does not rotate previous* and does not bump updatedAt.
+      const effortOnly = store.updateThreadMetadata(created.id, {
+        lastEffort: "high",
+      });
+      expect(effortOnly?.lastEffort).toBe("high");
+      expect(effortOnly?.previousProfileId).toBeNull();
+      expect(effortOnly?.updatedAt).toBe(created.updatedAt);
+
+      // Switching to a different model rotates the previous selection and preserves updatedAt.
+      const rotated = store.recordThreadModelSelection(created.id, {
+        profileId: "codex",
+        model: "gpt-6.3-astra",
+        effort: "xhigh",
+      });
+      expect(rotated?.lastProfileId).toBe("codex");
+      expect(rotated?.lastModel).toBe("gpt-6.3-astra");
+      expect(rotated?.lastEffort).toBe("xhigh");
+      expect(rotated?.previousProfileId).toBe("antigravity");
+      expect(rotated?.previousModel).toBe("gemini-helium");
+      expect(rotated?.previousEffort).toBe("high");
+      expect(rotated?.updatedAt).toBe(created.updatedAt);
+
+      // Reloading from SQLite returns exact persisted values.
+      const reloaded = store.getThread(created.id);
+      expect(reloaded?.lastProfileId).toBe("codex");
+      expect(reloaded?.previousProfileId).toBe("antigravity");
+      expect(reloaded?.previousModel).toBe("gemini-helium");
+      expect(reloaded?.previousEffort).toBe("high");
+    } finally {
+      store.close();
+    }
+  });
 });

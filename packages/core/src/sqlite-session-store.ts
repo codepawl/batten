@@ -23,6 +23,12 @@ export interface ThreadRecord {
   activeBranchId: string;
   pinned: boolean;
   archived: boolean;
+  lastProfileId: string | null;
+  lastModel: string | null;
+  lastEffort: ReasoningEffort | null;
+  previousProfileId: string | null;
+  previousModel: string | null;
+  previousEffort: ReasoningEffort | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -32,6 +38,9 @@ export interface UpdateThreadPatch {
   pinned?: boolean;
   archived?: boolean;
   workingDirectory?: string;
+  lastProfileId?: string | null;
+  lastModel?: string | null;
+  lastEffort?: ReasoningEffort | null;
 }
 
 export interface BranchRecord {
@@ -63,6 +72,9 @@ export interface CreateThreadInput {
   workingDirectory: string;
   workspaceMode?: WorkspaceMode;
   initialBranchId?: string;
+  lastProfileId?: string | null;
+  lastModel?: string | null;
+  lastEffort?: ReasoningEffort | null;
 }
 
 export interface AppendNodeInput {
@@ -184,6 +196,12 @@ interface StoredThreadRow {
   active_branch_id: string;
   pinned: number;
   archived: number;
+  last_profile_id: string | null;
+  last_model: string | null;
+  last_effort: string | null;
+  previous_profile_id: string | null;
+  previous_model: string | null;
+  previous_effort: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -272,6 +290,12 @@ function mapThreadRow(row: StoredThreadRow): ThreadRecord {
     activeBranchId: row.active_branch_id,
     pinned: Boolean(row.pinned),
     archived: Boolean(row.archived),
+    lastProfileId: row.last_profile_id ?? null,
+    lastModel: row.last_model ?? null,
+    lastEffort: (row.last_effort as ReasoningEffort | null) ?? null,
+    previousProfileId: row.previous_profile_id ?? null,
+    previousModel: row.previous_model ?? null,
+    previousEffort: (row.previous_effort as ReasoningEffort | null) ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -344,6 +368,12 @@ export class SqliteSessionStore {
         active_branch_id TEXT NOT NULL,
         pinned INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
+        last_profile_id TEXT,
+        last_model TEXT,
+        last_effort TEXT,
+        previous_profile_id TEXT,
+        previous_model TEXT,
+        previous_effort TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -439,6 +469,19 @@ export class SqliteSessionStore {
     if (!existingColumns.has("archived")) {
       this.database.exec("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;");
     }
+    const modelColumns = [
+      "last_profile_id",
+      "last_model",
+      "last_effort",
+      "previous_profile_id",
+      "previous_model",
+      "previous_effort",
+    ];
+    for (const columnName of modelColumns) {
+      if (!existingColumns.has(columnName)) {
+        this.database.exec(`ALTER TABLE threads ADD COLUMN ${columnName} TEXT;`);
+      }
+    }
 
     const nodeColumns = this.database
       .query("PRAGMA table_info(nodes)")
@@ -485,11 +528,15 @@ export class SqliteSessionStore {
     const workspaceMode: WorkspaceMode = input.workspaceMode ?? "direct";
     const now = new Date().toISOString();
 
+    const lastProfileId = input.lastProfileId ?? null;
+    const lastModel = input.lastModel ?? null;
+    const lastEffort = input.lastEffort ?? null;
+
     const transaction = this.database.transaction(() => {
       this.database
         .query(
-          `INSERT INTO threads (id, title, working_directory, workspace_mode, active_branch_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO threads (id, title, working_directory, workspace_mode, active_branch_id, last_profile_id, last_model, last_effort, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           threadId,
@@ -497,6 +544,9 @@ export class SqliteSessionStore {
           input.workingDirectory,
           workspaceMode,
           branchId,
+          lastProfileId,
+          lastModel,
+          lastEffort,
           now,
           now,
         );
@@ -519,6 +569,12 @@ export class SqliteSessionStore {
       activeBranchId: branchId,
       pinned: false,
       archived: false,
+      lastProfileId,
+      lastModel,
+      lastEffort,
+      previousProfileId: null,
+      previousModel: null,
+      previousEffort: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -545,6 +601,86 @@ export class SqliteSessionStore {
     return rows.map(mapBranchRow);
   }
 
+  private resolveRotatedModelFields(
+    existing: ThreadRecord,
+    selection: {
+      profileId?: string | null;
+      model?: string | null;
+      effort?: ReasoningEffort | null;
+    },
+  ): {
+    lastProfileId: string | null;
+    lastModel: string | null;
+    lastEffort: ReasoningEffort | null;
+    previousProfileId: string | null;
+    previousModel: string | null;
+    previousEffort: ReasoningEffort | null;
+  } {
+    const nextProfileId =
+      selection.profileId !== undefined ? selection.profileId : existing.lastProfileId;
+    const nextModel = selection.model !== undefined ? selection.model : existing.lastModel;
+    const nextEffort = selection.effort !== undefined ? selection.effort : existing.lastEffort;
+
+    const hasExisting = Boolean(existing.lastProfileId && existing.lastProfileId.length > 0);
+    const pairChanged =
+      nextProfileId !== existing.lastProfileId || nextModel !== existing.lastModel;
+
+    if (hasExisting && pairChanged) {
+      return {
+        lastProfileId: nextProfileId,
+        lastModel: nextModel,
+        lastEffort: nextEffort,
+        previousProfileId: existing.lastProfileId,
+        previousModel: existing.lastModel,
+        previousEffort: existing.lastEffort,
+      };
+    }
+
+    return {
+      lastProfileId: nextProfileId,
+      lastModel: nextModel,
+      lastEffort: nextEffort,
+      previousProfileId: existing.previousProfileId,
+      previousModel: existing.previousModel,
+      previousEffort: existing.previousEffort,
+    };
+  }
+
+  recordThreadModelSelection(
+    threadId: string,
+    selection: {
+      profileId: string | null;
+      model?: string | null;
+      effort?: ReasoningEffort | null;
+    },
+  ): ThreadRecord | null {
+    const existing = this.getThread(threadId);
+    if (!existing) {
+      return null;
+    }
+    const nextModels = this.resolveRotatedModelFields(existing, selection);
+    this.database
+      .query(
+        `UPDATE threads
+         SET last_profile_id = ?, last_model = ?, last_effort = ?,
+             previous_profile_id = ?, previous_model = ?, previous_effort = ?
+         WHERE id = ?`,
+      )
+      .run(
+        nextModels.lastProfileId,
+        nextModels.lastModel,
+        nextModels.lastEffort,
+        nextModels.previousProfileId,
+        nextModels.previousModel,
+        nextModels.previousEffort,
+        threadId,
+      );
+    return {
+      ...existing,
+      ...nextModels,
+    };
+  }
+
   updateThreadMetadata(threadId: string, patch: UpdateThreadPatch): ThreadRecord | null {
     const existing = this.getThread(threadId);
     if (!existing) {
@@ -554,17 +690,51 @@ export class SqliteSessionStore {
     const nextPinned = patch.pinned ?? existing.pinned;
     const nextArchived = patch.archived ?? existing.archived;
     const nextWorkingDirectory = patch.workingDirectory ?? existing.workingDirectory;
-    const now = new Date().toISOString();
+    const hasNonModelPatch =
+      patch.title !== undefined ||
+      patch.pinned !== undefined ||
+      patch.archived !== undefined ||
+      patch.workingDirectory !== undefined;
+    const hasModelPatch =
+      patch.lastProfileId !== undefined ||
+      patch.lastModel !== undefined ||
+      patch.lastEffort !== undefined;
+    const nextModels = hasModelPatch
+      ? this.resolveRotatedModelFields(existing, {
+          profileId: patch.lastProfileId,
+          model: patch.lastModel,
+          effort: patch.lastEffort,
+        })
+      : {
+          lastProfileId: existing.lastProfileId,
+          lastModel: existing.lastModel,
+          lastEffort: existing.lastEffort,
+          previousProfileId: existing.previousProfileId,
+          previousModel: existing.previousModel,
+          previousEffort: existing.previousEffort,
+        };
+    const nextUpdatedAt = hasNonModelPatch ? new Date().toISOString() : existing.updatedAt;
     this.database
       .query(
-        "UPDATE threads SET title = ?, pinned = ?, archived = ?, working_directory = ?, updated_at = ? WHERE id = ?",
+        `UPDATE threads
+         SET title = ?, pinned = ?, archived = ?, working_directory = ?,
+             last_profile_id = ?, last_model = ?, last_effort = ?,
+             previous_profile_id = ?, previous_model = ?, previous_effort = ?,
+             updated_at = ?
+         WHERE id = ?`,
       )
       .run(
         nextTitle,
         nextPinned ? 1 : 0,
         nextArchived ? 1 : 0,
         nextWorkingDirectory,
-        now,
+        nextModels.lastProfileId,
+        nextModels.lastModel,
+        nextModels.lastEffort,
+        nextModels.previousProfileId,
+        nextModels.previousModel,
+        nextModels.previousEffort,
+        nextUpdatedAt,
         threadId,
       );
     return {
@@ -573,7 +743,8 @@ export class SqliteSessionStore {
       pinned: nextPinned,
       archived: nextArchived,
       workingDirectory: nextWorkingDirectory,
-      updatedAt: now,
+      ...nextModels,
+      updatedAt: nextUpdatedAt,
     };
   }
 

@@ -354,6 +354,71 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
                             );
                           })()}
                         </Match>
+                        <Match when={section.kind === "table"}>
+                          {(() => {
+                            const table = section as Extract<typeof section, { kind: "table" }>;
+                            return (
+                              <div class="batten-table-wrap">
+                                <table>
+                                  <thead>
+                                    <tr>
+                                      <Index each={table.headers}>
+                                        {(header, colIndex) => (
+                                          <th
+                                            style={{
+                                              "text-align": table.alignments[colIndex] ?? undefined,
+                                            }}
+                                          >
+                                            <StreamingInlineRuns
+                                              text={header()}
+                                              animateTip={
+                                                isLastSection() &&
+                                                table.rows.length === 0 &&
+                                                colIndex === table.headers.length - 1
+                                              }
+                                            />
+                                          </th>
+                                        )}
+                                      </Index>
+                                    </tr>
+                                  </thead>
+                                  <Show when={table.rows.length > 0}>
+                                    <tbody>
+                                      <Index each={table.rows}>
+                                        {(row, rowIndex) => (
+                                          <tr>
+                                            <Index each={row()}>
+                                              {(cell, colIndex) => (
+                                                <td
+                                                  style={{
+                                                    "text-align":
+                                                      table.alignments[colIndex] ?? undefined,
+                                                  }}
+                                                >
+                                                  <StreamingInlineRuns
+                                                    text={cell()}
+                                                    animateTip={
+                                                      isLastSection() &&
+                                                      rowIndex === table.rows.length - 1 &&
+                                                      colIndex === row().length - 1
+                                                    }
+                                                  />
+                                                </td>
+                                              )}
+                                            </Index>
+                                          </tr>
+                                        )}
+                                      </Index>
+                                    </tbody>
+                                  </Show>
+                                </table>
+                              </div>
+                            );
+                          })()}
+                        </Match>
+                        <Match when={section.kind === "hr"}>
+                          <div class="h-3" aria-hidden="true" />
+                        </Match>
                         <Match when={section.kind === "paragraph"}>
                           {(() => {
                             const paragraph = section as Extract<typeof section, { kind: "paragraph" }>;
