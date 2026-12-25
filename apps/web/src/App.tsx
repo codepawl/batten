@@ -1,4 +1,5 @@
 import { onCleanup, onMount, Show, createEffect } from "solid-js";
+import { AppNoticeStack } from "./components/AppNoticeStack";
 import { AuthGate } from "./components/AuthGate";
 import { handleMathCopyEvent } from "./lib/math-copy";
 import { ChatCanvas } from "./components/ChatCanvas";
@@ -305,7 +306,7 @@ export function App() {
     <Show
       when={!battenStore.state.booting}
       fallback={
-        <div class="h-dvh w-full bg-shell flex flex-col items-center justify-center gap-3 text-[13px]">
+        <div class="h-[calc(100dvh/var(--batten-ui-zoom,1))] w-full bg-shell flex flex-col items-center justify-center gap-3 text-[13px]">
           <BattenWaveMark class="w-7 h-7 text-fg/85" />
           <span class="batten-shimmer-text font-medium tracking-[-0.01em]">
             Starting batten
@@ -314,7 +315,7 @@ export function App() {
       }
     >
       <Show when={!battenStore.state.authRequired} fallback={<AuthGate />}>
-        <div class="h-dvh w-full bg-shell flex flex-col overflow-hidden">
+        <div class="h-[calc(100dvh/var(--batten-ui-zoom,1))] w-full bg-shell flex flex-col overflow-hidden">
           <Topbar />
           <div class="flex-1 flex gap-2.5 px-2 sm:px-3 pb-2.5 min-h-0">
             <Sidebar />
@@ -339,34 +340,6 @@ export function App() {
               <Show when={battenStore.state.view === "settings"}>
                 <SettingsView />
               </Show>
-              <Show when={battenStore.state.toast}>
-                <div
-                  class={`absolute inset-x-0 z-50 flex justify-center pointer-events-none px-3 ${
-                    battenStore.state.view === "settings" ? "bottom-5" : "bottom-[118px]"
-                  }`}
-                >
-                  <div class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass whitespace-nowrap">
-                    {battenStore.state.toast}
-                  </div>
-                </div>
-              </Show>
-              <Show when={battenStore.state.updateAvailable}>
-                <div class="absolute inset-x-0 top-3 z-50 flex justify-center pointer-events-none px-3">
-                  <div
-                    data-update-banner="true"
-                    class="pointer-events-auto rounded-pill bg-surface border border-line shadow-glass pl-3.5 pr-1.5 py-1 flex items-center gap-2.5 text-[12.5px] whitespace-nowrap"
-                  >
-                    <span class="text-fg font-medium leading-none">App updated</span>
-                    <button
-                      type="button"
-                      onClick={() => window.location.reload()}
-                      class="h-6 rounded-pill bg-action text-action-fg px-2.5 text-[11.5px] font-medium leading-none inline-flex items-center justify-center hover:opacity-90 transition-opacity"
-                    >
-                      Reload
-                    </button>
-                  </div>
-                </div>
-              </Show>
             </div>
             <Show
               when={
@@ -386,6 +359,16 @@ export function App() {
           <MoveFolderModal />
           <ConfirmModal />
           <ContextMenus />
+          <Show
+            when={
+              !battenStore.state.sidebarOpen &&
+              (battenStore.state.toast || battenStore.state.updateAvailable)
+            }
+          >
+            <div class="fixed bottom-3 left-3 z-50 w-[240px] max-w-[calc(100vw-24px)] pointer-events-none">
+              <AppNoticeStack floating />
+            </div>
+          </Show>
         </div>
       </Show>
     </Show>

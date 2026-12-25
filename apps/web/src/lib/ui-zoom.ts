@@ -30,8 +30,14 @@ export function applyUiZoomPreference(factor: number): void {
     .battenDesktop;
   if (desktopBridge && typeof desktopBridge.setZoomFactor === "function") {
     document.documentElement.style.zoom = "";
+    document.documentElement.style.removeProperty("--batten-ui-zoom");
     void desktopBridge.setZoomFactor(clamped);
     return;
   }
   document.documentElement.style.zoom = clamped === 1 ? "" : String(clamped);
+  if (clamped === 1) {
+    document.documentElement.style.removeProperty("--batten-ui-zoom");
+  } else {
+    document.documentElement.style.setProperty("--batten-ui-zoom", String(clamped));
+  }
 }

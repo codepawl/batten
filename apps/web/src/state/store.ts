@@ -19,6 +19,7 @@ import {
   stepUiZoom,
 } from "../lib/ui-zoom";
 import { reorderIdList, type DropInsertPosition } from "../lib/sidebar-list";
+import { readCachedUsageReport, writeCachedUsageReport } from "../lib/quota-indicator";
 import {
   clampStoredPanelWidth,
   LEFT_PANEL,
@@ -437,7 +438,7 @@ function createBattenStore() {
     mcpDrift: null,
     webSearchStatus: null,
     settingsScrollTarget: null,
-    usageReport: null,
+    usageReport: readCachedUsageReport(),
     usageWindow: "7d",
     usageLoading: false,
     settings: DEFAULT_SETTINGS,
@@ -1001,6 +1002,9 @@ function createBattenStore() {
     try {
       const report = await fetchUsage(window, 30, refresh);
       setState("usageReport", report);
+      if (window === "7d") {
+        writeCachedUsageReport(report);
+      }
     } catch {
       // Keep previous report on transient errors.
     } finally {

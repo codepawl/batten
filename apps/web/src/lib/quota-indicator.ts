@@ -373,3 +373,67 @@ export function resolveModelRowQuota(
     hasDistinctGroups: namedGroups.size >= 2,
   };
 }
+
+export const USAGE_CACHE_STORAGE_KEY = "batten-usage-report-v1";
+
+function resolveDefaultStorage(): Storage | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidUsageReport(value: unknown): value is UsageReport {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate["window"] === "string" &&
+    Array.isArray(candidate["providers"]) &&
+    candidate["totals"] !== null &&
+    typeof candidate["totals"] === "object"
+  );
+}
+
+export function readCachedUsageReport(storage: Storage | null = resolveDefaultStorage()): UsageReport | null {
+  if (!storage) {
+    return null;
+  }
+  try {
+    const raw = storage.getItem(USAGE_CACHE_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    const report = record["report"] ?? record;
+    return isValidUsageReport(report) ? report : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedUsageReport(
+  report: UsageReport,
+  storage: Storage | null = resolveDefaultStorage(),
+): void {
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(
+      USAGE_CACHE_STORAGE_KEY,
+      JSON.stringify({
+        cachedAt: Date.now(),
+        report,
+      }),
+    );
+  } catch {
+    // Ignore storage quota or serialization errors.
+  }
+}

@@ -105,6 +105,7 @@ import {
   TrashIcon,
   UndoIcon,
 } from "./Icons";
+import { MasterDetailDialog } from "./MasterDetailDialog";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
@@ -4278,197 +4279,105 @@ export function SettingsView() {
         </Show>
       </div>
 
-      <dialog
-        ref={providerDialogRef}
-        closedby="any"
-        aria-labelledby="provider-modal-title"
+      <MasterDetailDialog
+        dialogRef={(element) => {
+          providerDialogRef = element;
+        }}
+        titleId="provider-modal-title"
+        title={
+          editingProviderId()
+            ? `Edit ${editingProviderName() || "provider"}`
+            : TEMPLATE_PRESETS[templateChoice()].label
+        }
+        subtitle={
+          TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"
+            ? TEMPLATE_PRESETS[templateChoice()].defaultApiFormat === "anthropic"
+              ? "Anthropic Messages HTTP endpoint"
+              : "OpenAI-compatible HTTP endpoint"
+            : "Local CLI agent subprocess"
+        }
+        headerLeading={
+          <ProviderLogo
+            brand={TEMPLATE_PRESETS[templateChoice()].brand}
+            class="w-4 h-4 text-fg shrink-0"
+          />
+        }
+        dialogSizeClass={editingProviderId() ? "w-[520px]" : "w-[700px] sm:h-[500px]"}
         onClose={() => closeProviderModal()}
-        class="m-auto w-[640px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
-      >
-        <div class="p-5 flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-3">
-            <h1 id="provider-modal-title" class="text-[16px] font-medium text-fg">
-              {editingProviderId()
-                ? `Edit ${editingProviderName() || "provider"}`
-                : "Add provider"}
-            </h1>
-            <button
-              type="button"
-              aria-label="Close modal"
-              onClick={() => closeProviderModal()}
-              class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-            >
-              <CloseIcon class="w-4 h-4" />
-            </button>
-          </div>
-
+        sidebar={
           <Show when={!editingProviderId()}>
-            <div class="flex flex-wrap items-center gap-1.5">
-              {(["antigravity", "codex", "claude", "openai", "anthropic", "openmath", "local"] as TemplateChoice[]).map((choice) => (
-                <button
-                  type="button"
-                  onClick={() => selectTemplate(choice)}
-                  class={`rounded-pill px-2.5 py-1.5 text-[12px] font-medium flex items-center justify-center sm:justify-start gap-1.5 whitespace-nowrap transition-colors ${
-                    templateChoice() === choice
-                      ? "bg-action text-action-fg"
-                      : "bg-surface-2 hover:bg-surface-hover text-fg"
-                  }`}
+            <>
+              <div class="px-2 pb-0.5 text-[13px] font-medium text-fg hidden sm:block">
+                Add provider
+              </div>
+              <div class="flex sm:flex-col gap-1 sm:gap-0.5 shrink-0">
+                <span class="hidden sm:block px-2 pb-1 text-[11px] font-medium text-subtle">
+                  CLI agents
+                </span>
+                {(["antigravity", "codex", "claude"] as TemplateChoice[]).map((choice) => (
+                  <button
+                    type="button"
+                    aria-pressed={templateChoice() === choice}
+                    onClick={() => selectTemplate(choice)}
+                    class={`w-auto sm:w-full px-2.5 py-1.5 rounded-control flex items-center gap-2 text-[12.5px] whitespace-nowrap transition-colors text-left ${
+                      templateChoice() === choice
+                        ? "bg-surface text-fg font-medium shadow-viewport"
+                        : "text-muted hover:text-fg hover:bg-surface-hover"
+                    }`}
+                  >
+                    <ProviderLogo
+                      brand={TEMPLATE_PRESETS[choice].brand}
+                      class="w-3.5 h-3.5 shrink-0"
+                    />
+                    <span>{TEMPLATE_PRESETS[choice].label}</span>
+                  </button>
+                ))}
+              </div>
+              <div class="flex sm:flex-col gap-1 sm:gap-0.5 shrink-0">
+                <span class="hidden sm:block px-2 pb-1 text-[11px] font-medium text-subtle">
+                  API &amp; local
+                </span>
+                {(["openai", "anthropic", "openmath", "local"] as TemplateChoice[]).map((choice) => (
+                  <button
+                    type="button"
+                    aria-pressed={templateChoice() === choice}
+                    onClick={() => selectTemplate(choice)}
+                    class={`w-auto sm:w-full px-2.5 py-1.5 rounded-control flex items-center gap-2 text-[12.5px] whitespace-nowrap transition-colors text-left ${
+                      templateChoice() === choice
+                        ? "bg-surface text-fg font-medium shadow-viewport"
+                        : "text-muted hover:text-fg hover:bg-surface-hover"
+                    }`}
+                  >
+                    <ProviderLogo
+                      brand={TEMPLATE_PRESETS[choice].brand}
+                      class="w-3.5 h-3.5 shrink-0"
+                    />
+                    <span>{TEMPLATE_PRESETS[choice].label}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          </Show>
+        }
+        footerLeading={
+          <>
+            <Show when={validationError()}>
+              {(message) => <div class="text-bad truncate" title={message()}>{message()}</div>}
+            </Show>
+            <Show when={!validationError() && testResult()}>
+              {(result) => (
+                <div
+                  class={`truncate ${result().ok ? "text-ok" : "text-bad"}`}
+                  title={result().message}
                 >
-                  <ProviderLogo brand={TEMPLATE_PRESETS[choice].brand} class="w-3.5 h-3.5 shrink-0" />
-                  <span>{TEMPLATE_PRESETS[choice].label}</span>
-                </button>
-              ))}
-            </div>
-          </Show>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="flex flex-col gap-1.5">
-              <label for="provider-name-input" class="text-[12px] font-medium text-muted">
-                Name
-              </label>
-              <input
-                id="provider-name-input"
-                name="batten-provider-name"
-                ref={providerNameInputRef}
-                type="text"
-                autocomplete="off"
-                spellcheck={false}
-                value={formName()}
-                onInput={(event) => {
-                  setFormName(event.currentTarget.value);
-                  setValidationError(null);
-                }}
-                class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-              />
-            </div>
-            <div class="flex flex-col gap-1.5">
-              <label for="provider-model-input" class="text-[12px] font-medium text-muted">
-                Default model
-              </label>
-              <input
-                id="provider-model-input"
-                name="batten-provider-model"
-                type="text"
-                autocomplete="off"
-                spellcheck={false}
-                value={formModel()}
-                onInput={(event) => setFormModel(event.currentTarget.value)}
-                class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-              />
-            </div>
-            <div class="sm:col-span-2 flex flex-col gap-1.5">
-              <label for="provider-target-input" class="text-[12px] font-medium text-muted">
-                {TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"
-                  ? "API base URL"
-                  : "CLI command"}
-              </label>
-              <input
-                id="provider-target-input"
-                name="batten-provider-target"
-                type="text"
-                autocomplete="off"
-                spellcheck={false}
-                value={formTarget()}
-                onInput={(event) => {
-                  setFormTarget(event.currentTarget.value);
-                  setValidationError(null);
-                }}
-                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-              />
-            </div>
-            <Show when={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"}>
-              <div class="flex flex-col gap-1.5">
-                <label for="provider-envkey-input" class="text-[12px] font-medium text-muted">
-                  API key env var
-                </label>
-                <input
-                  id="provider-envkey-input"
-                  name="batten-provider-envkey"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck={false}
-                  value={formApiKeyEnv()}
-                  placeholder="Optional for local Ollama"
-                  onInput={(event) => setFormApiKeyEnv(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-                />
-              </div>
-              <div class="flex flex-col gap-1.5">
-                <label for="provider-secret-input" class="text-[12px] font-medium text-muted">
-                  API key (saved locally)
-                </label>
-                <input
-                  id="provider-secret-input"
-                  name="batten-provider-api-key"
-                  type="password"
-                  autocomplete="new-password"
-                  spellcheck={false}
-                  value={formApiKeySecret()}
-                  placeholder={(() => {
-                    const activeId = editingProviderId();
-                    const status = activeId
-                      ? (battenStore.state.providers?.statuses ?? []).find(
-                          (entry) => entry.profile.id === activeId,
-                        )
-                      : null;
-                    if (status && !status.missingEnvKey && formApiKeyEnv().trim()) {
-                      return "Saved locally (leave blank to keep)";
-                    }
-                    return templateChoice() === "openmath" ? "Paste nuc_ak_... key" : "Paste API key";
-                  })()}
-                  onInput={(event) => setFormApiKeySecret(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-                />
-              </div>
+                  {result().message}
+                </div>
+              )}
             </Show>
-            <Show when={templateChoice() === "openmath"}>
-              <div class="sm:col-span-2 flex flex-col gap-1.5">
-                <label for="provider-platform-key-input" class="text-[12px] font-medium text-muted">
-                  Platform key (optional, for team quota)
-                </label>
-                <input
-                  id="provider-platform-key-input"
-                  name="batten-provider-platform-key"
-                  type="password"
-                  autocomplete="new-password"
-                  spellcheck={false}
-                  value={formPlatformKeySecret()}
-                  placeholder={
-                    battenStore.state.providers?.platformKeyConfigured
-                      ? "Saved locally (leave blank to keep)"
-                      : "Paste nuc_oc_... key"
-                  }
-                  onInput={(event) => setFormPlatformKeySecret(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-                />
-                <p class="text-[11.5px] text-subtle">
-                  Create keys in os.openmathmodel.org -&gt; Settings -&gt; API keys. Keys stay local in ~/.batten/secrets.env.
-                </p>
-              </div>
-            </Show>
-          </div>
-
-          <Show when={editingProviderHint()}>
-            {(hint) => (
-              <div class="rounded-control bg-surface-2/80 px-3 py-2 text-[12px] text-muted">
-                {hint()}
-              </div>
-            )}
-          </Show>
-
-          <Show when={validationError()}>
-            {(message) => <div class="text-[12.5px] text-bad">{message()}</div>}
-          </Show>
-
-          <Show when={testResult()}>
-            {(result) => (
-              <div class={`text-[12.5px] ${result().ok ? "text-ok" : "text-bad"}`}>
-                {result().message}
-              </div>
-            )}
-          </Show>
-
-          <div class="flex items-center justify-end gap-2 pt-1">
+          </>
+        }
+        footerActions={
+          <>
             <button
               type="button"
               onClick={() => closeProviderModal()}
@@ -4492,166 +4401,207 @@ export function SettingsView() {
             >
               {saving() ? "Saving..." : "Save"}
             </button>
-          </div>
-        </div>
-      </dialog>
-
-      <dialog
-        ref={mcpDialogRef}
-        aria-label={editingMcpName() ? `Edit ${editingMcpName()}` : "Add MCP server"}
-        class="m-auto w-[min(480px,calc(100vw-32px))] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg backdrop:bg-fg/20"
+          </>
+        }
       >
-        <div class="p-5 flex flex-col gap-4">
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex flex-col gap-0.5">
-              <h2 class="text-[16px] font-medium text-fg">
-                {editingMcpName() ? `Edit ${editingMcpName()}` : "Add MCP server"}
-              </h2>
-              <p class="text-[12.5px] text-muted">
-                Saved to ~/.batten/mcp.json and hot-reloaded automatically.
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-label="Close MCP modal"
-              onClick={() => closeMcpModal()}
-              class="w-7 h-7 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
-            >
-              <CloseIcon class="w-4 h-4" />
-            </button>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1.5">
+            <label for="provider-name-input" class="text-[12px] font-medium text-muted">
+              Name
+            </label>
+            <input
+              id="provider-name-input"
+              name="batten-provider-name"
+              ref={providerNameInputRef}
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              value={formName()}
+              onInput={(event) => {
+                setFormName(event.currentTarget.value);
+                setValidationError(null);
+              }}
+              class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+            />
           </div>
-
-          <div class="flex flex-col gap-3">
+          <div class="flex flex-col gap-1.5">
+            <label for="provider-model-input" class="text-[12px] font-medium text-muted">
+              Default model
+            </label>
+            <input
+              id="provider-model-input"
+              name="batten-provider-model"
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              value={formModel()}
+              onInput={(event) => setFormModel(event.currentTarget.value)}
+              class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+            />
+          </div>
+          <div class="sm:col-span-2 flex flex-col gap-1.5">
+            <label for="provider-target-input" class="text-[12px] font-medium text-muted">
+              {TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"
+                ? "API base URL"
+                : "CLI command"}
+            </label>
+            <input
+              id="provider-target-input"
+              name="batten-provider-target"
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              value={formTarget()}
+              onInput={(event) => {
+                setFormTarget(event.currentTarget.value);
+                setValidationError(null);
+              }}
+              class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+            />
+          </div>
+          <Show when={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"}>
             <div class="flex flex-col gap-1.5">
-              <label for="mcp-name-input" class="text-[12px] font-medium text-muted">
-                Server name
+              <label for="provider-envkey-input" class="text-[12px] font-medium text-muted">
+                API key env var
               </label>
               <input
-                ref={mcpNameInputRef}
-                id="mcp-name-input"
+                id="provider-envkey-input"
+                name="batten-provider-envkey"
                 type="text"
-                disabled={Boolean(editingMcpName())}
-                value={mcpFormName()}
-                placeholder="e.g. context7"
-                onInput={(event) => {
-                  setMcpFormName(event.currentTarget.value);
-                  setMcpFormError(null);
-                }}
-                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg disabled:opacity-60 focus:outline-none focus:border-fg"
+                autocomplete="off"
+                spellcheck={false}
+                value={formApiKeyEnv()}
+                placeholder="Optional for local Ollama"
+                onInput={(event) => setFormApiKeyEnv(event.currentTarget.value)}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
               />
             </div>
-
             <div class="flex flex-col gap-1.5">
-              <span class="text-[12px] font-medium text-muted">Transport</span>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-pressed={mcpFormTransport() === "stdio"}
-                  onClick={() => setMcpFormTransport("stdio")}
-                  class={`h-7 px-3 rounded-pill text-[12px] font-medium transition-colors ${
-                    mcpFormTransport() === "stdio"
-                      ? "bg-action text-action-fg"
-                      : "bg-surface-2 hover:bg-surface-hover text-fg"
-                  }`}
-                >
-                  Stdio command
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mcpFormTransport() === "http"}
-                  onClick={() => setMcpFormTransport("http")}
-                  class={`h-7 px-3 rounded-pill text-[12px] font-medium transition-colors ${
-                    mcpFormTransport() === "http"
-                      ? "bg-action text-action-fg"
-                      : "bg-surface-2 hover:bg-surface-hover text-fg"
-                  }`}
-                >
-                  HTTP URL
-                </button>
-              </div>
-            </div>
-
-            <Show
-              when={mcpFormTransport() === "stdio"}
-              fallback={
-                <div class="flex flex-col gap-1.5">
-                  <label for="mcp-url-input" class="text-[12px] font-medium text-muted">
-                    Endpoint URL
-                  </label>
-                  <input
-                    id="mcp-url-input"
-                    type="url"
-                    value={mcpFormUrl()}
-                    placeholder="https://mcp.example.com/sse"
-                    onInput={(event) => {
-                      setMcpFormUrl(event.currentTarget.value);
-                      setMcpFormError(null);
-                    }}
-                    class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
-                  />
-                </div>
-              }
-            >
-              <div class="flex flex-col gap-1.5">
-                <label for="mcp-command-input" class="text-[12px] font-medium text-muted">
-                  Command
-                </label>
-                <input
-                  id="mcp-command-input"
-                  type="text"
-                  value={mcpFormCommand()}
-                  placeholder="npx.cmd"
-                  onInput={(event) => {
-                    setMcpFormCommand(event.currentTarget.value);
-                    setMcpFormError(null);
-                  }}
-                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
-                />
-              </div>
-              <div class="flex flex-col gap-1.5">
-                <label for="mcp-args-input" class="text-[12px] font-medium text-muted">
-                  Arguments (space-separated)
-                </label>
-                <input
-                  id="mcp-args-input"
-                  type="text"
-                  value={mcpFormArgs()}
-                  placeholder="-y @upstash/context7-mcp"
-                  onInput={(event) => setMcpFormArgs(event.currentTarget.value)}
-                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
-                />
-              </div>
-            </Show>
-
-            <div class="flex flex-col gap-1.5">
-              <label for="mcp-env-input" class="text-[12px] font-medium text-muted">
-                Environment variables (optional, KEY=VALUE per line)
+              <label for="provider-secret-input" class="text-[12px] font-medium text-muted">
+                API key (saved locally)
               </label>
-              <textarea
-                id="mcp-env-input"
-                rows={2}
-                value={mcpFormEnv()}
-                placeholder="API_KEY=your_value"
-                onInput={(event) => setMcpFormEnv(event.currentTarget.value)}
-                class="rounded-control border border-line bg-surface px-3 py-2 font-mono text-[12px] text-fg focus:outline-none focus:border-fg resize-y"
+              <input
+                id="provider-secret-input"
+                name="batten-provider-api-key"
+                type="password"
+                autocomplete="new-password"
+                spellcheck={false}
+                value={formApiKeySecret()}
+                placeholder={(() => {
+                  const activeId = editingProviderId();
+                  const status = activeId
+                    ? (battenStore.state.providers?.statuses ?? []).find(
+                        (entry) => entry.profile.id === activeId,
+                      )
+                    : null;
+                  if (status && !status.missingEnvKey && formApiKeyEnv().trim()) {
+                    return "Saved locally (leave blank to keep)";
+                  }
+                  return templateChoice() === "openmath" ? "Paste nuc_ak_... key" : "Paste API key";
+                })()}
+                onInput={(event) => setFormApiKeySecret(event.currentTarget.value)}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
               />
             </div>
-
-            <div class="flex items-center justify-between gap-3 pt-1">
-              <span class="text-[12.5px] text-fg">Enabled</span>
-              <SwitchPill
-                checked={mcpFormEnabled()}
-                label="Enable MCP server"
-                onToggle={() => setMcpFormEnabled((previous) => !previous)}
-              />
-            </div>
-          </div>
-
-          <Show when={mcpFormError()}>
-            {(message) => <div class="text-[12.5px] text-bad">{message()}</div>}
           </Show>
+          <Show when={templateChoice() === "openmath"}>
+            <div class="sm:col-span-2 flex flex-col gap-1.5">
+              <label for="provider-platform-key-input" class="text-[12px] font-medium text-muted">
+                Platform key (optional, for team quota)
+              </label>
+              <input
+                id="provider-platform-key-input"
+                name="batten-provider-platform-key"
+                type="password"
+                autocomplete="new-password"
+                spellcheck={false}
+                value={formPlatformKeySecret()}
+                placeholder={
+                  battenStore.state.providers?.platformKeyConfigured
+                    ? "Saved locally (leave blank to keep)"
+                    : "Paste nuc_oc_... key"
+                }
+                onInput={(event) => setFormPlatformKeySecret(event.currentTarget.value)}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              />
+              <p class="text-[11.5px] text-subtle">
+                Create keys in os.openmathmodel.org -&gt; Settings -&gt; API keys. Keys stay local in ~/.batten/secrets.env.
+              </p>
+            </div>
+          </Show>
+        </div>
 
-          <div class="flex items-center justify-end gap-2 pt-1">
+        <Show when={editingProviderHint()}>
+          {(hint) => (
+            <div class="rounded-control bg-surface-2/80 px-3 py-2 text-[12px] text-muted">
+              {hint()}
+            </div>
+          )}
+        </Show>
+      </MasterDetailDialog>
+
+      <MasterDetailDialog
+        dialogRef={(element) => {
+          mcpDialogRef = element;
+        }}
+        ariaLabel={editingMcpName() ? `Edit ${editingMcpName()}` : "Add MCP server"}
+        title={mcpFormTransport() === "stdio" ? "Stdio command" : "HTTP URL"}
+        subtitle="Saved to ~/.batten/mcp.json and hot-reloaded automatically."
+        headerLeading={
+          mcpFormTransport() === "stdio" ? (
+            <TerminalIcon class="w-4 h-4 text-fg shrink-0" />
+          ) : (
+            <GlobeIcon class="w-4 h-4 text-fg shrink-0" />
+          )
+        }
+        sidebarWidthClass="sm:w-[192px]"
+        dialogSizeClass="w-[660px] sm:h-[460px]"
+        onClose={() => closeMcpModal()}
+        sidebar={
+          <>
+            <div class="px-2 pb-0.5 text-[13px] font-medium text-fg hidden sm:block">
+              {editingMcpName() ? "Edit server" : "Add MCP server"}
+            </div>
+            <div class="flex sm:flex-col gap-1 sm:gap-0.5 shrink-0">
+              <span class="hidden sm:block px-2 pb-1 text-[11px] font-medium text-subtle">
+                Transport
+              </span>
+              <button
+                type="button"
+                aria-pressed={mcpFormTransport() === "stdio"}
+                onClick={() => setMcpFormTransport("stdio")}
+                class={`w-auto sm:w-full px-2.5 py-1.5 rounded-control flex items-center gap-2 text-[12.5px] whitespace-nowrap transition-colors text-left ${
+                  mcpFormTransport() === "stdio"
+                    ? "bg-surface text-fg font-medium shadow-viewport"
+                    : "text-muted hover:text-fg hover:bg-surface-hover"
+                }`}
+              >
+                <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>Stdio command</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={mcpFormTransport() === "http"}
+                onClick={() => setMcpFormTransport("http")}
+                class={`w-auto sm:w-full px-2.5 py-1.5 rounded-control flex items-center gap-2 text-[12.5px] whitespace-nowrap transition-colors text-left ${
+                  mcpFormTransport() === "http"
+                    ? "bg-surface text-fg font-medium shadow-viewport"
+                    : "text-muted hover:text-fg hover:bg-surface-hover"
+                }`}
+              >
+                <GlobeIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>HTTP URL</span>
+              </button>
+            </div>
+          </>
+        }
+        footerLeading={
+          <Show when={mcpFormError()}>
+            {(message) => <div class="text-bad truncate" title={message()}>{message()}</div>}
+          </Show>
+        }
+        footerActions={
+          <>
             <button
               type="button"
               onClick={() => closeMcpModal()}
@@ -4667,9 +4617,105 @@ export function SettingsView() {
             >
               {savingMcp() ? "Saving..." : "Save"}
             </button>
+          </>
+        }
+      >
+        <div class="flex flex-col gap-3">
+          <div class="flex flex-col gap-1.5">
+            <label for="mcp-name-input" class="text-[12px] font-medium text-muted">
+              Server name
+            </label>
+            <input
+              ref={mcpNameInputRef}
+              id="mcp-name-input"
+              type="text"
+              disabled={Boolean(editingMcpName())}
+              value={mcpFormName()}
+              placeholder="e.g. context7"
+              onInput={(event) => {
+                setMcpFormName(event.currentTarget.value);
+                setMcpFormError(null);
+              }}
+              class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg disabled:opacity-60 focus:outline-none focus:border-fg"
+            />
+          </div>
+
+          <Show
+            when={mcpFormTransport() === "stdio"}
+            fallback={
+              <div class="flex flex-col gap-1.5">
+                <label for="mcp-url-input" class="text-[12px] font-medium text-muted">
+                  Endpoint URL
+                </label>
+                <input
+                  id="mcp-url-input"
+                  type="url"
+                  value={mcpFormUrl()}
+                  placeholder="https://mcp.example.com/sse"
+                  onInput={(event) => {
+                    setMcpFormUrl(event.currentTarget.value);
+                    setMcpFormError(null);
+                  }}
+                  class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+                />
+              </div>
+            }
+          >
+            <div class="flex flex-col gap-1.5">
+              <label for="mcp-command-input" class="text-[12px] font-medium text-muted">
+                Command
+              </label>
+              <input
+                id="mcp-command-input"
+                type="text"
+                value={mcpFormCommand()}
+                placeholder="npx.cmd"
+                onInput={(event) => {
+                  setMcpFormCommand(event.currentTarget.value);
+                  setMcpFormError(null);
+                }}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+              />
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <label for="mcp-args-input" class="text-[12px] font-medium text-muted">
+                Arguments (space-separated)
+              </label>
+              <input
+                id="mcp-args-input"
+                type="text"
+                value={mcpFormArgs()}
+                placeholder="-y @upstash/context7-mcp"
+                onInput={(event) => setMcpFormArgs(event.currentTarget.value)}
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
+              />
+            </div>
+          </Show>
+
+          <div class="flex flex-col gap-1.5">
+            <label for="mcp-env-input" class="text-[12px] font-medium text-muted">
+              Environment variables (optional, KEY=VALUE per line)
+            </label>
+            <textarea
+              id="mcp-env-input"
+              rows={2}
+              value={mcpFormEnv()}
+              placeholder="API_KEY=your_value"
+              onInput={(event) => setMcpFormEnv(event.currentTarget.value)}
+              class="rounded-control border border-line bg-surface px-3 py-2 font-mono text-[12px] text-fg focus:outline-none focus:border-fg resize-y"
+            />
+          </div>
+
+          <div class="flex items-center justify-between gap-3 pt-1">
+            <span class="text-[12.5px] text-fg">Enabled</span>
+            <SwitchPill
+              checked={mcpFormEnabled()}
+              label="Enable MCP server"
+              onToggle={() => setMcpFormEnabled((previous) => !previous)}
+            />
           </div>
         </div>
-      </dialog>
+      </MasterDetailDialog>
     </main>
   );
 }

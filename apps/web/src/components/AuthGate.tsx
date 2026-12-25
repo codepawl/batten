@@ -20,7 +20,7 @@ export function AuthGate() {
   };
 
   return (
-    <div class="h-dvh w-full bg-shell flex items-center justify-center p-6">
+    <div class="h-[calc(100dvh/var(--batten-ui-zoom,1))] w-full bg-shell flex items-center justify-center p-6">
       <form
         onSubmit={(event) => void handleSubmit(event)}
         class="w-full max-w-[400px] rounded-plate bg-surface border border-line shadow-viewport p-6 flex flex-col gap-4"

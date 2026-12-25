@@ -195,15 +195,22 @@ export function ModelEffortPopover(props: {
     if (!anchorRect) {
       return;
     }
+    const rawZoom =
+      typeof document !== "undefined"
+        ? Number.parseFloat(document.documentElement.style.zoom || "1")
+        : 1;
+    const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
     const boundaryRect = popoverRef?.closest("main")?.getBoundingClientRect();
     if (props.placement === "bottom") {
-      const popoverTop = popoverRef?.getBoundingClientRect().top ?? anchorRect.bottom + 19;
-      const bottomLimit = (boundaryRect?.bottom ?? window.innerHeight) - 16;
-      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(bottomLimit - popoverTop))));
+      const popoverTop = popoverRef?.getBoundingClientRect().top ?? anchorRect.bottom + 19 * zoom;
+      const bottomLimit = Math.min(boundaryRect?.bottom ?? window.innerHeight, window.innerHeight) - 16 * zoom;
+      const availableCssHeight = (bottomLimit - popoverTop) / zoom;
+      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(availableCssHeight))));
     } else {
-      const popoverBottom = popoverRef?.getBoundingClientRect().bottom ?? anchorRect.top - 19;
-      const topLimit = (boundaryRect?.top ?? 44) + 16;
-      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(popoverBottom - topLimit))));
+      const popoverBottom = popoverRef?.getBoundingClientRect().bottom ?? anchorRect.top - 19 * zoom;
+      const topLimit = Math.max(boundaryRect?.top ?? 44 * zoom, 44 * zoom) + 16 * zoom;
+      const availableCssHeight = (popoverBottom - topLimit) / zoom;
+      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(availableCssHeight))));
     }
   };
 
@@ -221,14 +228,16 @@ export function ModelEffortPopover(props: {
   });
 
   createEffect(() => {
-    if (panel() === "models") {
+    const activePanel = panel();
+    queueMicrotask(updateMaxPopoverHeight);
+    if (activePanel === "models") {
       queueMicrotask(() => {
         modelSearchRef?.focus();
       });
-    } else if (panel() === "main") {
+    } else if (activePanel === "main") {
       setModelQuery("");
       setFiltersOpen(false);
-    } else if (panel() === "usage") {
+    } else if (activePanel === "usage") {
       queueMicrotask(syncUsageTabsFade);
     }
   });
@@ -1156,6 +1165,23 @@ export function ModelEffortPopover(props: {
                                 ? summary
                                 : null;
                             })()}
+                            fallback={
+                              <Show
+                                when={
+                                  !battenStore.state.usageReport &&
+                                  battenStore.state.usageLoading &&
+                                  (group.profile.driver === "acp" ||
+                                    group.profile.driver === "codex-rpc" ||
+                                    group.profile.id.toLowerCase().includes("openmath"))
+                                }
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  data-quota-skeleton="true"
+                                  class="h-3.5 w-9 rounded-pill bg-surface-2 animate-pulse shrink-0"
+                                />
+                              </Show>
+                            }
                           >
                             {(summary) => (
                               <button
@@ -1374,21 +1400,58 @@ export function ModelEffortPopover(props: {
             <Show
               when={visibleUsageSummaries().length > 0}
               fallback={
-                <div class="rounded-control bg-surface-2/60 p-3 flex flex-col gap-2 text-[12px]">
-                  <span class="text-muted">
-                    No usage recorded yet.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      battenStore.setState("modelPopoverOpen", false);
-                      battenStore.openSettings("usage");
-                    }}
-                    class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
+                <Show
+                  when={battenStore.state.usageLoading || !battenStore.state.usageReport}
+                  fallback={
+                    <div class="rounded-control bg-surface-2/60 p-3 flex flex-col gap-2 text-[12px]">
+                      <span class="text-muted">
+                        No usage recorded yet.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          battenStore.setState("modelPopoverOpen", false);
+                          battenStore.openSettings("usage");
+                        }}
+                        class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
+                      >
+                        Open Usage in Settings
+                      </button>
+                    </div>
+                  }
+                >
+                  <div
+                    data-usage-loading="true"
+                    aria-busy="true"
+                    class="rounded-control bg-surface-2/50 p-3 flex flex-col gap-3"
                   >
-                    Open Usage in Settings
-                  </button>
-                </div>
+                    <span class="batten-shimmer-text text-[12px] font-medium">
+                      Loading usage
+                    </span>
+                    <div class="flex flex-col gap-2.5">
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="flex flex-col gap-1.5 flex-1 min-w-0">
+                          <div class="h-3 w-24 rounded-pill bg-surface-hover animate-pulse" />
+                          <div class="h-2.5 w-16 rounded-pill bg-surface-hover/80 animate-pulse" />
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <div class="h-3 w-12 rounded-pill bg-surface-hover animate-pulse" />
+                          <div class="w-[18px] h-[18px] rounded-pill bg-surface-hover animate-pulse" />
+                        </div>
+                      </div>
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="flex flex-col gap-1.5 flex-1 min-w-0">
+                          <div class="h-3 w-28 rounded-pill bg-surface-hover animate-pulse" />
+                          <div class="h-2.5 w-20 rounded-pill bg-surface-hover/80 animate-pulse" />
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <div class="h-3 w-12 rounded-pill bg-surface-hover animate-pulse" />
+                          <div class="w-[18px] h-[18px] rounded-pill bg-surface-hover animate-pulse" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </Show>
               }
             >
               <For each={visibleUsageSummaries()}>

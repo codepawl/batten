@@ -1,10 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
   formatQuotaResetLabel,
+  readCachedUsageReport,
   resolveLowQuotaIndicator,
   resolveModelRowQuota,
   resolveProviderQuotaSummary,
   resolveQuotaTone,
+  USAGE_CACHE_STORAGE_KEY,
+  writeCachedUsageReport,
 } from "./quota-indicator";
 import type { ProviderQuotaSnapshot, UsageReport } from "./types";
 
@@ -278,5 +281,44 @@ describe("quota summary and model row helpers", () => {
       "model-b",
       "model-c",
     ]);
+  });
+});
+
+describe("usage report cache", () => {
+  it("persists and restores valid reports and ignores corrupt payloads", () => {
+    const map = new Map<string, string>();
+    const memoryStorage = {
+      get length() {
+        return map.size;
+      },
+      clear() {
+        map.clear();
+      },
+      getItem(key: string) {
+        return map.get(key) ?? null;
+      },
+      key(index: number) {
+        return Array.from(map.keys())[index] ?? null;
+      },
+      removeItem(key: string) {
+        map.delete(key);
+      },
+      setItem(key: string, value: string) {
+        map.set(key, value);
+      },
+    } satisfies Storage;
+
+    expect(readCachedUsageReport(memoryStorage)).toBeNull();
+    const sample = makeReport([makeSnapshot({ profileId: "agy-main" })]);
+    writeCachedUsageReport(sample, memoryStorage);
+    const restored = readCachedUsageReport(memoryStorage);
+    expect(restored?.window).toBe("30d");
+    expect(restored?.quotas?.[0]?.profileId).toBe("agy-main");
+
+    memoryStorage.setItem(USAGE_CACHE_STORAGE_KEY, "{broken-json");
+    expect(readCachedUsageReport(memoryStorage)).toBeNull();
+
+    memoryStorage.setItem(USAGE_CACHE_STORAGE_KEY, JSON.stringify({ report: { bad: true } }));
+    expect(readCachedUsageReport(memoryStorage)).toBeNull();
   });
 });

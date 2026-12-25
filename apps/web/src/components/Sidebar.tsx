@@ -13,6 +13,7 @@ import {
 } from "../lib/sidebar-list";
 import type { SettingsTab, ThreadRecord } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
+import { AppNoticeStack } from "./AppNoticeStack";
 import { ProviderLogo, resolveModelBrand, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import {
@@ -1166,26 +1167,34 @@ export function Sidebar() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => battenStore.openSettings()}
-                class="w-full px-2.5 py-2 mt-2 rounded-control hover:bg-surface-hover flex items-center gap-2 text-[13px] text-muted hover:text-fg transition-colors shrink-0"
-              >
-                <SettingsIcon class="w-4 h-4" />
-                <span>Settings</span>
-              </button>
+              <div class="mt-2 flex flex-col gap-2 shrink-0">
+                <AppNoticeStack />
+                <button
+                  type="button"
+                  onClick={() => battenStore.openSettings()}
+                  class="w-full px-2.5 py-2 rounded-control hover:bg-surface-hover flex items-center gap-2 text-[13px] text-muted hover:text-fg transition-colors shrink-0"
+                >
+                  <SettingsIcon class="w-4 h-4" />
+                  <span>Settings</span>
+                </button>
+              </div>
             </div>
           }
         >
-          <div class="flex-1 flex flex-col justify-start gap-5 pt-0.5 overflow-y-auto">
-            <For each={settingsGroups}>
-              {(group) => (
-                <div class="flex flex-col gap-0.5">
-                  <div class="text-[12px] text-muted font-normal px-2.5 pb-1">{group.title}</div>
-                  <For each={group.items}>{(entry) => settingsItem(entry)}</For>
-                </div>
-              )}
-            </For>
+          <div class="flex-1 flex flex-col justify-between min-h-0">
+            <div class="flex-1 flex flex-col justify-start gap-5 pt-0.5 overflow-y-auto">
+              <For each={settingsGroups}>
+                {(group) => (
+                  <div class="flex flex-col gap-0.5">
+                    <div class="text-[12px] text-muted font-normal px-2.5 pb-1">{group.title}</div>
+                    <For each={group.items}>{(entry) => settingsItem(entry)}</For>
+                  </div>
+                )}
+              </For>
+            </div>
+            <div class="mt-2 shrink-0">
+              <AppNoticeStack />
+            </div>
           </div>
         </Show>
       </aside>
