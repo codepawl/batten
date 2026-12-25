@@ -309,8 +309,14 @@ export function forkThread(
     goal?: string;
     includeGitDiff?: boolean;
     switchToNewBranch?: boolean;
+    workspaceMode?: "current" | "auto-worktree";
   },
-): Promise<{ branch: BranchRecord; checkpointNode?: SessionNode }> {
+): Promise<{
+  branch: BranchRecord;
+  checkpointNode?: SessionNode;
+  thread?: ThreadRecord;
+  workspace?: WorkspaceLease;
+}> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/fork`, {
     method: "POST",
     body: JSON.stringify(input),

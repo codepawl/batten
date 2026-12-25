@@ -217,6 +217,7 @@ const ForkThreadBodySchema = z.object({
   goal: z.string().min(1).optional(),
   includeGitDiff: z.boolean().optional(),
   switchToNewBranch: z.boolean().optional(),
+  workspaceMode: z.enum(["current", "auto-worktree"]).optional(),
 });
 
 const CriticBodySchema = z.object({
@@ -4405,6 +4406,60 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: bodyResult.error }, 400);
         }
         try {
+          if (bodyResult.data.workspaceMode === "auto-worktree") {
+            const sourceNodes = store.getBranchNodes(threadId, thread.activeBranchId);
+            const forkIndex = sourceNodes.findIndex((node) => node.id === bodyResult.data.fromNodeId);
+            if (forkIndex < 0) {
+              return reply({ error: "source_node_not_found" }, 400);
+            }
+            const slicedNodes = sourceNodes.slice(0, forkIndex + 1);
+            const forkedThreadId = `thread-${randomUUID()}`;
+            const lease = workspaceManager.acquire({
+              threadId: forkedThreadId,
+              workingDirectory: thread.workingDirectory,
+              requestedMode: "auto-worktree",
+            });
+            try {
+              const forkedThread = store.createThread({
+                id: forkedThreadId,
+                title: `${thread.title} (fork)`,
+                workingDirectory: lease.effectiveDirectory,
+                workspaceMode: lease.mode,
+              });
+              const nodeIdMap = new Map<string, string>();
+              for (const sourceNode of slicedNodes) {
+                const remappedParentId =
+                  sourceNode.parentId === null
+                    ? null
+                    : (nodeIdMap.get(sourceNode.parentId) ?? null);
+                const clonedNode = store.appendNode({
+                  threadId: forkedThread.id,
+                  branchId: forkedThread.activeBranchId,
+                  parentId: remappedParentId,
+                  kind: sourceNode.kind,
+                  profileId: sourceNode.profileId,
+                  model: sourceNode.model,
+                  searchText: sourceNode.searchText,
+                  payload: sourceNode.payload,
+                });
+                nodeIdMap.set(sourceNode.id, clonedNode.id);
+              }
+              const branches = store.listBranches(forkedThread.id);
+              const mainBranch =
+                branches.find((entry) => entry.id === forkedThread.activeBranchId) ?? branches[0];
+              return reply(
+                {
+                  branch: mainBranch,
+                  thread: store.getThread(forkedThread.id),
+                  workspace: lease,
+                },
+                201,
+              );
+            } catch (cloneError) {
+              workspaceManager.release(forkedThreadId);
+              throw cloneError;
+            }
+          }
           if (bodyResult.data.targetProfileId) {
             const sourceNodes = store.getBranchNodes(threadId, thread.activeBranchId);
             const sourceNode =

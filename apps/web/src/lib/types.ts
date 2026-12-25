@@ -711,12 +711,6 @@ export interface QuotedReplyState {
   rawText: string;
 }
 
-export interface ForkModalState {
-  threadId: string;
-  fromNodeId: string;
-  defaultLabel: string;
-}
-
 export interface ConfirmModalState {
   title: string;
   description: string;

@@ -698,6 +698,41 @@ for await (const chunk of process.stdin) {
       expect(forkJson.checkpointNode.kind).toBe("handoff_checkpoint");
       expect(forkJson.bridgePacket.changedFiles).toContain("file.ts");
 
+      const worktreeForkResponse = await fetch(
+        `${daemon.url}/api/threads/${firstGitThread.thread.id}/fork`,
+        {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            fromNodeId: nodeRes.node.id,
+            label: "wt-fork",
+            workspaceMode: "auto-worktree",
+          }),
+        },
+      );
+      expect(worktreeForkResponse.status).toBe(201);
+      const worktreeForkJson = (await worktreeForkResponse.json()) as {
+        branch: { id: string };
+        thread: { id: string; workingDirectory: string; workspaceMode: string };
+        workspace: { mode: string; effectiveDirectory: string };
+      };
+      expect(worktreeForkJson.workspace.mode).toBe("auto-worktree");
+      expect(worktreeForkJson.thread.workspaceMode).toBe("auto-worktree");
+      expect(worktreeForkJson.thread.id).not.toBe(firstGitThread.thread.id);
+      const clonedNodesResponse = await fetch(
+        `${daemon.url}/api/threads/${worktreeForkJson.thread.id}/nodes`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(clonedNodesResponse.status).toBe(200);
+      const clonedNodesJson = (await clonedNodesResponse.json()) as {
+        nodes: Array<{ kind: string; payload: { text?: string } }>;
+      };
+      expect(
+        clonedNodesJson.nodes.some(
+          (entry) => entry.kind === "user_message" && entry.payload.text === "Change value to 999",
+        ),
+      ).toBe(true);
+
       const bridgedTurnJson = (await (
         await fetch(`${daemon.url}/api/threads/${firstGitThread.thread.id}/turns?wait=true`, {
           method: "POST",

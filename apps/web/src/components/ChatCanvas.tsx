@@ -5,6 +5,7 @@ import {
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createAutoScrollController, type ScrollMetrics } from "../lib/chat-autoscroll";
+import { attachDismissHandlers } from "../lib/dismiss";
 import {
   buildTurnSteps,
   classifyToolCategory,
@@ -259,6 +260,20 @@ export function ChatCanvas() {
   const [expandedChecks, setExpandedChecks] = createSignal<Record<string, boolean>>({});
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
   const [expandedErrorDebug, setExpandedErrorDebug] = createSignal<Record<string, boolean>>({});
+  const [openForkMenuNodeId, setOpenForkMenuNodeId] = createSignal<string | null>(null);
+  let activeForkMenuContainer: HTMLDivElement | undefined;
+  let activeForkMenuButton: HTMLButtonElement | undefined;
+
+  createEffect(() => {
+    if (!openForkMenuNodeId()) {
+      return;
+    }
+    const cleanup = attachDismissHandlers(
+      () => [activeForkMenuContainer, activeForkMenuButton],
+      () => setOpenForkMenuNodeId(null),
+    );
+    onCleanup(cleanup);
+  });
   const [streamingReasoningOverride, setStreamingReasoningOverride] = createSignal<boolean | null>(
     null,
   );
@@ -1732,7 +1747,7 @@ export function ChatCanvas() {
         <Show when={assistant}>
           <div
             class={`flex items-center flex-wrap gap-2 text-[11.5px] text-subtle pt-0.5 transition-opacity ${
-              isMessageMenuOpen()
+              isMessageMenuOpen() || Boolean(assistant && openForkMenuNodeId() === assistant.id)
                 ? "opacity-100"
                 : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
             }`}
@@ -1763,23 +1778,97 @@ export function ChatCanvas() {
               >
                 <RetryIcon class="w-3.5 h-3.5" />
               </button>
-              <button
-                type="button"
-                aria-label="Fork here"
-                title="Fork here"
-                onClick={() => {
-                  if (battenStore.state.activeThreadId && assistant) {
-                    battenStore.setState("forkModal", {
-                      threadId: battenStore.state.activeThreadId,
-                      fromNodeId: assistant.id,
-                      defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
-                    });
-                  }
-                }}
-                class="w-6 h-6 rounded-control hover:bg-surface-2 hover:text-fg flex items-center justify-center transition-colors"
-              >
-                <ForkIcon class="w-3.5 h-3.5" />
-              </button>
+              <div class="relative inline-flex items-center">
+                <button
+                  ref={(node) => {
+                    if (assistant && openForkMenuNodeId() === assistant.id) {
+                      activeForkMenuButton = node;
+                    }
+                  }}
+                  type="button"
+                  aria-label="Fork here"
+                  title="Fork here"
+                  aria-haspopup="menu"
+                  aria-expanded={Boolean(assistant && openForkMenuNodeId() === assistant.id)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!assistant) {
+                      return;
+                    }
+                    activeForkMenuButton = event.currentTarget;
+                    battenStore.closeAllPopovers();
+                    setOpenForkMenuNodeId((previous) =>
+                      previous === assistant.id ? null : assistant.id,
+                    );
+                  }}
+                  class="w-6 h-6 rounded-control hover:bg-surface-2 hover:text-fg flex items-center justify-center transition-colors"
+                >
+                  <ForkIcon class="w-3.5 h-3.5" />
+                </button>
+                <Show when={assistant && openForkMenuNodeId() === assistant.id}>
+                  {(() => {
+                    const currentThread = activeThread();
+                    const canWorktree = Boolean(
+                      currentThread && !battenStore.isScratchDirectory(currentThread.workingDirectory),
+                    );
+                    return (
+                      <div
+                        ref={(node) => {
+                          activeForkMenuContainer = node;
+                        }}
+                        role="menu"
+                        aria-label="Fork options"
+                        class="absolute bottom-full left-0 mb-1.5 z-40 w-[212px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px] whitespace-nowrap"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const targetThreadId = battenStore.state.activeThreadId;
+                            const targetNodeId = assistant?.id;
+                            setOpenForkMenuNodeId(null);
+                            if (targetThreadId && targetNodeId) {
+                              void battenStore.handleQuickFork({
+                                threadId: targetThreadId,
+                                fromNodeId: targetNodeId,
+                                workspaceMode: "current",
+                              });
+                            }
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+                        >
+                          Fork in Current Folder
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={!canWorktree}
+                          title={
+                            canWorktree
+                              ? "Creates a separate Git worktree so file edits stay isolated."
+                              : "Requires a Git repository"
+                          }
+                          onClick={() => {
+                            const targetThreadId = battenStore.state.activeThreadId;
+                            const targetNodeId = assistant?.id;
+                            setOpenForkMenuNodeId(null);
+                            if (targetThreadId && targetNodeId) {
+                              void battenStore.handleQuickFork({
+                                threadId: targetThreadId,
+                                fromNodeId: targetNodeId,
+                                workspaceMode: "auto-worktree",
+                              });
+                            }
+                          }}
+                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-left text-fg transition-colors"
+                        >
+                          Fork in New Git Worktree
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </Show>
+              </div>
               <button
                 type="button"
                 aria-label="More"

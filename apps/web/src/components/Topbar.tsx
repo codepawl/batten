@@ -137,12 +137,10 @@ export function Topbar() {
   const openForkDialog = () => {
     battenStore.setState("moreMenuOpen", false);
     closeAppMenu();
-    const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-    if (battenStore.state.activeThreadId && lastNode) {
-      battenStore.setState("forkModal", {
+    if (battenStore.state.activeThreadId) {
+      void battenStore.handleQuickFork({
         threadId: battenStore.state.activeThreadId,
-        fromNodeId: lastNode.id,
-        defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+        workspaceMode: "current",
       });
     }
   };

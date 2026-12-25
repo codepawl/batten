@@ -12,10 +12,10 @@ import {
   CommandPalette,
   ConfirmModal,
   ContextMenus,
-  ForkModal,
   MoveFolderModal,
   RenameThreadModal,
 } from "./components/Overlays";
+import { resolveResponsivePanelVisibility } from "./lib/panel-resize";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
@@ -148,12 +148,10 @@ export function App() {
       }
       if (matchesKeyboardEvent(event, resolveShortcut("forkThread", bindings))) {
         event.preventDefault();
-        const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-        if (battenStore.state.activeThreadId && lastNode) {
-          battenStore.setState("forkModal", {
+        if (battenStore.state.activeThreadId) {
+          void battenStore.handleQuickFork({
             threadId: battenStore.state.activeThreadId,
-            fromNodeId: lastNode.id,
-            defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+            workspaceMode: "current",
           });
         }
         return;
@@ -186,8 +184,35 @@ export function App() {
       }
     };
 
-    const handleWindowResize = () => {
+    let previousSidebarOpen = battenStore.state.sidebarOpen;
+    let previousInspectorOpen = battenStore.state.inspectorOpen;
+    const applyResponsivePanels = (crossedIntoMobile = false) => {
+      const inspectorVisible =
+        battenStore.state.inspectorOpen &&
+        battenStore.state.view === "thread" &&
+        Boolean(battenStore.state.activeThreadId);
+      const next = resolveResponsivePanelVisibility({
+        viewportWidth: window.innerWidth,
+        sidebarOpen: battenStore.state.sidebarOpen,
+        inspectorOpen: battenStore.state.inspectorOpen,
+        inspectorVisible,
+        previousSidebarOpen,
+        previousInspectorOpen,
+        crossedIntoMobile,
+      });
+      if (next.sidebarOpen !== battenStore.state.sidebarOpen) {
+        battenStore.setState("sidebarOpen", next.sidebarOpen);
+      }
+      if (next.inspectorOpen !== battenStore.state.inspectorOpen) {
+        battenStore.setState("inspectorOpen", next.inspectorOpen);
+      }
+      previousSidebarOpen = next.sidebarOpen;
+      previousInspectorOpen = next.inspectorOpen;
       battenStore.reconcilePanelWidthsForViewport(window.innerWidth);
+    };
+
+    const handleWindowResize = () => {
+      applyResponsivePanels(false);
     };
     window.addEventListener("resize", handleWindowResize);
     window.addEventListener("keydown", handleKeyDown);
@@ -196,19 +221,13 @@ export function App() {
     const mobileQuery = window.matchMedia("(max-width: 767px)");
     const handleViewportChange = (event: MediaQueryListEvent) => {
       if (event.matches) {
-        battenStore.setState("sidebarOpen", false);
-        battenStore.setState("inspectorOpen", false);
+        applyResponsivePanels(true);
       }
     };
     const compactDesktopQuery = window.matchMedia("(max-width: 1023px)");
     const handleCompactDesktopChange = (event: MediaQueryListEvent) => {
-      if (
-        event.matches &&
-        window.innerWidth >= 768 &&
-        battenStore.state.sidebarOpen &&
-        battenStore.state.inspectorOpen
-      ) {
-        battenStore.setState("inspectorOpen", false);
+      if (event.matches) {
+        applyResponsivePanels(false);
       }
     };
     mobileQuery.addEventListener("change", handleViewportChange);
@@ -258,17 +277,23 @@ export function App() {
     void battenStore.state.activeThreadId;
     void battenStore.state.settings.uiZoom;
     if (typeof window !== "undefined") {
-      if (
-        window.innerWidth >= 768 &&
-        window.innerWidth < 1024 &&
-        sidebarOpen &&
-        inspectorOpen
-      ) {
-        if (inspectorOpen && !previousInspectorOpen) {
-          battenStore.setState("sidebarOpen", false);
-        } else {
-          battenStore.setState("inspectorOpen", false);
-        }
+      const inspectorVisible =
+        inspectorOpen &&
+        battenStore.state.view === "thread" &&
+        Boolean(battenStore.state.activeThreadId);
+      const next = resolveResponsivePanelVisibility({
+        viewportWidth: window.innerWidth,
+        sidebarOpen,
+        inspectorOpen,
+        inspectorVisible,
+        previousSidebarOpen,
+        previousInspectorOpen,
+      });
+      if (next.sidebarOpen !== sidebarOpen) {
+        battenStore.setState("sidebarOpen", next.sidebarOpen);
+      }
+      if (next.inspectorOpen !== inspectorOpen) {
+        battenStore.setState("inspectorOpen", next.inspectorOpen);
       }
       battenStore.reconcilePanelWidthsForViewport(window.innerWidth);
     }
@@ -356,7 +381,6 @@ export function App() {
           </div>
           <CommandPalette />
           <ImageAnnotatorModal />
-          <ForkModal />
           <BrowserConnectorModal />
           <RenameThreadModal />
           <MoveFolderModal />

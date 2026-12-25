@@ -28,7 +28,6 @@ import { summarizeMarkdownPreview } from "../lib/turn-rail";
 import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo, resolveBrandFromId } from "./ProviderLogo";
-import { SelectControl } from "./SelectControl";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -720,10 +719,7 @@ export function ModelEffortPopover(props: {
       ref={popoverRef}
       data-popover="model-effort"
       style={{
-        "max-height": `${maxPopoverHeight()}px`,
-        ...(panel() === "usage"
-          ? { height: `${Math.min(360, maxPopoverHeight())}px` }
-          : {}),
+        "max-height": `${Math.min(panel() === "usage" ? 440 : maxPopoverHeight(), maxPopoverHeight())}px`,
       }}
       class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
         panel() === "main"
@@ -1280,7 +1276,7 @@ export function ModelEffortPopover(props: {
       </Show>
 
       <Show when={panel() === "usage"}>
-        <div class="p-2 flex flex-col gap-2 flex-1 min-h-0 overflow-hidden">
+        <div class="p-3 flex flex-col gap-3 flex-1 min-h-0 overflow-hidden">
           <div class="flex items-center justify-between gap-2 px-1">
             <button
               type="button"
@@ -1374,7 +1370,7 @@ export function ModelEffortPopover(props: {
             </div>
           </Show>
 
-          <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 px-1 pb-1">
+          <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4 px-0.5 pb-0.5">
             <Show
               when={visibleUsageSummaries().length > 0}
               fallback={
@@ -1402,7 +1398,7 @@ export function ModelEffortPopover(props: {
                       (entry) => entry.id === summary.profileId,
                     ) ?? null;
                   return (
-                    <div class="flex flex-col gap-2">
+                    <div class="flex flex-col gap-3">
                       <div class="flex items-center justify-between gap-2">
                         <span class="flex items-center gap-1.5 min-w-0">
                           <ProviderLogo
@@ -1427,18 +1423,34 @@ export function ModelEffortPopover(props: {
                           <Show
                             when={summary.turns > 0}
                             fallback={
-                              <div class="rounded-control bg-surface-2/60 px-2.5 py-2.5 flex flex-col gap-1.5 text-[11.5px]">
-                                <span class="text-muted">No usage recorded yet.</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    battenStore.setState("modelPopoverOpen", false);
-                                    battenStore.openSettings("usage");
-                                  }}
-                                  class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
-                                >
-                                  Open Usage
-                                </button>
+                              <div class="rounded-control bg-surface-2/60 px-3 py-2.5 flex flex-col gap-1.5 text-[11.5px]">
+                                <span class="text-muted">
+                                  {summary.reason || "No usage recorded yet."}
+                                </span>
+                                <Show when={summary.reason?.includes("OPENMATHOS_PLATFORM_KEY")}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      battenStore.setState("modelPopoverOpen", false);
+                                      battenStore.openSettings("providers");
+                                    }}
+                                    class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
+                                  >
+                                    Add platform key
+                                  </button>
+                                </Show>
+                                <Show when={!summary.reason?.includes("OPENMATHOS_PLATFORM_KEY")}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      battenStore.setState("modelPopoverOpen", false);
+                                      battenStore.openSettings("usage");
+                                    }}
+                                    class="self-start text-fg font-medium hover:opacity-80 transition-opacity"
+                                  >
+                                    Open Usage
+                                  </button>
+                                </Show>
                               </div>
                             }
                           >
@@ -1477,7 +1489,7 @@ export function ModelEffortPopover(props: {
                                 </div>
                               </div>
                               <Show when={summary.topModels.length > 0}>
-                                <div class="flex flex-col gap-1 px-0.5">
+                                <div class="flex flex-col gap-1.5 px-0.5">
                                   <span class="text-[10.5px] font-medium text-subtle">Top models</span>
                                   <For each={summary.topModels}>
                                     {(modelEntry) => (
@@ -1493,24 +1505,41 @@ export function ModelEffortPopover(props: {
                                   </For>
                                 </div>
                               </Show>
+                              <Show when={summary.reason}>
+                                <div class="flex items-baseline justify-between gap-2 px-0.5 pt-0.5 text-[11px] leading-snug">
+                                  <span class="text-subtle min-w-0">{summary.reason}</span>
+                                  <Show when={summary.reason?.includes("OPENMATHOS_PLATFORM_KEY")}>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        battenStore.setState("modelPopoverOpen", false);
+                                        battenStore.openSettings("providers");
+                                      }}
+                                      class="text-fg font-medium hover:opacity-80 transition-opacity shrink-0 whitespace-nowrap"
+                                    >
+                                      Add key
+                                    </button>
+                                  </Show>
+                                </div>
+                              </Show>
                             </div>
                           </Show>
                         }
                       >
-                        <div class="flex flex-col gap-2.5">
+                        <div class="flex flex-col gap-3.5">
                           <For each={summary.groups}>
                             {(group) => (
-                              <div class="flex flex-col gap-1.5">
+                              <div class="flex flex-col gap-2">
                                 <Show when={group.groupLabel}>
                                   <span class="text-[12px] font-medium text-fg">
                                     {group.groupLabel}
                                   </span>
                                 </Show>
-                                <div class="flex flex-col gap-2">
+                                <div class="flex flex-col gap-2.5">
                                   <For each={group.buckets}>
                                     {(bucket) => (
                                       <div class="flex items-center justify-between gap-3">
-                                        <div class="flex flex-col min-w-0 leading-tight gap-0.5">
+                                        <div class="flex flex-col min-w-0 leading-snug gap-1">
                                           <span class="text-[12px] text-muted truncate">
                                             {bucket.label}
                                           </span>
@@ -1726,17 +1755,42 @@ export function CommandPalette() {
       },
       {
         id: "fork-thread",
-        label: "Fork thread",
+        label: "Fork thread in current folder",
         hint: "",
         disabled: !hasActiveThread || !hasNodes,
         icon: () => <ForkIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => {
-          const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-          if (battenStore.state.activeThreadId && lastNode) {
-            battenStore.setState("forkModal", {
+          if (battenStore.state.activeThreadId) {
+            void battenStore.handleQuickFork({
               threadId: battenStore.state.activeThreadId,
-              fromNodeId: lastNode.id,
-              defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+              workspaceMode: "current",
+            });
+          }
+        },
+      },
+      {
+        id: "fork-thread-worktree",
+        label: "Fork thread in new Git worktree",
+        hint: "",
+        disabled:
+          !hasActiveThread ||
+          !hasNodes ||
+          Boolean(
+            battenStore.state.threads.find(
+              (entry) => entry.id === battenStore.state.activeThreadId,
+            ) &&
+              battenStore.isScratchDirectory(
+                battenStore.state.threads.find(
+                  (entry) => entry.id === battenStore.state.activeThreadId,
+                )!.workingDirectory,
+              ),
+          ),
+        icon: () => <ForkIcon class="w-3.5 h-3.5 text-muted" />,
+        run: () => {
+          if (battenStore.state.activeThreadId) {
+            void battenStore.handleQuickFork({
+              threadId: battenStore.state.activeThreadId,
+              workspaceMode: "auto-worktree",
             });
           }
         },
@@ -2072,128 +2126,6 @@ export function CommandPalette() {
   );
 }
 
-export function ForkModal() {
-  let dialogRef: HTMLDialogElement | undefined;
-  const [targetProfileId, setTargetProfileId] = createSignal("");
-  const [note, setNote] = createSignal("");
-  const [includeDiff, setIncludeDiff] = createSignal(true);
-
-  createEffect(() => {
-    if (!dialogRef) {
-      return;
-    }
-    const modal = battenStore.state.forkModal;
-    if (modal) {
-      setTargetProfileId(battenStore.state.selectedProfileId);
-      setNote("");
-      setIncludeDiff(true);
-      if (!dialogRef.open) {
-        dialogRef.showModal();
-      }
-    } else if (dialogRef.open) {
-      dialogRef.close();
-    }
-  });
-
-  const closeModal = () => battenStore.setState("forkModal", null);
-
-  createEffect(() => {
-    if (!dialogRef || !battenStore.state.forkModal) {
-      return;
-    }
-    const cleanup = attachDialogBackdropDismiss(dialogRef, closeModal);
-    onCleanup(cleanup);
-  });
-
-  return (
-    <dialog
-      ref={dialogRef}
-      closedby="any"
-      aria-labelledby="fork-modal-title"
-      onClose={() => closeModal()}
-      class="m-auto w-[420px] max-w-[calc(100vw-32px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden"
-    >
-      <div class="p-4 flex flex-col gap-3">
-        <div class="flex items-center justify-between">
-          <h1 id="fork-modal-title" class="text-[15px] font-medium text-fg">Fork thread</h1>
-          <button
-            type="button"
-            aria-label="Close modal"
-            onClick={() => closeModal()}
-            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-          >
-            <CloseIcon class="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <label class="text-[12px] font-medium text-muted">AI for new branch (optional switch)</label>
-          <SelectControl
-            ariaLabel="AI for new branch"
-            variant="field"
-            align="start"
-            value={targetProfileId()}
-            onChange={setTargetProfileId}
-            options={(battenStore.state.providers?.profiles ?? []).map((profile) => ({
-              value: profile.id,
-              label: `${formatProviderDisplayName(profile)} (${formatModelDisplayName(profile.defaultModel)})`,
-            }))}
-          />
-        </div>
-
-        <div class="flex flex-col gap-1.5">
-          <span class="text-[12px] font-medium text-muted">Included from this thread</span>
-          <label class="flex items-center gap-2 text-[12.5px] text-fg">
-            <input type="checkbox" checked disabled class="rounded border-line text-action" />
-            <span>Conversation history</span>
-          </label>
-          <label class="flex items-center gap-2 text-[12.5px] text-fg">
-            <input
-              type="checkbox"
-              checked={includeDiff()}
-              onChange={(event) => setIncludeDiff(event.currentTarget.checked)}
-              class="rounded border-line text-action"
-            />
-            <span>Workspace file edits</span>
-          </label>
-        </div>
-
-        <input
-          type="text"
-          value={note()}
-          onInput={(event) => setNote(event.currentTarget.value)}
-          placeholder="Optional note for the new branch..."
-          class="h-9 rounded-control border border-line bg-surface px-3 text-[12.5px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
-        />
-
-        <div class="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => closeModal()}
-            class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 py-1.5 text-[12.5px] font-medium text-fg transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              void battenStore.handleForkConfirm({
-                label: battenStore.state.forkModal?.defaultLabel ?? "fork",
-                targetProfileId: targetProfileId() || undefined,
-                goal: note().trim() || undefined,
-                includeGitDiff: includeDiff(),
-              })
-            }
-            class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
-          >
-            Fork &amp; continue
-          </button>
-        </div>
-      </div>
-    </dialog>
-  );
-}
-
 export function RenameThreadModal() {
   let dialogRef: HTMLDialogElement | undefined;
   let inputRef: HTMLInputElement | undefined;
@@ -2506,6 +2438,7 @@ export function ContextMenus() {
   const menu = () => battenStore.state.contextMenu;
   const [copySubmenuOpen, setCopySubmenuOpen] = createSignal(false);
   const [exportSubmenuOpen, setExportSubmenuOpen] = createSignal(false);
+  const [forkSubmenuOpen, setForkSubmenuOpen] = createSignal(false);
   const [menuSize, setMenuSize] = createSignal<{ width: number; height: number }>({
     width: 220,
     height: 168,
@@ -2514,6 +2447,7 @@ export function ContextMenus() {
   const closeMenu = () => {
     setCopySubmenuOpen(false);
     setExportSubmenuOpen(false);
+    setForkSubmenuOpen(false);
     battenStore.setState("contextMenu", null);
   };
 
@@ -2521,6 +2455,7 @@ export function ContextMenus() {
     const activeMenu = menu();
     setCopySubmenuOpen(false);
     setExportSubmenuOpen(false);
+    setForkSubmenuOpen(false);
     if (!activeMenu) {
       return;
     }
@@ -2770,6 +2705,7 @@ export function ContextMenus() {
                           class="relative"
                           onMouseEnter={() => {
                             setExportSubmenuOpen(false);
+                            setForkSubmenuOpen(false);
                             setCopySubmenuOpen(true);
                           }}
                           onMouseLeave={() => setCopySubmenuOpen(false)}
@@ -2781,6 +2717,7 @@ export function ContextMenus() {
                             aria-expanded={copySubmenuOpen()}
                             onClick={() => {
                               setExportSubmenuOpen(false);
+                              setForkSubmenuOpen(false);
                               setCopySubmenuOpen(!copySubmenuOpen());
                             }}
                             class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
@@ -2848,6 +2785,7 @@ export function ContextMenus() {
                           class="relative"
                           onMouseEnter={() => {
                             setCopySubmenuOpen(false);
+                            setForkSubmenuOpen(false);
                             setExportSubmenuOpen(true);
                           }}
                           onMouseLeave={() => setExportSubmenuOpen(false)}
@@ -2859,6 +2797,7 @@ export function ContextMenus() {
                             aria-expanded={exportSubmenuOpen()}
                             onClick={() => {
                               setCopySubmenuOpen(false);
+                              setForkSubmenuOpen(false);
                               setExportSubmenuOpen(!exportSubmenuOpen());
                             }}
                             class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
@@ -2902,29 +2841,81 @@ export function ContextMenus() {
                           </Show>
                         </div>
 
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            closeMenu();
-                            void battenStore.openThread(threadId).then(() => {
-                              const lastNode = battenStore.state.nodes[battenStore.state.nodes.length - 1];
-                              if (lastNode) {
-                                battenStore.setState("forkModal", {
-                                  threadId,
-                                  fromNodeId: lastNode.id,
-                                  defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
-                                });
-                              } else {
-                                battenStore.showToast("Send a message before forking");
-                              }
-                            });
+                        <div
+                          class="relative"
+                          onMouseEnter={() => {
+                            setCopySubmenuOpen(false);
+                            setExportSubmenuOpen(false);
+                            setForkSubmenuOpen(true);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          onMouseLeave={() => setForkSubmenuOpen(false)}
                         >
-                          <ForkIcon class="w-4 h-4 text-muted" />
-                          <span>Fork</span>
-                        </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            aria-haspopup="menu"
+                            aria-expanded={forkSubmenuOpen()}
+                            onClick={() => {
+                              setCopySubmenuOpen(false);
+                              setExportSubmenuOpen(false);
+                              setForkSubmenuOpen(!forkSubmenuOpen());
+                            }}
+                            class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg transition-colors"
+                          >
+                            <span class="flex items-center gap-2.5">
+                              <ForkIcon class="w-4 h-4 text-muted" />
+                              <span>Fork</span>
+                            </span>
+                            <ChevronRightIcon class="w-3.5 h-3.5 text-muted" />
+                          </button>
+                          <Show when={forkSubmenuOpen()}>
+                            <div
+                              class={`absolute top-0 z-10 ${
+                                submenuFlipLeft() ? "right-full pr-3" : "left-full pl-3"
+                              }`}
+                            >
+                              <div
+                                role="menu"
+                                class="w-[212px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px] whitespace-nowrap"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    closeMenu();
+                                    void battenStore.handleQuickFork({
+                                      threadId,
+                                      workspaceMode: "current",
+                                    });
+                                  }}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+                                >
+                                  Fork in Current Folder
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={isGeneral}
+                                  title={
+                                    isGeneral
+                                      ? "Requires a Git repository"
+                                      : "Creates a separate Git worktree so file edits stay isolated."
+                                  }
+                                  onClick={() => {
+                                    closeMenu();
+                                    void battenStore.handleQuickFork({
+                                      threadId,
+                                      workspaceMode: "auto-worktree",
+                                    });
+                                  }}
+                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-left text-fg transition-colors"
+                                >
+                                  Fork in New Git Worktree
+                                </button>
+                              </div>
+                            </div>
+                          </Show>
+                        </div>
                         <button
                           type="button"
                           role="menuitem"

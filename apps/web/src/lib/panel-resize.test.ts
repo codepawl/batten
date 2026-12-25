@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BOTH_PANELS_MIN_WIDTH,
   clampPanelWidth,
   clampStoredPanelWidth,
   evaluatePanelDrag,
   LEFT_PANEL,
   MIN_CENTER_WIDTH,
   reconcileBothPanelWidths,
+  resolveResponsivePanelVisibility,
   RIGHT_PANEL,
 } from "./panel-resize";
 
@@ -79,5 +81,65 @@ describe("panel-resize", () => {
     const rightKeep = evaluatePanelDrag("right", 520, 1440, 254);
     expect(rightKeep.willCollapse).toBe(false);
     expect(rightKeep.width).toBe(520);
+  });
+
+  test("hides left sidebar before right inspector on compact desktop widths", () => {
+    expect(BOTH_PANELS_MIN_WIDTH).toBe(1024);
+
+    expect(
+      resolveResponsivePanelVisibility({
+        viewportWidth: 960,
+        sidebarOpen: true,
+        inspectorOpen: true,
+        inspectorVisible: true,
+        previousSidebarOpen: true,
+        previousInspectorOpen: true,
+      }),
+    ).toEqual({ sidebarOpen: false, inspectorOpen: true });
+
+    expect(
+      resolveResponsivePanelVisibility({
+        viewportWidth: 960,
+        sidebarOpen: true,
+        inspectorOpen: true,
+        inspectorVisible: true,
+        previousSidebarOpen: false,
+        previousInspectorOpen: true,
+      }),
+    ).toEqual({ sidebarOpen: true, inspectorOpen: false });
+
+    expect(
+      resolveResponsivePanelVisibility({
+        viewportWidth: 960,
+        sidebarOpen: true,
+        inspectorOpen: true,
+        inspectorVisible: true,
+        previousSidebarOpen: true,
+        previousInspectorOpen: false,
+      }),
+    ).toEqual({ sidebarOpen: false, inspectorOpen: true });
+
+    expect(
+      resolveResponsivePanelVisibility({
+        viewportWidth: 960,
+        sidebarOpen: true,
+        inspectorOpen: true,
+        inspectorVisible: false,
+        previousSidebarOpen: true,
+        previousInspectorOpen: true,
+      }),
+    ).toEqual({ sidebarOpen: true, inspectorOpen: true });
+
+    expect(
+      resolveResponsivePanelVisibility({
+        viewportWidth: 640,
+        sidebarOpen: true,
+        inspectorOpen: true,
+        inspectorVisible: true,
+        previousSidebarOpen: true,
+        previousInspectorOpen: true,
+        crossedIntoMobile: true,
+      }),
+    ).toEqual({ sidebarOpen: false, inspectorOpen: false });
   });
 });

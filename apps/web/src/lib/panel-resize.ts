@@ -28,7 +28,51 @@ export const RIGHT_PANEL: PanelBounds = {
 };
 
 export const MIN_CENTER_WIDTH = 480;
+export const MOBILE_BREAKPOINT = 768;
 const PANEL_LAYOUT_GUTTER = 44;
+export const BOTH_PANELS_MIN_WIDTH =
+  LEFT_PANEL.minWidth + RIGHT_PANEL.minWidth + MIN_CENTER_WIDTH + PANEL_LAYOUT_GUTTER;
+
+export function resolveResponsivePanelVisibility(input: {
+  viewportWidth: number;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  inspectorVisible: boolean;
+  previousSidebarOpen: boolean;
+  previousInspectorOpen: boolean;
+  crossedIntoMobile?: boolean;
+}): { sidebarOpen: boolean; inspectorOpen: boolean } {
+  if (input.crossedIntoMobile) {
+    return {
+      sidebarOpen: false,
+      inspectorOpen: false,
+    };
+  }
+  if (
+    input.viewportWidth < BOTH_PANELS_MIN_WIDTH &&
+    input.sidebarOpen &&
+    input.inspectorVisible
+  ) {
+    if (
+      input.sidebarOpen &&
+      !input.previousSidebarOpen &&
+      input.previousInspectorOpen
+    ) {
+      return {
+        sidebarOpen: true,
+        inspectorOpen: false,
+      };
+    }
+    return {
+      sidebarOpen: false,
+      inspectorOpen: input.inspectorOpen,
+    };
+  }
+  return {
+    sidebarOpen: input.sidebarOpen,
+    inspectorOpen: input.inspectorOpen,
+  };
+}
 
 export function getPanelBounds(side: PanelSide): PanelBounds {
   return side === "left" ? LEFT_PANEL : RIGHT_PANEL;

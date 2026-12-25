@@ -101,7 +101,6 @@ import type {
   CriticReviewResult,
   DaemonMetrics,
   ExecutionMode,
-  ForkModalState,
   HealthResponse,
   InspectorTab,
   LiveDiffResponse,
@@ -221,7 +220,6 @@ export interface BattenState {
   quickAddOpen: boolean;
   moreMenuOpen: boolean;
   appMenuOpen: boolean;
-  forkModal: ForkModalState | null;
   browserConnectorModalOpen: boolean;
   renameModal: { threadId: string; currentTitle: string } | null;
   moveFolderModal: { threadId: string; currentDirectory: string } | null;
@@ -536,7 +534,6 @@ function createBattenStore() {
     quickAddOpen: false,
     moreMenuOpen: false,
     appMenuOpen: false,
-    forkModal: null,
     browserConnectorModalOpen: false,
     renameModal: null,
     moveFolderModal: null,
@@ -2219,12 +2216,10 @@ function createBattenStore() {
     }
     if (rawDraftText === "/fork") {
       setState("composerDraft", "");
-      const lastNode = state.nodes[state.nodes.length - 1];
-      if (state.activeThreadId && lastNode) {
-        setState("forkModal", {
+      if (state.activeThreadId) {
+        void handleQuickFork({
           threadId: state.activeThreadId,
-          fromNodeId: lastNode.id,
-          defaultLabel: `fork-${Date.now().toString(36).slice(-4)}`,
+          workspaceMode: "current",
         });
       }
       return;
@@ -2955,32 +2950,41 @@ function createBattenStore() {
     setInspectorWidth(RIGHT_PANEL.defaultWidth, true);
   };
 
-  const handleForkConfirm = async (input: {
-    label: string;
-    targetProfileId?: string;
-    goal?: string;
-    includeGitDiff: boolean;
+  const handleQuickFork = async (input: {
+    threadId: string;
+    fromNodeId?: string;
+    workspaceMode?: "current" | "auto-worktree";
+    label?: string;
   }): Promise<void> => {
-    const modal = state.forkModal;
-    if (!modal) {
-      return;
-    }
+    const workspaceMode = input.workspaceMode ?? "current";
     try {
-      const forkResponse = await forkThread(modal.threadId, {
-        fromNodeId: modal.fromNodeId,
-        label: input.label || modal.defaultLabel,
-        targetProfileId: input.targetProfileId,
-        goal: input.goal,
-        includeGitDiff: input.includeGitDiff,
+      let fromNodeId = input.fromNodeId;
+      if (!fromNodeId) {
+        if (state.activeThreadId === input.threadId && state.nodes.length > 0) {
+          fromNodeId = state.nodes[state.nodes.length - 1]?.id;
+        } else {
+          const nodeResponse = await fetchThreadNodes(input.threadId);
+          fromNodeId = nodeResponse.nodes[nodeResponse.nodes.length - 1]?.id;
+        }
+      }
+      if (!fromNodeId) {
+        showToast("Send a message before forking");
+        return;
+      }
+      const forkResponse = await forkThread(input.threadId, {
+        fromNodeId,
+        label: input.label ?? `fork-${Date.now().toString(36).slice(-4)}`,
+        workspaceMode,
         switchToNewBranch: true,
       });
-      if (input.targetProfileId) {
-        setState("selectedProfileId", input.targetProfileId);
-      }
-      setState("forkModal", null);
       await refreshThreads();
-      await openThread(modal.threadId, { branchId: forkResponse.branch.id });
-      showToast(`Forked to ${forkResponse.branch.label}`);
+      if (forkResponse.thread) {
+        await openThread(forkResponse.thread.id);
+        showToast("Forked in new Git worktree");
+      } else {
+        await openThread(input.threadId, { branchId: forkResponse.branch.id });
+        showToast("Forked in current folder");
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Fork failed");
     }
@@ -3273,7 +3277,7 @@ function createBattenStore() {
     reconcilePanelWidthsForViewport,
     resetSidebarWidth,
     resetInspectorWidth,
-    handleForkConfirm,
+    handleQuickFork,
     handleSwitchBranch,
     handleThreadPatch,
     handleThreadDelete,
