@@ -107,6 +107,8 @@ export interface NativeLlmDriverOptions {
     signal: AbortSignal,
   ) => Promise<{ content: string; isError?: boolean }>;
   getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
+  getWebFetchImpl?: () => FetchLike | undefined;
+  renderSpaHtml?: (url: string) => Promise<string | null>;
   maskKeepRecent?: number;
 }
 
@@ -900,6 +902,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     signal: AbortSignal,
   ) => Promise<{ content: string; isError?: boolean }>;
   private readonly getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
+  private readonly getWebFetchImpl?: () => FetchLike | undefined;
+  private readonly renderSpaHtml?: (url: string) => Promise<string | null>;
   private readonly fetchImpl?: FetchLike;
   private readonly maskKeepRecent: number;
   private readonly messages: NativeMessage[] = [];
@@ -935,6 +939,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.getMcpToolCatalog = options.getMcpToolCatalog;
     this.callMcpTool = options.callMcpTool;
     this.getWebSearchConfig = options.getWebSearchConfig;
+    this.getWebFetchImpl = options.getWebFetchImpl;
+    this.renderSpaHtml = options.renderSpaHtml;
     this.fetchImpl = options.fetchImpl;
     this.maskKeepRecent = Math.max(1, options.maskKeepRecent ?? DEFAULT_MASK_KEEP_RECENT);
   }
@@ -1017,7 +1023,14 @@ export class NativeLlmInstance implements RuntimeInstance {
     turnId: string,
     signal: AbortSignal,
     onEvent: (event: ThreadEvent) => void,
-  ): Promise<{ content: string; status: "ok" | "error" | "blocked"; exitCode?: number; summary: string }> {
+  ): Promise<{
+    content: string;
+    status: "ok" | "error" | "blocked";
+    exitCode?: number;
+    summary: string;
+    sources?: Array<{ title: string; url: string }>;
+    suggestedCapabilities?: string[];
+  }> {
     const executionMode: ExecutionMode = input.mode ?? "auto";
     const rawPath = typeof call.arguments["path"] === "string" ? call.arguments["path"] : "";
     const resolvedPath = rawPath
@@ -1243,7 +1256,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           provider: searchConfig.provider,
           searxngUrl: searchConfig.searxngUrl,
           env: this.getEnv ? this.getEnv() : process.env,
-          fetchImpl: this.fetchImpl,
+          fetchImpl: this.getWebFetchImpl?.() ?? this.fetchImpl,
         },
       );
       return {
@@ -1252,6 +1265,11 @@ export class NativeLlmInstance implements RuntimeInstance {
         summary: outcome.ok
           ? `web_search ${outcome.provider} (${outcome.results.length}${outcome.cached ? ", cached" : ""})`
           : `web_search failed (${outcome.provider})`,
+        sources:
+          outcome.ok && outcome.results.length > 0
+            ? outcome.results.map((entry) => ({ title: entry.title, url: entry.url }))
+            : undefined,
+        suggestedCapabilities: outcome.suggestedCapabilities,
       };
     }
 
@@ -1264,7 +1282,10 @@ export class NativeLlmInstance implements RuntimeInstance {
       const maxChars = typeof call.arguments["maxChars"] === "number" ? call.arguments["maxChars"] : undefined;
       const outcome = await executeWebFetch(
         { url, offset, maxChars },
-        { fetchImpl: this.fetchImpl },
+        {
+          fetchImpl: this.getWebFetchImpl?.() ?? this.fetchImpl,
+          renderSpaHtml: this.renderSpaHtml,
+        },
       );
       return {
         status: outcome.ok ? "ok" : "error",
@@ -1272,8 +1293,9 @@ export class NativeLlmInstance implements RuntimeInstance {
         summary: outcome.ok
           ? outcome.redirectedTo
             ? `web_fetch redirect`
-            : `web_fetch ${outcome.status ?? 200}${outcome.cached ? " (cached)" : ""}`
+            : `web_fetch ${outcome.status ?? 200}${outcome.renderedSpa ? " (spa)" : ""}${outcome.cached ? " (cached)" : ""}`
           : `web_fetch failed`,
+        suggestedCapabilities: outcome.suggestedCapabilities,
       };
     }
 
@@ -1598,6 +1620,8 @@ export class NativeLlmInstance implements RuntimeInstance {
                 status: toolResult.status,
                 exitCode: toolResult.exitCode,
                 summary: toolResult.summary,
+                sources: toolResult.sources,
+                suggestedCapabilities: toolResult.suggestedCapabilities,
                 timestamp: new Date().toISOString(),
               });
               this.messages.push({
@@ -1636,6 +1660,8 @@ export class NativeLlmInstance implements RuntimeInstance {
               status: toolResult.status,
               exitCode: toolResult.exitCode,
               summary: toolResult.summary,
+              sources: toolResult.sources,
+              suggestedCapabilities: toolResult.suggestedCapabilities,
               timestamp: new Date().toISOString(),
             });
             this.messages.push({

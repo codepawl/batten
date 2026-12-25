@@ -1691,6 +1691,81 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   driverRegistry.register(new AcpDriver({ approvalEngine }));
   driverRegistry.register(new CodexRpcDriver({ approvalEngine }));
   driverRegistry.register(new StreamCliDriver({ guardBinaryPath }));
+  let desktopBridge: { url: string; secret: string } | null = null;
+  const resolveWebFetchImpl = (): ((input: string | URL | Request, init?: RequestInit) => Promise<Response>) => {
+    const activeBridge = desktopBridge;
+    if (!activeBridge) {
+      return fetch;
+    }
+    return async (input, init) => {
+      const targetUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headerRecord: Record<string, string> = {};
+      if (init?.headers) {
+        const normalizedHeaders = new Headers(init.headers);
+        normalizedHeaders.forEach((value, key) => {
+          headerRecord[key] = value;
+        });
+      }
+      try {
+        const bridgeResponse = await fetch(`${activeBridge.url}/fetch`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${activeBridge.secret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            url: targetUrl,
+            method: init?.method ?? "GET",
+            headers: headerRecord,
+            body: typeof init?.body === "string" ? init.body : undefined,
+          }),
+          signal: init?.signal ?? undefined,
+        });
+        if (!bridgeResponse.ok) {
+          return fetch(input, init);
+        }
+        const payload = (await bridgeResponse.json()) as {
+          status: number;
+          statusText?: string;
+          headers?: Record<string, string>;
+          bodyBase64?: string;
+        };
+        const bytes = payload.bodyBase64 ? Buffer.from(payload.bodyBase64, "base64") : new Uint8Array(0);
+        return new Response(bytes, {
+          status: payload.status,
+          statusText: payload.statusText ?? "",
+          headers: payload.headers ?? {},
+        });
+      } catch {
+        return fetch(input, init);
+      }
+    };
+  };
+  const renderSpaHtmlViaBridge = async (url: string): Promise<string | null> => {
+    const activeBridge = desktopBridge;
+    if (!activeBridge) {
+      return null;
+    }
+    try {
+      const bridgeResponse = await fetch(`${activeBridge.url}/render-spa`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${activeBridge.secret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url, timeoutMs: 10_000 }),
+      });
+      if (!bridgeResponse.ok) {
+        return null;
+      }
+      const payload = (await bridgeResponse.json()) as { html?: string | null };
+      return typeof payload.html === "string" ? payload.html : null;
+    } catch {
+      return null;
+    }
+  };
+
   driverRegistry.register(
     new NativeLlmDriver({
       approvalEngine,
@@ -1698,6 +1773,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
       getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
       getEnv: resolveEffectiveEnv,
+      getWebFetchImpl: resolveWebFetchImpl,
+      renderSpaHtml: renderSpaHtmlViaBridge,
       hasMcpServers: () => listEnabledCanonicalMcpSpecs().length > 0,
       getMcpToolCatalog: loadMcpToolCatalog,
       callMcpTool: async (serverName, toolName, argumentsPayload) => {
@@ -2131,6 +2208,32 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({ settings: currentSettings });
       }
 
+      if (pathname === "/api/desktop/bridge" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(
+          request,
+          z.object({
+            url: z.string().min(1),
+            secret: z.string().min(16),
+          }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        if (!bodyResult.data.url.startsWith("http://127.0.0.1:")) {
+          return reply({ error: "Bridge URL must be loopback http://127.0.0.1:<port>" }, 400);
+        }
+        desktopBridge = {
+          url: bodyResult.data.url.replace(/\/+$/, ""),
+          secret: bodyResult.data.secret,
+        };
+        return reply({ ok: true, connected: true });
+      }
+
+      if (pathname === "/api/desktop/bridge" && request.method === "DELETE") {
+        desktopBridge = null;
+        return reply({ ok: true, connected: false });
+      }
+
       if (pathname === "/api/web-search/status" && request.method === "GET") {
         const effectiveEnv = resolveEffectiveEnv();
         const configuredKeys = getWebSearchConfiguredKeys(effectiveEnv);
@@ -2144,6 +2247,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           searxngUrl: currentSettings.searxngUrl,
           resolvedProvider,
           configuredKeys,
+          desktopBridgeConnected: Boolean(desktopBridge),
         });
       }
 
@@ -4656,6 +4760,48 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   searchText: event.summary,
                   payload: resultPayload,
                 });
+                if (event.suggestedCapabilities && event.suggestedCapabilities.length > 0) {
+                  const existingNodes = store.getBranchNodes(threadId, branchId);
+                  const alreadySuggested = new Set<string>();
+                  for (const existingNode of existingNodes) {
+                    if (
+                      existingNode.kind === "system_note" &&
+                      existingNode.payload["subtype"] === "capability_suggestion" &&
+                      Array.isArray(existingNode.payload["capabilities"])
+                    ) {
+                      for (const capabilityId of existingNode.payload["capabilities"]) {
+                        if (typeof capabilityId === "string") {
+                          alreadySuggested.add(capabilityId);
+                        }
+                      }
+                    }
+                  }
+                  const freshCapabilities = Array.from(
+                    new Set(event.suggestedCapabilities.filter((id) => !alreadySuggested.has(id))),
+                  );
+                  if (freshCapabilities.length > 0) {
+                    const suggestionNode = store.appendNode({
+                      threadId,
+                      branchId,
+                      kind: "system_note",
+                      profileId: bodyResult.data.profileId,
+                      model: bodyResult.data.model ?? null,
+                      searchText: `capability suggestion ${freshCapabilities.join(" ")}`,
+                      payload: {
+                        subtype: "capability_suggestion",
+                        turnId: event.turnId,
+                        capabilities: freshCapabilities,
+                        reason: event.summary,
+                      },
+                    });
+                    broadcast({
+                      type: "node_appended",
+                      threadId,
+                      branchId,
+                      node: suggestionNode,
+                    });
+                  }
+                }
               } else if (event.type === "context_compacted") {
                 flushNarrativeStep(event.turnId);
                 hasStepsInTurn = true;

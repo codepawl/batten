@@ -185,6 +185,7 @@ export interface WebSearchStatusResponse {
   searxngUrl: string | null;
   resolvedProvider: string;
   configuredKeys: Record<"TAVILY_API_KEY" | "EXA_API_KEY" | "PERPLEXITY_API_KEY" | "BRAVE_API_KEY", boolean>;
+  desktopBridgeConnected?: boolean;
 }
 
 export function fetchWebSearchStatus(): Promise<WebSearchStatusResponse> {

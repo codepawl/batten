@@ -2822,4 +2822,77 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("registers and clears loopback desktop bridge and exposes web-search status booleans", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-bridge-"));
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempDirectory, "data"),
+      databasePath: ":memory:",
+      providerDirectories: [],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+
+    try {
+      const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { Cookie: cookie, "content-type": "application/json" };
+
+      const beforeStatus = (await (
+        await fetch(`${daemon.url}/api/web-search/status`, { headers: { Cookie: cookie } })
+      ).json()) as {
+        resolvedProvider: string;
+        desktopBridgeConnected: boolean;
+        configuredKeys: Record<string, unknown>;
+      };
+      expect(beforeStatus.resolvedProvider).toBe("free_router");
+      expect(beforeStatus.desktopBridgeConnected).toBe(false);
+      expect(
+        Object.values(beforeStatus.configuredKeys).every((entry) => typeof entry === "boolean"),
+      ).toBe(true);
+
+      const testBridgeSecret = "a".repeat(32);
+      const nonLoopback = await fetch(`${daemon.url}/api/desktop/bridge`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          url: "http://evil.example:9000",
+          secret: testBridgeSecret,
+        }),
+      });
+      expect(nonLoopback.status).toBe(400);
+
+      const register = await fetch(`${daemon.url}/api/desktop/bridge`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          url: "http://127.0.0.1:54321",
+          secret: testBridgeSecret,
+        }),
+      });
+      expect(register.status).toBe(200);
+
+      const afterRegister = (await (
+        await fetch(`${daemon.url}/api/web-search/status`, { headers: { Cookie: cookie } })
+      ).json()) as { desktopBridgeConnected: boolean };
+      expect(afterRegister.desktopBridgeConnected).toBe(true);
+
+      const clearBridge = await fetch(`${daemon.url}/api/desktop/bridge`, {
+        method: "DELETE",
+        headers: { Cookie: cookie },
+      });
+      expect(clearBridge.status).toBe(200);
+
+      const afterClear = (await (
+        await fetch(`${daemon.url}/api/web-search/status`, { headers: { Cookie: cookie } })
+      ).json()) as { desktopBridgeConnected: boolean };
+      expect(afterClear.desktopBridgeConnected).toBe(false);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

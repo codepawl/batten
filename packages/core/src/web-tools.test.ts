@@ -3,10 +3,16 @@ import {
   clearWebToolCaches,
   executeWebFetch,
   executeWebSearch,
+  getFreeSearchEngineCooldowns,
   htmlToCleanMarkdown,
   isBlockedSsrfHost,
+  isLikelySpaShell,
+  parseBingRssResults,
+  parseBraveHtmlResults,
   parseDuckDuckGoHtmlResults,
+  parseDuckDuckGoLiteResults,
   resolveActiveWebSearchProvider,
+  rewriteGithubBlobUrl,
 } from "./web-tools";
 
 describe("web-tools", () => {
@@ -15,7 +21,7 @@ describe("web-tools", () => {
   });
 
   test("resolves auto provider priority accurately", () => {
-    expect(resolveActiveWebSearchProvider({ provider: "auto", env: {} })).toBe("duckduckgo");
+    expect(resolveActiveWebSearchProvider({ provider: "auto", env: {} })).toBe("free_router");
     expect(
       resolveActiveWebSearchProvider({ provider: "auto", searxngUrl: "http://127.0.0.1:8080", env: {} }),
     ).toBe("searxng");
@@ -304,5 +310,199 @@ describe("web-tools", () => {
     expect(pagedResult.cached).toBe(true);
     expect(pagedResult.offset).toBe(120);
     expect(pagedResult.hasMore).toBe(true);
+  });
+
+  test("parses Brave HTML, DDG Lite, Bing RSS, rotates 3-engine free router on cooldown, and emits capability suggestions", async () => {
+    const braveHtml = `
+      <div data-type="web">
+        <a href="https://search.brave.com/internal">Skip</a>
+        <a href="https://solidjs.com/docs"><div class="title">SolidJS Docs</div></a>
+        <div class="snippet-description">Fine-grained reactivity for web UIs.</div>
+      </div>
+    `;
+    expect(parseBraveHtmlResults(braveHtml, 5)).toEqual([
+      {
+        title: "SolidJS Docs",
+        url: "https://solidjs.com/docs",
+        snippet: "Fine-grained reactivity for web UIs.",
+      },
+    ]);
+
+    const ddgLite = `
+      <table>
+        <tr><td><a class='result-link' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fziglang.org%2F'>Zig Lang</a></td></tr>
+        <tr><td class='result-snippet'>General-purpose programming language.</td></tr>
+      </table>
+    `;
+    expect(parseDuckDuckGoLiteResults(ddgLite, 5)).toEqual([
+      {
+        title: "Zig Lang",
+        url: "https://ziglang.org/",
+        snippet: "General-purpose programming language.",
+      },
+    ]);
+
+    const bingRss = `
+      <rss><channel>
+        <item>
+          <title><![CDATA[Bun Runtime]]></title>
+          <link>https://bun.sh/</link>
+          <description><![CDATA[All-in-one JavaScript runtime.]]></description>
+        </item>
+      </channel></rss>
+    `;
+    expect(parseBingRssResults(bingRss, 5)).toEqual([
+      {
+        title: "Bun Runtime",
+        url: "https://bun.sh/",
+        snippet: "All-in-one JavaScript runtime.",
+      },
+    ]);
+
+    // Brave 429 + DDG anomaly -> cleanly fails over to Bing RSS!
+    const failoverResult = await executeWebSearch(
+      { query: "bun runtime" },
+      {
+        provider: "auto",
+        minEngineIntervalMs: 0,
+        fetchImpl: async (url) => {
+          const target = String(url);
+          if (target.includes("search.brave.com")) {
+            return new Response("too many requests", { status: 429 });
+          }
+          if (target.includes("duckduckgo.com")) {
+            return new Response("<div class='anomaly-modal'>Unfortunately, bots use DuckDuckGo too</div>", {
+              status: 200,
+            });
+          }
+          return new Response(bingRss, { status: 200 });
+        },
+      },
+    );
+    expect(failoverResult.ok).toBe(true);
+    expect(failoverResult.provider).toBe("bing_rss");
+    const cooldowns = getFreeSearchEngineCooldowns();
+    expect(cooldowns["brave_html"]).toBeGreaterThan(0);
+    expect(cooldowns["duckduckgo"]).toBeGreaterThan(0);
+
+    // Exhaust third engine too -> emits actionable capability suggestions!
+    const exhaustedResult = await executeWebSearch(
+      { query: "another query" },
+      {
+        provider: "auto",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () => new Response("blocked", { status: 429 }),
+      },
+    );
+    expect(exhaustedResult.ok).toBe(false);
+    expect(exhaustedResult.provider).toBe("free_router");
+    expect(exhaustedResult.suggestedCapabilities).toEqual([
+      "tavily_search",
+      "searxng_search",
+      "exa_mcp",
+    ]);
+  });
+
+  test("handles Exa MCP keyless HTTP 200 isError cooldown and dev fast paths", async () => {
+    const okMcp = await executeWebSearch(
+      { query: "solid signals" },
+      {
+        provider: "exa_mcp",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: "Title: Solid Signals\nURL: https://docs.solidjs.com/signals\nText: Reactive primitives.",
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          ),
+      },
+    );
+    expect(okMcp.ok).toBe(true);
+    expect(okMcp.results[0]?.url).toBe("https://docs.solidjs.com/signals");
+
+    clearWebToolCaches();
+    const errorMcp = await executeWebSearch(
+      { query: "quota exhausted" },
+      {
+        provider: "exa_mcp",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                isError: true,
+                content: [{ type: "text", text: "Rate limit reached" }],
+              },
+            }),
+            { status: 200 },
+          ),
+      },
+    );
+    expect(errorMcp.ok).toBe(false);
+    expect(getFreeSearchEngineCooldowns()["exa_mcp"]).toBeGreaterThan(0);
+
+    const mdnFast = await executeWebSearch(
+      { query: "site:developer.mozilla.org fetch" },
+      {
+        provider: "auto",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              documents: [{ title: "Fetch API", mdn_url: "/en-US/docs/Web/API/Fetch_API", summary: "Network requests" }],
+            }),
+            { status: 200 },
+          ),
+      },
+    );
+    expect(mdnFast.ok).toBe(true);
+    expect(mdnFast.provider).toBe("mdn");
+    expect(mdnFast.results[0]?.url).toBe("https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API");
+  });
+
+  test("rewrites GitHub blob URLs, renders SPA shells, and suggests browser_connector on 403/empty SPA", async () => {
+    expect(rewriteGithubBlobUrl("https://github.com/codepawl/batten/blob/main/README.md")).toBe(
+      "https://raw.githubusercontent.com/codepawl/batten/main/README.md",
+    );
+    expect(isLikelySpaShell('<html><body><div id="root"></div></body></html>', "")).toBe(true);
+
+    const spaRendered = await executeWebFetch(
+      { url: "https://spa.example.com/" },
+      {
+        lookupFn: async () => ["93.184.216.34"],
+        fetchImpl: async () =>
+          new Response('<html><body><div id="root"></div></body></html>', {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          }),
+        renderSpaHtml: async () =>
+          `<main><h1>Hydrated Content</h1><p>${"Real rendered docs content ".repeat(15)}</p></main>`,
+      },
+    );
+    expect(spaRendered.ok).toBe(true);
+    expect(spaRendered.renderedSpa).toBe(true);
+    expect(spaRendered.content).toContain("Hydrated Content");
+
+    const forbidden = await executeWebFetch(
+      { url: "https://protected.example.com/private" },
+      {
+        lookupFn: async () => ["93.184.216.34"],
+        fetchImpl: async () => new Response("Forbidden", { status: 403 }),
+      },
+    );
+    expect(forbidden.ok).toBe(false);
+    expect(forbidden.suggestedCapabilities).toEqual(["browser_connector"]);
   });
 });

@@ -19,6 +19,7 @@ import {
 } from "./config";
 import { ensureDaemonRunning, type DaemonHandle } from "./daemon-launcher";
 import { HiddenMemoryReleaser } from "./memory";
+import { createDesktopNetBridge, type DesktopNetBridgeHandle } from "./net-bridge";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const bootStartedAt = Date.now();
@@ -51,6 +52,7 @@ applyChromiumPerformanceSwitches(app.commandLine);
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let daemonHandle: DaemonHandle | null = null;
+let desktopNetBridge: DesktopNetBridgeHandle | null = null;
 let isQuitting = false;
 
 function resolveAssetPath(filename: string): string {
@@ -343,6 +345,19 @@ if (!hasLock) {
       isQuitting = true;
     }
     memoryReleaser.dispose();
+    if (desktopNetBridge) {
+      const bridgeToStop = desktopNetBridge;
+      desktopNetBridge = null;
+      if (daemonHandle) {
+        const daemonOrigin = daemonHandle.daemonOrigin;
+        const authToken = new URL(daemonHandle.bootstrapUrl).hash.replace(/^#token=/, "");
+        void fetch(`${daemonOrigin}/api/desktop/bridge`, {
+          method: "DELETE",
+          headers: authToken ? { Authorization: `Bearer ${decodeURIComponent(authToken)}` } : {},
+        }).catch(() => {});
+      }
+      void bridgeToStop.stop();
+    }
     if (tray) {
       tray.destroy();
       tray = null;
@@ -378,6 +393,26 @@ if (!hasLock) {
         resourcesPath: process.resourcesPath,
         appDir: __dirname,
       });
+      if (!config.smokeTest) {
+        try {
+          desktopNetBridge = await createDesktopNetBridge();
+          const rawToken = new URL(daemonHandle.bootstrapUrl).hash.replace(/^#token=/, "");
+          const decodedToken = decodeURIComponent(rawToken);
+          await fetch(`${daemonHandle.daemonOrigin}/api/desktop/bridge`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(decodedToken ? { Authorization: `Bearer ${decodedToken}` } : {}),
+            },
+            body: JSON.stringify({
+              url: desktopNetBridge.url,
+              secret: desktopNetBridge.secret,
+            }),
+          }).catch(() => {});
+        } catch {
+          // Bridge is optional and never blocks desktop startup.
+        }
+      }
       createTray();
       mainWindow = createMainWindow(daemonHandle);
 

@@ -42,6 +42,8 @@ import {
   UndoIcon,
 } from "./Icons";
 import { AskingPanel } from "./AskingPanel";
+import { CapabilityCardList } from "./CapabilityCardList";
+import { extractValidCapabilityIds, type CapabilityCardId } from "../lib/capability-cards";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { InlineNoticeBlock } from "./InlineNoticeBlock";
 import { TimelineHairlineNotice } from "./TimelineHairlineNotice";
@@ -76,6 +78,7 @@ type TimelineItem =
       steps: TurnStep[];
       verifyReport?: VerifyGateReport | null;
       interruptedNote?: SessionNode | null;
+      capabilitySuggestions?: CapabilityCardId[];
     }
   | { id: string; kind: "streaming"; streaming: StreamingTurnState };
 
@@ -112,6 +115,7 @@ function groupNodesIntoTimeline(
   let pendingStepNodes: SessionNode[] = [];
   let pendingAnchor: SessionNode | null = null;
   let pendingInterruptedNote: SessionNode | null = null;
+  let pendingCapabilities: CapabilityCardId[] = [];
 
   const flushPendingGroup = (assistantNode: SessionNode | null) => {
     const anchor = assistantNode ?? pendingAnchor;
@@ -128,12 +132,14 @@ function groupNodesIntoTimeline(
       diffs: pendingDiffs,
       steps,
       interruptedNote: pendingInterruptedNote,
+      capabilitySuggestions: pendingCapabilities.length > 0 ? Array.from(new Set(pendingCapabilities)) : undefined,
     });
     pendingTools = [];
     pendingDiffs = [];
     pendingStepNodes = [];
     pendingAnchor = null;
     pendingInterruptedNote = null;
+    pendingCapabilities = [];
   };
 
   for (const node of nodes) {
@@ -203,6 +209,12 @@ function groupNodesIntoTimeline(
       } else if (subtype === "turn_interrupted") {
         pendingAnchor = pendingAnchor ?? node;
         pendingInterruptedNote = node;
+      } else if (subtype === "capability_suggestion") {
+        const ids = extractValidCapabilityIds(node.payload["capabilities"]);
+        if (ids.length > 0) {
+          pendingAnchor = pendingAnchor ?? node;
+          pendingCapabilities.push(...ids);
+        }
       } else if (subtype === "verify_report" && node.payload["report"]) {
         const report = node.payload["report"] as VerifyGateReport;
         if (report.results.length > 0) {
@@ -1708,6 +1720,13 @@ export function ChatCanvas() {
               </InlineNoticeBlock>
             );
           })()}
+        </Show>
+
+        <Show when={item.capabilitySuggestions && item.capabilitySuggestions.length > 0}>
+          <CapabilityCardList
+            capabilityIds={item.capabilitySuggestions!}
+            threadId={battenStore.state.activeThreadId}
+          />
         </Show>
 
         <Show when={assistant}>

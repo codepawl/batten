@@ -53,14 +53,20 @@ function formatSearchProviderBadge(provider: string): string {
       return "Tavily";
     case "exa":
       return "Exa";
+    case "exa_mcp":
+      return "Exa MCP";
     case "perplexity":
       return "Perplexity";
     case "brave":
       return "Brave";
+    case "brave_html":
+      return "Brave (free)";
     case "searxng":
       return "SearXNG";
     case "duckduckgo":
       return "DuckDuckGo";
+    case "bing_rss":
+      return "Bing RSS";
     case "disabled":
       return "Off";
     default:

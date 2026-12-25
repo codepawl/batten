@@ -61,7 +61,9 @@ import {
   fetchThreadTasks,
   fetchTraces,
   fetchUsage,
+  fetchWebSearchStatus,
   fetchWorkspaceFile,
+  type WebSearchStatusResponse,
   forkThread,
   initVerifyConfig,
   inspectProject,
@@ -186,6 +188,8 @@ export interface BattenState {
   health: HealthResponse | null;
   providers: ProviderCatalogResponse | null;
   mcpDrift: McpDriftResponse["report"] | null;
+  webSearchStatus: WebSearchStatusResponse | null;
+  settingsScrollTarget: string | null;
   usageReport: UsageReport | null;
   usageWindow: UsageWindow;
   usageLoading: boolean;
@@ -218,6 +222,7 @@ export interface BattenState {
   moreMenuOpen: boolean;
   appMenuOpen: boolean;
   forkModal: ForkModalState | null;
+  browserConnectorModalOpen: boolean;
   renameModal: { threadId: string; currentTitle: string } | null;
   moveFolderModal: { threadId: string; currentDirectory: string } | null;
   confirmModal: ConfirmModalState | null;
@@ -432,6 +437,8 @@ function createBattenStore() {
     health: null,
     providers: null,
     mcpDrift: null,
+    webSearchStatus: null,
+    settingsScrollTarget: null,
     usageReport: null,
     usageWindow: "7d",
     usageLoading: false,
@@ -530,6 +537,7 @@ function createBattenStore() {
     moreMenuOpen: false,
     appMenuOpen: false,
     forkModal: null,
+    browserConnectorModalOpen: false,
     renameModal: null,
     moveFolderModal: null,
     confirmModal: null,
@@ -975,6 +983,15 @@ function createBattenStore() {
       setState("mcpDrift", drift.report);
     } catch {
       setState("mcpDrift", null);
+    }
+  };
+
+  const refreshWebSearchStatus = async (): Promise<void> => {
+    try {
+      const report = await fetchWebSearchStatus();
+      setState("webSearchStatus", report);
+    } catch {
+      // Keep previous report on transient errors.
     }
   };
 
@@ -1615,6 +1632,7 @@ function createBattenStore() {
     }
     void refreshProviders();
     void refreshMcp();
+    void refreshWebSearchStatus();
     void refreshTraces(state.activeThreadId ?? undefined);
     if (tab === "usage" || !state.usageReport) {
       void refreshUsage();
@@ -1657,6 +1675,7 @@ function createBattenStore() {
 
     if (eventType === "mcp_updated") {
       void refreshMcp();
+    void refreshWebSearchStatus();
       return;
     }
 
@@ -2081,6 +2100,7 @@ function createBattenStore() {
       void refreshProjects();
       void refreshSkills(state.newThreadDirectory.trim() || undefined);
       void refreshMcp();
+    void refreshWebSearchStatus();
       void refreshMetrics();
       void refreshUsage();
       startSocket();
@@ -3213,6 +3233,7 @@ function createBattenStore() {
     openProjectSettings,
     saveDetectedVerifyConfig,
     refreshConnectionStatus,
+    refreshWebSearchStatus,
     openThread,
     openNewThread,
     openSettings,

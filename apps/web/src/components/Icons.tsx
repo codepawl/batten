@@ -469,3 +469,12 @@ export const PlayIcon = (props: IconProps) => (
     <path d="M8 5.5v13l10-6.5-10-6.5z" />
   </svg>
 );
+
+export const ServerIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+    <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+    <line x1="6" x2="6.01" y1="6" y2="6" />
+    <line x1="6" x2="6.01" y1="18" y2="18" />
+  </Svg>
+);

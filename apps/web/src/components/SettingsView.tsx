@@ -300,13 +300,14 @@ function formatCompactPath(rawPath: string): string {
 }
 
 function SettingsSection(props: {
+  id?: string;
   title: string;
   subtitle?: string;
   action?: JSX.Element;
   children: JSX.Element;
 }) {
   return (
-    <section class="flex flex-col gap-2">
+    <section id={props.id} class="flex flex-col gap-2">
       <div class="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-3">
         <div class="flex flex-col gap-0.5 min-w-0 flex-1">
           <h2 class="text-[14px] font-semibold text-fg">{props.title}</h2>
@@ -1354,6 +1355,7 @@ export function SettingsView() {
     try {
       const report = await fetchWebSearchStatus();
       setWebSearchStatus(report);
+      battenStore.setState("webSearchStatus", report);
       setSearxngDraft(report.searxngUrl ?? "");
     } catch {
       // Keep prior status on transient network failure.
@@ -1401,6 +1403,13 @@ export function SettingsView() {
     } else if (tab === "mcp") {
       stopJudgePolling();
       void refreshWebSearchStatus();
+      const scrollTarget = battenStore.state.settingsScrollTarget;
+      if (scrollTarget) {
+        battenStore.setState("settingsScrollTarget", null);
+        setTimeout(() => {
+          document.getElementById(scrollTarget)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 100);
+      }
     } else if (tab === "environments") {
       stopJudgePolling();
       void refreshEnvironments();
@@ -2892,15 +2901,27 @@ export function SettingsView() {
           </Show>
 
           <SettingsSection
+            id="batten-web-search-section"
             title="Web search"
-            subtitle="Choose how native web_search grounds answers. Auto picks the first configured API key, then SearXNG, then DuckDuckGo fallback."
+            subtitle="Default Auto uses a zero-key 3-engine router (Brave HTML, DuckDuckGo, Bing RSS) with 15m cooldown failover, or promotes any configured key or SearXNG instance."
           >
             <SettingsRow
               title="Search provider"
               description={
-                battenStore.state.settings.webSearchProvider === "auto" && webSearchStatus()
-                  ? `Active fallback: ${webSearchStatus()!.resolvedProvider}.`
-                  : "Applies immediately to new turns without restarting."
+                (() => {
+                  const status = webSearchStatus();
+                  const bridgeNote = status?.desktopBridgeConnected
+                    ? " Desktop Chromium TLS & SPA fallback active."
+                    : "";
+                  if (battenStore.state.settings.webSearchProvider === "auto" && status) {
+                    const resolvedLabel =
+                      status.resolvedProvider === "free_router"
+                        ? "3-engine free router"
+                        : status.resolvedProvider;
+                    return `Active backend: ${resolvedLabel}.${bridgeNote}`;
+                  }
+                  return `Applies immediately to new turns without restarting.${bridgeNote}`;
+                })()
               }
             >
               <SelectControl
@@ -2912,13 +2933,16 @@ export function SettingsView() {
                     .then(() => refreshWebSearchStatus());
                 }}
                 options={[
-                  { value: "auto", label: "Auto (best available)" },
-                  { value: "tavily", label: "Tavily" },
-                  { value: "exa", label: "Exa" },
-                  { value: "perplexity", label: "Perplexity" },
-                  { value: "brave", label: "Brave" },
+                  { value: "auto", label: "Auto (3-engine free or saved key)" },
+                  { value: "exa_mcp", label: "Exa MCP (zero-key)" },
+                  { value: "brave_html", label: "Brave HTML (free)" },
+                  { value: "duckduckgo", label: "DuckDuckGo (free)" },
+                  { value: "bing_rss", label: "Bing RSS (free)" },
+                  { value: "tavily", label: "Tavily (API key)" },
+                  { value: "exa", label: "Exa (API key)" },
+                  { value: "perplexity", label: "Perplexity (API key)" },
+                  { value: "brave", label: "Brave Search (API key)" },
                   { value: "searxng", label: "SearXNG (local)" },
-                  { value: "duckduckgo", label: "DuckDuckGo (fallback)" },
                   { value: "disabled", label: "Disabled" },
                 ]}
               />

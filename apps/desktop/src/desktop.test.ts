@@ -6,6 +6,7 @@ import {
   parseDesktopLaunchConfig,
 } from "./config";
 import { HiddenMemoryReleaser } from "./memory";
+import { createDesktopNetBridge, isBlockedBridgeHost } from "./net-bridge";
 
 describe("desktop config helpers", () => {
   test("applies expected Chromium performance switches", () => {
@@ -111,5 +112,70 @@ describe("HiddenMemoryReleaser", () => {
     releaser.flushNow();
     expect(flushCount).toBe(2);
     releaser.dispose();
+  });
+});
+
+describe("desktop net-bridge", () => {
+  test("blocks private and local URLs and enforces bearer auth on /fetch and /render-spa", async () => {
+    expect(isBlockedBridgeHost("http://127.0.0.1:4710/api/health")).toBe(true);
+    expect(isBlockedBridgeHost("http://169.254.169.254/latest/meta-data")).toBe(true);
+    expect(isBlockedBridgeHost("https://example.com/docs")).toBe(false);
+
+    const bridge = await createDesktopNetBridge({
+      fetchFn: async (request) => ({
+        status: 200,
+        statusText: "OK",
+        headers: { "content-type": "text/plain" },
+        bodyBase64: Buffer.from(`fetched:${request.url}`).toString("base64"),
+      }),
+      renderSpaFn: async (url) => `<main><h1>Rendered ${url}</h1></main>`,
+    });
+
+    try {
+      const unauthorized = await fetch(`${bridge.url}/fetch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: "https://example.com" }),
+      });
+      expect(unauthorized.status).toBe(401);
+
+      const blocked = await fetch(`${bridge.url}/fetch`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bridge.secret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url: "http://127.0.0.1:8080/secret" }),
+      });
+      expect(blocked.status).toBe(403);
+
+      const fetched = await fetch(`${bridge.url}/fetch`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bridge.secret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url: "https://example.com/page" }),
+      });
+      expect(fetched.status).toBe(200);
+      const fetchedBody = (await fetched.json()) as { bodyBase64: string };
+      expect(Buffer.from(fetchedBody.bodyBase64, "base64").toString("utf8")).toBe(
+        "fetched:https://example.com/page",
+      );
+
+      const rendered = await fetch(`${bridge.url}/render-spa`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bridge.secret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url: "https://example.com/app" }),
+      });
+      expect(rendered.status).toBe(200);
+      const renderedBody = (await rendered.json()) as { html: string };
+      expect(renderedBody.html).toContain("Rendered https://example.com/app");
+    } finally {
+      await bridge.stop();
+    }
   });
 });

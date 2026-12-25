@@ -67,6 +67,7 @@ const BUILTIN_ACTIONS: BuiltinActionItem[] = [
   { command: "/fork", name: "fork", description: "Branch conversation from latest turn", source: "Action", immediate: true },
   { command: "/new", name: "new", description: "Start a new conversation", source: "Action", immediate: true },
   { command: "/settings", name: "settings", description: "Open Settings view", source: "Action", immediate: true },
+  { command: "/connect", name: "connect", description: "Connect search providers, browser, or MCP tools", source: "Action", immediate: true },
   { command: "/clear", name: "clear", description: "Clear draft and attachments", source: "Action", immediate: true },
 ];
 
@@ -892,6 +893,10 @@ export function PromptComposer(props: {
     if (item.immediate && editorEmptyExceptSlash) {
       setActiveTrigger(null);
       resetEditorDom("");
+      if (item.command === "/connect") {
+        battenStore.openSettings("mcp");
+        return;
+      }
       void battenStore.submitPrompt(item.command);
       return;
     }

@@ -319,6 +319,7 @@ export const ThreadEventSchema = z.discriminatedUnion("type", [
     output: z.string().optional(),
     outputTruncated: z.boolean().optional(),
     sources: z.array(z.object({ title: z.string(), url: z.string() })).optional(),
+    suggestedCapabilities: z.array(z.string().min(1)).optional(),
   }),
   z.object({
     ...BaseThreadEventFields,
@@ -537,10 +538,13 @@ export const WebSearchProviderSchema = z.enum([
   "auto",
   "tavily",
   "exa",
+  "exa_mcp",
   "perplexity",
   "brave",
   "searxng",
+  "brave_html",
   "duckduckgo",
+  "bing_rss",
   "disabled",
 ]);
 export type WebSearchProvider = z.infer<typeof WebSearchProviderSchema>;

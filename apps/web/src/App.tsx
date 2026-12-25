@@ -8,6 +8,7 @@ import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
 import { PanelResizeHandle } from "./components/PanelResizeHandle";
 import {
+  BrowserConnectorModal,
   CommandPalette,
   ConfirmModal,
   ContextMenus,
@@ -337,6 +338,7 @@ export function App() {
           <CommandPalette />
           <ImageAnnotatorModal />
           <ForkModal />
+          <BrowserConnectorModal />
           <RenameThreadModal />
           <MoveFolderModal />
           <ConfirmModal />
