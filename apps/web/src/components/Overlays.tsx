@@ -1940,11 +1940,11 @@ export function CommandPalette() {
                       closePalette();
                       void battenStore.openThread(thread.id);
                     }}
-                    class={`w-full px-2.5 py-2 rounded-control flex items-center justify-between gap-2 text-[13px] text-fg transition-colors ${
+                    class={`w-full px-2.5 py-2 rounded-control flex items-baseline justify-between gap-2 text-[13px] text-fg transition-colors ${
                       activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-hover"
                     }`}
                   >
-                    <span class="truncate font-medium">{thread.title}</span>
+                    <span class="batten-truncate-baseline font-medium min-w-0">{thread.title}</span>
                     <span class="font-mono text-[11.5px] text-muted shrink-0">
                       {basenameOfPath(thread.workingDirectory)}
                     </span>
@@ -1968,13 +1968,13 @@ export function CommandPalette() {
                       closePalette();
                       void battenStore.openThread(hit.threadId, { branchId: hit.branchId });
                     }}
-                    class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-[12.5px] transition-colors ${
+                    class={`w-full px-2.5 py-1.5 rounded-control flex items-baseline justify-between gap-2 text-[12.5px] transition-colors ${
                       activeIndex() === itemIndex()
                         ? "bg-surface-hover text-fg"
                         : "text-muted hover:bg-surface-hover hover:text-fg"
                     }`}
                   >
-                    <span class="truncate">{hit.snippet}</span>
+                    <span class="batten-truncate-baseline min-w-0">{hit.snippet}</span>
                     <span class="font-mono text-[11px] text-subtle shrink-0">
                       {SEARCH_KIND_LABELS[hit.kind] ?? "Note"}
                     </span>
@@ -2008,12 +2008,14 @@ export function CommandPalette() {
                       activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
                     }`}
                   >
-                    <span class="flex items-center gap-2.5 truncate">
-                      <FolderIcon class="w-3.5 h-3.5 text-muted" />
-                      <span class="truncate">{basenameOfPath(directory)}</span>
-                    </span>
-                    <span class="text-[11.5px] text-muted shrink-0">
-                      {count} {count === 1 ? "thread" : "threads"}
+                    <span class="flex items-center gap-2.5 min-w-0 flex-1">
+                      <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
+                        <span class="batten-truncate-baseline min-w-0">{basenameOfPath(directory)}</span>
+                        <span class="text-[11.5px] text-muted shrink-0">
+                          {count} {count === 1 ? "thread" : "threads"}
+                        </span>
+                      </span>
                     </span>
                   </button>
                 );
@@ -2049,13 +2051,15 @@ export function CommandPalette() {
                         : "hover:bg-surface-2"
                     }`}
                   >
-                    <span class="flex items-center gap-2.5">
+                    <span class="flex items-center gap-2.5 min-w-0 flex-1">
                       {command.icon()}
-                      <span>{command.label}</span>
+                      <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
+                        <span class="batten-truncate-baseline min-w-0">{command.label}</span>
+                        <Show when={command.hint}>
+                          <span class="font-mono text-[11px] text-subtle shrink-0">{command.hint}</span>
+                        </Show>
+                      </span>
                     </span>
-                    <Show when={command.hint}>
-                      <span class="font-mono text-[11px] text-subtle">{command.hint}</span>
-                    </Show>
                   </button>
                 );
               }}

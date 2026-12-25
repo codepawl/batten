@@ -424,13 +424,13 @@ export function Sidebar() {
               }
               void battenStore.openThread(thread.id);
             }}
-            class={`flex-1 min-w-0 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] ${
+            class={`flex-1 min-w-0 py-1.5 flex items-baseline justify-between gap-3 text-left text-[12.5px] ${
               options.indented ? "pl-[30px] pr-2.5" : "px-2"
             }`}
           >
-            <span class="truncate" title={thread.title}>{thread.title}</span>
+            <span class="batten-truncate-baseline min-w-0" title={thread.title}>{thread.title}</span>
             <span
-              class={`items-center gap-1.5 shrink-0 ${
+              class={`items-baseline gap-1.5 shrink-0 ${
                 isThreadMenuOpen()
                   ? "hidden"
                   : "flex group-hover:hidden group-focus-within:hidden"
@@ -695,13 +695,15 @@ export function Sidebar() {
             : "text-muted hover:text-fg hover:bg-surface-hover"
         }`}
       >
-        <span class="flex items-center gap-2.5 min-w-0">
+        <span class="flex items-center gap-2.5 min-w-0 flex-1">
           {entry.icon()}
-          <span class="truncate">{entry.label}</span>
+          <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
+            <span class="batten-truncate-baseline min-w-0">{entry.label}</span>
+            <Show when={badgeCount() > 0}>
+              <span class="font-mono text-[11px] text-muted shrink-0">{badgeCount()}</span>
+            </Show>
+          </span>
         </span>
-        <Show when={badgeCount() > 0}>
-          <span class="font-mono text-[11px] text-muted">{badgeCount()}</span>
-        </Show>
       </button>
     );
   };

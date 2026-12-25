@@ -345,15 +345,15 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
               <button
                 type="button"
                 onClick={action.onSelect}
-                class="w-full px-2.5 py-2 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2.5 text-[13px] text-fg text-left transition-colors"
+                class="w-full px-2.5 py-2 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-[13px] text-fg text-left transition-colors"
               >
-                <span class="flex items-center gap-2.5 min-w-0">
-                  {action.icon()}
-                  <span class="truncate">{action.label}</span>
+                {action.icon()}
+                <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
+                  <span class="batten-truncate-baseline min-w-0">{action.label}</span>
+                  <Show when={action.badge}>
+                    <span class="font-mono text-[11px] text-subtle shrink-0">{action.badge}</span>
+                  </Show>
                 </span>
-                <Show when={action.badge}>
-                  <span class="font-mono text-[11px] text-subtle shrink-0">{action.badge}</span>
-                </Show>
               </button>
             )}
           </For>
@@ -370,15 +370,15 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
               <button
                 type="button"
                 onClick={shortcut.onSelect}
-                class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2.5 text-[12.5px] text-fg text-left transition-colors"
+                class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-[12.5px] text-fg text-left transition-colors"
               >
-                <span class="flex items-center gap-2.5 min-w-0">
-                  {shortcut.icon()}
-                  <span class="truncate">{shortcut.label}</span>
+                {shortcut.icon()}
+                <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
+                  <span class="batten-truncate-baseline min-w-0">{shortcut.label}</span>
+                  <Show when={shortcut.badge}>
+                    <span class="font-mono text-[11px] text-subtle shrink-0">{shortcut.badge}</span>
+                  </Show>
                 </span>
-                <Show when={shortcut.badge}>
-                  <span class="font-mono text-[11px] text-subtle shrink-0">{shortcut.badge}</span>
-                </Show>
               </button>
             )}
           </For>
@@ -387,7 +387,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
 
       <Show when={artifacts().length > 0}>
         <div class="flex flex-col gap-1">
-          <div class="px-2.5 flex items-center gap-2 text-[11.5px] font-medium text-muted">
+          <div class="px-2.5 flex items-baseline gap-2 text-[11.5px] font-medium text-muted">
             <span>Artifacts</span>
             <span class="font-mono text-[11px] text-subtle">{artifacts().length}</span>
           </div>
@@ -408,7 +408,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
 
       <Show when={filteredSubagents().length > 0}>
         <div class="flex flex-col gap-1">
-          <div class="px-2.5 flex items-center gap-2 text-[11.5px] font-medium text-muted">
+          <div class="px-2.5 flex items-baseline gap-2 text-[11.5px] font-medium text-muted">
             <span>Subagents</span>
             <span class="font-mono text-[11px] text-subtle">{filteredSubagents().length}</span>
           </div>
@@ -417,13 +417,13 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
               <button
                 type="button"
                 onClick={() => battenStore.openSubagentInspector(run.subagentId)}
-                class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2 text-[12.5px] text-fg text-left transition-colors min-w-0"
+                class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2 text-[12.5px] text-fg text-left transition-colors min-w-0"
               >
-                <span class="flex items-center gap-2 min-w-0">
-                  <SubagentIcon class="w-3.5 h-3.5 text-info shrink-0" />
-                  <span class="truncate">{run.role}</span>
+                <SubagentIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
+                  <span class="batten-truncate-baseline min-w-0">{run.role}</span>
+                  <span class="font-mono text-[11px] text-subtle shrink-0">{run.status}</span>
                 </span>
-                <span class="font-mono text-[11px] text-subtle shrink-0">{run.status}</span>
               </button>
             )}
           </For>
@@ -432,7 +432,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
 
       <Show when={filteredBackgroundTasks().length > 0}>
         <div class="flex flex-col gap-1">
-          <div class="px-2.5 flex items-center gap-2 text-[11.5px] font-medium text-muted">
+          <div class="px-2.5 flex items-baseline gap-2 text-[11.5px] font-medium text-muted">
             <span>Background Tasks</span>
             <span class="font-mono text-[11px] text-subtle">
               {filteredBackgroundTasks().length}

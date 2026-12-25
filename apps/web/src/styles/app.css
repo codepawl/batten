@@ -139,7 +139,7 @@ dialog::backdrop {
 }
 
 .batten-prose p {
-  margin: 0.45em 0;
+  margin: 0.55em 0;
 }
 
 .batten-prose p:first-child {
@@ -156,7 +156,14 @@ dialog::backdrop {
 .batten-prose h4 {
   font-weight: 500;
   letter-spacing: -0.02em;
-  margin: 0.75em 0 0.35em;
+  margin: 1.15em 0 0.45em;
+}
+
+.batten-prose h1:first-child,
+.batten-prose h2:first-child,
+.batten-prose h3:first-child,
+.batten-prose h4:first-child {
+  margin-top: 0;
 }
 
 .batten-prose h1 { font-size: 18px; }
@@ -166,14 +173,14 @@ dialog::backdrop {
 .batten-prose ul,
 .batten-prose ol {
   padding-left: 1.35em;
-  margin: 0.4em 0;
+  margin: 0.65em 0;
 }
 
 .batten-prose ul { list-style: disc; }
 .batten-prose ol { list-style: decimal; }
 
 .batten-prose li {
-  margin: 0.15em 0;
+  margin: 0.2em 0;
 }
 
 .batten-prose code {
@@ -191,11 +198,11 @@ dialog::backdrop {
   background: var(--code-bg);
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
-  padding: 10px 12px;
+  padding: 11px 13px;
   overflow-x: auto;
   white-space: pre-wrap;
   overflow-wrap: break-word;
-  margin: 0.55em 0;
+  margin: 0.95em 0;
 }
 
 .batten-prose .katex {
@@ -207,7 +214,7 @@ dialog::backdrop {
   overflow-x: auto;
   overflow-y: hidden;
   max-width: 100%;
-  margin: 0.65em 0;
+  margin: 1em 0;
   padding: 0.2em 0;
 }
 
@@ -215,7 +222,7 @@ dialog::backdrop {
   overflow-x: auto;
   overflow-y: hidden;
   max-width: 100%;
-  margin: 0.65em 0;
+  margin: 1em 0;
 }
 
 .batten-prose .batten-math-display > .katex-display {
@@ -236,25 +243,68 @@ dialog::backdrop {
 }
 
 .batten-prose blockquote {
-  padding: 6px 12px;
+  padding: 8px 13px;
   border-radius: var(--radius-control);
   background: var(--surface-2);
   color: var(--muted);
-  margin: 0.5em 0;
+  margin: 0.95em 0;
+}
+
+.batten-prose .batten-table-wrap {
+  margin: 1.05em 0;
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.batten-prose .batten-table-wrap:first-child {
+  margin-top: 0;
+}
+
+.batten-prose .batten-table-wrap:last-child {
+  margin-bottom: 0;
 }
 
 .batten-prose table {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   width: 100%;
-  margin: 0.5em 0;
+  margin: 1.05em 0;
   font-size: 12.5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+
+.batten-prose .batten-table-wrap table {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
 }
 
 .batten-prose th,
 .batten-prose td {
-  border: 1px solid var(--line);
-  padding: 6px 8px;
+  box-shadow: inset -1px 0 0 var(--line), inset 0 -1px 0 var(--line);
+  padding: 8px 11px;
   text-align: left;
+  vertical-align: top;
+}
+
+.batten-prose tr > :last-child {
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+
+.batten-prose tbody tr:last-child > td,
+.batten-prose table > tr:last-child > td {
+  box-shadow: inset -1px 0 0 var(--line);
+}
+
+.batten-prose tbody tr:last-child > td:last-child,
+.batten-prose table > tr:last-child > td:last-child {
+  box-shadow: none;
 }
 
 .batten-prose th {
@@ -937,6 +987,7 @@ dialog::backdrop {
   cursor: zoom-in;
   border-radius: var(--radius-control);
   border: 1px solid var(--line);
+  margin: 0.95em 0;
 }
 
 .batten-annotator-grid {
@@ -965,11 +1016,10 @@ html[data-font-size="large"] {
   font-size: 18px;
 }
 
-.batten-prose table {
-  display: block;
-  overflow-x: auto;
-  max-width: 100%;
-  border-collapse: collapse;
+.batten-truncate-baseline {
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .batten-scroll-strip {

@@ -123,6 +123,11 @@ async function renderBlock(
       parts.push(`<pre><code>${escapeHtml(token.text)}</code></pre>`);
       continue;
     }
+    if (token.type === "table") {
+      const renderedTable = markedInstance.parser([token]);
+      parts.push(`<div class="batten-table-wrap">${restoreMath(renderedTable)}</div>`);
+      continue;
+    }
     const rendered = markedInstance.parser([token]);
     parts.push(restoreMath(rendered));
   }

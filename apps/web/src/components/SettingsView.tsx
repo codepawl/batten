@@ -2713,7 +2713,7 @@ export function SettingsView() {
                                   <span class="font-medium text-fg truncate">
                                     {entry.serverName}
                                   </span>
-                                  <div class="flex items-center gap-2 text-[11.5px] text-muted min-w-0">
+                                  <div class="flex items-baseline gap-2 text-[11.5px] text-muted min-w-0">
                                     <span class="inline-flex items-center gap-1 shrink-0" title={entry.sources.join(", ")}>
                                       <For each={entry.sources.slice(0, 3)}>
                                         {(sourceLabel) => renderMcpClientLogo(sourceLabel, "w-3 h-3")}
@@ -2722,7 +2722,7 @@ export function SettingsView() {
                                     </span>
                                     <Show when={compactCommand()}>
                                       <span
-                                        class="font-mono text-[11px] text-subtle truncate"
+                                        class="font-mono text-[11px] text-subtle batten-truncate-baseline min-w-0"
                                         title={entry.commandPreview ?? compactCommand()}
                                       >
                                         {compactCommand()}
@@ -2970,7 +2970,7 @@ export function SettingsView() {
                   const isSaving = () => savingWebSearchKey() === providerRow.envKey;
                   return (
                     <div class="px-3 py-2 rounded-control flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[12.5px]">
-                      <div class="flex items-center gap-2 min-w-0">
+                      <div class="flex items-baseline gap-2 min-w-0">
                         <span class="font-medium text-fg">{providerRow.label}</span>
                         <span class="text-[11.5px] text-subtle">{providerRow.hint}</span>
                         <span class={`text-[11.5px] ${isConfigured() ? "text-ok" : "text-subtle"}`}>

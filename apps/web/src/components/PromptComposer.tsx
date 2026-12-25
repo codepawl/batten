@@ -1573,14 +1573,16 @@ export function PromptComposer(props: {
                 }`}
               >
                 <SlashSquareIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                <span class="text-[12.5px] font-medium text-fg shrink-0 whitespace-nowrap">
-                  <HighlightedText text={item.name} query={activeTrigger()?.query ?? ""} />
-                </span>
-                <span class="text-[12px] text-subtle truncate flex-1 min-w-0">
-                  <HighlightedText text={item.description} query={activeTrigger()?.query ?? ""} />
-                </span>
-                <span class="text-[11px] text-muted shrink-0 whitespace-nowrap">
-                  {item.source}
+                <span class="flex items-baseline gap-2 min-w-0 flex-1">
+                  <span class="text-[12.5px] font-medium text-fg shrink-0 whitespace-nowrap">
+                    <HighlightedText text={item.name} query={activeTrigger()?.query ?? ""} />
+                  </span>
+                  <span class="text-[12px] text-subtle batten-truncate-baseline flex-1 min-w-0">
+                    <HighlightedText text={item.description} query={activeTrigger()?.query ?? ""} />
+                  </span>
+                  <span class="text-[11px] text-muted shrink-0 whitespace-nowrap">
+                    {item.source}
+                  </span>
                 </span>
               </button>
             )}
@@ -1634,11 +1636,17 @@ export function PromptComposer(props: {
                       <Show when={item.group === "MCP Servers"}>
                         <PlugIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                       </Show>
-                      <span class="text-[12.5px] font-medium text-fg shrink-0 max-w-[45%] truncate">
-                        <HighlightedText text={item.label} query={activeTrigger()?.query ?? ""} />
-                      </span>
-                      <span class="text-[11.5px] text-subtle truncate flex-1 min-w-0 font-mono">
-                        <HighlightedText text={item.subtitle} query={activeTrigger()?.query ?? ""} />
+                      <span class="flex items-baseline gap-2 min-w-0 flex-1">
+                        <span class="text-[12.5px] font-medium text-fg shrink-0 max-w-[55%] batten-truncate-baseline">
+                          <HighlightedText text={item.label} query={activeTrigger()?.query ?? ""} />
+                        </span>
+                        <span
+                          class={`text-[11.5px] text-subtle batten-truncate-baseline flex-1 min-w-0 ${
+                            item.group === "Files & Folders" ? "font-mono" : ""
+                          }`}
+                        >
+                          <HighlightedText text={item.subtitle} query={activeTrigger()?.query ?? ""} />
+                        </span>
                       </span>
                     </button>
                   )}
