@@ -1701,7 +1701,7 @@ const SEARCH_KIND_LABELS: Record<string, string> = {
 const SETTINGS_SEARCH_ITEMS: Array<{ tab: SettingsTab; label: string; keywords: string }> = [
   { tab: "providers", label: "Providers", keywords: "provider model api key antigravity codex claude ollama openai local" },
   { tab: "usage", label: "Usage", keywords: "usage tokens billing quota limits turns activity latency share" },
-  { tab: "mcp", label: "MCP & Tools", keywords: "mcp tools sync drift config servers planish loupe" },
+  { tab: "mcp", label: "MCP & Tools", keywords: "mcp tools sync drift config servers loupe" },
   { tab: "general", label: "General", keywords: "general permissions approval mode full access checks verify workspace folder default effort" },
   { tab: "appearance", label: "Appearance", keywords: "appearance theme light dark system" },
   { tab: "notifications", label: "Notifications", keywords: "notifications alerts desktop browser sound" },

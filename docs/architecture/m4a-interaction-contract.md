@@ -30,7 +30,7 @@ This contract maps the live surfaces in `apps/web` to `@batten/daemon` HTTP and 
 
 ## 4. Right Inspector Pane
 
-Tabs: `Diff`, `Tasks`, `Trace`, `Taste` (plus file/subagent views).
+Tabs: `Diff`, `Tasks`, `Trace` (plus file/subagent views).
 
 - **Diff**:
   - Compact **Git Ship** bar (`Commit` popover with suggested message, `Push`, `Create PR` via `gh` CLI) backed by `GET /api/threads/:id/git/status`, `POST /api/threads/:id/git/commit`, and `POST /api/threads/:id/git/pr`.
@@ -42,7 +42,6 @@ Tabs: `Diff`, `Tasks`, `Trace`, `Taste` (plus file/subagent views).
   - **Goal Ledger** card hydrated from `goal_ledger` nodes and live `goal_round_updated` WS events (`POST /api/threads/:id/goal/run` and `/goal/cancel`), showing round progress, rollback counts, tampered-test warnings, `Stop Goal`, and clickable `siblingGaps`.
   - Truth strip (`Checks`, `Tasks`, `Diff`, `Cache`) and default-FAIL task checklist requiring evidence to pass.
 - **Trace**: Live event feed from `GET /api/debug/traces` and daemon metrics.
-- **Taste**: Visual scoring and brief panel backed by `/api/taste/*` MCP bridge.
 
 ## 5. Compaction and Desktop IPC
 

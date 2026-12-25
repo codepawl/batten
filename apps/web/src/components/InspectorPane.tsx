@@ -17,7 +17,6 @@ import {
   FileIcon,
   PlusIcon,
   RetryIcon,
-  SparkleIcon,
   StopCircleIcon,
   SubagentIcon,
   TerminalIcon,
@@ -26,7 +25,6 @@ import {
 import { FileTypeIcon } from "./FileTypeIcon";
 import { GoalAndTasksPanel } from "./GoalAndTasksPanel";
 import { MarkdownBlock } from "./MarkdownBlock";
-import { TastePanel } from "./TastePanel";
 import { LatencyPlot } from "./UsageChart";
 import { WorkbenchNewTabHub } from "./WorkbenchNewTabHub";
 
@@ -386,18 +384,6 @@ export function InspectorPane() {
           >
             <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
             <span>Trace</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => battenStore.setState("inspectorTab", "taste")}
-            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-              battenStore.state.inspectorTab === "taste"
-                ? "border-fg font-medium text-fg"
-                : "border-transparent text-muted hover:text-fg"
-            }`}
-          >
-            <SparkleIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>Taste</span>
           </button>
           <button
             type="button"
@@ -998,9 +984,6 @@ export function InspectorPane() {
               </div>
             </Show>
           </div>
-        </Show>
-        <Show when={battenStore.state.inspectorTab === "taste"}>
-          <TastePanel />
         </Show>
         <Show when={battenStore.state.inspectorTab === "tasks"}>
           <GoalAndTasksPanel />

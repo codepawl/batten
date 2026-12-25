@@ -15,7 +15,6 @@ import {
   PlugIcon,
   SearchIcon,
   ShieldCheckIcon,
-  SparkleIcon,
   StopCircleIcon,
   SubagentIcon,
   TerminalIcon,
@@ -214,15 +213,6 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       onSelect: () => {
         battenStore.setState("inspectorTab", "trace");
         void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
-      },
-    },
-    {
-      id: "taste",
-      label: "Taste",
-      badge: "",
-      icon: () => <SparkleIcon class="w-4 h-4 text-muted shrink-0" />,
-      onSelect: () => {
-        battenStore.setState("inspectorTab", "taste");
       },
     },
     {

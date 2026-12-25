@@ -420,7 +420,6 @@ export interface UsageReport {
 export type InspectorTab =
   | "diff"
   | "trace"
-  | "taste"
   | "subagents"
   | "tasks"
   | "new-tab"
@@ -531,120 +530,6 @@ export interface PermissionRulesReport {
     createdAt?: string;
   }>;
   disabledGuardRules: string[];
-}
-
-export type TasteScoringMode = "fast" | "deep";
-
-export interface TasteDials {
-  density: number;
-  warmth: number;
-  maya_kappa: number;
-  anti_slop_eta: number;
-}
-
-export interface TasteStatusResponse {
-  configured: boolean;
-  source: "mcp_json" | "env_override" | "auto_detected" | null;
-  running: boolean;
-  serverName: string;
-  commandPreview: string | null;
-  tools: string[];
-  idleTimeoutMs: number;
-  defaultMode: TasteScoringMode;
-}
-
-export interface TastePairCandidate {
-  id: string;
-  label?: string;
-  description?: string;
-  caption?: string;
-  imagePath?: string;
-  imageUrl?: string;
-  image?: string;
-  html_path?: string;
-  htmlPath?: string;
-  path?: string;
-  url?: string;
-}
-
-export interface TastePairResponse {
-  pairId?: string;
-  pair_id?: string;
-  picks?: number;
-  step?: number;
-  recommended_steps?: number;
-  axis_probe?: string;
-  confidence?: number;
-  context?: string;
-  prompt?: string;
-  optionA?: TastePairCandidate;
-  optionB?: TastePairCandidate;
-  option_a?: TastePairCandidate;
-  option_b?: TastePairCandidate;
-  left?: TastePairCandidate;
-  right?: TastePairCandidate;
-  candidates?: TastePairCandidate[];
-  imageA?: string;
-  imageB?: string;
-  leftImage?: string;
-  rightImage?: string;
-}
-
-export interface TasteChoiceResponse {
-  recorded?: boolean;
-  winner?: string;
-  picks?: number;
-  step?: number;
-  confidence?: number;
-  converged?: boolean;
-  message?: string;
-}
-
-export interface TasteBriefResponse {
-  markdown?: string;
-  prompt_brief?: string;
-  summary?: string;
-  tokens?: Record<string, string>;
-  avoid?: string[];
-  anti_slop_rules?: string[];
-  rules?: string[];
-  exemplars?: TastePairCandidate[];
-  dials?: Partial<TasteDials>;
-}
-
-export interface TasteCritiqueItem {
-  channel?: string;
-  category?: string;
-  severity?: string;
-  message?: string;
-  detail?: string;
-  selector?: string;
-}
-
-export interface TasteScoreResponse {
-  craft?: number | { v_det?: number; passed?: boolean; n_findings?: number; n_warnings?: number };
-  taste?: number;
-  maya?: number;
-  total?: number;
-  score?: number;
-  scores?: {
-    total_monotonic?: number;
-    v_det_craft?: number;
-    u_taste_proxy?: number;
-    u_maya_anti_slop?: number;
-    slop_density_prior?: number;
-  };
-  mode?: TasteScoringMode;
-  passed?: boolean;
-  critique?:
-    | TasteCritiqueItem[]
-    | {
-        craft_repairs?: string[];
-        taste_shifts?: string[];
-        slop_repulsions?: string[];
-      };
-  summary?: string;
-  error?: string;
 }
 
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";

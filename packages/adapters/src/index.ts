@@ -20,7 +20,6 @@ export {
 export {
   McpRuntimeManager,
   McpStdioClient,
-  resolvePlanishLaunchSpec,
   type McpServerLaunchSpec,
   type McpServerRuntimeState,
   type McpToolCallResult,

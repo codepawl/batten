@@ -27,13 +27,6 @@ import type {
   SearchHit,
   SessionNode,
   SkillEntry,
-  TasteBriefResponse,
-  TasteChoiceResponse,
-  TasteDials,
-  TastePairResponse,
-  TasteScoreResponse,
-  TasteScoringMode,
-  TasteStatusResponse,
   ThreadRecord,
   ThreadTask,
   ThreadTaskStatus,
@@ -690,57 +683,6 @@ export function openFolder(
   return requestJson("/api/fs/open-folder", {
     method: "POST",
     body: JSON.stringify({ directory }),
-  });
-}
-
-export function fetchTasteStatus(): Promise<TasteStatusResponse> {
-  return requestJson<TasteStatusResponse>("/api/taste/status");
-}
-
-export function requestTasteNextPair(input: {
-  workspaceId?: string;
-  context?: string;
-}): Promise<{ pair: TastePairResponse }> {
-  return requestJson<{ pair: TastePairResponse }>("/api/taste/next-pair", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function submitTasteChoice(input: {
-  workspaceId?: string;
-  context?: string;
-  pairId: string;
-  winner: string;
-  note?: string;
-}): Promise<{ result: TasteChoiceResponse }> {
-  return requestJson<{ result: TasteChoiceResponse }>("/api/taste/choice", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function exportTasteBrief(input: {
-  workspaceId?: string;
-  context?: string;
-  dials?: Partial<TasteDials>;
-  mode?: TasteScoringMode;
-}): Promise<{ brief: TasteBriefResponse }> {
-  return requestJson<{ brief: TasteBriefResponse }>("/api/taste/brief", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function scoreTasteRender(input: {
-  workspaceId?: string;
-  context?: string;
-  htmlOrUrl: string;
-  mode?: TasteScoringMode;
-}): Promise<{ score: TasteScoreResponse }> {
-  return requestJson<{ score: TasteScoreResponse }>("/api/taste/score", {
-    method: "POST",
-    body: JSON.stringify(input),
   });
 }
 

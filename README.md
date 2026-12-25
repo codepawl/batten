@@ -20,12 +20,12 @@ Local-first AI agent harness built by CodePawl. Connects existing agent runtimes
 - `packages/protocol`: Zod schemas and TypeScript contracts (`DriverKind`, `RuntimeProfile`, `ThreadEvent`, `SessionNode`, `AppSettings`, `RuntimeDriver`).
 - `packages/core`: `SqliteSessionStore` (`bun:sqlite` WAL, FTS5, zstd compression, `turn_checkpoints`), `AutoApprovalEngine`, `WorkspaceManager` (worktrees, live diff, Git Ship, hunk revert, turn snapshots), `TurnReceiptCollector`, `verified-goal`, `context-compaction`, `ContextBridge`, `McpHub`, `VerifyGate`, `CrossVendorCritic`, `web-tools`, and `TraceBus`.
 - `packages/adapters`: `DriverRegistry`, `AcpDriver`, `CodexRpcDriver`, `StreamCliDriver`, `NativeLlmDriver`, and `McpRuntimeManager`.
-- `packages/daemon`: `Bun.serve` HTTP and WebSocket daemon with CSWSH Origin protection, signed HttpOnly session cookies, single-use WS tickets, `/api/threads/:id/goal/*`, `/api/threads/:id/git/*`, `/api/threads/:id/time-travel/*`, `/api/threads/:id/compact`, `/api/taste/*`, and static SPA serving.
+- `packages/daemon`: `Bun.serve` HTTP and WebSocket daemon with CSWSH Origin protection, signed HttpOnly session cookies, single-use WS tickets, `/api/threads/:id/goal/*`, `/api/threads/:id/git/*`, `/api/threads/:id/time-travel/*`, `/api/threads/:id/compact`, and static SPA serving.
 - `native/batten-exec`: Rust binary for Win32 Job Object containment and persistent stdio NDJSON `guard-server`.
 - `apps/cli`: `batten up`, `doctor`, `daemon start`, `run`, `fork`, `verify`, `critic`, `mcp`, `trace`, and `export`.
-- `apps/web`: SolidJS, Vite, and Tailwind v4 frontend (`ChatCanvas`, `InspectorPane`, `GoalAndTasksPanel`, `PromptComposer`, `AskingPanel`, `SettingsView`, `TerminalDrawer`, `TastePanel`).
+- `apps/web`: SolidJS, Vite, and Tailwind v4 frontend (`ChatCanvas`, `InspectorPane`, `GoalAndTasksPanel`, `PromptComposer`, `AskingPanel`, `SettingsView`, `TerminalDrawer`).
 - `apps/desktop`: Single-renderer Electron shell with tray memory flush, V8 compile cache, `powerSaveBlocker`, sandboxed preload, bundled standalone `batten-cli`, and `electron-builder` packaging for Windows x64 and macOS ARM64.
-- `templates/`: Starter TOML provider definitions under `templates/providers/` and role templates under `templates/agents/`.
+- `templates/`: Starter TOML provider definitions under `templates/providers/`.
 
 ## Quick commands
 

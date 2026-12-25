@@ -1,6 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { JsonRpcStdioClient } from "./json-rpc-stdio";
 
 export interface McpToolDescriptor {
@@ -42,25 +39,6 @@ function parseJsonObjectSafe(rawText: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function parseCommandOverride(rawValue: string): string[] | null {
-  const trimmed = rawValue.trim();
-  if (!trimmed) {
-    return null;
-  }
-  if (trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => typeof item === "string" && item.trim().length > 0)) {
-        return parsed.map((item) => item.trim());
-      }
-    } catch {
-      return null;
-    }
-  }
-  const parts = trimmed.split(/\s+/).filter((segment) => segment.length > 0);
-  return parts.length > 0 ? parts : null;
 }
 
 function extractToolPayload<T>(rawResult: unknown): { data: T; isError: boolean; errorText: string } {
@@ -187,111 +165,6 @@ export class McpStdioClient {
     this.disposed = true;
     await this.rpcClient.dispose();
   }
-}
-
-export function resolvePlanishLaunchSpec(options: {
-  mcpCanonicalPath?: string;
-  disabledServers?: string[];
-  homeDirectory?: string;
-  explicitSpec?: McpServerLaunchSpec | null;
-}): McpServerLaunchSpec | null {
-  if (options.explicitSpec !== undefined) {
-    return options.explicitSpec;
-  }
-
-  const disabledSet = new Set(
-    (options.disabledServers ?? []).map((entry) => entry.trim().toLowerCase()),
-  );
-
-  const envOverride = process.env["BATTEN_PLANISH_COMMAND"];
-  if (envOverride) {
-    const command = parseCommandOverride(envOverride);
-    if (command) {
-      return {
-        name: "planish",
-        command,
-        source: "env_override",
-      };
-    }
-  }
-
-  if (options.mcpCanonicalPath && existsSync(options.mcpCanonicalPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(options.mcpCanonicalPath, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const rawServers = (parsed as Record<string, unknown>)["mcpServers"];
-        if (rawServers && typeof rawServers === "object" && !Array.isArray(rawServers)) {
-          const serversMap = rawServers as Record<string, unknown>;
-          for (const candidateName of ["planish", "planish-mcp"]) {
-            if (disabledSet.has(candidateName)) {
-              return null;
-            }
-            const entry = serversMap[candidateName];
-            if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-              continue;
-            }
-            const record = entry as Record<string, unknown>;
-            if (record["enabled"] === false) {
-              return null;
-            }
-            if (typeof record["command"] === "string" && record["command"].trim().length > 0) {
-              const args = Array.isArray(record["args"])
-                ? record["args"].filter((value): value is string => typeof value === "string")
-                : [];
-              const env =
-                record["env"] && typeof record["env"] === "object" && !Array.isArray(record["env"])
-                  ? (record["env"] as Record<string, string>)
-                  : undefined;
-              return {
-                name: candidateName,
-                command: [record["command"].trim(), ...args],
-                cwd: typeof record["cwd"] === "string" ? record["cwd"] : undefined,
-                env,
-                source: "mcp_json",
-              };
-            }
-          }
-        }
-      }
-    } catch {
-      // Ignore malformed mcp.json here and let drift reporting surface it.
-    }
-  }
-
-  if (disabledSet.has("planish") || disabledSet.has("planish-mcp")) {
-    return null;
-  }
-
-  const baseHome = options.homeDirectory ?? homedir();
-  const loupeCandidate = join(baseHome, "Documents", "loupe", "bin", "loupe.mjs");
-  const defaultEnv: Record<string, string> | undefined =
-    !process.env["LOUPE_BIN"] && existsSync(loupeCandidate)
-      ? { LOUPE_BIN: loupeCandidate }
-      : undefined;
-
-  const standaloneProject = join(baseHome, "Documents", "planish");
-  if (existsSync(join(standaloneProject, "pyproject.toml"))) {
-    return {
-      name: "planish",
-      command: ["uv", "run", "--project", standaloneProject, "planish", "mcp"],
-      cwd: standaloneProject,
-      env: defaultEnv,
-      source: "auto_detected",
-    };
-  }
-
-  const researchScript = join(baseHome, "Documents", "research", "planish", "src", "mcp_server.py");
-  if (existsSync(researchScript)) {
-    return {
-      name: "planish",
-      command: ["uv", "run", "--no-project", "python", researchScript],
-      cwd: join(baseHome, "Documents", "research", "planish"),
-      env: defaultEnv,
-      source: "auto_detected",
-    };
-  }
-
-  return null;
 }
 
 interface ManagedMcpEntry {
