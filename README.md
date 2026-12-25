@@ -28,3 +28,20 @@ bun run desktop:pack:mac
 bun run doctor
 bun run apps/cli/src/main.ts up
 ```
+
+<!-- CODEPAWL-SPONSORS:START -->
+## Sponsors
+
+CodePawl open-source tools and datasets stay free under permissive licenses. Sponsors fund GPU compute, hardware testing, and engineering time across GitHub, Hugging Face, and web.
+
+<p align="center">
+  <a href="https://codepawl.com/sponsorship-deck.pdf">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/codepawl/.github/main/sponsors/ecosystem-sponsors-dark.svg">
+      <img alt="CodePawl Ecosystem Sponsors" src="https://raw.githubusercontent.com/codepawl/.github/main/sponsors/ecosystem-sponsors.svg" width="840">
+    </picture>
+  </a>
+</p>
+
+Company sponsorships start at $100/month across all active CodePawl repos and 30 Hugging Face datasets. [View the sponsorship deck (PDF)](https://codepawl.com/sponsorship-deck.pdf) or [sponsor on GitHub](https://github.com/sponsors/codepawl).
+<!-- CODEPAWL-SPONSORS:END -->
