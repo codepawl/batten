@@ -323,6 +323,7 @@ export function App() {
               <PanelResizeHandle side="left" class="hidden md:flex" />
             </Show>
             <div
+              data-center-pane="true"
               class={`relative flex-1 flex min-w-0 min-h-0 ${
                 battenStore.state.inspectorOpen &&
                 battenStore.state.view === "thread" &&

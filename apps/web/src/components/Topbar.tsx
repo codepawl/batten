@@ -1,7 +1,8 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { exportThread } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
+import { computeCenteredSearchLayout, type CenteredSearchLayout } from "../lib/topbar-search-layout";
 import type { ThemePreference } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -40,9 +41,100 @@ interface AppMenuCategory {
 export function Topbar() {
   const [activeSubmenu, setActiveSubmenu] = createSignal<AppMenuCategoryId | null>(null);
   const [isMaximized, setIsMaximized] = createSignal(false);
+  const [searchLayout, setSearchLayout] = createSignal<CenteredSearchLayout | null>(null);
   const isDesktop = () => Boolean(window.battenDesktop?.isDesktop);
+  let headerRef: HTMLElement | undefined;
+  let leftControlsRef: HTMLDivElement | undefined;
+  let rightControlsRef: HTMLDivElement | undefined;
+  let observedCenterPane: HTMLElement | null = null;
+  let layoutObserver: ResizeObserver | undefined;
   let appMenuButtonRef: HTMLButtonElement | undefined;
   let appMenuRef: HTMLDivElement | undefined;
+
+  const measureSearchLayout = () => {
+    if (
+      typeof window === "undefined" ||
+      window.innerWidth < 768 ||
+      !headerRef ||
+      !leftControlsRef ||
+      !rightControlsRef
+    ) {
+      setSearchLayout((previous) => (previous === null ? previous : null));
+      return;
+    }
+    const centerPane = document.querySelector<HTMLElement>('[data-center-pane="true"]');
+    if (centerPane && centerPane !== observedCenterPane && layoutObserver) {
+      if (observedCenterPane) {
+        layoutObserver.unobserve(observedCenterPane);
+      }
+      layoutObserver.observe(centerPane);
+      observedCenterPane = centerPane;
+    }
+    if (!centerPane) {
+      setSearchLayout((previous) => (previous === null ? previous : null));
+      return;
+    }
+    const paneRect = centerPane.getBoundingClientRect();
+    if (paneRect.width <= 0) {
+      setSearchLayout((previous) => (previous === null ? previous : null));
+      return;
+    }
+    const rawZoom = Number.parseFloat(document.documentElement.style.zoom || "1");
+    const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+    const headerRect = headerRef.getBoundingClientRect();
+    const leftRect = leftControlsRef.getBoundingClientRect();
+    const rightRect = rightControlsRef.getBoundingClientRect();
+    const next = computeCenteredSearchLayout({
+      headerWidth: headerRect.width / zoom,
+      leftControlsRight: (leftRect.right - headerRect.left) / zoom,
+      rightControlsLeft: (rightRect.left - headerRect.left) / zoom,
+      centerPaneLeft: (paneRect.left - headerRect.left) / zoom,
+      centerPaneWidth: paneRect.width / zoom,
+    });
+    setSearchLayout((previous) => {
+      if (previous === null && next === null) {
+        return previous;
+      }
+      if (previous && next && previous.left === next.left && previous.width === next.width) {
+        return previous;
+      }
+      return next;
+    });
+  };
+
+  onMount(() => {
+    if (typeof ResizeObserver !== "undefined") {
+      layoutObserver = new ResizeObserver(() => measureSearchLayout());
+      if (headerRef) {
+        layoutObserver.observe(headerRef);
+      }
+      if (leftControlsRef) {
+        layoutObserver.observe(leftControlsRef);
+      }
+      if (rightControlsRef) {
+        layoutObserver.observe(rightControlsRef);
+      }
+    }
+    window.addEventListener("resize", measureSearchLayout);
+    queueMicrotask(measureSearchLayout);
+    onCleanup(() => {
+      window.removeEventListener("resize", measureSearchLayout);
+      layoutObserver?.disconnect();
+      layoutObserver = undefined;
+      observedCenterPane = null;
+    });
+  });
+
+  createEffect(() => {
+    void battenStore.state.sidebarOpen;
+    void battenStore.state.sidebarWidth;
+    void battenStore.state.inspectorOpen;
+    void battenStore.state.inspectorWidth;
+    void battenStore.state.view;
+    void battenStore.state.activeThreadId;
+    void battenStore.state.settings.uiZoom;
+    queueMicrotask(measureSearchLayout);
+  });
 
   const closeAppMenu = () => {
     setActiveSubmenu(null);
@@ -372,14 +464,18 @@ export function Topbar() {
 
   return (
     <header
+      ref={headerRef}
       onDblClick={(event) => {
         if (isDesktop() && event.target === event.currentTarget) {
           void window.battenDesktop?.toggleMaximizeWindow?.();
         }
       }}
-      class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,min(470px,42vw))_minmax(0,1fr)] md:items-center shrink-0 relative min-w-0"
+      class="batten-window-drag h-[44px] px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 relative min-w-0"
     >
-      <div class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative w-fit md:justify-self-start">
+      <div
+        ref={leftControlsRef}
+        class="batten-window-no-drag flex items-center gap-1 sm:gap-1.5 shrink-0 relative w-fit"
+      >
         <button
           ref={appMenuButtonRef}
           type="button"
@@ -520,7 +616,16 @@ export function Topbar() {
         aria-label="Search threads, files, or commands"
         title={searchPlaceholder()}
         onClick={() => battenStore.setState("cmdkOpen", true)}
-        class="batten-window-no-drag h-8 flex-1 w-full min-w-0 max-w-[470px] mx-1 sm:mx-4 md:mx-0 md:justify-self-center rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors"
+        style={
+          searchLayout()
+            ? { left: `${searchLayout()!.left}px`, width: `${searchLayout()!.width}px` }
+            : undefined
+        }
+        class={`batten-window-no-drag h-8 min-w-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors ${
+          searchLayout()
+            ? "md:absolute md:top-1/2 md:-translate-y-1/2 md:mx-0"
+            : "flex-1 w-full max-w-[470px] mx-1 sm:mx-4"
+        }`}
       >
         <div class="flex items-center gap-2 text-[12.5px] text-muted truncate min-w-0">
           <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
@@ -532,7 +637,10 @@ export function Topbar() {
         </span>
       </button>
 
-      <div class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 w-fit md:justify-self-end relative shrink-0">
+      <div
+        ref={rightControlsRef}
+        class="batten-window-no-drag flex items-center gap-0.5 sm:gap-1 w-fit relative shrink-0"
+      >
         <button
           type="button"
           aria-label="Open folder"
