@@ -425,13 +425,13 @@ export function Sidebar() {
               }
               void battenStore.openThread(thread.id);
             }}
-            class={`flex-1 min-w-0 py-1.5 flex items-baseline justify-between gap-3 text-left text-[12.5px] ${
+            class={`flex-1 min-w-0 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] ${
               options.indented ? "pl-[30px] pr-2.5" : "px-2"
             }`}
           >
             <span class="batten-truncate-baseline min-w-0" title={thread.title}>{thread.title}</span>
             <span
-              class={`items-baseline gap-1.5 shrink-0 ${
+              class={`items-center gap-1.5 shrink-0 ${
                 isThreadMenuOpen()
                   ? "hidden"
                   : "flex group-hover:hidden group-focus-within:hidden"

@@ -2772,21 +2772,27 @@ export function SettingsView() {
                                   <span class="font-medium text-fg truncate">
                                     {entry.serverName}
                                   </span>
-                                  <div class="flex items-baseline gap-2 text-[11.5px] text-muted min-w-0">
-                                    <span class="inline-flex items-center gap-1 shrink-0" title={entry.sources.join(", ")}>
-                                      <For each={entry.sources.slice(0, 3)}>
-                                        {(sourceLabel) => renderMcpClientLogo(sourceLabel, "w-3 h-3")}
-                                      </For>
-                                      <span>{entry.sources.join(", ")}</span>
-                                    </span>
-                                    <Show when={compactCommand()}>
-                                      <span
-                                        class="font-mono text-[11px] text-subtle batten-truncate-baseline min-w-0"
-                                        title={entry.commandPreview ?? compactCommand()}
-                                      >
-                                        {compactCommand()}
+                                  <div class="flex items-center gap-1.5 text-[11.5px] text-muted min-w-0">
+                                    <Show when={entry.sources.length > 0}>
+                                      <span class="inline-flex items-center gap-1 shrink-0" title={entry.sources.join(", ")}>
+                                        <For each={entry.sources.slice(0, 3)}>
+                                          {(sourceLabel) => renderMcpClientLogo(sourceLabel, "w-3 h-3")}
+                                        </For>
                                       </span>
                                     </Show>
+                                    <span class="flex items-baseline gap-2 min-w-0 flex-1">
+                                      <span class="shrink-0" title={entry.sources.join(", ")}>
+                                        {entry.sources.join(", ")}
+                                      </span>
+                                      <Show when={compactCommand()}>
+                                        <span
+                                          class="font-mono text-[11px] text-subtle batten-truncate-baseline min-w-0"
+                                          title={entry.commandPreview ?? compactCommand()}
+                                        >
+                                          {compactCommand()}
+                                        </span>
+                                      </Show>
+                                    </span>
                                   </div>
                                 </div>
                               </div>

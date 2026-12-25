@@ -934,18 +934,18 @@ export function ChatCanvas() {
             <Show when={!isCommand && !isEdit && !isRead && !isSearch}>
               <TerminalIcon class="w-3.5 h-3.5 shrink-0 text-subtle" />
             </Show>
-            <span class="truncate min-w-0 inline-flex items-baseline gap-1.5 leading-snug">
+            <span class="min-w-0 inline-flex items-baseline gap-1.5 leading-snug">
               <Show when={isCommand}>
                 <span class={`font-sans text-[12.5px] leading-snug shrink-0 ${isErrorStatus ? "text-bad" : "text-muted"}`}>
                   {isErrorStatus ? "Command failed" : "Ran"}
                 </span>
-                <span class="font-mono text-[12px] leading-snug text-fg/85 truncate" title={displayTarget}>
+                <span class="font-mono text-[12px] leading-snug text-fg/85 batten-truncate-baseline min-w-0" title={displayTarget}>
                   {displayTarget}
                 </span>
               </Show>
               <Show when={isRead}>
                 <span class="font-sans text-[12.5px] leading-snug text-muted shrink-0">Read</span>
-                <span class="font-mono text-[12px] leading-snug text-fg/85 truncate" title={displayTarget}>
+                <span class="font-mono text-[12px] leading-snug text-fg/85 batten-truncate-baseline min-w-0" title={displayTarget}>
                   {shortTarget}
                 </span>
               </Show>
@@ -954,7 +954,7 @@ export function ChatCanvas() {
                   {tool.diff!.deletions === 0 && tool.diff!.additions > 0 ? "Created" : "Edited"}
                 </span>
                 <span
-                  class="font-mono text-[12px] leading-snug text-fg/85 truncate"
+                  class="font-mono text-[12px] leading-snug text-fg/85 batten-truncate-baseline min-w-0"
                   title={tool.diff!.filePath}
                 >
                   {formatDisplayPath(tool.diff!.filePath, activeThread()?.workingDirectory)}
@@ -963,12 +963,12 @@ export function ChatCanvas() {
                 <span class="font-mono text-[11.5px] leading-snug text-bad shrink-0">-{tool.diff!.deletions}</span>
               </Show>
               <Show when={isSearch}>
-                <span class="font-sans text-[12.5px] leading-snug truncate">
+                <span class="font-sans text-[12.5px] leading-snug batten-truncate-baseline min-w-0">
                   Searched the web for &ldquo;{displayTarget}&rdquo;
                 </span>
               </Show>
               <Show when={!isCommand && !isRead && !isEdit && !isSearch}>
-                <span class="font-mono text-[12px] leading-snug text-fg/85 truncate" title={displayTarget}>
+                <span class="font-mono text-[12px] leading-snug text-fg/85 batten-truncate-baseline min-w-0" title={displayTarget}>
                   {displayTarget}
                 </span>
               </Show>
@@ -2403,7 +2403,7 @@ export function ChatCanvas() {
                                               {verb()}
                                             </span>
                                             <span
-                                              class={`font-mono text-[11.5px] leading-normal py-px truncate min-w-0 ${
+                                              class={`font-mono text-[11.5px] leading-snug batten-truncate-baseline min-w-0 ${
                                                 isError() ? "text-bad/90" : "text-fg/85"
                                               }`}
                                               title={targetText()}
