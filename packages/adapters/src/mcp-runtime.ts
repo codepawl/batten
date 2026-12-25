@@ -372,6 +372,12 @@ export class McpRuntimeManager {
     return launchPromise;
   }
 
+  async listTools(spec: McpServerLaunchSpec): Promise<McpToolDescriptor[]> {
+    const entry = await this.ensureClient(spec);
+    entry.lastUsedAt = Date.now();
+    return entry.tools;
+  }
+
   async callTool<T = Record<string, unknown>>(
     spec: McpServerLaunchSpec,
     toolName: string,

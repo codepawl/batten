@@ -256,6 +256,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultStrategy: "direct",
   escalationProfileId: null,
   escalationModel: null,
+  webSearchProvider: "auto",
+  searxngUrl: null,
 };
 
 let themeSwitchFrameOne: number | null = null;

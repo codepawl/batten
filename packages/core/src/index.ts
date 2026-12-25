@@ -201,3 +201,23 @@ export {
   resolveToolPath,
   type ShellOptionDescriptor,
 } from "./shell-env";
+export {
+  clearWebToolCaches,
+  executeWebFetch,
+  executeWebSearch,
+  getWebSearchConfiguredKeys,
+  htmlToCleanMarkdown,
+  isBlockedSsrfHost,
+  parseDuckDuckGoHtmlResults,
+  resolveActiveWebSearchProvider,
+  WEB_SEARCH_ENV_KEYS,
+  type FetchLike,
+  type WebFetchConfig,
+  type WebFetchInput,
+  type WebFetchResponse,
+  type WebSearchConfig,
+  type WebSearchEnvKey,
+  type WebSearchInput,
+  type WebSearchResponse,
+  type WebSearchResultItem,
+} from "./web-tools";

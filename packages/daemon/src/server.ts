@@ -43,6 +43,7 @@ import {
   findCuratedJudgeModel,
   forkThreadWithBridge,
   formatAlwaysAllowRuleLabel,
+  getWebSearchConfiguredKeys,
   GUARD_RULE_CATALOG,
   importExternalMcpServers,
   inspectProviderStatus,
@@ -55,6 +56,7 @@ import {
   LocalSafetyJudgeManager,
   measureContextBudget,
   readOptInRepoInstructions,
+  resolveActiveWebSearchProvider,
   resolveConfiguredShellArgs,
   resolveConfiguredShellPrefix,
   resolveExecutablePath,
@@ -95,6 +97,7 @@ import {
   FollowUpBehaviorSchema,
   ThemePreferenceSchema,
   ThreadTaskStatusSchema,
+  WebSearchProviderSchema,
   WorkspaceModeSchema,
   type ApprovalDecision,
   type ApprovalRequest,
@@ -155,6 +158,8 @@ const PatchSettingsBodySchema = z.object({
   defaultStrategy: ExecutionStrategySchema.optional(),
   escalationProfileId: z.string().min(1).nullable().optional(),
   escalationModel: z.string().min(1).nullable().optional(),
+  webSearchProvider: WebSearchProviderSchema.optional(),
+  searxngUrl: z.string().min(1).nullable().optional(),
 });
 
 const UndoBodySchema = z.object({
@@ -1438,14 +1443,90 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const mcpTargets =
     options.mcpTargets ?? (isDefaultDataDir ? detectDefaultMcpTargets(mcpCanonicalPath) : []);
   const mcpRuntime = new McpRuntimeManager({ idleTimeoutMs: options.mcpIdleTimeoutMs });
+  let mcpToolCatalogCache: Array<{
+    serverName: string;
+    toolName: string;
+    description: string;
+    inputSchema?: Record<string, unknown>;
+  }> | null = null;
   let mcpConfigWatcher: FSWatcher | null = null;
   let mcpWatchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   const broadcastMcpUpdated = (reason: string, serverName?: string): void => {
+    mcpToolCatalogCache = null;
     broadcast({
       type: "mcp_updated",
       reason,
       serverName: serverName ?? null,
     });
+  };
+  const listEnabledCanonicalMcpSpecs = (): McpServerLaunchSpec[] => {
+    const disabledSet = new Set(currentSettings.disabledMcpServers);
+    let loadedServers: Record<string, { command?: string; args?: string[]; env?: Record<string, string>; enabled?: boolean }> = {};
+    try {
+      loadedServers = loadMcpConfigFile(mcpCanonicalPath).servers;
+    } catch {
+      return [];
+    }
+    const specs: McpServerLaunchSpec[] = [];
+    for (const [serverName, entry] of Object.entries(loadedServers)) {
+      if (entry.enabled === false || disabledSet.has(serverName) || !entry.command) {
+        continue;
+      }
+      specs.push({
+        name: serverName,
+        command: [entry.command, ...(entry.args ?? [])],
+        env: entry.env,
+        source: "mcp_json",
+      });
+    }
+    return specs;
+  };
+  const loadMcpToolCatalog = async (): Promise<
+    Array<{
+      serverName: string;
+      toolName: string;
+      description: string;
+      inputSchema?: Record<string, unknown>;
+    }>
+  > => {
+    if (mcpToolCatalogCache) {
+      return mcpToolCatalogCache;
+    }
+    const specs = listEnabledCanonicalMcpSpecs();
+    if (specs.length === 0) {
+      mcpToolCatalogCache = [];
+      return [];
+    }
+    const catalog: Array<{
+      serverName: string;
+      toolName: string;
+      description: string;
+      inputSchema?: Record<string, unknown>;
+    }> = [];
+    await Promise.all(
+      specs.map(async (spec) => {
+        try {
+          const tools = await Promise.race([
+            mcpRuntime.listTools(spec),
+            new Promise<never>((_resolve, reject) =>
+              setTimeout(() => reject(new Error("MCP tool listing timed out")), 5_000),
+            ),
+          ]);
+          for (const tool of tools) {
+            catalog.push({
+              serverName: spec.name,
+              toolName: tool.name,
+              description: tool.description ?? "",
+              inputSchema: tool.inputSchema,
+            });
+          }
+        } catch {
+          // Skip unavailable MCP servers without blocking turns.
+        }
+      }),
+    );
+    mcpToolCatalogCache = catalog;
+    return catalog;
   };
   const mcpDir = dirname(mcpCanonicalPath);
   const mcpFileName = basename(mcpCanonicalPath).toLowerCase();
@@ -1617,6 +1698,42 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
       getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
       getEnv: resolveEffectiveEnv,
+      hasMcpServers: () => listEnabledCanonicalMcpSpecs().length > 0,
+      getMcpToolCatalog: loadMcpToolCatalog,
+      callMcpTool: async (serverName, toolName, argumentsPayload) => {
+        const spec = listEnabledCanonicalMcpSpecs().find((entry) => entry.name === serverName);
+        if (!spec) {
+          return {
+            content: `MCP server '${serverName}' is not enabled or not configured.`,
+            isError: true,
+          };
+        }
+        const callResult = await mcpRuntime.callTool<Record<string, unknown>>(
+          spec,
+          toolName,
+          argumentsPayload,
+          30_000,
+        );
+        const rawContent = callResult.raw as { content?: Array<{ type?: string; text?: string }> } | undefined;
+        const textBlocks = Array.isArray(rawContent?.content)
+          ? rawContent.content
+              .filter((block) => block.type === "text" && typeof block.text === "string")
+              .map((block) => block.text ?? "")
+              .join("\n")
+          : "";
+        const contentText =
+          textBlocks.trim().length > 0
+            ? textBlocks
+            : JSON.stringify(callResult.data ?? callResult.raw ?? {}, null, 2);
+        return {
+          content: contentText,
+          isError: Boolean(callResult.isError),
+        };
+      },
+      getWebSearchConfig: () => ({
+        provider: currentSettings.webSearchProvider,
+        searxngUrl: currentSettings.searxngUrl,
+      }),
       onBeforeFileMutate: (threadId, filePath) => {
         workspaceManager.captureFileSnapshot(threadId, filePath);
       },
@@ -2012,6 +2129,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/settings" && request.method === "GET") {
         return reply({ settings: currentSettings });
+      }
+
+      if (pathname === "/api/web-search/status" && request.method === "GET") {
+        const effectiveEnv = resolveEffectiveEnv();
+        const configuredKeys = getWebSearchConfiguredKeys(effectiveEnv);
+        const resolvedProvider = resolveActiveWebSearchProvider({
+          provider: currentSettings.webSearchProvider,
+          searxngUrl: currentSettings.searxngUrl,
+          env: effectiveEnv,
+        });
+        return reply({
+          provider: currentSettings.webSearchProvider,
+          searxngUrl: currentSettings.searxngUrl,
+          resolvedProvider,
+          configuredKeys,
+        });
       }
 
       if (pathname === "/api/settings" && request.method === "PATCH") {

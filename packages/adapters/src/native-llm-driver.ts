@@ -4,8 +4,11 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   buildAllowTaskKey,
   buildImmutableTier0Prompt,
+  executeWebFetch,
+  executeWebSearch,
   formatBridgePrompt,
   type AutoApprovalEngine,
+  type FetchLike,
 } from "@batten/core";
 import {
   clampEffortToSupported,
@@ -22,9 +25,20 @@ import {
   type StartTurnInput,
   type ThreadEvent,
   type TokenUsage,
+  type WebSearchProvider,
 } from "@batten/protocol";
 
-export type NativeToolName = "bash" | "edit" | "glob" | "grep" | "read" | "tool_search" | "write";
+export type NativeToolName =
+  | "bash"
+  | "edit"
+  | "glob"
+  | "grep"
+  | "mcp_call"
+  | "read"
+  | "tool_search"
+  | "web_fetch"
+  | "web_search"
+  | "write";
 
 export interface NativeToolDefinition {
   name: NativeToolName;
@@ -36,6 +50,7 @@ export interface NativeMcpToolCatalogEntry {
   serverName: string;
   toolName: string;
   description: string;
+  inputSchema?: Record<string, unknown>;
 }
 
 export interface NativeToolCall {
@@ -80,9 +95,18 @@ export interface NativeLlmDriverOptions {
   getEnv?: () => Record<string, string>;
   onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   maxToolSteps?: number;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: FetchLike;
   transport?: NativeLlmTransport;
   mcpToolCatalog?: NativeMcpToolCatalogEntry[];
+  hasMcpServers?: () => boolean;
+  getMcpToolCatalog?: () => Promise<NativeMcpToolCatalogEntry[]> | NativeMcpToolCatalogEntry[];
+  callMcpTool?: (
+    serverName: string,
+    toolName: string,
+    argumentsPayload: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => Promise<{ content: string; isError?: boolean }>;
+  getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
   maskKeepRecent?: number;
 }
 
@@ -91,7 +115,15 @@ const MAX_READ_LINES = 2_000;
 const MASK_MIN_CHARS = 1_200;
 const MASK_TOTAL_TRIGGER_CHARS = 8_000;
 const DEFAULT_MASK_KEEP_RECENT = 4;
-const DEFAULT_MAX_TOOL_STEPS = 16;
+const DEFAULT_MAX_TOOL_STEPS = 40;
+const PARALLEL_SAFE_TOOLS = new Set([
+  "read",
+  "glob",
+  "grep",
+  "web_search",
+  "web_fetch",
+  "tool_search",
+]);
 const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".next", "dist", "target"]);
 const decoder = new TextDecoder();
 
@@ -150,6 +182,19 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "mcp_call",
+    description: "Invoke an MCP server tool discovered via tool_search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        server: { type: "string", description: "MCP server name returned by tool_search." },
+        tool: { type: "string", description: "MCP tool name returned by tool_search." },
+        arguments: { type: "object", description: "Arguments object for the MCP tool." },
+      },
+      required: ["server", "tool"],
+    },
+  },
+  {
     name: "read",
     description: "Read a UTF-8 text file relative to the workspace root (optional line range, capped at 2000 lines / 50 KiB).",
     inputSchema: {
@@ -169,6 +214,41 @@ const CORE_TOOLS: NativeToolDefinition[] = [
       type: "object",
       properties: {
         query: { type: "string", description: "Keyword to search in registered MCP tool names and descriptions." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "web_fetch",
+    description: "Fetch a public HTTP(S) webpage and convert it to clean Markdown (blocks private/local IPs, 40 KB cap with offset pagination).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Public http:// or https:// URL to fetch." },
+        offset: { type: "integer", description: "Character offset for paginated reads (default 0)." },
+        maxChars: { type: "integer", description: "Max characters to return (default 40000, max 40000)." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "web_search",
+    description: "Search the public web for up-to-date facts, docs, releases, or citations.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query string." },
+        maxResults: { type: "integer", description: "Max results to return (default 5, max 10)." },
+        allowedDomains: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional allowlist of hostnames or domains.",
+        },
+        blockedDomains: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional blocklist of hostnames or domains.",
+        },
       },
       required: ["query"],
     },
@@ -194,14 +274,20 @@ export function getSortedCoreTools(options?: {
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.includeToolSearch === false) {
-    pool = pool.filter((tool) => tool.name !== "tool_search");
+    pool = pool.filter((tool) => tool.name !== "tool_search" && tool.name !== "mcp_call");
   }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
     pool = pool.filter((tool) => allowedSet.has(tool.name));
   } else if (options?.readOnly) {
     pool = pool.filter(
-      (tool) => tool.name === "glob" || tool.name === "grep" || tool.name === "read",
+      (tool) =>
+        tool.name === "glob" ||
+        tool.name === "grep" ||
+        tool.name === "read" ||
+        tool.name === "web_fetch" ||
+        tool.name === "web_search" ||
+        (options.includeToolSearch !== false && tool.name === "tool_search"),
     );
   }
   return [...pool].sort((left, right) => left.name.localeCompare(right.name));
@@ -492,9 +578,9 @@ function formatAnthropicMessages(messages: NativeMessage[]): Array<Record<string
 }
 
 export class HttpSseNativeLlmTransport implements NativeLlmTransport {
-  private readonly fetchImpl: typeof fetch;
+  private readonly fetchImpl: FetchLike;
 
-  constructor(fetchImpl: typeof fetch = fetch) {
+  constructor(fetchImpl: FetchLike = fetch) {
     this.fetchImpl = fetchImpl;
   }
 
@@ -805,6 +891,16 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   private readonly maxToolSteps: number;
   private readonly mcpToolCatalog: NativeMcpToolCatalogEntry[];
+  private readonly hasMcpServers?: () => boolean;
+  private readonly getMcpToolCatalog?: () => Promise<NativeMcpToolCatalogEntry[]> | NativeMcpToolCatalogEntry[];
+  private readonly callMcpTool?: (
+    serverName: string,
+    toolName: string,
+    argumentsPayload: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => Promise<{ content: string; isError?: boolean }>;
+  private readonly getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
+  private readonly fetchImpl?: FetchLike;
   private readonly maskKeepRecent: number;
   private readonly messages: NativeMessage[] = [];
   private readonly pendingApprovals = new Map<
@@ -835,7 +931,23 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.onBeforeFileMutate = options.onBeforeFileMutate;
     this.maxToolSteps = Math.max(1, options.maxToolSteps ?? DEFAULT_MAX_TOOL_STEPS);
     this.mcpToolCatalog = options.mcpToolCatalog ?? [];
+    this.hasMcpServers = options.hasMcpServers;
+    this.getMcpToolCatalog = options.getMcpToolCatalog;
+    this.callMcpTool = options.callMcpTool;
+    this.getWebSearchConfig = options.getWebSearchConfig;
+    this.fetchImpl = options.fetchImpl;
     this.maskKeepRecent = Math.max(1, options.maskKeepRecent ?? DEFAULT_MASK_KEEP_RECENT);
+  }
+
+  private async resolveMcpToolCatalog(): Promise<NativeMcpToolCatalogEntry[]> {
+    if (this.getMcpToolCatalog) {
+      const dynamicCatalog = await this.getMcpToolCatalog();
+      if (this.mcpToolCatalog.length === 0) {
+        return dynamicCatalog;
+      }
+      return [...this.mcpToolCatalog, ...dynamicCatalog];
+    }
+    return this.mcpToolCatalog;
   }
 
   private async requestUserApproval(
@@ -917,6 +1029,10 @@ export class NativeLlmInstance implements RuntimeInstance {
       call.name === "bash" && typeof call.arguments["command"] === "string"
         ? call.arguments["command"]
         : undefined;
+    const mcpToolName =
+      call.name === "mcp_call" && typeof call.arguments["tool"] === "string"
+        ? call.arguments["tool"].trim()
+        : undefined;
     const targetPaths = resolvedPath ? [resolvedPath] : [];
 
     if (this.approvalEngine) {
@@ -924,6 +1040,7 @@ export class NativeLlmInstance implements RuntimeInstance {
         threadId: input.threadId,
         branchId: input.branchId,
         toolName: call.name,
+        mcpToolName,
         command: commandText,
         targetPaths,
         workingDirectory: input.workingDirectory,
@@ -1050,7 +1167,8 @@ export class NativeLlmInstance implements RuntimeInstance {
       if (!query) {
         return { status: "error", content: "Missing search query", summary: "invalid_args" };
       }
-      const matches = this.mcpToolCatalog
+      const catalog = await this.resolveMcpToolCatalog();
+      const matches = catalog
         .filter(
           (entry) =>
             entry.toolName.toLowerCase().includes(query) ||
@@ -1062,6 +1180,100 @@ export class NativeLlmInstance implements RuntimeInstance {
         status: "ok",
         content: matches.length > 0 ? JSON.stringify(matches, null, 2) : "(no matching MCP tools)",
         summary: `tool_search ${query} (${matches.length})`,
+      };
+    }
+
+    if (call.name === "mcp_call") {
+      if (!this.callMcpTool) {
+        return {
+          status: "error",
+          content: "MCP execution is not wired for this runtime.",
+          summary: "mcp_unavailable",
+        };
+      }
+      const serverName =
+        typeof call.arguments["server"] === "string" ? call.arguments["server"].trim() : "";
+      const toolName =
+        typeof call.arguments["tool"] === "string" ? call.arguments["tool"].trim() : "";
+      const argumentsPayload =
+        call.arguments["arguments"] && typeof call.arguments["arguments"] === "object"
+          ? (call.arguments["arguments"] as Record<string, unknown>)
+          : {};
+      if (!serverName || !toolName) {
+        return {
+          status: "error",
+          content: "Missing required arguments: server and tool.",
+          summary: "invalid_args",
+        };
+      }
+      try {
+        const outcome = await this.callMcpTool(serverName, toolName, argumentsPayload, signal);
+        return {
+          status: outcome.isError ? "error" : "ok",
+          content: capLinesAndBytes(outcome.content),
+          summary: `mcp ${serverName}/${toolName}`,
+        };
+      } catch (mcpError) {
+        const message = mcpError instanceof Error ? mcpError.message : String(mcpError);
+        return {
+          status: "error",
+          content: `MCP call failed (${serverName}/${toolName}): ${message}`,
+          summary: `mcp_error ${serverName}/${toolName}`,
+        };
+      }
+    }
+
+    if (call.name === "web_search") {
+      const query = typeof call.arguments["query"] === "string" ? call.arguments["query"].trim() : "";
+      if (!query) {
+        return { status: "error", content: "Missing search query", summary: "invalid_args" };
+      }
+      const maxResults =
+        typeof call.arguments["maxResults"] === "number" ? call.arguments["maxResults"] : undefined;
+      const allowedDomains = Array.isArray(call.arguments["allowedDomains"])
+        ? call.arguments["allowedDomains"].filter((entry): entry is string => typeof entry === "string")
+        : undefined;
+      const blockedDomains = Array.isArray(call.arguments["blockedDomains"])
+        ? call.arguments["blockedDomains"].filter((entry): entry is string => typeof entry === "string")
+        : undefined;
+      const searchConfig = this.getWebSearchConfig?.() ?? { provider: "auto" as const, searxngUrl: null };
+      const outcome = await executeWebSearch(
+        { query, maxResults, allowedDomains, blockedDomains },
+        {
+          provider: searchConfig.provider,
+          searxngUrl: searchConfig.searxngUrl,
+          env: this.getEnv ? this.getEnv() : process.env,
+          fetchImpl: this.fetchImpl,
+        },
+      );
+      return {
+        status: outcome.ok ? "ok" : "error",
+        content: capLinesAndBytes(outcome.content),
+        summary: outcome.ok
+          ? `web_search ${outcome.provider} (${outcome.results.length}${outcome.cached ? ", cached" : ""})`
+          : `web_search failed (${outcome.provider})`,
+      };
+    }
+
+    if (call.name === "web_fetch") {
+      const url = typeof call.arguments["url"] === "string" ? call.arguments["url"].trim() : "";
+      if (!url) {
+        return { status: "error", content: "Missing url", summary: "invalid_args" };
+      }
+      const offset = typeof call.arguments["offset"] === "number" ? call.arguments["offset"] : undefined;
+      const maxChars = typeof call.arguments["maxChars"] === "number" ? call.arguments["maxChars"] : undefined;
+      const outcome = await executeWebFetch(
+        { url, offset, maxChars },
+        { fetchImpl: this.fetchImpl },
+      );
+      return {
+        status: outcome.ok ? "ok" : "error",
+        content: outcome.content,
+        summary: outcome.ok
+          ? outcome.redirectedTo
+            ? `web_fetch redirect`
+            : `web_fetch ${outcome.status ?? 200}${outcome.cached ? " (cached)" : ""}`
+          : `web_fetch failed`,
       };
     }
 
@@ -1251,10 +1463,12 @@ export class NativeLlmInstance implements RuntimeInstance {
       ? `<batten-reminder>\n${input.systemPromptAppend.trim()}\n</batten-reminder>\n\n${basePrompt}`
       : basePrompt;
     const immutableSystemPrompt = input.systemPromptOverride ?? buildImmutableTier0Prompt();
+    const includeToolSearch =
+      this.mcpToolCatalog.length > 0 || Boolean(this.hasMcpServers?.());
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
       allowedTools: input.allowedTools,
-      includeToolSearch: this.mcpToolCatalog.length > 0,
+      includeToolSearch,
     });
     this.messages.push({ role: "user", content: effectivePrompt });
 
@@ -1341,45 +1555,97 @@ export class NativeLlmInstance implements RuntimeInstance {
           return;
         }
 
-        for (const call of result.toolCalls) {
-          onEvent({
-            type: "tool_started",
-            threadId: input.threadId,
-            branchId: input.branchId,
-            turnId,
-            callId: call.id,
-            toolName: call.name,
-            arguments: call.arguments,
-            timestamp: new Date().toISOString(),
-          });
-
-          const toolResult = await this.runCoreTool(
-            call,
-            input,
-            turnId,
-            abortController.signal,
-            onEvent,
-          );
-
-          onEvent({
-            type: "tool_finished",
-            threadId: input.threadId,
-            branchId: input.branchId,
-            turnId,
-            callId: call.id,
-            status: toolResult.status,
-            exitCode: toolResult.exitCode,
-            summary: toolResult.summary,
-            timestamp: new Date().toISOString(),
-          });
-
-          this.messages.push({
-            role: "tool",
-            toolCallId: call.id,
-            toolName: call.name,
-            content: toolResult.content,
-            isError: toolResult.status !== "ok",
-          });
+        // Batch contiguous read-only tool calls in parallel while keeping mutations sequential.
+        let cursor = 0;
+        while (cursor < result.toolCalls.length) {
+          const firstCall = result.toolCalls[cursor]!;
+          if (PARALLEL_SAFE_TOOLS.has(firstCall.name)) {
+            const batch: NativeToolCall[] = [firstCall];
+            cursor += 1;
+            while (
+              cursor < result.toolCalls.length &&
+              PARALLEL_SAFE_TOOLS.has(result.toolCalls[cursor]!.name)
+            ) {
+              batch.push(result.toolCalls[cursor]!);
+              cursor += 1;
+            }
+            for (const call of batch) {
+              onEvent({
+                type: "tool_started",
+                threadId: input.threadId,
+                branchId: input.branchId,
+                turnId,
+                callId: call.id,
+                toolName: call.name,
+                arguments: call.arguments,
+                timestamp: new Date().toISOString(),
+              });
+            }
+            const batchResults = await Promise.all(
+              batch.map((call) =>
+                this.runCoreTool(call, input, turnId, abortController.signal, onEvent),
+              ),
+            );
+            for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
+              const call = batch[batchIndex]!;
+              const toolResult = batchResults[batchIndex]!;
+              onEvent({
+                type: "tool_finished",
+                threadId: input.threadId,
+                branchId: input.branchId,
+                turnId,
+                callId: call.id,
+                status: toolResult.status,
+                exitCode: toolResult.exitCode,
+                summary: toolResult.summary,
+                timestamp: new Date().toISOString(),
+              });
+              this.messages.push({
+                role: "tool",
+                toolCallId: call.id,
+                toolName: call.name,
+                content: toolResult.content,
+                isError: toolResult.status !== "ok",
+              });
+            }
+          } else {
+            cursor += 1;
+            onEvent({
+              type: "tool_started",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: firstCall.id,
+              toolName: firstCall.name,
+              arguments: firstCall.arguments,
+              timestamp: new Date().toISOString(),
+            });
+            const toolResult = await this.runCoreTool(
+              firstCall,
+              input,
+              turnId,
+              abortController.signal,
+              onEvent,
+            );
+            onEvent({
+              type: "tool_finished",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: firstCall.id,
+              status: toolResult.status,
+              exitCode: toolResult.exitCode,
+              summary: toolResult.summary,
+              timestamp: new Date().toISOString(),
+            });
+            this.messages.push({
+              role: "tool",
+              toolCallId: firstCall.id,
+              toolName: firstCall.name,
+              content: toolResult.content,
+              isError: toolResult.status !== "ok",
+            });
+          }
         }
       }
 

@@ -4,6 +4,7 @@ import {
   type AgentSoundPreset,
   type DefaultShell,
   type ShortcutActionId,
+  type WebSearchProvider,
 } from "@batten/protocol";
 import { createEffect, createMemo, createRoot, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import {
@@ -14,6 +15,7 @@ import {
   fetchEnvironments,
   fetchPermissionRules,
   fetchSafetyJudgeStatus,
+  fetchWebSearchStatus,
   importExternalMcp,
   patchMcpServer,
   reloadMcpServers,
@@ -24,6 +26,7 @@ import {
   testProvider,
   testSafetyJudge,
   upsertMcpServer,
+  type WebSearchStatusResponse,
 } from "../lib/api";
 import {
   AGENT_SOUND_PRESETS,
@@ -516,6 +519,11 @@ export function SettingsView() {
   const [permissionsLoading, setPermissionsLoading] = createSignal(false);
   const [judgeStatus, setJudgeStatus] = createSignal<JudgeStatusReport | null>(null);
   const [judgeTesting, setJudgeTesting] = createSignal(false);
+  const [webSearchStatus, setWebSearchStatus] = createSignal<WebSearchStatusResponse | null>(null);
+  const [searxngDraft, setSearxngDraft] = createSignal("");
+  const [savingSearxng, setSavingSearxng] = createSignal(false);
+  const [webSearchKeyDrafts, setWebSearchKeyDrafts] = createSignal<Record<string, string>>({});
+  const [savingWebSearchKey, setSavingWebSearchKey] = createSignal<string | null>(null);
   const [environmentReport, setEnvironmentReport] = createSignal<EnvironmentReport | null>(null);
   const [environmentsLoading, setEnvironmentsLoading] = createSignal(false);
   const [editingToolName, setEditingToolName] = createSignal<string | null>(null);
@@ -1342,10 +1350,57 @@ export function SettingsView() {
     }
   };
 
+  const refreshWebSearchStatus = async () => {
+    try {
+      const report = await fetchWebSearchStatus();
+      setWebSearchStatus(report);
+      setSearxngDraft(report.searxngUrl ?? "");
+    } catch {
+      // Keep prior status on transient network failure.
+    }
+  };
+
+  const handleSaveSearxngUrl = async () => {
+    setSavingSearxng(true);
+    try {
+      const trimmed = searxngDraft().trim();
+      await battenStore.updateSettings({ searxngUrl: trimmed.length > 0 ? trimmed : null });
+      await refreshWebSearchStatus();
+      battenStore.showToast(trimmed ? "Saved SearXNG URL" : "Cleared SearXNG URL");
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to save SearXNG URL");
+    } finally {
+      setSavingSearxng(false);
+    }
+  };
+
+  const handleSaveWebSearchKey = async (
+    envKey: "TAVILY_API_KEY" | "EXA_API_KEY" | "PERPLEXITY_API_KEY" | "BRAVE_API_KEY",
+  ) => {
+    const value = (webSearchKeyDrafts()[envKey] ?? "").trim();
+    if (!value) {
+      return;
+    }
+    setSavingWebSearchKey(envKey);
+    try {
+      await saveProviderSecret(envKey, value);
+      setWebSearchKeyDrafts((previous) => ({ ...previous, [envKey]: "" }));
+      await refreshWebSearchStatus();
+      battenStore.showToast(`Saved ${envKey}`);
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : `Failed to save ${envKey}`);
+    } finally {
+      setSavingWebSearchKey(null);
+    }
+  };
+
   createEffect(() => {
     const tab = battenStore.state.settingsTab;
     if (tab === "permissions") {
       void refreshPermissions();
+    } else if (tab === "mcp") {
+      stopJudgePolling();
+      void refreshWebSearchStatus();
     } else if (tab === "environments") {
       stopJudgePolling();
       void refreshEnvironments();
@@ -2835,6 +2890,122 @@ export function SettingsView() {
               </div>
             )}
           </Show>
+
+          <SettingsSection
+            title="Web search"
+            subtitle="Choose how native web_search grounds answers. Auto picks the first configured API key, then SearXNG, then DuckDuckGo fallback."
+          >
+            <SettingsRow
+              title="Search provider"
+              description={
+                battenStore.state.settings.webSearchProvider === "auto" && webSearchStatus()
+                  ? `Active fallback: ${webSearchStatus()!.resolvedProvider}.`
+                  : "Applies immediately to new turns without restarting."
+              }
+            >
+              <SelectControl
+                ariaLabel="Web search provider"
+                value={battenStore.state.settings.webSearchProvider ?? "auto"}
+                onChange={(value) => {
+                  void battenStore
+                    .updateSettings({ webSearchProvider: value as WebSearchProvider })
+                    .then(() => refreshWebSearchStatus());
+                }}
+                options={[
+                  { value: "auto", label: "Auto (best available)" },
+                  { value: "tavily", label: "Tavily" },
+                  { value: "exa", label: "Exa" },
+                  { value: "perplexity", label: "Perplexity" },
+                  { value: "brave", label: "Brave" },
+                  { value: "searxng", label: "SearXNG (local)" },
+                  { value: "duckduckgo", label: "DuckDuckGo (fallback)" },
+                  { value: "disabled", label: "Disabled" },
+                ]}
+              />
+            </SettingsRow>
+
+            <Show
+              when={
+                battenStore.state.settings.webSearchProvider === "auto" ||
+                battenStore.state.settings.webSearchProvider === "searxng"
+              }
+            >
+              <SettingsRow
+                title="SearXNG base URL"
+                description="Optional self-hosted endpoint (for example http://127.0.0.1:8080)."
+              >
+                <div class="flex items-center gap-2 w-full sm:w-auto">
+                  <input
+                    type="url"
+                    value={searxngDraft()}
+                    onInput={(event) => setSearxngDraft(event.currentTarget.value)}
+                    placeholder="http://127.0.0.1:8080"
+                    class="h-8 w-full sm:w-56 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono text-fg placeholder:text-subtle outline-none focus:border-fg/40"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingSearxng()}
+                    onClick={() => void handleSaveSearxngUrl()}
+                    class="h-8 rounded-pill bg-action text-action-fg disabled:opacity-40 px-3 text-[12px] font-medium shrink-0 transition-opacity"
+                  >
+                    {savingSearxng() ? "Saving..." : "Save"}
+                  </button>
+                </div>
+              </SettingsRow>
+            </Show>
+
+            <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
+              <For
+                each={[
+                  { envKey: "TAVILY_API_KEY" as const, label: "Tavily", hint: "1,000 free/mo" },
+                  { envKey: "EXA_API_KEY" as const, label: "Exa", hint: "Semantic & code" },
+                  { envKey: "PERPLEXITY_API_KEY" as const, label: "Perplexity", hint: "Fast snippets" },
+                  { envKey: "BRAVE_API_KEY" as const, label: "Brave Search", hint: "Independent index" },
+                ]}
+              >
+                {(providerRow) => {
+                  const isConfigured = () =>
+                    Boolean(webSearchStatus()?.configuredKeys[providerRow.envKey]);
+                  const draft = () => webSearchKeyDrafts()[providerRow.envKey] ?? "";
+                  const isSaving = () => savingWebSearchKey() === providerRow.envKey;
+                  return (
+                    <div class="px-3 py-2 rounded-control flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[12.5px]">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="font-medium text-fg">{providerRow.label}</span>
+                        <span class="text-[11.5px] text-subtle">{providerRow.hint}</span>
+                        <span class={`text-[11.5px] ${isConfigured() ? "text-ok" : "text-subtle"}`}>
+                          {isConfigured() ? "Configured" : "Not set"}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                        <input
+                          type="password"
+                          value={draft()}
+                          onInput={(event) => {
+                            const nextValue = event.currentTarget.value;
+                            setWebSearchKeyDrafts((previous) => ({
+                              ...previous,
+                              [providerRow.envKey]: nextValue,
+                            }));
+                          }}
+                          placeholder={isConfigured() ? "Replace key..." : providerRow.envKey}
+                          class="h-7 w-full sm:w-44 rounded-control border border-line bg-surface-2/40 px-2.5 text-[12px] font-mono text-fg placeholder:text-subtle outline-none focus:border-fg/40"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSaving() || !draft().trim()}
+                          onClick={() => void handleSaveWebSearchKey(providerRow.envKey)}
+                          class="h-7 rounded-pill bg-action text-action-fg disabled:opacity-40 px-3 text-[11.5px] font-medium shrink-0 transition-opacity"
+                        >
+                          {isSaving() ? "Saving..." : "Save"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </SettingsSection>
         </Show>
 
         <Show when={battenStore.state.settingsTab === "general"}>

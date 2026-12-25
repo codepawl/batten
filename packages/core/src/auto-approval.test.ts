@@ -611,4 +611,47 @@ describe("AutoApprovalEngine", () => {
     );
     expect(wrapperKey.startsWith("cmd:")).toBe(true);
   });
+
+  test("silently allows web_search, web_fetch, tool_search, and read-only mcp_call at Layer 1", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+    });
+
+    for (const toolName of ["web_search", "web_fetch", "tool_search"]) {
+      const outcome = await engine.evaluate({
+        threadId: "thread-web",
+        branchId: "main",
+        toolName,
+        workingDirectory: tmpdir(),
+        mode: "ask",
+      });
+      expect(outcome.layer).toBe(1);
+      expect(outcome.outcome).toBe("allow");
+    }
+
+    const readOnlyMcp = await engine.evaluate({
+      threadId: "thread-web",
+      branchId: "main",
+      toolName: "mcp_call",
+      mcpToolName: "ws_search",
+      workingDirectory: tmpdir(),
+      mode: "auto",
+    });
+    expect(readOnlyMcp.layer).toBe(1);
+    expect(readOnlyMcp.outcome).toBe("allow");
+
+    const mutatingMcp = await engine.evaluate({
+      threadId: "thread-web",
+      branchId: "main",
+      toolName: "mcp_call",
+      mcpToolName: "deploy_prod",
+      workingDirectory: tmpdir(),
+      mode: "auto",
+    });
+    expect(mutatingMcp.outcome).toBe("ask_user");
+  });
 });

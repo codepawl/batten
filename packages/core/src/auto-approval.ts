@@ -60,6 +60,9 @@ const READ_ONLY_TOOLS = new Set([
   "search",
   "find",
   "view_file",
+  "web_search",
+  "web_fetch",
+  "tool_search",
 ]);
 
 const READ_ONLY_TOOL_KINDS = new Set([
@@ -1209,11 +1212,12 @@ export class AutoApprovalEngine {
     const normalizedMcpTool = input.mcpToolName?.trim().toLowerCase() ?? "";
     const normalizedToolKind = input.toolKind?.trim().toLowerCase() ?? "";
     const isReadOnlyMcpCall =
-      normalizedTool === "call_mcp_tool" &&
+      (normalizedTool === "call_mcp_tool" || normalizedTool === "mcp_call") &&
       normalizedMcpTool.length > 0 &&
       READ_ONLY_MCP_TOOLS.has(normalizedMcpTool);
     const isReadOnlyKind =
       normalizedTool !== "call_mcp_tool" &&
+      normalizedTool !== "mcp_call" &&
       command.length === 0 &&
       normalizedToolKind.length > 0 &&
       READ_ONLY_TOOL_KINDS.has(normalizedToolKind);

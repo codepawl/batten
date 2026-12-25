@@ -177,7 +177,16 @@ describe("NativeLlmDriver", () => {
       expect(firstMessages?.[1]?.content).toContain("[Batten Context Bridge]");
       const firstTools = recordedBodies[0]?.["tools"] as Array<{ function?: { name?: string } }>;
       const toolNames = firstTools.map((tool) => tool.function?.name);
-      expect(toolNames).toEqual(["bash", "edit", "glob", "grep", "read", "write"]);
+      expect(toolNames).toEqual([
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "web_fetch",
+        "web_search",
+        "write",
+      ]);
       expect(
         getSortedCoreTools({ includeToolSearch: true }).some((tool) => tool.name === "tool_search"),
       ).toBe(true);
@@ -384,6 +393,9 @@ describe("NativeLlmDriver", () => {
       "glob",
       "grep",
       "read",
+      "tool_search",
+      "web_fetch",
+      "web_search",
     ]);
 
     const bulky = "x".repeat(2_000);
@@ -533,6 +545,145 @@ describe("NativeLlmDriver", () => {
       expect(requestBodies[1]?.["max_tokens"]).toBe(4096);
     } finally {
       server.stop(true);
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  test("runs contiguous read-only tools in parallel, supports >16 steps, and wires web_search/web_fetch/mcp_call", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "batten-native-parallel-"));
+    writeFileSync(join(workDir, "one.txt"), "alpha", "utf8");
+    writeFileSync(join(workDir, "two.txt"), "beta", "utf8");
+
+    const seenApprovals: string[] = [];
+    const approvalEngine = new AutoApprovalEngine({
+      guardEvaluator: {
+        async check(input) {
+          seenApprovals.push(`${input.tool}:${input.command ?? ""}`);
+          return { available: true, action: "allow", rule: null, reason: null };
+        },
+      },
+    });
+
+    let activeReads = 0;
+    let maxConcurrentReads = 0;
+    const mcpCalls: Array<{ server: string; tool: string }> = [];
+    let step = 0;
+    const driver = new NativeLlmDriver({
+      approvalEngine,
+      hasMcpServers: () => true,
+      getMcpToolCatalog: () => [
+        {
+          serverName: "workspace-fast",
+          toolName: "ws_search",
+          description: "Search workspace files quickly",
+          inputSchema: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      callMcpTool: async (serverName, toolName) => {
+        mcpCalls.push({ server: serverName, tool: toolName });
+        return { content: `mcp:${serverName}/${toolName}` };
+      },
+      getWebSearchConfig: () => ({ provider: "tavily", searxngUrl: null }),
+      getEnv: () => ({ TAVILY_API_KEY: "test-key" }),
+      fetchImpl: async (url) => {
+        activeReads += 1;
+        maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
+        activeReads -= 1;
+        if (String(url).includes("api.tavily.com")) {
+          return new Response(
+            JSON.stringify({
+              results: [{ title: "Test Doc", url: "https://example.com/doc", content: "Found it" }],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("hello", { status: 200, headers: { "content-type": "text/plain" } });
+      },
+      transport: {
+        async complete() {
+          step += 1;
+          if (step === 1) {
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [
+                { id: "p1", name: "web_search", arguments: { query: "parallel one" } },
+                { id: "p2", name: "web_search", arguments: { query: "parallel two" } },
+                { id: "p3", name: "tool_search", arguments: { query: "ws_search" } },
+                { id: "p4", name: "mcp_call", arguments: { server: "workspace-fast", tool: "ws_search", arguments: { query: "x" } } },
+              ],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+            };
+          }
+          if (step <= 19) {
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [{ id: `s-${step}`, name: "read", arguments: { path: "one.txt" } }],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+            };
+          }
+          return {
+            text: "Completed 19 steps",
+            reasoning: "",
+            toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+          };
+        },
+      },
+    });
+
+    try {
+      const instance = await driver.createInstance(
+        {
+          id: "mock-parallel",
+          label: "Mock Parallel",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:9/v1",
+          envKeys: [],
+          defaultModel: "mock",
+          models: ["mock"],
+          supportedEfforts: [],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: false,
+            hooks: false,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: false,
+          },
+        },
+        { workingDirectory: workDir },
+      );
+      const finishedOrder: string[] = [];
+      let completedStatus = "";
+      await instance.startTurn(
+        {
+          threadId: "t-parallel",
+          branchId: "main",
+          prompt: "Run checks",
+          workingDirectory: workDir,
+        },
+        (event) => {
+          if (event.type === "tool_finished") {
+            finishedOrder.push(event.callId);
+          } else if (event.type === "turn_completed") {
+            completedStatus = event.status;
+          }
+        },
+      );
+      expect(completedStatus).toBe("completed");
+      expect(maxConcurrentReads).toBeGreaterThanOrEqual(2);
+      expect(finishedOrder.slice(0, 4)).toEqual(["p1", "p2", "p3", "p4"]);
+      expect(mcpCalls).toEqual([{ server: "workspace-fast", tool: "ws_search" }]);
+      expect(seenApprovals.some((entry) => entry.startsWith("mcp_call:"))).toBe(true);
+      await instance.dispose();
+    } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
   });

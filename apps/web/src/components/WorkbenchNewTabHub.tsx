@@ -8,7 +8,13 @@ import {
   ChecklistIcon,
   DiffIcon,
   FileIcon,
+  FolderIcon,
+  GaugeIcon,
+  GlobeIcon,
+  LayersIcon,
+  PlugIcon,
   SearchIcon,
+  ShieldCheckIcon,
   SparkleIcon,
   StopCircleIcon,
   SubagentIcon,
@@ -39,6 +45,27 @@ function extractArtifactsFromNodes(): ArtifactView[] {
     });
   }
   return results.reverse();
+}
+
+function formatSearchProviderBadge(provider: string): string {
+  switch (provider) {
+    case "tavily":
+      return "Tavily";
+    case "exa":
+      return "Exa";
+    case "perplexity":
+      return "Perplexity";
+    case "brave":
+      return "Brave";
+    case "searxng":
+      return "SearXNG";
+    case "duckduckgo":
+      return "DuckDuckGo";
+    case "disabled":
+      return "Off";
+    default:
+      return "Auto";
+  }
 }
 
 export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
@@ -77,43 +104,225 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
     };
   });
 
-  const artifacts = createMemo(() => extractArtifactsFromNodes());
-  const normalizedQuery = () => query().trim().toLowerCase();
+  const activeThread = createMemo(() => {
+    const threadId = battenStore.state.activeThreadId;
+    if (!threadId) {
+      return null;
+    }
+    return battenStore.state.threads.find((thread) => thread.id === threadId) ?? null;
+  });
 
-  const quickActions = [
+  const isGeneralThread = createMemo(() => {
+    const thread = activeThread();
+    if (!thread) {
+      return true;
+    }
+    const scratchDirectory = battenStore.state.health?.defaultScratchDirectory;
+    if (!thread.workingDirectory) {
+      return true;
+    }
+    if (!scratchDirectory) {
+      return false;
+    }
+    return (
+      thread.workingDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() ===
+      scratchDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+    );
+  });
+
+  const normalizedQuery = () => query().trim().toLowerCase();
+  const artifacts = createMemo(() => {
+    const needle = normalizedQuery();
+    const all = extractArtifactsFromNodes();
+    if (!needle) {
+      return all;
+    }
+    return all.filter(
+      (artifact) =>
+        artifact.title.toLowerCase().includes(needle) ||
+        artifact.markdown.toLowerCase().includes(needle),
+    );
+  });
+
+  const filteredSubagents = createMemo(() => {
+    const needle = normalizedQuery();
+    if (!needle) {
+      return props.subagents;
+    }
+    return props.subagents.filter(
+      (run) =>
+        run.role.toLowerCase().includes(needle) ||
+        run.status.toLowerCase().includes(needle) ||
+        run.text.toLowerCase().includes(needle),
+    );
+  });
+
+  const filteredBackgroundTasks = createMemo(() => {
+    const needle = normalizedQuery();
+    const tasks = battenStore.state.backgroundTasks;
+    if (!needle) {
+      return tasks;
+    }
+    return tasks.filter(
+      (task) =>
+        task.label.toLowerCase().includes(needle) ||
+        task.status.toLowerCase().includes(needle),
+    );
+  });
+
+  const enabledMcpCount = createMemo(() => {
+    const servers = battenStore.state.mcpDrift?.unifiedServers ?? [];
+    return servers.filter((entry) => entry.enabled !== false).length;
+  });
+
+  const quickActions = createMemo(() => [
     {
+      id: "diff",
       label: "Review / Diff",
-      tab: "diff" as const,
+      badge: "",
       icon: () => <DiffIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("inspectorTab", "diff");
+      },
     },
     {
+      id: "tasks",
       label: "Tasks & Truth Strip",
-      tab: "tasks" as const,
+      badge:
+        battenStore.state.threadTasks.length > 0
+          ? String(battenStore.state.threadTasks.length)
+          : "",
       icon: () => <ChecklistIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("inspectorTab", "tasks");
+        if (battenStore.state.activeThreadId) {
+          void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
+        }
+      },
     },
     {
+      id: "trace",
       label: "Trace & Latency",
-      tab: "trace" as const,
+      badge: "",
       icon: () => <ActivityIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("inspectorTab", "trace");
+        void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
+      },
     },
     {
+      id: "taste",
       label: "Taste",
-      tab: "taste" as const,
+      badge: "",
       icon: () => <SparkleIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("inspectorTab", "taste");
+      },
     },
     {
-      label: "Background Tasks",
-      tab: "background" as const,
-      icon: () => <TerminalIcon class="w-4 h-4 text-muted shrink-0" />,
+      id: "subagents",
+      label: "Subagents",
+      badge: props.subagents.length > 0 ? String(props.subagents.length) : "",
+      icon: () => <SubagentIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("inspectorTab", "subagents");
+      },
     },
-  ];
+    {
+      id: "background",
+      label: "Background Tasks",
+      badge:
+        battenStore.state.backgroundTasks.length > 0
+          ? String(battenStore.state.backgroundTasks.length)
+          : "",
+      icon: () => <LayersIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("inspectorTab", "background");
+        void battenStore.refreshBackgroundTasks();
+      },
+    },
+    {
+      id: "terminal",
+      label: "Terminal",
+      badge: "",
+      icon: () => <TerminalIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.setState("terminalOpen", !battenStore.state.terminalOpen);
+      },
+    },
+  ]);
+
+  const workspaceShortcuts = createMemo(() => [
+    {
+      id: "mcp",
+      label: "MCP & Tools",
+      badge: enabledMcpCount() > 0 ? String(enabledMcpCount()) : "",
+      icon: () => <PlugIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.openSettings("mcp");
+      },
+    },
+    {
+      id: "web-search",
+      label: "Web Search",
+      badge: formatSearchProviderBadge(battenStore.state.settings.webSearchProvider ?? "auto"),
+      icon: () => <GlobeIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.openSettings("mcp");
+      },
+    },
+    {
+      id: "project",
+      label: "Project & Context",
+      badge: "",
+      icon: () => <FolderIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        const thread = activeThread();
+        if (thread?.workingDirectory && !isGeneralThread()) {
+          battenStore.openProjectSettings(thread.workingDirectory);
+        } else {
+          battenStore.openSettings("project");
+        }
+      },
+    },
+    {
+      id: "usage",
+      label: "Usage & Limits",
+      badge: "",
+      icon: () => <GaugeIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.openSettings("usage");
+      },
+    },
+    {
+      id: "permissions",
+      label: "Permissions & Guard",
+      badge: "",
+      icon: () => <ShieldCheckIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.openSettings("permissions");
+      },
+    },
+  ]);
 
   const filteredActions = createMemo(() => {
     const needle = normalizedQuery();
     if (!needle) {
-      return quickActions;
+      return quickActions();
     }
-    return quickActions.filter((entry) => entry.label.toLowerCase().includes(needle));
+    return quickActions().filter((entry) => entry.label.toLowerCase().includes(needle));
+  });
+
+  const filteredShortcuts = createMemo(() => {
+    const needle = normalizedQuery();
+    if (!needle) {
+      return workspaceShortcuts();
+    }
+    return workspaceShortcuts().filter(
+      (entry) =>
+        entry.label.toLowerCase().includes(needle) ||
+        entry.badge.toLowerCase().includes(needle),
+    );
   });
 
   return (
@@ -135,20 +344,41 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
             {(action) => (
               <button
                 type="button"
-                onClick={() => {
-                  battenStore.setState("inspectorTab", action.tab);
-                  if (action.tab === "trace") {
-                    void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
-                  } else if (action.tab === "tasks" && battenStore.state.activeThreadId) {
-                    void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
-                  } else if (action.tab === "background") {
-                    void battenStore.refreshBackgroundTasks();
-                  }
-                }}
-                class="w-full px-2.5 py-2 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-[13px] text-fg text-left transition-colors"
+                onClick={action.onSelect}
+                class="w-full px-2.5 py-2 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2.5 text-[13px] text-fg text-left transition-colors"
               >
-                {action.icon()}
-                <span>{action.label}</span>
+                <span class="flex items-center gap-2.5 min-w-0">
+                  {action.icon()}
+                  <span class="truncate">{action.label}</span>
+                </span>
+                <Show when={action.badge}>
+                  <span class="font-mono text-[11px] text-subtle shrink-0">{action.badge}</span>
+                </Show>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={filteredShortcuts().length > 0}>
+        <div class="flex flex-col gap-0.5">
+          <div class="px-2.5 pb-0.5 text-[11.5px] font-medium text-muted">
+            Tools &amp; Workspace
+          </div>
+          <For each={filteredShortcuts()}>
+            {(shortcut) => (
+              <button
+                type="button"
+                onClick={shortcut.onSelect}
+                class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2.5 text-[12.5px] text-fg text-left transition-colors"
+              >
+                <span class="flex items-center gap-2.5 min-w-0">
+                  {shortcut.icon()}
+                  <span class="truncate">{shortcut.label}</span>
+                </span>
+                <Show when={shortcut.badge}>
+                  <span class="font-mono text-[11px] text-subtle shrink-0">{shortcut.badge}</span>
+                </Show>
               </button>
             )}
           </For>
@@ -176,13 +406,13 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
         </div>
       </Show>
 
-      <Show when={props.subagents.length > 0}>
+      <Show when={filteredSubagents().length > 0}>
         <div class="flex flex-col gap-1">
           <div class="px-2.5 flex items-center gap-2 text-[11.5px] font-medium text-muted">
             <span>Subagents</span>
-            <span class="font-mono text-[11px] text-subtle">{props.subagents.length}</span>
+            <span class="font-mono text-[11px] text-subtle">{filteredSubagents().length}</span>
           </div>
-          <For each={props.subagents.slice(0, 6)}>
+          <For each={filteredSubagents().slice(0, 6)}>
             {(run) => (
               <button
                 type="button"
@@ -200,15 +430,15 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
         </div>
       </Show>
 
-      <Show when={battenStore.state.backgroundTasks.length > 0}>
+      <Show when={filteredBackgroundTasks().length > 0}>
         <div class="flex flex-col gap-1">
           <div class="px-2.5 flex items-center gap-2 text-[11.5px] font-medium text-muted">
             <span>Background Tasks</span>
             <span class="font-mono text-[11px] text-subtle">
-              {battenStore.state.backgroundTasks.length}
+              {filteredBackgroundTasks().length}
             </span>
           </div>
-          <For each={battenStore.state.backgroundTasks}>
+          <For each={filteredBackgroundTasks()}>
             {(task) => (
               <div class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center justify-between gap-2 text-[12.5px] min-w-0">
                 <span class="flex items-center gap-2 min-w-0">
@@ -240,7 +470,11 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
           when={workspaceFiles().length > 0}
           fallback={
             <div class="px-2.5 py-1.5 text-[12px] text-subtle">
-              {filesLoading() ? "Scanning workspace..." : "No matching files"}
+              {filesLoading()
+                ? "Scanning workspace..."
+                : isGeneralThread() && !query().trim()
+                  ? "General thread has no project folder attached."
+                  : "No matching files"}
             </div>
           }
         >

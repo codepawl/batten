@@ -180,6 +180,17 @@ export function fetchMcpDrift(): Promise<McpDriftResponse> {
   return requestJson<McpDriftResponse>("/api/mcp/drift");
 }
 
+export interface WebSearchStatusResponse {
+  provider: string;
+  searxngUrl: string | null;
+  resolvedProvider: string;
+  configuredKeys: Record<"TAVILY_API_KEY" | "EXA_API_KEY" | "PERPLEXITY_API_KEY" | "BRAVE_API_KEY", boolean>;
+}
+
+export function fetchWebSearchStatus(): Promise<WebSearchStatusResponse> {
+  return requestJson<WebSearchStatusResponse>("/api/web-search/status");
+}
+
 export function syncMcp(dryRun: boolean, pruneExtra = false): Promise<{ results: unknown[] }> {
   return requestJson("/api/mcp/sync", {
     method: "POST",

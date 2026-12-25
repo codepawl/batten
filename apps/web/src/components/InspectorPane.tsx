@@ -322,7 +322,7 @@ export function InspectorPane() {
           battenStore.state.inspectorWillCollapse ? "opacity-45 translate-x-1" : ""
         }`}
       >
-        <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto">
+        <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto batten-scroll-strip">
           <button
             type="button"
             onClick={() => battenStore.setState("inspectorTab", "diff")}

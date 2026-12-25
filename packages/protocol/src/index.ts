@@ -533,6 +533,18 @@ export type ThreadTask = z.infer<typeof ThreadTaskSchema>;
 export const FollowUpBehaviorSchema = z.enum(["queue", "interrupt"]);
 export type FollowUpBehavior = z.infer<typeof FollowUpBehaviorSchema>;
 
+export const WebSearchProviderSchema = z.enum([
+  "auto",
+  "tavily",
+  "exa",
+  "perplexity",
+  "brave",
+  "searxng",
+  "duckduckgo",
+  "disabled",
+]);
+export type WebSearchProvider = z.infer<typeof WebSearchProviderSchema>;
+
 export const AppSettingsSchema = z.object({
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
@@ -564,6 +576,8 @@ export const AppSettingsSchema = z.object({
   defaultStrategy: ExecutionStrategySchema.default("direct"),
   escalationProfileId: z.string().min(1).nullable().default(null),
   escalationModel: z.string().min(1).nullable().default(null),
+  webSearchProvider: WebSearchProviderSchema.default("auto"),
+  searxngUrl: z.string().min(1).nullable().default(null),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
