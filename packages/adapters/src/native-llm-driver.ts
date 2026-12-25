@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   buildAllowTaskKey,
   buildImmutableTier0Prompt,
@@ -29,7 +30,10 @@ import {
 } from "@batten/protocol";
 
 export type NativeToolName =
+  | "ask_user"
   | "bash"
+  | "bash_kill"
+  | "bash_output"
   | "edit"
   | "glob"
   | "grep"
@@ -39,6 +43,16 @@ export type NativeToolName =
   | "web_fetch"
   | "web_search"
   | "write";
+
+export interface AskUserRequest {
+  questionId: string;
+  threadId: string;
+  branchId: string;
+  question: string;
+  options: string[];
+  allowFreeText: boolean;
+  multiSelect: boolean;
+}
 
 export interface NativeToolDefinition {
   name: NativeToolName;
@@ -109,16 +123,37 @@ export interface NativeLlmDriverOptions {
   getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
   getWebFetchImpl?: () => FetchLike | undefined;
   renderSpaHtml?: (url: string) => Promise<string | null>;
+  askUser?: (request: AskUserRequest, signal: AbortSignal) => Promise<string>;
+  enablePostEditDiagnostics?: boolean;
+  spillDirectory?: string;
   maskKeepRecent?: number;
+}
+
+interface BackgroundBashJob {
+  jobId: string;
+  command: string;
+  subprocess: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  done: boolean;
+  startedAtMs: number;
 }
 
 const MAX_READ_BYTES = 50 * 1024;
 const MAX_READ_LINES = 2_000;
+const BASH_SPILL_THRESHOLD_BYTES = 30 * 1024;
+const BASH_SPILL_HEAD_BYTES = 2_048;
+const BASH_SPILL_TAIL_BYTES = 1_024;
+const POST_EDIT_DIAGNOSTIC_TIMEOUT_MS = 4_000;
+const POST_EDIT_DIAGNOSTIC_MAX_LINES = 15;
+const MAX_BACKGROUND_OUTPUT_BYTES = 256 * 1024;
 const MASK_MIN_CHARS = 1_200;
 const MASK_TOTAL_TRIGGER_CHARS = 8_000;
 const DEFAULT_MASK_KEEP_RECENT = 4;
 const DEFAULT_MAX_TOOL_STEPS = 40;
 const PARALLEL_SAFE_TOOLS = new Set([
+  "bash_output",
   "read",
   "glob",
   "grep",
@@ -132,6 +167,24 @@ const decoder = new TextDecoder();
 // Deterministically sorted alphabetically for stable KV prefix caching across turns.
 const CORE_TOOLS: NativeToolDefinition[] = [
   {
+    name: "ask_user",
+    description: "Ask the user a structured clarifying question and wait for their response.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "Clear, concise question for the user." },
+        options: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional suggested choices (2 to 6 concise labels).",
+        },
+        allowFreeText: { type: "boolean", description: "Allow custom typed answer (default true)." },
+        multiSelect: { type: "boolean", description: "Allow selecting multiple options (default false)." },
+      },
+      required: ["question"],
+    },
+  },
+  {
     name: "bash",
     description: "Execute a shell command inside the workspace directory.",
     inputSchema: {
@@ -139,8 +192,36 @@ const CORE_TOOLS: NativeToolDefinition[] = [
       properties: {
         command: { type: "string", description: "Shell command to run." },
         timeoutMs: { type: "integer", description: "Timeout in milliseconds (default 60000)." },
+        run_in_background: {
+          type: "boolean",
+          description: "Run detached in background and return a jobId immediately.",
+        },
       },
       required: ["command"],
+    },
+  },
+  {
+    name: "bash_kill",
+    description: "Terminate a background bash job started with run_in_background.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "Background job ID returned by bash." },
+      },
+      required: ["jobId"],
+    },
+  },
+  {
+    name: "bash_output",
+    description: "Read status and output of a background bash job started with run_in_background.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "Background job ID returned by bash." },
+        offset: { type: "integer", description: "Character offset (default 0)." },
+        limit: { type: "integer", description: "Max characters to return (default 8000)." },
+      },
+      required: ["jobId"],
     },
   },
   {
@@ -881,6 +962,148 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
   }
 }
 
+export function spillOversizedBashOutput(
+  output: string,
+  threadId: string,
+  callId: string,
+  spillRootDirectory?: string,
+): { text: string; spilledPath: string | null } {
+  const byteLength = Buffer.byteLength(output, "utf8");
+  if (byteLength <= BASH_SPILL_THRESHOLD_BYTES) {
+    return { text: output, spilledPath: null };
+  }
+  const safeThreadId = threadId.replace(/[^a-zA-Z0-9_-]/g, "_") || "default";
+  const safeCallId = callId.replace(/[^a-zA-Z0-9_-]/g, "_") || randomUUID();
+  const baseDir = spillRootDirectory ?? join(homedir(), ".batten", "tmp", "tool-out");
+  const targetDir = join(baseDir, safeThreadId);
+  const spilledPath = join(targetDir, `${safeCallId}.log`);
+  try {
+    mkdirSync(targetDir, { recursive: true });
+    writeFileSync(spilledPath, output, "utf8");
+  } catch {
+    const head = output.slice(0, BASH_SPILL_HEAD_BYTES);
+    const tail = output.slice(-BASH_SPILL_TAIL_BYTES);
+    return {
+      text: `${head}\n... [truncated ${byteLength - BASH_SPILL_HEAD_BYTES - BASH_SPILL_TAIL_BYTES} bytes] ...\n${tail}`,
+      spilledPath: null,
+    };
+  }
+  const rawBuffer = Buffer.from(output, "utf8");
+  const head = rawBuffer.subarray(0, BASH_SPILL_HEAD_BYTES).toString("utf8");
+  const tail = rawBuffer.subarray(Math.max(BASH_SPILL_HEAD_BYTES, rawBuffer.byteLength - BASH_SPILL_TAIL_BYTES)).toString("utf8");
+  const omitted = Math.max(0, rawBuffer.byteLength - BASH_SPILL_HEAD_BYTES - BASH_SPILL_TAIL_BYTES);
+  return {
+    text: `${head}\n... [truncated ${omitted} bytes; full log saved to ${spilledPath}] ...\n${tail}`,
+    spilledPath,
+  };
+}
+
+function resolvePostEditDiagnosticCommand(
+  workingDirectory: string,
+  filePath: string,
+): string[] | null {
+  const extension = extname(filePath).toLowerCase();
+  const relativePath = relative(workingDirectory, filePath).replace(/\\/g, "/");
+  if (!relativePath || relativePath.startsWith("..")) {
+    return null;
+  }
+  if (extension === ".py") {
+    if (Bun.which("ruff")) {
+      return ["ruff", "check", "--output-format=concise", relativePath];
+    }
+    const pythonBin = Bun.which("python3") ?? Bun.which("python");
+    if (pythonBin) {
+      return [pythonBin, "-m", "py_compile", relativePath];
+    }
+    return null;
+  }
+  if (extension === ".ts" || extension === ".tsx" || extension === ".js" || extension === ".jsx") {
+    const localBiome = join(workingDirectory, "node_modules", ".bin", process.platform === "win32" ? "biome.cmd" : "biome");
+    if (existsSync(localBiome)) {
+      return [localBiome, "check", "--reporter=compact", relativePath];
+    }
+    const localEslint = join(workingDirectory, "node_modules", ".bin", process.platform === "win32" ? "eslint.cmd" : "eslint");
+    if (existsSync(localEslint) && (
+      existsSync(join(workingDirectory, "eslint.config.js")) ||
+      existsSync(join(workingDirectory, "eslint.config.mjs")) ||
+      existsSync(join(workingDirectory, ".eslintrc.json")) ||
+      existsSync(join(workingDirectory, ".eslintrc.js"))
+    )) {
+      return [localEslint, "--format", "unix", relativePath];
+    }
+    return null;
+  }
+  if (extension === ".json") {
+    return null;
+  }
+  if (extension === ".rs" && existsSync(join(workingDirectory, "Cargo.toml")) && Bun.which("cargo")) {
+    return ["cargo", "check", "--quiet", "--message-format=short"];
+  }
+  return null;
+}
+
+export async function runFastPostEditDiagnostics(
+  workingDirectory: string,
+  filePath: string,
+  env?: Record<string, string>,
+  timeoutMs = POST_EDIT_DIAGNOSTIC_TIMEOUT_MS,
+): Promise<string | null> {
+  const argv = resolvePostEditDiagnosticCommand(workingDirectory, filePath);
+  if (!argv) {
+    return null;
+  }
+  let subprocess: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  try {
+    subprocess = Bun.spawn(argv, {
+      cwd: workingDirectory,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch {
+    return null;
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      subprocess.kill();
+    } catch {
+      // Ignore already exited diagnostic process.
+    }
+  }, timeoutMs);
+  try {
+    const [exitCode, stdoutBytes, stderrBytes] = await Promise.all([
+      subprocess.exited,
+      new Response(subprocess.stdout).arrayBuffer(),
+      new Response(subprocess.stderr).arrayBuffer(),
+    ]);
+    if (timedOut || exitCode === 0) {
+      return null;
+    }
+    const combined = [decoder.decode(stdoutBytes), decoder.decode(stderrBytes)]
+      .filter((chunk) => chunk.trim().length > 0)
+      .join("\n")
+      .trim();
+    if (!combined) {
+      return null;
+    }
+    const lines = combined
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const capped = lines.slice(0, POST_EDIT_DIAGNOSTIC_MAX_LINES);
+    const moreCount = lines.length - capped.length;
+    const suffix = moreCount > 0 ? `\n... (${moreCount} more diagnostic lines)` : "";
+    return `${capped.join("\n")}${suffix}`;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class NativeLlmInstance implements RuntimeInstance {
   readonly profile: RuntimeProfile;
   vendorSessionId: string | null;
@@ -904,9 +1127,13 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
   private readonly getWebFetchImpl?: () => FetchLike | undefined;
   private readonly renderSpaHtml?: (url: string) => Promise<string | null>;
+  private readonly askUser?: (request: AskUserRequest, signal: AbortSignal) => Promise<string>;
+  private readonly enablePostEditDiagnostics: boolean;
+  private readonly spillDirectory?: string;
   private readonly fetchImpl?: FetchLike;
   private readonly maskKeepRecent: number;
   private readonly messages: NativeMessage[] = [];
+  private readonly backgroundJobs = new Map<string, BackgroundBashJob>();
   private readonly pendingApprovals = new Map<
     string,
     {
@@ -941,6 +1168,9 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.getWebSearchConfig = options.getWebSearchConfig;
     this.getWebFetchImpl = options.getWebFetchImpl;
     this.renderSpaHtml = options.renderSpaHtml;
+    this.askUser = options.askUser;
+    this.enablePostEditDiagnostics = options.enablePostEditDiagnostics ?? true;
+    this.spillDirectory = options.spillDirectory;
     this.fetchImpl = options.fetchImpl;
     this.maskKeepRecent = Math.max(1, options.maskKeepRecent ?? DEFAULT_MASK_KEEP_RECENT);
   }
@@ -1090,6 +1320,110 @@ export class NativeLlmInstance implements RuntimeInstance {
           };
         }
       }
+    }
+
+    if (call.name === "ask_user") {
+      const question =
+        typeof call.arguments["question"] === "string" ? call.arguments["question"].trim() : "";
+      if (!question) {
+        return { status: "error", content: "Missing question text.", summary: "invalid_args" };
+      }
+      const optionsList = Array.isArray(call.arguments["options"])
+        ? call.arguments["options"]
+            .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+            .map((entry) => entry.trim())
+            .slice(0, 6)
+        : [];
+      const allowFreeText =
+        typeof call.arguments["allowFreeText"] === "boolean"
+          ? call.arguments["allowFreeText"]
+          : true;
+      const multiSelect = Boolean(call.arguments["multiSelect"]);
+      if (!this.askUser) {
+        return {
+          status: "ok",
+          content: "Interactive ask_user is unavailable in this runtime; proceed with your best reasonable assumption and state it clearly.",
+          summary: "ask_user_unavailable",
+        };
+      }
+      const questionId = `q-${randomUUID()}`;
+      try {
+        const answer = await this.askUser(
+          {
+            questionId,
+            threadId: input.threadId,
+            branchId: input.branchId,
+            question,
+            options: optionsList,
+            allowFreeText,
+            multiSelect,
+          },
+          signal,
+        );
+        return {
+          status: "ok",
+          content: answer.trim() || "(user skipped question)",
+          summary: "user answered",
+        };
+      } catch (askError) {
+        return {
+          status: "error",
+          content: askError instanceof Error ? askError.message : String(askError),
+          summary: "ask_user_failed",
+        };
+      }
+    }
+
+    if (call.name === "bash_output") {
+      const jobId = typeof call.arguments["jobId"] === "string" ? call.arguments["jobId"].trim() : "";
+      const job = this.backgroundJobs.get(jobId);
+      if (!job) {
+        return {
+          status: "error",
+          content: `No background job found for jobId '${jobId}'.`,
+          summary: "job_not_found",
+        };
+      }
+      const offset =
+        typeof call.arguments["offset"] === "number" && call.arguments["offset"] >= 0
+          ? Math.trunc(call.arguments["offset"])
+          : 0;
+      const limit =
+        typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
+          ? Math.min(24_000, Math.trunc(call.arguments["limit"]))
+          : 8_000;
+      const combined = [job.stdout, job.stderr].filter(Boolean).join("\n");
+      const slice = combined.slice(offset, offset + limit);
+      const statusLabel = job.done ? `done (exit ${job.exitCode ?? "unknown"})` : "running";
+      return {
+        status: "ok",
+        content: `[job ${jobId}] status=${statusLabel} elapsedMs=${Date.now() - job.startedAtMs} totalChars=${combined.length}\n${slice || "(no output yet)"}`,
+        summary: `bash_output ${jobId} ${statusLabel}`,
+      };
+    }
+
+    if (call.name === "bash_kill") {
+      const jobId = typeof call.arguments["jobId"] === "string" ? call.arguments["jobId"].trim() : "";
+      const job = this.backgroundJobs.get(jobId);
+      if (!job) {
+        return {
+          status: "error",
+          content: `No background job found for jobId '${jobId}'.`,
+          summary: "job_not_found",
+        };
+      }
+      try {
+        job.subprocess.kill();
+      } catch {
+        // Ignore already exited background job.
+      }
+      job.done = true;
+      this.backgroundJobs.delete(jobId);
+      return {
+        status: "ok",
+        content: `Killed background job '${jobId}' (${job.command.slice(0, 80)}).`,
+        summary: `bash_kill ${jobId}`,
+      };
     }
 
     if (call.name === "glob") {
@@ -1339,9 +1673,17 @@ export class NativeLlmInstance implements RuntimeInstance {
         deletions: diff.deletions,
         timestamp: new Date().toISOString(),
       });
+      const diagnostics = this.enablePostEditDiagnostics
+        ? await runFastPostEditDiagnostics(
+            input.workingDirectory,
+            resolvedPath,
+            this.getEnv ? this.getEnv() : undefined,
+          )
+        : null;
+      const diagnosticSuffix = diagnostics ? `\n[Post-edit diagnostics]\n${diagnostics}` : "";
       return {
         status: "ok",
-        content: `Wrote ${rawPath} (+${diff.additions}/-${diff.deletions})`,
+        content: `Wrote ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}`,
         summary: `wrote ${rawPath}`,
       };
     }
@@ -1372,9 +1714,17 @@ export class NativeLlmInstance implements RuntimeInstance {
         deletions: diff.deletions,
         timestamp: new Date().toISOString(),
       });
+      const diagnostics = this.enablePostEditDiagnostics
+        ? await runFastPostEditDiagnostics(
+            input.workingDirectory,
+            resolvedPath,
+            this.getEnv ? this.getEnv() : undefined,
+          )
+        : null;
+      const diagnosticSuffix = diagnostics ? `\n[Post-edit diagnostics]\n${diagnostics}` : "";
       return {
         status: "ok",
-        content: `Edited ${rawPath} (+${diff.additions}/-${diff.deletions})`,
+        content: `Edited ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}`,
         summary: `edited ${rawPath}`,
       };
     }
@@ -1383,6 +1733,7 @@ export class NativeLlmInstance implements RuntimeInstance {
       if (!commandText || commandText.trim().length === 0) {
         return { status: "error", content: "Missing shell command", summary: "invalid_args" };
       }
+      const runInBackground = Boolean(call.arguments["run_in_background"]);
       const timeoutMs =
         typeof call.arguments["timeoutMs"] === "number" && call.arguments["timeoutMs"] > 0
           ? Math.min(300_000, Math.trunc(call.arguments["timeoutMs"]))
@@ -1398,6 +1749,67 @@ export class NativeLlmInstance implements RuntimeInstance {
         stdout: "pipe",
         stderr: "pipe",
       });
+
+      if (runInBackground) {
+        const jobId = `bg-${randomUUID().slice(0, 8)}`;
+        const job: BackgroundBashJob = {
+          jobId,
+          command: commandText,
+          subprocess,
+          stdout: "",
+          stderr: "",
+          exitCode: null,
+          done: false,
+          startedAtMs: Date.now(),
+        };
+        this.backgroundJobs.set(jobId, job);
+        const pumpStream = async (
+          stream: ReadableStream<Uint8Array> | null,
+          channel: "stdout" | "stderr",
+        ): Promise<void> => {
+          if (!stream) {
+            return;
+          }
+          const reader = stream.getReader();
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) {
+                break;
+              }
+              const chunk = decoder.decode(value);
+              const nextValue = (channel === "stdout" ? job.stdout : job.stderr) + chunk;
+              const capped =
+                nextValue.length > MAX_BACKGROUND_OUTPUT_BYTES
+                  ? nextValue.slice(-MAX_BACKGROUND_OUTPUT_BYTES)
+                  : nextValue;
+              if (channel === "stdout") {
+                job.stdout = capped;
+              } else {
+                job.stderr = capped;
+              }
+            }
+          } catch {
+            // Stream closed on termination.
+          } finally {
+            reader.releaseLock();
+          }
+        };
+        void Promise.all([
+          pumpStream(subprocess.stdout, "stdout"),
+          pumpStream(subprocess.stderr, "stderr"),
+          subprocess.exited.then((code) => {
+            job.exitCode = code;
+            job.done = true;
+          }),
+        ]);
+        return {
+          status: "ok",
+          content: `Started background job ${jobId} for: ${commandText.slice(0, 120)}. Use bash_output to inspect or bash_kill to stop.`,
+          summary: `started ${jobId}`,
+        };
+      }
+
       this.activeSubprocess = subprocess;
       let timedOut = false;
       const timer = setTimeout(() => {
@@ -1439,18 +1851,24 @@ export class NativeLlmInstance implements RuntimeInstance {
             timestamp: new Date().toISOString(),
           });
         }
-        const combined = [stdoutText, stderrText].filter(Boolean).join("\n").slice(0, 24_000);
+        const rawCombined = [stdoutText, stderrText].filter(Boolean).join("\n");
+        const spilled = spillOversizedBashOutput(
+          rawCombined,
+          input.threadId,
+          call.id,
+          this.spillDirectory,
+        );
         if (timedOut) {
           return {
             status: "error",
-            content: `Command timed out after ${timeoutMs}ms\n${combined}`,
+            content: `Command timed out after ${timeoutMs}ms\n${spilled.text}`,
             summary: `timeout after ${timeoutMs}ms`,
           };
         }
         return {
           status: exitCode === 0 ? "ok" : "error",
           exitCode,
-          content: combined || `(exit ${exitCode})`,
+          content: spilled.text || `(exit ${exitCode})`,
           summary: `exit ${exitCode}`,
         };
       } finally {
@@ -1732,6 +2150,14 @@ export class NativeLlmInstance implements RuntimeInstance {
 
   async dispose(): Promise<void> {
     await this.cancel();
+    for (const [, job] of this.backgroundJobs) {
+      try {
+        job.subprocess.kill();
+      } catch {
+        // Ignore already exited background job.
+      }
+    }
+    this.backgroundJobs.clear();
     for (const [, waiter] of this.pendingApprovals) {
       waiter.resolve({
         approvalId: "disposed",

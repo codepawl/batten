@@ -711,6 +711,61 @@ export interface QuotedReplyState {
   rawText: string;
 }
 
+export interface TurnReceiptView {
+  filesRead: string[];
+  filesEdited: Array<{ path: string; additions: number; deletions: number }>;
+  commandsRun: Array<{ command: string; exitCode: number | null; durationMs: number; passed: boolean }>;
+  verifyStatus: "passed" | "failed" | "unverified";
+  verifySummary: string | null;
+  unverifiedEditsWarning: boolean;
+  totalActions: number;
+  recordedAt: string;
+}
+
+export interface GoalLedgerRound {
+  round: number;
+  escalated: boolean;
+  editedFiles: string[];
+  tamperedTests: string[];
+  verifyPassed: boolean;
+  passedCount: number;
+  failedCount: number;
+  failureSignature: string | null;
+  rolledBack: boolean;
+  skeptic: {
+    verdict: "APPROVE" | "REJECT";
+    brokenInvariant?: string;
+    counterexample?: string;
+    siblingGaps: string[];
+    styleNotes: string[];
+  } | null;
+  workerSummary: string;
+}
+
+export interface GoalLedgerState {
+  goal: string;
+  status: "running" | "verified" | "failed" | "stagnated" | "test_tampering" | "contradiction_abort";
+  maxRounds: number;
+  replayFork?: boolean;
+  roundsRun: number;
+  rollbackCount: number;
+  tamperedTestFiles: string[];
+  siblingGaps: string[];
+  rounds: GoalLedgerRound[];
+  reason: string;
+  updatedAt: string;
+}
+
+export interface PendingNativeQuestion {
+  questionId: string;
+  threadId: string;
+  branchId: string;
+  question: string;
+  options: string[];
+  allowFreeText: boolean;
+  multiSelect: boolean;
+}
+
 export interface ConfirmModalState {
   title: string;
   description: string;

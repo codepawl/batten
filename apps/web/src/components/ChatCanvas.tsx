@@ -19,7 +19,7 @@ import {
   type TimelineToolEntry,
   type TurnStep,
 } from "../lib/timeline-groups";
-import type { SessionNode, StreamingTurnState, VerifyGateReport } from "../lib/types";
+import type { SessionNode, StreamingTurnState, TurnReceiptView, VerifyGateReport } from "../lib/types";
 import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
@@ -261,6 +261,7 @@ export function ChatCanvas() {
   const [expandedReasoning, setExpandedReasoning] = createSignal<Record<string, boolean>>({});
   const [expandedErrorDebug, setExpandedErrorDebug] = createSignal<Record<string, boolean>>({});
   const [openForkMenuNodeId, setOpenForkMenuNodeId] = createSignal<string | null>(null);
+  const [expandedReceiptNodeIds, setExpandedReceiptNodeIds] = createSignal<Record<string, boolean>>({});
   let activeForkMenuContainer: HTMLDivElement | undefined;
   let activeForkMenuButton: HTMLButtonElement | undefined;
 
@@ -354,6 +355,19 @@ export function ChatCanvas() {
   );
 
   const activeQuestionPrompt = createMemo<ParsedQuestionPrompt | null>(() => {
+    const nativeQuestion = battenStore.state.pendingNativeQuestion;
+    if (nativeQuestion && nativeQuestion.threadId === battenStore.state.activeThreadId) {
+      return {
+        id: `native:${nativeQuestion.questionId}`,
+        question: nativeQuestion.question,
+        multiSelect: nativeQuestion.multiSelect,
+        options: nativeQuestion.options.map((label, index) => ({
+          index: index + 1,
+          label,
+          recommended: false,
+        })),
+      };
+    }
     if (isStreaming() || activeApprovals().length > 0) {
       return null;
     }
@@ -1744,6 +1758,107 @@ export function ChatCanvas() {
           />
         </Show>
 
+        <Show when={assistant && Boolean(assistant.payload["receipt"])}>
+          {(() => {
+            const receipt = assistant!.payload["receipt"] as TurnReceiptView;
+            const nodeId = assistant!.id;
+            const isExpanded = () => Boolean(expandedReceiptNodeIds()[nodeId]);
+            if (!receipt || receipt.totalActions <= 0) {
+              return null;
+            }
+            const summaryParts: string[] = [];
+            if (receipt.filesRead.length > 0) {
+              summaryParts.push(`${receipt.filesRead.length} read`);
+            }
+            if (receipt.filesEdited.length > 0) {
+              summaryParts.push(`${receipt.filesEdited.length} edited`);
+            }
+            if (receipt.commandsRun.length > 0) {
+              const lastCommand = receipt.commandsRun[receipt.commandsRun.length - 1];
+              const exitSuffix =
+                lastCommand && lastCommand.exitCode !== null ? ` (exit ${lastCommand.exitCode})` : "";
+              summaryParts.push(
+                `${receipt.commandsRun.length} ${receipt.commandsRun.length === 1 ? "cmd" : "cmds"}${exitSuffix}`,
+              );
+            }
+            const verifyLabel =
+              receipt.verifyStatus === "passed"
+                ? receipt.verifySummary ?? "Verified"
+                : receipt.verifyStatus === "failed"
+                  ? receipt.verifySummary ?? "Checks failed"
+                  : receipt.unverifiedEditsWarning
+                    ? "Unverified"
+                    : "";
+            return (
+              <div class="pt-1 flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedReceiptNodeIds((previous) => ({
+                      ...previous,
+                      [nodeId]: !previous[nodeId],
+                    }))
+                  }
+                  class="self-start inline-flex items-center flex-wrap gap-x-2 gap-y-0.5 rounded-pill bg-surface-2/70 hover:bg-surface-hover px-2.5 py-0.5 text-[11px] text-muted transition-colors"
+                >
+                  <span>{summaryParts.join(", ")}</span>
+                  <Show when={verifyLabel.length > 0}>
+                    <span
+                      class={
+                        receipt.verifyStatus === "passed"
+                          ? "text-ok font-medium"
+                          : receipt.verifyStatus === "failed"
+                            ? "text-bad font-medium"
+                            : "text-warn font-medium"
+                      }
+                    >
+                      {verifyLabel}
+                    </span>
+                  </Show>
+                </button>
+                <Show when={isExpanded()}>
+                  <div class="rounded-control border border-line bg-surface-2/40 p-2.5 flex flex-col gap-1.5 text-[11px] font-mono">
+                    <Show when={receipt.filesRead.length > 0}>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="text-subtle font-sans font-medium">Files read</span>
+                        <For each={receipt.filesRead}>
+                          {(filePath) => <span class="text-muted truncate">{filePath}</span>}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={receipt.filesEdited.length > 0}>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="text-subtle font-sans font-medium">Files edited</span>
+                        <For each={receipt.filesEdited}>
+                          {(entry) => (
+                            <span class="text-fg truncate">
+                              {entry.path} (+{entry.additions}/-{entry.deletions})
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={receipt.commandsRun.length > 0}>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="text-subtle font-sans font-medium">Commands run</span>
+                        <For each={receipt.commandsRun}>
+                          {(commandEntry) => (
+                            <span
+                              class={`truncate ${commandEntry.passed ? "text-ok" : "text-bad"}`}
+                            >
+                              [exit {commandEntry.exitCode ?? "?"}] {commandEntry.command}
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            );
+          })()}
+        </Show>
+
         <Show when={assistant}>
           <div
             class={`flex items-center flex-wrap gap-2 text-[11.5px] text-subtle pt-0.5 transition-opacity ${
@@ -2427,11 +2542,30 @@ export function ChatCanvas() {
             <AskingPanel
               prompt={prompt()}
               onSubmit={(formattedAnswer) => {
+                const nativeQuestion = battenStore.state.pendingNativeQuestion;
+                if (nativeQuestion && prompt().id === `native:${nativeQuestion.questionId}`) {
+                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, formattedAnswer);
+                  return;
+                }
                 battenStore.dismissQuestionNode(prompt().id);
                 void battenStore.submitPrompt(formattedAnswer);
               }}
-              onSkip={() => battenStore.dismissQuestionNode(prompt().id)}
-              onDismiss={() => battenStore.dismissQuestionNode(prompt().id)}
+              onSkip={() => {
+                const nativeQuestion = battenStore.state.pendingNativeQuestion;
+                if (nativeQuestion && prompt().id === `native:${nativeQuestion.questionId}`) {
+                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, "");
+                  return;
+                }
+                battenStore.dismissQuestionNode(prompt().id);
+              }}
+              onDismiss={() => {
+                const nativeQuestion = battenStore.state.pendingNativeQuestion;
+                if (nativeQuestion && prompt().id === `native:${nativeQuestion.questionId}`) {
+                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, "");
+                  return;
+                }
+                battenStore.dismissQuestionNode(prompt().id);
+              }}
             />
           )}
         </Show>

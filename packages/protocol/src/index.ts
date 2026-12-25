@@ -380,6 +380,8 @@ export const NodeKindSchema = z.enum([
   "tool_result",
   "approval",
   "handoff_checkpoint",
+  "compaction_checkpoint",
+  "goal_ledger",
   "file_diff",
   "system_note",
 ]);

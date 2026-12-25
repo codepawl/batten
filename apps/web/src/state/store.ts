@@ -35,7 +35,9 @@ import {
   type ImageAnnotationRect,
 } from "../lib/image-annotations";
 import {
+  answerNativeQuestion,
   ApiError,
+  cancelThreadGoal,
   cancelTurn,
   connectDaemonSocket,
   createAuthSession,
@@ -43,6 +45,7 @@ import {
   deleteProvider,
   deleteThread,
   discardWorktree,
+  runThreadGoal,
   execTerminalCommand,
   extractAndExchangeHashToken,
   fetchApprovals,
@@ -102,10 +105,12 @@ import type {
   CriticReviewResult,
   DaemonMetrics,
   ExecutionMode,
+  GoalLedgerState,
   HealthResponse,
   InspectorTab,
   LiveDiffResponse,
   McpDriftResponse,
+  PendingNativeQuestion,
   ProjectInspection,
   ProjectListEntry,
   ProviderCatalogResponse,
@@ -122,6 +127,7 @@ import type {
   ThreadTask,
   ThreadTaskStatus,
   TraceEvent,
+  TurnReceiptView,
   UsageReport,
   UsageWindow,
   WorkspaceFileView,
@@ -167,6 +173,9 @@ export interface BattenState {
   liveDiff: LiveDiffResponse | null;
   latestVerify: VerifyGateReport | null;
   latestCritic: CriticReviewResult | null;
+  goalLedger: GoalLedgerState | null;
+  goalRunning: boolean;
+  pendingNativeQuestion: PendingNativeQuestion | null;
   verifyRunning: boolean;
   criticRunning: boolean;
   threadLoading: boolean;
@@ -415,6 +424,9 @@ function createBattenStore() {
     liveDiff: null,
     latestVerify: null,
     latestCritic: null,
+    goalLedger: null,
+    goalRunning: false,
+    pendingNativeQuestion: null,
     verifyRunning: false,
     criticRunning: false,
     threadLoading: false,
@@ -1494,10 +1506,19 @@ function createBattenStore() {
       );
     if (lastVerifyNode) {
       setState("latestVerify", lastVerifyNode.payload["report"] as VerifyGateReport);
-      return;
-    }
-    if (!preserveExisting) {
+    } else if (!preserveExisting) {
       setState("latestVerify", null);
+    }
+    const lastGoalNode = [...nodes]
+      .reverse()
+      .find((node) => node.kind === "goal_ledger");
+    if (lastGoalNode) {
+      const ledger = lastGoalNode.payload as unknown as GoalLedgerState;
+      setState("goalLedger", ledger);
+      setState("goalRunning", ledger.status === "running");
+    } else if (!preserveExisting) {
+      setState("goalLedger", null);
+      setState("goalRunning", false);
     }
   };
 
@@ -1517,6 +1538,9 @@ function createBattenStore() {
       setState("liveDiff", null);
       setState("latestVerify", null);
       setState("latestCritic", null);
+      setState("goalLedger", null);
+      setState("goalRunning", false);
+      setState("pendingNativeQuestion", null);
       setState("activeSubagentId", null);
       setState("threadTasks", []);
       setState("activeFileView", null);
@@ -1706,6 +1730,48 @@ function createBattenStore() {
 
     if (eventType === "branch_truncated" && eventThreadId === state.activeThreadId && Array.isArray(event["nodes"])) {
       setState("nodes", event["nodes"] as SessionNode[]);
+      return;
+    }
+
+    if (eventType === "goal_round_updated" && eventThreadId && eventThreadId === state.activeThreadId && event["ledger"]) {
+      const ledger = event["ledger"] as GoalLedgerState;
+      setState("goalLedger", ledger);
+      setState("goalRunning", ledger.status === "running");
+      if (event["nodeId"]) {
+        void fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined)
+          .then((response) => {
+            if (state.activeThreadId === eventThreadId) {
+              setState("nodes", response.nodes);
+            }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (eventType === "turn_receipt" && eventThreadId === state.activeThreadId && event["nodeId"] && event["receipt"]) {
+      const targetNodeId = String(event["nodeId"]);
+      const receipt = event["receipt"] as TurnReceiptView;
+      setState("nodes", (previous) =>
+        previous.map((node) =>
+          node.id === targetNodeId
+            ? { ...node, payload: { ...node.payload, receipt } }
+            : node,
+        ),
+      );
+      return;
+    }
+
+    if (eventType === "user_question_requested" && eventThreadId === state.activeThreadId && event["request"]) {
+      setState("pendingNativeQuestion", event["request"] as PendingNativeQuestion);
+      return;
+    }
+
+    if (eventType === "user_question_resolved" && eventThreadId === state.activeThreadId) {
+      const questionId = String(event["questionId"] ?? "");
+      if (state.pendingNativeQuestion?.questionId === questionId) {
+        setState("pendingNativeQuestion", null);
+      }
       return;
     }
 
@@ -2147,6 +2213,60 @@ function createBattenStore() {
     }
   };
 
+  const appendComposerDraft = (snippet: string): void => {
+    const trimmed = snippet.trim();
+    if (!trimmed) {
+      return;
+    }
+    setState("composerDraft", (previous) =>
+      previous.trim().length > 0 ? `${previous.trim()}\n${trimmed}` : trimmed,
+    );
+  };
+
+  const startGoal = async (
+    threadId: string,
+    goalText: string,
+    options?: { maxRounds?: number; replayFork?: boolean },
+  ): Promise<void> => {
+    setState("goalRunning", true);
+    try {
+      await runThreadGoal(threadId, {
+        goal: goalText,
+        maxRounds: options?.maxRounds ?? 3,
+        replayFork: options?.replayFork,
+        profileId: state.selectedProfileId || undefined,
+        model: state.selectedModel || undefined,
+        reasoningEffort: state.selectedEffort,
+      });
+      showToast(options?.replayFork ? "Started replay-fork /goal (2 branches)" : "Started verified /goal loop");
+    } catch (goalError) {
+      setState("goalRunning", false);
+      showToast(goalError instanceof Error ? goalError.message : "Failed to start /goal");
+    }
+  };
+
+  const stopGoal = async (threadId: string): Promise<void> => {
+    try {
+      await cancelThreadGoal(threadId);
+      setState("goalRunning", false);
+      showToast("Stopping /goal...");
+    } catch (stopError) {
+      showToast(stopError instanceof Error ? stopError.message : "Failed to stop /goal");
+    }
+  };
+
+  const submitNativeQuestionAnswer = async (
+    question: PendingNativeQuestion,
+    answer: string,
+  ): Promise<void> => {
+    setState("pendingNativeQuestion", null);
+    try {
+      await answerNativeQuestion(question.threadId, question.questionId, answer);
+    } catch (answerError) {
+      showToast(answerError instanceof Error ? answerError.message : "Failed to submit answer");
+    }
+  };
+
   const submitPrompt = async (
     explicitText?: string,
     options?: { retryFromUserNodeId?: string; midTurnBehavior?: FollowUpBehavior },
@@ -2197,6 +2317,24 @@ function createBattenStore() {
         setState("inspectorOpen", true);
         setState("inspectorTab", "tasks");
         void refreshThreadTasks(state.activeThreadId);
+      }
+      return;
+    }
+    if (rawDraftText.startsWith("/goal ") || rawDraftText === "/goal") {
+      const goalBody = rawDraftText.slice("/goal".length).trim();
+      if (!goalBody) {
+        showToast("Usage: /goal [--fork] <objective>");
+        return;
+      }
+      const useFork = goalBody.startsWith("--fork ");
+      const cleanedGoal = useFork ? goalBody.slice("--fork ".length).trim() : goalBody;
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        setState("inspectorOpen", true);
+        setState("inspectorTab", "tasks");
+        await startGoal(state.activeThreadId, cleanedGoal, { replayFork: useFork });
+      } else {
+        showToast("Open or create a thread first to run /goal");
       }
       return;
     }
@@ -3236,6 +3374,10 @@ function createBattenStore() {
     removeThreadTask,
     refreshBackgroundTasks,
     stopBackgroundTask,
+    appendComposerDraft,
+    startGoal,
+    stopGoal,
+    submitNativeQuestionAnswer,
     openFileViewer,
     openArtifactViewer,
     openProjectSettings,

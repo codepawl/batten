@@ -23,6 +23,7 @@ import {
   NativeLlmDriver,
   resolvePlanishLaunchSpec,
   StreamCliDriver,
+  type AskUserRequest,
   type McpServerLaunchSpec,
 } from "@batten/adapters";
 import {
@@ -61,7 +62,10 @@ import {
   resolveConfiguredShellPrefix,
   resolveExecutablePath,
   resolveToolPath,
+  parseSkepticJson,
   runCrossVendorCritic,
+  runReplayFork,
+  runVerifiedGoal,
   runVerifyGate,
   saveSecretEnvKey,
   saveUserProviderProfile,
@@ -69,6 +73,7 @@ import {
   SqliteSessionStore,
   syncMcpTargets,
   TraceBus,
+  TurnReceiptCollector,
   upsertCanonicalMcpServer,
   WorkspaceManager,
   writeDefaultVerifyConfig,
@@ -257,6 +262,20 @@ const StartTurnBodySchema = z.object({
   vendorOptions: z.record(z.unknown()).optional(),
   branchId: z.string().min(1).optional(),
   retryFromUserNodeId: z.string().min(1).optional(),
+});
+
+const RunGoalBodySchema = z.object({
+  profileId: z.string().min(1).optional(),
+  goal: z.string().min(1),
+  maxRounds: z.number().int().min(1).max(3).optional(),
+  replayFork: z.boolean().optional(),
+  allowTestEdits: z.boolean().optional(),
+  model: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+});
+
+const AnswerQuestionBodySchema = z.object({
+  answer: z.string(),
 });
 
 const PatchProjectConfigBodySchema = z.object({
@@ -1815,6 +1834,52 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       onBeforeFileMutate: (threadId, filePath) => {
         workspaceManager.captureFileSnapshot(threadId, filePath);
       },
+      askUser: async (request: AskUserRequest, signal: AbortSignal) => {
+        if (activeGoalControllers.has(request.threadId)) {
+          return "Proceed with your best reasonable assumption during unattended /goal execution.";
+        }
+        return await new Promise<string>((resolveAnswer) => {
+          const timer = setTimeout(() => {
+            pendingQuestions.delete(request.questionId);
+            broadcast({
+              type: "user_question_resolved",
+              threadId: request.threadId,
+              branchId: request.branchId,
+              questionId: request.questionId,
+              answer: "",
+            });
+            resolveAnswer("No user response within 60 seconds; proceed with your best judgment.");
+          }, 60_000);
+          const onAbort = () => {
+            clearTimeout(timer);
+            pendingQuestions.delete(request.questionId);
+            resolveAnswer("Cancelled.");
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+          pendingQuestions.set(request.questionId, {
+            request,
+            resolve: (answer: string) => {
+              clearTimeout(timer);
+              signal.removeEventListener("abort", onAbort);
+              pendingQuestions.delete(request.questionId);
+              broadcast({
+                type: "user_question_resolved",
+                threadId: request.threadId,
+                branchId: request.branchId,
+                questionId: request.questionId,
+                answer,
+              });
+              resolveAnswer(answer);
+            },
+          });
+          broadcast({
+            type: "user_question_requested",
+            threadId: request.threadId,
+            branchId: request.branchId,
+            request,
+          });
+        });
+      },
     }),
   );
 
@@ -1823,6 +1888,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const hibernatedSessionIds = new Map<string, string>();
   const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
   const activeTurns = new Set<string>();
+  const activeGoalControllers = new Map<string, AbortController>();
+  const activeGoalPromises = new Map<string, Promise<void>>();
+  const pendingQuestions = new Map<
+    string,
+    { request: AskUserRequest; resolve: (answer: string) => void }
+  >();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
   const activeTerminals = new Map<string, ActiveTerminalProcess>();
   const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
@@ -4669,6 +4740,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         let mutatedFilesInTurn = false;
         let emittedFileDiffInTurn = false;
         let activeTurnId: string | null = null;
+        let lastAssistantNodeId: string | null = null;
+        let lastAssistantPayload: Record<string, unknown> | null = null;
+        const receiptCollector = new TurnReceiptCollector();
         const toolOutputs = new Map<string, { text: string; truncated: boolean }>();
         const activeSubagents = new Map<
           string,
@@ -4754,6 +4828,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               } else if (event.type === "tool_started") {
                 flushNarrativeStep(event.turnId);
                 hasStepsInTurn = true;
+                receiptCollector.recordToolStarted(event.callId, event.toolName, event.arguments);
                 if (isFileMutationTool(event.toolName)) {
                   mutatedFilesInTurn = true;
                 }
@@ -4790,6 +4865,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 toolOutputs.delete(event.callId);
                 const resolvedOutput = event.output ?? buffered?.text;
                 const resolvedTruncated = event.outputTruncated ?? buffered?.truncated ?? false;
+                receiptCollector.recordToolFinished(
+                  event.callId,
+                  event.status === "ok" ? "ok" : "error",
+                  event.exitCode,
+                );
                 const resultPayload: Record<string, unknown> = {
                   turnId: event.turnId,
                   callId: event.callId,
@@ -4920,6 +5000,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               } else if (event.type === "file_diff") {
                 mutatedFilesInTurn = true;
                 emittedFileDiffInTurn = true;
+                receiptCollector.recordFileDiff(event.filePath, event.additions, event.deletions);
                 store.appendNode({
                   threadId,
                   branchId,
@@ -5018,7 +5099,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               if (finalErrorMessage) {
                 payload["errorMessage"] = finalErrorMessage;
               }
-              store.appendNode({
+              const finalizedReceipt = receiptCollector.finalize();
+              if (finalizedReceipt.totalActions > 0) {
+                payload["receipt"] = finalizedReceipt;
+              }
+              const assistantNode = store.appendNode({
                 threadId,
                 branchId,
                 kind: "assistant_message",
@@ -5027,6 +5112,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 searchText: assistantText,
                 payload,
               });
+              lastAssistantNodeId = assistantNode.id;
+              lastAssistantPayload = payload;
+              if (finalizedReceipt.totalActions > 0) {
+                broadcast({
+                  type: "turn_receipt",
+                  threadId,
+                  branchId,
+                  nodeId: assistantNode.id,
+                  receipt: finalizedReceipt,
+                });
+              }
             } else if (finalStatus === "cancelled") {
               store.reconcileInterruptedTurns("user_stopped", threadId);
             }
@@ -5053,6 +5149,26 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                     autoDetect: true,
                   });
                   if (verifyReport.results.length > 0) {
+                    const passedCount = verifyReport.results.filter((entry) => entry.passed).length;
+                    receiptCollector.recordVerifyGate(
+                      verifyReport.passed,
+                      passedCount,
+                      verifyReport.results.length,
+                    );
+                    if (lastAssistantNodeId && lastAssistantPayload) {
+                      const updatedReceipt = receiptCollector.finalize();
+                      store.updateNodePayload?.(lastAssistantNodeId, {
+                        ...lastAssistantPayload,
+                        receipt: updatedReceipt,
+                      });
+                      broadcast({
+                        type: "turn_receipt",
+                        threadId,
+                        branchId,
+                        nodeId: lastAssistantNodeId,
+                        receipt: updatedReceipt,
+                      });
+                    }
                     store.appendNode({
                       threadId,
                       branchId,
@@ -5138,6 +5254,342 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         );
       }
 
+      const answerQuestionMatch = /^\/api\/threads\/([^/]+)\/questions\/([^/]+)\/answer$/.exec(pathname);
+      if (answerQuestionMatch && request.method === "POST") {
+        const questionId = decodeURIComponent(answerQuestionMatch[2] ?? "");
+        const pending = pendingQuestions.get(questionId);
+        if (!pending) {
+          return reply({ error: "question_not_found" }, 404);
+        }
+        const bodyResult = await parseJsonBody(request, AnswerQuestionBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        pending.resolve(bodyResult.data.answer);
+        return reply({ ok: true, questionId });
+      }
+
+      const goalRunMatch = /^\/api\/threads\/([^/]+)\/goal\/run$/.exec(pathname);
+      if (goalRunMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(goalRunMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        if (activeGoalControllers.has(threadId)) {
+          return reply({ error: "goal_already_running" }, 409);
+        }
+        const bodyResult = await parseJsonBody(request, RunGoalBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const { profiles } = loadProviderSnapshot();
+        const chosenProfile =
+          (bodyResult.data.profileId
+            ? profiles.find((entry) => entry.id === bodyResult.data.profileId)
+            : undefined) ??
+          profiles.find((entry) => entry.id === currentSettings.defaultProfileId) ??
+          profiles.find((entry) => entry.enabled);
+        if (!chosenProfile) {
+          return reply({ error: "provider_not_found" }, 404);
+        }
+        const branchId = thread.activeBranchId;
+        const abortController = new AbortController();
+        activeGoalControllers.set(threadId, abortController);
+        const goalText = bodyResult.data.goal;
+        const maxRounds = bodyResult.data.maxRounds ?? 3;
+        const useReplayFork = Boolean(bodyResult.data.replayFork);
+
+        const persistLedger = (ledgerPayload: Record<string, unknown>) => {
+          const node = store.appendNode({
+            threadId,
+            branchId,
+            kind: "goal_ledger",
+            profileId: chosenProfile.id,
+            model: bodyResult.data.model ?? chosenProfile.defaultModel ?? null,
+            searchText: `${goalText} ${String(ledgerPayload["status"] ?? "")}`,
+            payload: ledgerPayload,
+          });
+          broadcast({
+            type: "goal_round_updated",
+            threadId,
+            branchId,
+            nodeId: node.id,
+            ledger: ledgerPayload,
+          });
+        };
+
+        persistLedger({
+          goal: goalText,
+          status: "running",
+          maxRounds,
+          replayFork: useReplayFork,
+          roundsRun: 0,
+          rollbackCount: 0,
+          tamperedTestFiles: [],
+          siblingGaps: [],
+          rounds: [],
+          reason: useReplayFork ? "Running 2 parallel replay-fork branches." : "Starting verified goal loop.",
+          updatedAt: new Date().toISOString(),
+        });
+
+        const executeGoalLoop = async (targetDir: string, pdrHints: string[] = []) => {
+          const runWorkerTurn = async (promptText: string, workerModel?: string) => {
+            const instance = await driverRegistry.createInstance(chosenProfile, {
+              workingDirectory: targetDir,
+            });
+            const editedFiles = new Set<string>();
+            let summary = "";
+            let editSeq = 0;
+            const onGoalAbort = () => {
+              void instance.cancel().catch(() => {});
+            };
+            abortController.signal.addEventListener("abort", onGoalAbort, { once: true });
+            try {
+              if (abortController.signal.aborted) {
+                return {
+                  summary: "Cancelled by user.",
+                  editedFiles: [],
+                  hadEdits: false,
+                  lastEditSeq: 0,
+                  abortedContradiction: true,
+                  contradictionReason: "Cancelled by user.",
+                };
+              }
+              await instance.startTurn(
+                {
+                  threadId,
+                  branchId,
+                  prompt: promptText,
+                  workingDirectory: targetDir,
+                  model: workerModel ?? bodyResult.data.model ?? chosenProfile.defaultModel,
+                  reasoningEffort: bodyResult.data.reasoningEffort,
+                  mode: "auto",
+                },
+                (event) => {
+                  if (event.type === "text_delta") {
+                    summary += event.delta;
+                  } else if (event.type === "file_diff") {
+                    editedFiles.add(event.filePath);
+                    editSeq += 1;
+                  }
+                  broadcast(event);
+                },
+              );
+            } finally {
+              abortController.signal.removeEventListener("abort", onGoalAbort);
+              await instance.dispose().catch(() => {});
+            }
+            return {
+              summary: summary.trim().slice(0, 1200) || "Completed worker round.",
+              editedFiles: Array.from(editedFiles),
+              hadEdits: editedFiles.size > 0,
+              lastEditSeq: editSeq,
+            };
+          };
+
+          const snapshots = new Map<string, string>();
+          return await runVerifiedGoal({
+            goal: goalText,
+            workingDirectory: targetDir,
+            maxRounds,
+            allowTestEdits: bodyResult.data.allowTestEdits,
+            pdrHints,
+            runWorker: async (workerInput) => {
+              if (abortController.signal.aborted) {
+                return {
+                  summary: "Cancelled by user.",
+                  editedFiles: [],
+                  hadEdits: false,
+                  abortedContradiction: true,
+                  contradictionReason: "Cancelled by user.",
+                };
+              }
+              const parts = [
+                `[Verified Goal Round ${workerInput.round}/${maxRounds}]`,
+                `Goal: ${workerInput.goal}`,
+              ];
+              if (workerInput.lastErrorSummary) {
+                parts.push(`Previous failure summary: ${workerInput.lastErrorSummary}`);
+              }
+              if (workerInput.rawVerifyOutput) {
+                parts.push(`Raw verify output:\n${workerInput.rawVerifyOutput.slice(0, 6000)}`);
+              }
+              if (workerInput.pdrHints && workerInput.pdrHints.length > 0) {
+                parts.push(`Prior branch hints:\n${workerInput.pdrHints.join("\n")}`);
+              }
+              return await runWorkerTurn(parts.join("\n\n"));
+            },
+            runVerify: async (dir) => {
+              if (abortController.signal.aborted) {
+                return {
+                  passed: false,
+                  exitCode: 130,
+                  passedCount: 0,
+                  failedCount: 0,
+                  output: "Cancelled by user.",
+                };
+              }
+              const report = await runVerifyGate({
+                workingDirectory: dir,
+                traceBus,
+                threadId,
+                branchId,
+                autoDetect: true,
+              });
+              const passedCount = report.results.filter((entry) => entry.passed).length;
+              const failedCount = report.results.length - passedCount;
+              const output = report.results
+                .map((entry) => `${entry.name}: ${entry.passed ? "PASS" : "FAIL"}\n${entry.outputTail}`)
+                .join("\n---\n");
+              return {
+                passed: report.passed,
+                exitCode: report.passed ? 0 : 1,
+                passedCount,
+                failedCount,
+                output,
+              };
+            },
+            getChangedFiles: async (dir) => {
+              try {
+                return collectLiveDiff(dir).files.map((entry) => entry.filePath);
+              } catch {
+                return [];
+              }
+            },
+            getGitDiff: async (dir) => {
+              try {
+                return collectLiveDiff(dir)
+                  .files.map((entry) => entry.patch)
+                  .join("\n")
+                  .slice(0, 24_000);
+              } catch {
+                return "";
+              }
+            },
+            captureSnapshot: async (dir) => {
+              const snapshotId = `snap-${randomUUID().slice(0, 8)}`;
+              try {
+                snapshots.set(snapshotId, collectLiveDiff(dir).files.map((file) => file.filePath).join("\n"));
+              } catch {
+                snapshots.set(snapshotId, "");
+              }
+              return snapshotId;
+            },
+            rollbackSnapshot: async () => {
+              // Lightweight fallback; full turn snapshot restore lands in Phase 2.2.
+            },
+            runSkeptic: async (skepticInput) => {
+              if (abortController.signal.aborted) {
+                return parseSkepticJson('{"verdict":"APPROVE","siblingGaps":[],"styleNotes":["Cancelled"]}');
+              }
+              const skepticText = await runWorkerTurn(
+                `Act as a strict code skeptic. Return JSON ONLY: {"verdict":"APPROVE"|"REJECT","brokenInvariant":"...","counterexample":"...","siblingGaps":[],"styleNotes":[]}.\nGoal: ${skepticInput.goal}\nChanged files: ${skepticInput.changedFiles.join(", ")}\nDiff:\n${skepticInput.gitDiff.slice(0, 8000)}\nVerify:\n${skepticInput.verifyOutput.slice(0, 3000)}`,
+              );
+              return parseSkepticJson(skepticText.summary);
+            },
+          });
+        };
+
+        const goalPromise = (async () => {
+          try {
+            let finalResult;
+            if (useReplayFork && detectGitRepoRoot(thread.workingDirectory)) {
+              const forkOutcome = await runReplayFork({
+                candidateCount: 2,
+                createWorkspace: async (branchIndex) => {
+                  const forkLease = workspaceManager.acquire({
+                    threadId: `${threadId}-goal-b${branchIndex}`,
+                    workingDirectory: thread.workingDirectory,
+                    requestedMode: "auto-worktree",
+                  });
+                  return forkLease.effectiveDirectory;
+                },
+                runBranch: async ({ workingDirectory, pdrHints }) => {
+                  const goalResult = await executeGoalLoop(workingDirectory, pdrHints);
+                  const diffBytes = collectLiveDiff(workingDirectory).files.reduce(
+                    (sum, entry) => sum + entry.patch.length,
+                    0,
+                  );
+                  return { goalResult, diffBytes };
+                },
+                cleanupWorkspace: async (workingDirectory, isWinner) => {
+                  const matchEntry = Array.from({ length: 2 }, (_, index) => `${threadId}-goal-b${index + 1}`).find(
+                    (id) => workspaceManager.getLease(id)?.effectiveDirectory === workingDirectory,
+                  );
+                  if (!matchEntry) {
+                    return;
+                  }
+                  if (isWinner) {
+                    try {
+                      workspaceManager.mergeWorktree(matchEntry);
+                    } catch {
+                      // Keep winner worktree available if merge conflicts occur.
+                    }
+                  } else {
+                    workspaceManager.release(matchEntry);
+                  }
+                },
+              });
+              if (forkOutcome.winner) {
+                const winnerLeaseId = `${threadId}-goal-b${forkOutcome.winner.branchIndex}`;
+                workspaceManager.release(winnerLeaseId);
+              }
+              finalResult = forkOutcome.winner?.goalResult ?? (await executeGoalLoop(thread.workingDirectory));
+            } else {
+              finalResult = await executeGoalLoop(thread.workingDirectory);
+            }
+            persistLedger({
+              goal: goalText,
+              maxRounds,
+              replayFork: useReplayFork,
+              ...finalResult,
+              updatedAt: new Date().toISOString(),
+            });
+          } catch (goalError) {
+            persistLedger({
+              goal: goalText,
+              status: "failed",
+              maxRounds,
+              replayFork: useReplayFork,
+              roundsRun: 0,
+              rollbackCount: 0,
+              tamperedTestFiles: [],
+              siblingGaps: [],
+              rounds: [],
+              reason: goalError instanceof Error ? goalError.message : String(goalError),
+              updatedAt: new Date().toISOString(),
+            });
+          } finally {
+            activeGoalControllers.delete(threadId);
+            activeGoalPromises.delete(threadId);
+          }
+        })();
+        activeGoalPromises.set(threadId, goalPromise);
+        void goalPromise;
+
+        return reply({ ok: true, status: "started", goal: goalText, maxRounds, replayFork: useReplayFork }, 202);
+      }
+
+      const goalCancelMatch = /^\/api\/threads\/([^/]+)\/goal\/cancel$/.exec(pathname);
+      if (goalCancelMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(goalCancelMatch[1] ?? "");
+        const controller = activeGoalControllers.get(threadId);
+        if (!controller) {
+          return reply({ ok: true, cancelled: false });
+        }
+        controller.abort();
+        activeGoalControllers.delete(threadId);
+        const pendingGoal = activeGoalPromises.get(threadId);
+        if (pendingGoal) {
+          await Promise.race([
+            pendingGoal.catch(() => {}),
+            new Promise((resolveWait) => setTimeout(resolveWait, 2000)),
+          ]);
+        }
+        return reply({ ok: true, cancelled: true });
+      }
+
       const cancelMatch = /^\/api\/threads\/([^/]+)\/cancel$/.exec(pathname);
       if (cancelMatch && request.method === "POST") {
         const threadId = decodeURIComponent(cancelMatch[1] ?? "");
@@ -5200,6 +5652,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     hibernatedSessionIds.clear();
     inflightInstances.clear();
     activeTurns.clear();
+    for (const [, controller] of activeGoalControllers) {
+      controller.abort();
+    }
+    activeGoalControllers.clear();
+    if (activeGoalPromises.size > 0) {
+      await Promise.race([
+        Promise.allSettled(Array.from(activeGoalPromises.values())),
+        new Promise((resolveWait) => setTimeout(resolveWait, 2000)),
+      ]);
+      activeGoalPromises.clear();
+    }
+    for (const [, pending] of pendingQuestions) {
+      pending.resolve("Daemon shutting down.");
+    }
+    pendingQuestions.clear();
     pendingApprovals.clear();
     for (const [, terminalEntry] of activeTerminals) {
       try {

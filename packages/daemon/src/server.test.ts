@@ -2930,4 +2930,113 @@ for (const entry of events) {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("persists turn_receipt on assistant messages and supports goal/run, goal/cancel, and question answer routes", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-phase1-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    const mockScriptPath = join(tempDirectory, "mock-acp.ts");
+    mkdirSync(providersDirectory, { recursive: true });
+    writeFileSync(mockScriptPath, MOCK_DAEMON_ACP, "utf8");
+    writeFileSync(
+      join(providersDirectory, "mock-acp.toml"),
+      [
+        'id = "mock-acp"',
+        'label = "Mock ACP"',
+        'driver = "acp"',
+        `command = [${JSON.stringify(process.execPath)}, "run", ${JSON.stringify(mockScriptPath)}]`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [
+        join(import.meta.dir, "../../../templates/providers"),
+        providersDirectory,
+      ],
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = (authResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      const missingQuestion = await fetch(
+        `${daemon.url}/api/threads/missing/questions/q-none/answer`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ answer: "yes" }),
+        },
+      );
+      expect(missingQuestion.status).toBe(404);
+
+      const createThreadResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "Phase 1 check",
+          workingDirectory: tempDirectory,
+        }),
+      });
+      const created = (await createThreadResponse.json()) as {
+        thread: { id: string; activeBranchId: string };
+      };
+      const threadId = created.thread.id;
+
+      const turnResponse = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/turns?wait=true`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            profileId: "mock-acp",
+            prompt: "Inspect README",
+          }),
+        },
+      );
+      expect(turnResponse.status).toBe(200);
+
+      const nodes = daemon.store.getBranchNodes(threadId, created.thread.activeBranchId);
+      const assistantNode = [...nodes].reverse().find((node) => node.kind === "assistant_message");
+      expect(assistantNode).toBeDefined();
+      const receipt = assistantNode?.payload["receipt"] as { filesRead?: string[]; totalActions?: number } | undefined;
+      expect(receipt?.totalActions).toBeGreaterThanOrEqual(1);
+
+      const goalRun = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/goal/run`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            profileId: "mock-acp",
+            goal: "Verify phase 1 goal ledger",
+            maxRounds: 1,
+          }),
+        },
+      );
+      expect(goalRun.status).toBe(202);
+
+      const cancelGoal = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/goal/cancel`,
+        { method: "POST", headers },
+      );
+      expect(cancelGoal.status).toBe(200);
+
+      const afterGoalNodes = daemon.store.getBranchNodes(threadId, created.thread.activeBranchId);
+      const goalLedgerNode = afterGoalNodes.find((node) => node.kind === "goal_ledger");
+      expect(goalLedgerNode).toBeDefined();
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
 });

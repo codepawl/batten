@@ -239,7 +239,7 @@ function deriveSearchText(
   if (explicitText !== undefined) {
     return explicitText;
   }
-  const candidates = ["text", "delta", "command", "goal", "summary", "reason"];
+  const candidates = ["text", "delta", "command", "goal", "summary", "reason", "status"];
   for (const fieldName of candidates) {
     const fieldValue = payload[fieldName];
     if (typeof fieldValue === "string" && fieldValue.length > 0) {
@@ -693,6 +693,20 @@ export class SqliteSessionStore {
       return [];
     }
     return this.getBranchPath(branchRow.head_node_id);
+  }
+
+  updateNodePayload(nodeId: string, payload: Record<string, unknown>): boolean {
+    const existing = this.database
+      .query("SELECT id FROM nodes WHERE id = ?")
+      .get(nodeId) as { id: string } | null;
+    if (!existing) {
+      return false;
+    }
+    const encoded = encodePayload(payload);
+    this.database
+      .query("UPDATE nodes SET payload_codec = ?, payload_data = ? WHERE id = ?")
+      .run(encoded.codec, encoded.bytes, nodeId);
+    return true;
   }
 
   forkBranch(input: ForkBranchInput): BranchRecord {

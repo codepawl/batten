@@ -6,6 +6,7 @@ import {
   CheckCircleIcon,
   ChecklistIcon,
   PlusIcon,
+  StopCircleIcon,
   TrashIcon,
 } from "./Icons";
 
@@ -18,6 +19,36 @@ export function GoalAndTasksPanel() {
   const tasks = () => battenStore.state.threadTasks;
   const activeThreadId = () => battenStore.state.activeThreadId;
   const diffCount = () => battenStore.state.liveDiff?.files.length ?? 0;
+  const goalLedger = () => battenStore.state.goalLedger;
+
+  const goalStatusTone = (status: string): string => {
+    if (status === "verified") {
+      return "text-ok";
+    }
+    if (status === "running") {
+      return "text-fg";
+    }
+    return "text-bad";
+  };
+
+  const goalStatusLabel = (status: string): string => {
+    if (status === "verified") {
+      return "Verified";
+    }
+    if (status === "running") {
+      return "Running";
+    }
+    if (status === "stagnated") {
+      return "Stagnated";
+    }
+    if (status === "test_tampering") {
+      return "Test tampered";
+    }
+    if (status === "contradiction_abort") {
+      return "Aborted";
+    }
+    return "Failed";
+  };
 
   const verifySummary = createMemo(() => {
     const report = battenStore.state.latestVerify;
@@ -114,6 +145,103 @@ export function GoalAndTasksPanel() {
 
   return (
     <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3 batten-scroll-contain min-h-0 batten-fade-in">
+      <Show when={goalLedger()}>
+        {(ledger) => (
+          <div class="rounded-card border border-line bg-surface p-3 flex flex-col gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-[12px] font-semibold text-fg">Goal Ledger</span>
+                  <span class={`text-[11px] font-medium ${goalStatusTone(ledger().status)}`}>
+                    {goalStatusLabel(ledger().status)}
+                  </span>
+                  <span class="text-[11px] text-subtle tabular-nums">
+                    Round {ledger().roundsRun}/{ledger().maxRounds}
+                  </span>
+                  <Show when={ledger().rollbackCount > 0}>
+                    <span class="text-[11px] text-warn tabular-nums">
+                      {ledger().rollbackCount} rollback
+                    </span>
+                  </Show>
+                </div>
+                <p class="text-[12px] text-muted leading-snug line-clamp-2">{ledger().goal}</p>
+              </div>
+              <Show when={ledger().status === "running" || battenStore.state.goalRunning}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const threadId = activeThreadId();
+                    if (threadId) {
+                      void battenStore.stopGoal(threadId);
+                    }
+                  }}
+                  class="h-6 px-2.5 rounded-pill border border-line bg-surface-2 hover:bg-surface-hover text-[11px] font-medium text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
+                >
+                  <StopCircleIcon class="w-3 h-3" />
+                  <span>Stop Goal</span>
+                </button>
+              </Show>
+            </div>
+
+            <Show when={ledger().tamperedTestFiles && ledger().tamperedTestFiles.length > 0}>
+              <div class="rounded-control bg-bad/10 px-2.5 py-1.5 flex items-start gap-2 text-[11.5px] text-bad">
+                <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Test tampering detected: {ledger().tamperedTestFiles.join(", ")}
+                </span>
+              </div>
+            </Show>
+
+            <Show when={ledger().rounds && ledger().rounds.length > 0}>
+              <div class="flex flex-col gap-1">
+                <For each={ledger().rounds}>
+                  {(roundEntry) => (
+                    <div class="rounded-control bg-surface-2/50 px-2 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <span class="font-medium text-fg tabular-nums">
+                        R{roundEntry.round}
+                        {roundEntry.escalated ? " (escalated)" : ""}
+                      </span>
+                      <span class="text-muted truncate flex-1">{roundEntry.workerSummary}</span>
+                      <span
+                        class={`font-medium tabular-nums shrink-0 ${
+                          roundEntry.verifyPassed ? "text-ok" : "text-bad"
+                        }`}
+                      >
+                        {roundEntry.passedCount}P / {roundEntry.failedCount}F
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <Show when={ledger().siblingGaps && ledger().siblingGaps.length > 0}>
+              <div class="flex flex-col gap-1 pt-0.5">
+                <span class="text-[11px] font-medium text-muted">Sibling gaps (click to queue)</span>
+                <For each={ledger().siblingGaps}>
+                  {(gapItem) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        battenStore.appendComposerDraft(`Also fix sibling gap: ${gapItem}`);
+                        battenStore.showToast("Added gap to composer");
+                      }}
+                      class="text-left rounded-control bg-surface-2/60 hover:bg-surface-hover px-2 py-1 text-[11.5px] text-fg transition-colors"
+                    >
+                      {gapItem}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <Show when={ledger().reason}>
+              <span class="text-[11px] text-subtle">{ledger().reason}</span>
+            </Show>
+          </div>
+        )}
+      </Show>
+
       <div class="rounded-card border border-line bg-surface-2/40 px-3 py-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11.5px]">
         <span class="inline-flex items-center gap-1.5">
           <span class="text-muted">Checks</span>

@@ -86,6 +86,43 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   return parsed as T;
 }
 
+export function runThreadGoal(
+  threadId: string,
+  input: {
+    goal: string;
+    maxRounds?: number;
+    replayFork?: boolean;
+    profileId?: string;
+    model?: string;
+    reasoningEffort?: ReasoningEffort;
+  },
+): Promise<{ ok: boolean; status: string; goal: string; maxRounds: number; replayFork: boolean }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/goal/run`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function cancelThreadGoal(threadId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/goal/cancel`, {
+    method: "POST",
+  });
+}
+
+export function answerNativeQuestion(
+  threadId: string,
+  questionId: string,
+  answer: string,
+): Promise<{ ok: boolean; questionId: string }> {
+  return requestJson(
+    `/api/threads/${encodeURIComponent(threadId)}/questions/${encodeURIComponent(questionId)}/answer`,
+    {
+      method: "POST",
+      body: JSON.stringify({ answer }),
+    },
+  );
+}
+
 export async function extractAndExchangeHashToken(): Promise<boolean> {
   const hash = window.location.hash;
   if (!hash || !hash.includes("token=")) {

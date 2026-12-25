@@ -10,6 +10,7 @@ import {
   maskOldToolObservations,
   NativeLlmDriver,
   runIsolatedNativeSubagent,
+  spillOversizedBashOutput,
 } from "./native-llm-driver";
 
 function sseResponse(lines: string[]): Response {
@@ -178,7 +179,10 @@ describe("NativeLlmDriver", () => {
       const firstTools = recordedBodies[0]?.["tools"] as Array<{ function?: { name?: string } }>;
       const toolNames = firstTools.map((tool) => tool.function?.name);
       expect(toolNames).toEqual([
+        "ask_user",
         "bash",
+        "bash_kill",
+        "bash_output",
         "edit",
         "glob",
         "grep",
@@ -682,6 +686,113 @@ describe("NativeLlmDriver", () => {
       expect(finishedOrder.slice(0, 4)).toEqual(["p1", "p2", "p3", "p4"]);
       expect(mcpCalls).toEqual([{ server: "workspace-fast", tool: "ws_search" }]);
       expect(seenApprovals.some((entry) => entry.startsWith("mcp_call:"))).toBe(true);
+      await instance.dispose();
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  test("spills oversized bash output over 30 KiB to disk with head and tail preview", () => {
+    const spillRoot = mkdtempSync(join(tmpdir(), "batten-spill-"));
+    try {
+      const largeOutput = `${"HEAD_LINE\n".repeat(100)}${"X".repeat(35_000)}${"\nTAIL_MARKER"}`;
+      const spilled = spillOversizedBashOutput(largeOutput, "thread-1", "call-1", spillRoot);
+      expect(spilled.spilledPath).not.toBeNull();
+      expect(spilled.text).toContain("HEAD_LINE");
+      expect(spilled.text).toContain("TAIL_MARKER");
+      expect(spilled.text).toContain("full log saved to");
+      const fullLog = readFileSync(spilled.spilledPath!, "utf8");
+      expect(fullLog.length).toBe(largeOutput.length);
+    } finally {
+      rmSync(spillRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("supports ask_user callback and keeps CORE_TOOLS sorted alphabetically", async () => {
+    const toolNames = getSortedCoreTools().map((tool) => tool.name);
+    const sorted = [...toolNames].sort((left, right) => left.localeCompare(right));
+    expect(toolNames).toEqual(sorted);
+    expect(toolNames).toContain("ask_user");
+    expect(toolNames).toContain("bash_output");
+    expect(toolNames).toContain("bash_kill");
+
+    const workDir = mkdtempSync(join(tmpdir(), "batten-ask-"));
+    let step = 0;
+    let observedAnswer = "";
+    const driver = new NativeLlmDriver({
+      enablePostEditDiagnostics: false,
+      askUser: async (request) => {
+        expect(request.question).toBe("Which mode?");
+        expect(request.options).toEqual(["Fast", "Strict"]);
+        return "Strict";
+      },
+      transport: {
+        async complete(request) {
+          step += 1;
+          if (step === 1) {
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [
+                {
+                  id: "ask-1",
+                  name: "ask_user",
+                  arguments: { question: "Which mode?", options: ["Fast", "Strict"] },
+                },
+              ],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+            };
+          }
+          const toolMessage = request.messages.find((entry) => entry.role === "tool");
+          observedAnswer = toolMessage && toolMessage.role === "tool" ? toolMessage.content : "";
+          const reply = `Proceeding with ${observedAnswer}`;
+          request.onTextDelta(reply);
+          return {
+            text: reply,
+            reasoning: "",
+            toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+          };
+        },
+      },
+    });
+    try {
+      const instance = await driver.createInstance(
+        {
+          id: "mock-ask",
+          label: "Mock Ask",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:9/v1",
+          envKeys: [],
+          defaultModel: "mock",
+          models: ["mock"],
+          supportedEfforts: [],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: false,
+            hooks: false,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: false,
+          },
+        },
+        { workingDirectory: workDir },
+      );
+      let finalText = "";
+      await instance.startTurn(
+        { threadId: "t-ask", branchId: "main", prompt: "Ask me", workingDirectory: workDir },
+        (event) => {
+          if (event.type === "text_delta") {
+            finalText += event.delta;
+          }
+        },
+      );
+      expect(observedAnswer).toBe("Strict");
+      expect(finalText).toBe("Proceeding with Strict");
       await instance.dispose();
     } finally {
       rmSync(workDir, { recursive: true, force: true });
