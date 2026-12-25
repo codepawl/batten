@@ -259,3 +259,18 @@ export {
   type CompactionCheckpointPayload,
   type CompactionPlan,
 } from "./context-compaction";
+export {
+  defaultGlobalHooksPath,
+  defaultTrustStorePath,
+  HookEntrySchema,
+  HookEventSchema,
+  HooksConfigSchema,
+  inspectProjectHooks,
+  runLifecycleHooks,
+  setProjectHooksTrust,
+  type HookEntry,
+  type HookEvent,
+  type HookExecutionResult,
+  type HooksConfig,
+  type LoadedHooksStatus,
+} from "./hooks-engine";

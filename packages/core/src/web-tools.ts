@@ -1266,9 +1266,178 @@ async function tryDevFastPath(
         })),
       };
     }
+
+    if (siteHost === "arxiv.org") {
+      const response = await fetchWithTimeout(
+        fetchImpl,
+        `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(cleanQuery)}&max_results=${maxResults}`,
+        { method: "GET", headers: { Accept: "application/atom+xml", "User-Agent": BATTEN_USER_AGENT } },
+        timeoutMs,
+      );
+      if (!response.ok) return null;
+      const xmlText = await response.text();
+      const entries = xmlText.split(/<entry>/i).slice(1, maxResults + 1);
+      const results: WebSearchResultItem[] = entries.map((chunk) => {
+        const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(chunk);
+        const idMatch = /<id>([\s\S]*?)<\/id>/i.exec(chunk);
+        const summaryMatch = /<summary>([\s\S]*?)<\/summary>/i.exec(chunk);
+        return {
+          title: (titleMatch?.[1] ?? "arXiv paper").replace(/\s+/g, " ").trim(),
+          url: (idMatch?.[1] ?? "https://arxiv.org").trim(),
+          snippet: (summaryMatch?.[1] ?? "").replace(/\s+/g, " ").trim().slice(0, 280),
+        };
+      });
+      return { provider: "arxiv", results };
+    }
+
+    if (siteHost === "pypi.org") {
+      const pkgSlug = cleanQuery.split(/\s+/)[0] ?? cleanQuery;
+      const response = await fetchWithTimeout(
+        fetchImpl,
+        `https://pypi.org/pypi/${encodeURIComponent(pkgSlug)}/json`,
+        { method: "GET", headers: { Accept: "application/json", "User-Agent": BATTEN_USER_AGENT } },
+        timeoutMs,
+      );
+      if (!response.ok) return null;
+      const payload = (await response.json()) as {
+        info?: { name?: string; version?: string; summary?: string; home_page?: string; project_url?: string };
+      };
+      if (!payload.info?.name) return null;
+      return {
+        provider: "pypi",
+        results: [
+          {
+            title: `${payload.info.name} ${payload.info.version ?? ""}`.trim(),
+            url: payload.info.project_url ?? `https://pypi.org/project/${encodeURIComponent(payload.info.name)}/`,
+            snippet: payload.info.summary ?? "",
+          },
+        ],
+      };
+    }
+
+    if (siteHost === "stackoverflow.com" || siteHost === "stackexchange.com") {
+      const response = await fetchWithTimeout(
+        fetchImpl,
+        `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=${maxResults}&q=${encodeURIComponent(cleanQuery)}`,
+        { method: "GET", headers: { Accept: "application/json", "User-Agent": BATTEN_USER_AGENT } },
+        timeoutMs,
+      );
+      if (!response.ok) return null;
+      const payload = (await response.json()) as {
+        items?: Array<{ title?: string; link?: string; score?: number; is_answered?: boolean; answer_count?: number }>;
+      };
+      return {
+        provider: "stackexchange",
+        results: (payload.items ?? []).slice(0, maxResults).map((entry) => ({
+          title: entry.title ? stripHtmlTags(entry.title) : "Stack Overflow question",
+          url: entry.link ?? "https://stackoverflow.com",
+          snippet: `Score ${entry.score ?? 0}, ${entry.answer_count ?? 0} answers${entry.is_answered ? " (answered)" : ""}`,
+        })),
+      };
+    }
+
+    if (siteHost === "github.com") {
+      const ghToken = readCachedGhAuthToken();
+      if (!ghToken) {
+        return null;
+      }
+      const response = await fetchWithTimeout(
+        fetchImpl,
+        `https://api.github.com/search/code?q=${encodeURIComponent(cleanQuery)}&per_page=${maxResults}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${ghToken}`,
+            "User-Agent": BATTEN_USER_AGENT,
+          },
+        },
+        timeoutMs,
+      );
+      if (!response.ok) return null;
+      const payload = (await response.json()) as {
+        items?: Array<{ name?: string; path?: string; html_url?: string; repository?: { full_name?: string } }>;
+      };
+      return {
+        provider: "github_code_search",
+        results: (payload.items ?? []).slice(0, maxResults).map((entry) => ({
+          title: `${entry.repository?.full_name ?? ""}:${entry.path ?? entry.name ?? ""}`.replace(/^:/, ""),
+          url: entry.html_url ?? "https://github.com",
+          snippet: `Matched file ${entry.path ?? entry.name ?? ""}`,
+        })),
+      };
+    }
   } catch {
     return null;
   }
+  return null;
+}
+
+let cachedGhAuthToken: { token: string | null; checkedAt: number } | null = null;
+function readCachedGhAuthToken(): string | null {
+  const now = Date.now();
+  if (cachedGhAuthToken && now - cachedGhAuthToken.checkedAt < 10 * 60 * 1000) {
+    return cachedGhAuthToken.token;
+  }
+  const ghBinary = Bun.which("gh");
+  if (!ghBinary) {
+    cachedGhAuthToken = { token: null, checkedAt: now };
+    return null;
+  }
+  try {
+    const result = Bun.spawnSync([ghBinary, "auth", "token"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const token = result.exitCode === 0 ? new TextDecoder().decode(result.stdout).trim() || null : null;
+    cachedGhAuthToken = { token, checkedAt: now };
+    return token;
+  } catch {
+    cachedGhAuthToken = { token: null, checkedAt: now };
+    return null;
+  }
+}
+
+async function probeLlmsTxt(
+  origin: string,
+  fetchImpl: FetchLike,
+  nowMs: number,
+): Promise<string | null> {
+  const cacheKey = `llms:${origin}`;
+  const cached = readCache(fetchCache, cacheKey, nowMs);
+  if (cached !== undefined) {
+    return cached.length > 0 ? cached : null;
+  }
+  for (const candidatePath of ["/llms.txt", "/llms-full.txt"]) {
+    try {
+      const response = await fetchWithTimeout(
+        fetchImpl,
+        `${origin}${candidatePath}`,
+        { method: "GET", headers: { Accept: "text/plain, text/markdown", "User-Agent": BATTEN_USER_AGENT } },
+        2_500,
+      );
+      if (response.ok) {
+        const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+        if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
+          continue;
+        }
+        const text = (await response.text()).trim();
+        const lowerStart = text.slice(0, 80).toLowerCase();
+        if (
+          text.length >= 40 &&
+          !lowerStart.startsWith("<!doctype") &&
+          !lowerStart.startsWith("<html")
+        ) {
+          const attributed = `[Source: ${origin}${candidatePath}]\n\n${text}`;
+          writeCache(fetchCache, cacheKey, attributed, nowMs);
+          return attributed;
+        }
+      }
+    } catch {
+      // Ignore probe timeout or network error.
+    }
+  }
+  writeCache(fetchCache, cacheKey, "", nowMs);
   return null;
 }
 
@@ -1650,6 +1819,16 @@ export async function executeWebFetch(
   const fetchImpl = config.fetchImpl ?? fetch;
   const timeoutMs = config.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const maxRawBytes = config.maxRawBytes ?? DEFAULT_MAX_RAW_BYTES;
+
+  // Probe origin /llms.txt when fetching doc roots for crisp low-token markdown.
+  const pathname = initialValidation.url.pathname;
+  if (pathname === "/" || pathname === "" || /^\/docs\/?$/i.test(pathname)) {
+    const llmsText = await probeLlmsTxt(initialValidation.url.origin, fetchImpl, nowMs);
+    if (llmsText) {
+      writeCache(fetchCache, canonicalUrl, llmsText, nowMs);
+      return paginateFetchedContent(canonicalUrl, 200, "text/markdown", llmsText, offset, maxChars, false);
+    }
+  }
 
   try {
     let currentUrl = initialValidation.url;

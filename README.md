@@ -10,7 +10,9 @@ Local-first AI agent harness built by CodePawl. Connects existing agent runtimes
 - **Git Ship and diff review**: View live diffs, revert single hunks, attach inline line comments directly to the prompt composer, commit with suggested messages, push branches, and open GitHub PRs via `gh`.
 - **Atomic time-travel `/undo` and `/redo`**: Snapshot Git tree objects via a temporary `GIT_INDEX_FILE` before and after each turn (without touching your real index or stash). `/undo` rolls back files and timeline turns together and restores the prompt into the composer.
 - **Context compaction**: Run `/compact` manually or let background pre-compaction build a checkpoint once context crosses 75%, keeping the most recent ~15k tokens verbatim.
-- **Zero-key web search and MCP**: 3-engine free web router (Brave HTML, DuckDuckGo, Bing RSS) with cooldown failover, optional Desktop `net.fetch`/SPA bridge, and canonical MCP CRUD with live reload.
+- **Zero-key web search and MCP**: 3-engine free web router (Brave HTML, DuckDuckGo, Bing RSS) with cooldown failover, auto `/llms.txt` docs probes, structured fast-paths (`arXiv`, `PyPI`, `Stack Exchange`, MDN, npm, crates.io, GitHub code search via `gh`), optional Desktop `net.fetch`/SPA bridge, and canonical MCP CRUD with live reload.
+- **Hooks and `hashline` editing**: Declarative `.batten/hooks.toml` (`pre_tool`, `post_edit`, `turn_end`, `goal_gate`) with one-time SHA-256 project trust, plus `hashline` edit anchors enabled automatically for local and small models (`editFormat: "auto"`).
+- **Remote LAN / Tailscale pairing and interactive shell**: Opt-in `batten up --lan` with 2-minute single-use QR pairing codes, plus a resizable interactive terminal drawer over WebSocket.
 - **Desktop ergonomics**: Custom frameless Electron shell with live zoom (`Ctrl+`/`Ctrl-`), panel resize-to-collapse, `Prevent sleep while turns run` (`powerSaveBlocker`), cached provider quotas, and inline 2-option Fork (`Current Folder` or `New Git Worktree`).
 
 ## Workspace layout

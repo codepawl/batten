@@ -10,7 +10,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -52,6 +52,7 @@ import {
   getWebSearchConfiguredKeys,
   GUARD_RULE_CATALOG,
   importExternalMcpServers,
+  inspectProjectHooks,
   inspectProviderStatus,
   listAvailableShells,
   listBattenPlaybooks,
@@ -73,12 +74,14 @@ import {
   restoreTurnSnapshot,
   revertDiffHunk,
   runCrossVendorCritic,
+  runLifecycleHooks,
   runReplayFork,
   runVerifiedGoal,
   runVerifyGate,
   saveSecretEnvKey,
   saveUserProviderProfile,
   setCanonicalMcpServerEnabled,
+  setProjectHooksTrust,
   shouldTriggerBackgroundCompaction,
   SqliteSessionStore,
   suggestCommitMessage,
@@ -128,6 +131,7 @@ import {
   isAllowedOrigin,
   loadOrCreateDaemonToken,
 } from "./auth";
+import { PtySessionManager } from "./pty-manager";
 import { GuardClient } from "./guard-client";
 
 const CreateThreadBodySchema = z.object({
@@ -176,6 +180,19 @@ const PatchSettingsBodySchema = z.object({
   escalationModel: z.string().min(1).nullable().optional(),
   webSearchProvider: WebSearchProviderSchema.optional(),
   searxngUrl: z.string().min(1).nullable().optional(),
+  autoCompactEnabled: z.boolean().optional(),
+  compactThresholdRatio: z.number().min(0.4).max(0.95).optional(),
+  compactionModel: z.string().min(1).nullable().optional(),
+  preventSleepWhileRunning: z.boolean().optional(),
+});
+
+const PairCodeBodySchema = z.object({
+  code: z.string().min(4).max(16),
+});
+
+const ProjectHooksTrustBodySchema = z.object({
+  cwd: z.string().min(1),
+  trusted: z.boolean(),
 });
 
 const UndoBodySchema = z.object({
@@ -403,6 +420,7 @@ export interface DaemonOptions {
   providerDirectories?: string[];
   guardBinaryPath?: string;
   allowedOrigins?: string[];
+  allowLanOrigins?: boolean;
   token?: string;
   databasePath?: string;
   disabledGuardRules?: string[];
@@ -1871,6 +1889,28 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       onBeforeFileMutate: (threadId, filePath) => {
         workspaceManager.captureFileSnapshot(threadId, filePath);
       },
+      onBeforeToolHook: async (workingDirectory, toolName, args) => {
+        const result = await runLifecycleHooks(
+          workingDirectory,
+          "pre_tool",
+          { toolName, arguments: args },
+          { dataDirectory, targetLabel: toolName, env: resolveEffectiveEnv() },
+        );
+        return {
+          allowed: result.allowed,
+          denyMessage: result.denyMessage,
+          extraContext: result.extraContext,
+        };
+      },
+      onPostEditHook: async (workingDirectory, filePath) => {
+        const result = await runLifecycleHooks(
+          workingDirectory,
+          "post_edit",
+          { filePath },
+          { dataDirectory, targetLabel: filePath, env: resolveEffectiveEnv() },
+        );
+        return { extraContext: result.extraContext };
+      },
       askUser: async (request: AskUserRequest, signal: AbortSignal) => {
         if (activeGoalControllers.has(request.threadId)) {
           return "Proceed with your best reasonable assumption during unattended /goal execution.";
@@ -1934,7 +1974,30 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   >();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
   const activeTerminals = new Map<string, ActiveTerminalProcess>();
+  const ptyManager = new PtySessionManager();
   const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
+  const allowLanOrigins = Boolean(options.allowLanOrigins);
+
+  const detectLanUrls = (port: number): string[] => {
+    const urls: string[] = [];
+    const interfaces = networkInterfaces();
+    for (const entries of Object.values(interfaces)) {
+      if (!entries) {
+        continue;
+      }
+      for (const info of entries) {
+        if (info.family === "IPv4" && !info.internal) {
+          urls.push(`http://${info.address}:${port}`);
+        }
+      }
+    }
+    urls.sort((left, right) => {
+      const leftTailscale = left.includes("://100.") ? 0 : 1;
+      const rightTailscale = right.includes("://100.") ? 0 : 1;
+      return leftTailscale - rightTailscale;
+    });
+    return urls;
+  };
 
   const wsBatchMs = Math.max(0, options.wsBatchMs ?? 16);
   const instanceIdleTimeoutMs = Math.max(
@@ -2188,7 +2251,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const originHeader = request.headers.get("origin");
       const requestOrigin = requestUrl.origin;
 
-      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort, requestOrigin)) {
+      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort, requestOrigin, allowLanOrigins)) {
         return jsonResponse({ error: "origin_not_allowed" }, 403);
       }
 
@@ -2260,6 +2323,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         );
       }
 
+      if (pathname === "/api/auth/pair" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, PairCodeBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        if (!auth.consumePairingCode(bodyResult.data.code)) {
+          return reply({ error: "invalid_or_expired_pairing_code" }, 401);
+        }
+        const session = auth.createSession();
+        return reply(
+          { ok: true },
+          200,
+          { "set-cookie": session.cookieHeader },
+        );
+      }
+
       if (pathname === "/ws" && request.method === "GET") {
         const ticket = requestUrl.searchParams.get("ticket");
         if (!auth.consumeWsTicket(ticket)) {
@@ -2280,6 +2359,49 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       if (pathname === "/api/auth/ws-ticket" && request.method === "POST") {
         return reply(auth.issueWsTicket());
+      }
+
+      if (pathname === "/api/network/status" && request.method === "GET") {
+        return reply({
+          bindHost: hostname,
+          port: activePort,
+          lanEnabled: allowLanOrigins || hostname === "0.0.0.0",
+          urls: detectLanUrls(activePort),
+        });
+      }
+
+      if (pathname === "/api/auth/pairing-code" && request.method === "POST") {
+        const createdCode = auth.createPairingCode();
+        const urls = detectLanUrls(activePort).map(
+          (base) => `${base}/?pair=${encodeURIComponent(createdCode.code)}`,
+        );
+        return reply({
+          code: createdCode.code,
+          expiresAt: createdCode.expiresAt,
+          urls,
+        });
+      }
+
+      if (pathname === "/api/projects/hooks" && request.method === "GET") {
+        const cwdParam = requestUrl.searchParams.get("cwd")?.trim() ?? "";
+        if (!cwdParam) {
+          return reply({ error: "missing_cwd" }, 400);
+        }
+        const status = inspectProjectHooks(resolve(cwdParam), { dataDirectory });
+        return reply(status);
+      }
+
+      if (pathname === "/api/projects/hooks/trust" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, ProjectHooksTrustBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const status = setProjectHooksTrust(
+          resolve(bodyResult.data.cwd),
+          bodyResult.data.trusted,
+          { dataDirectory },
+        );
+        return reply(status);
       }
 
       if (pathname === "/api/debug/metrics" && request.method === "GET") {
@@ -5194,6 +5316,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             );
             activeTurns.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
+            void runLifecycleHooks(
+              thread.workingDirectory,
+              "turn_end",
+              { threadId, branchId, status: finalStatus, mutatedFilesInTurn },
+              { dataDirectory, env: resolveEffectiveEnv() },
+            ).catch(() => {});
             if (
               finalStatus === "completed" &&
               currentSettings.autoCompactEnabled &&
@@ -5752,6 +5880,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   output: "Cancelled by user.",
                 };
               }
+              const gateHook = await runLifecycleHooks(
+                dir,
+                "goal_gate",
+                { goal: goalText, threadId },
+                { dataDirectory, env: resolveEffectiveEnv() },
+              );
+              if (!gateHook.allowed) {
+                return {
+                  passed: false,
+                  exitCode: 1,
+                  passedCount: 0,
+                  failedCount: 1,
+                  output: gateHook.denyMessage ?? "Blocked by goal_gate hook.",
+                };
+              }
               const report = await runVerifyGate({
                 workingDirectory: dir,
                 traceBus,
@@ -5952,6 +6095,45 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             : new TextDecoder().decode(rawMessage);
         if (text === "ping") {
           socket.send(JSON.stringify({ type: "pong" }));
+          return;
+        }
+        if (text.startsWith("{")) {
+          try {
+            const frame = JSON.parse(text) as Record<string, unknown>;
+            const frameType = String(frame["type"] ?? "");
+            if (frameType === "terminal_pty_open") {
+              const threadId = String(frame["threadId"] ?? "general");
+              const thread = store.getThread(threadId);
+              const cwd = thread?.workingDirectory ?? defaultScratchDirectory;
+              const record = ptyManager.open(threadId, {
+                cwd,
+                cols: typeof frame["cols"] === "number" ? frame["cols"] : 100,
+                rows: typeof frame["rows"] === "number" ? frame["rows"] : 28,
+                env: resolveEffectiveEnv(),
+                onData: (chunk) => {
+                  broadcast({ type: "terminal_pty_data", threadId, ptyId: record.ptyId, chunk });
+                },
+                onExit: (exitCode) => {
+                  broadcast({ type: "terminal_pty_exit", threadId, ptyId: record.ptyId, exitCode });
+                },
+              });
+              socket.send(JSON.stringify({ type: "terminal_pty_opened", ...record }));
+            } else if (frameType === "terminal_pty_input") {
+              ptyManager.write(String(frame["ptyId"] ?? ""), String(frame["data"] ?? ""));
+            } else if (frameType === "terminal_pty_interrupt") {
+              ptyManager.sendInterrupt(String(frame["ptyId"] ?? ""));
+            } else if (frameType === "terminal_pty_resize") {
+              ptyManager.resize(
+                String(frame["ptyId"] ?? ""),
+                Number(frame["cols"] ?? 100),
+                Number(frame["rows"] ?? 28),
+              );
+            } else if (frameType === "terminal_pty_close") {
+              ptyManager.close(String(frame["ptyId"] ?? ""));
+            }
+          } catch {
+            // Ignore malformed client WS frame.
+          }
         }
       },
       close(socket) {
@@ -5999,6 +6181,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
     }
     activeTerminals.clear();
+    ptyManager.disposeAll();
     for (const socket of connectedSockets) {
       socket.close();
     }

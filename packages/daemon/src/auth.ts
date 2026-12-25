@@ -15,6 +15,33 @@ import { dirname } from "node:path";
 export const SESSION_COOKIE_NAME = "batten_session";
 const SESSION_TTL_MILLISECONDS = 30 * 24 * 60 * 60 * 1000;
 const WS_TICKET_TTL_MILLISECONDS = 30 * 1000;
+const PAIRING_CODE_TTL_MILLISECONDS = 2 * 60 * 1000;
+
+export function isPrivateOrTailscaleHost(hostname: string): boolean {
+  const cleaned = hostname.trim().replace(/^\[|\]$/g, "");
+  if (cleaned === "127.0.0.1" || cleaned === "localhost" || cleaned === "::1") {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(cleaned);
+  if (!ipv4Match) {
+    return false;
+  }
+  const first = Number(ipv4Match[1]);
+  const second = Number(ipv4Match[2]);
+  if (first === 10) {
+    return true;
+  }
+  if (first === 172 && second >= 16 && second <= 31) {
+    return true;
+  }
+  if (first === 192 && second === 168) {
+    return true;
+  }
+  if (first === 100 && second >= 64 && second <= 127) {
+    return true;
+  }
+  return false;
+}
 
 function digestValue(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
@@ -63,6 +90,7 @@ export function isAllowedOrigin(
   explicitAllowedOrigins: string[],
   boundPort: number,
   requestOrigin?: string | null,
+  allowLanOrigins = false,
 ): boolean {
   if (!originHeader) {
     return true;
@@ -82,7 +110,9 @@ export function isAllowedOrigin(
       parsedUrl.hostname === "127.0.0.1" ||
       parsedUrl.hostname === "localhost" ||
       parsedUrl.hostname === "[::1]";
-    if (!isLoopbackHost) {
+    const isAllowedHost =
+      isLoopbackHost || (allowLanOrigins && isPrivateOrTailscaleHost(parsedUrl.hostname));
+    if (!isAllowedHost) {
       return false;
     }
     const effectivePort =
@@ -101,6 +131,7 @@ export class DaemonAuthManager {
   private readonly masterToken: string;
   private readonly sessionSigningKey: Buffer;
   private readonly wsTickets = new Map<string, number>();
+  private readonly pairingCodes = new Map<string, number>();
 
   constructor(masterToken: string) {
     this.masterToken = masterToken;
@@ -172,6 +203,34 @@ export class DaemonAuthManager {
     return constantTimeEqual(signature, expectedSignature);
   }
 
+  createPairingCode(): { code: string; expiresAt: string } {
+    this.pruneExpired();
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const entropy = randomBytes(8);
+    let code = "";
+    for (let index = 0; index < 8; index += 1) {
+      code += alphabet[entropy[index]! % alphabet.length];
+    }
+    const expiresAtMs = Date.now() + PAIRING_CODE_TTL_MILLISECONDS;
+    this.pairingCodes.set(code, expiresAtMs);
+    return { code, expiresAt: new Date(expiresAtMs).toISOString() };
+  }
+
+  consumePairingCode(candidate: string | null): boolean {
+    this.pruneExpired();
+    if (!candidate) {
+      return false;
+    }
+    const normalized = candidate.trim().toUpperCase();
+    const expiresAt = this.pairingCodes.get(normalized);
+    if (expiresAt === undefined || Date.now() > expiresAt) {
+      this.pairingCodes.delete(normalized);
+      return false;
+    }
+    this.pairingCodes.delete(normalized);
+    return true;
+  }
+
   issueWsTicket(): { ticket: string; expiresInMs: number } {
     this.pruneExpired();
     const ticket = randomBytes(24).toString("hex");
@@ -197,6 +256,11 @@ export class DaemonAuthManager {
     for (const [ticket, expiresAt] of this.wsTickets) {
       if (expiresAt <= now) {
         this.wsTickets.delete(ticket);
+      }
+    }
+    for (const [code, expiresAt] of this.pairingCodes) {
+      if (expiresAt <= now) {
+        this.pairingCodes.delete(code);
       }
     }
   }

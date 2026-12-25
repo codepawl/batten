@@ -14,6 +14,7 @@ import {
 import {
   clampEffortToSupported,
   ReasoningEffortSchema,
+  resolveEffectiveEditFormat,
   resolveModelSupportedEfforts,
   type ApprovalDecision,
   type ApprovalRequest,
@@ -108,6 +109,15 @@ export interface NativeLlmDriverOptions {
   getShellPrefix?: () => string[];
   getEnv?: () => Record<string, string>;
   onBeforeFileMutate?: (threadId: string, filePath: string) => void;
+  onBeforeToolHook?: (
+    workingDirectory: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ allowed: boolean; denyMessage?: string; extraContext?: string[] }>;
+  onPostEditHook?: (
+    workingDirectory: string,
+    filePath: string,
+  ) => Promise<{ extraContext?: string[] }>;
   maxToolSteps?: number;
   fetchImpl?: FetchLike;
   transport?: NativeLlmTransport;
@@ -139,6 +149,8 @@ interface BackgroundBashJob {
   done: boolean;
   startedAtMs: number;
 }
+
+import { applyHashlineEdit, formatWithHashlines } from "./hashline-edit";
 
 const MAX_READ_BYTES = 50 * 1024;
 const MAX_READ_LINES = 2_000;
@@ -226,15 +238,19 @@ const CORE_TOOLS: NativeToolDefinition[] = [
   },
   {
     name: "edit",
-    description: "Replace an exact text snippet inside an existing file (search-replace).",
+    description:
+      "Replace text in an existing file. Pass target/replacement for search-replace, or startHash/endHash/replacement (with optional operation replace|insert_after|delete) in hashline mode.",
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string", description: "Target file path." },
-        target: { type: "string", description: "Exact existing text to replace." },
+        target: { type: "string", description: "Exact existing text to replace (search-replace mode)." },
         replacement: { type: "string", description: "Replacement text." },
+        startHash: { type: "string", description: "Line hash anchor such as '12#a9f1' (hashline mode)." },
+        endHash: { type: "string", description: "Optional inclusive ending line hash anchor (hashline mode)." },
+        operation: { type: "string", enum: ["replace", "insert_after", "delete"], description: "Hashline edit operation (default replace)." },
       },
-      required: ["path", "target", "replacement"],
+      required: ["path"],
     },
   },
   {
@@ -1114,6 +1130,8 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly getShellPrefix?: () => string[];
   private readonly getEnv?: () => Record<string, string>;
   private readonly onBeforeFileMutate?: (threadId: string, filePath: string) => void;
+  private readonly onBeforeToolHook?: NativeLlmDriverOptions["onBeforeToolHook"];
+  private readonly onPostEditHook?: NativeLlmDriverOptions["onPostEditHook"];
   private readonly maxToolSteps: number;
   private readonly mcpToolCatalog: NativeMcpToolCatalogEntry[];
   private readonly hasMcpServers?: () => boolean;
@@ -1160,6 +1178,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.getShellPrefix = options.getShellPrefix;
     this.getEnv = options.getEnv;
     this.onBeforeFileMutate = options.onBeforeFileMutate;
+    this.onBeforeToolHook = options.onBeforeToolHook;
+    this.onPostEditHook = options.onPostEditHook;
     this.maxToolSteps = Math.max(1, options.maxToolSteps ?? DEFAULT_MAX_TOOL_STEPS);
     this.mcpToolCatalog = options.mcpToolCatalog ?? [];
     this.hasMcpServers = options.hasMcpServers;
@@ -1319,6 +1339,21 @@ export class NativeLlmInstance implements RuntimeInstance {
             summary: decision.note ?? evaluated.reason,
           };
         }
+      }
+    }
+
+    if (this.onBeforeToolHook) {
+      const hookCheck = await this.onBeforeToolHook(
+        input.workingDirectory,
+        call.name,
+        call.arguments,
+      );
+      if (!hookCheck.allowed) {
+        return {
+          status: "blocked",
+          content: hookCheck.denyMessage ?? `Blocked by pre_tool hook for '${call.name}'.`,
+          summary: `hook denied ${call.name}`,
+        };
       }
     }
 
@@ -1648,7 +1683,10 @@ export class NativeLlmInstance implements RuntimeInstance {
           ? Math.min(lines.length, Math.trunc(call.arguments["endLine"]))
           : lines.length;
       const slice = lines.slice(start - 1, end).join("\n");
-      const capped = capLinesAndBytes(slice, MAX_READ_LINES, MAX_READ_BYTES);
+      const effectiveFormat = resolveEffectiveEditFormat(this.profile, input.model ?? this.profile.defaultModel);
+      const formattedSlice =
+        effectiveFormat === "hashline" ? formatWithHashlines(slice, start) : slice;
+      const capped = capLinesAndBytes(formattedSlice, MAX_READ_LINES, MAX_READ_BYTES);
       return { status: "ok", content: capped, summary: `read ${rawPath}` };
     }
 
@@ -1689,18 +1727,45 @@ export class NativeLlmInstance implements RuntimeInstance {
     }
 
     if (call.name === "edit") {
+      const startHash = typeof call.arguments["startHash"] === "string" ? call.arguments["startHash"].trim() : "";
       const target = typeof call.arguments["target"] === "string" ? call.arguments["target"] : "";
       const replacement =
         typeof call.arguments["replacement"] === "string" ? call.arguments["replacement"] : "";
-      if (!resolvedPath || !existsSync(resolvedPath) || target.length === 0) {
-        return { status: "error", content: "Invalid path or empty target", summary: "invalid_args" };
+      if (!resolvedPath || !existsSync(resolvedPath)) {
+        return { status: "error", content: `File not found: ${rawPath}`, summary: "file_not_found" };
       }
       const before = readFileSync(resolvedPath, "utf8");
-      if (!before.includes(target)) {
-        return { status: "error", content: `Target text not found in ${rawPath}`, summary: "target_not_found" };
+      let after: string;
+      if (startHash.length > 0) {
+        const endHash = typeof call.arguments["endHash"] === "string" ? call.arguments["endHash"] : undefined;
+        const operation =
+          call.arguments["operation"] === "insert_after" || call.arguments["operation"] === "delete"
+            ? call.arguments["operation"]
+            : "replace";
+        const hashlineOutcome = applyHashlineEdit(before, {
+          startHash,
+          endHash,
+          replacement,
+          operation,
+        });
+        if (!hashlineOutcome.ok) {
+          return {
+            status: "error",
+            content: hashlineOutcome.error ?? "Hashline edit failed.",
+            summary: "hashline_mismatch",
+          };
+        }
+        after = hashlineOutcome.content;
+      } else {
+        if (target.length === 0) {
+          return { status: "error", content: "Invalid path or empty target/startHash", summary: "invalid_args" };
+        }
+        if (!before.includes(target)) {
+          return { status: "error", content: `Target text not found in ${rawPath}`, summary: "target_not_found" };
+        }
+        after = before.replace(target, replacement);
       }
       this.onBeforeFileMutate?.(input.threadId, resolvedPath);
-      const after = before.replace(target, replacement);
       writeFileSync(resolvedPath, after, "utf8");
       const diff = computeSimpleDiff(before, after);
       onEvent({
@@ -1721,10 +1786,17 @@ export class NativeLlmInstance implements RuntimeInstance {
             this.getEnv ? this.getEnv() : undefined,
           )
         : null;
+      const hookResult = this.onPostEditHook
+        ? await this.onPostEditHook(input.workingDirectory, resolvedPath)
+        : null;
       const diagnosticSuffix = diagnostics ? `\n[Post-edit diagnostics]\n${diagnostics}` : "";
+      const hookSuffix =
+        hookResult?.extraContext && hookResult.extraContext.length > 0
+          ? `\n[post_edit hook]\n${hookResult.extraContext.join("\n")}`
+          : "";
       return {
         status: "ok",
-        content: `Edited ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}`,
+        content: `Edited ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}${hookSuffix}`,
         summary: `edited ${rawPath}`,
       };
     }

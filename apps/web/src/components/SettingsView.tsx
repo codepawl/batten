@@ -9,10 +9,12 @@ import {
 import { createEffect, createMemo, createRoot, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import {
   cancelSafetyJudgeDownload,
+  createPairingCode,
   deleteMcpServer,
   deleteSafetyJudgeModel,
   downloadSafetyJudgeModel,
   fetchEnvironments,
+  fetchNetworkStatus,
   fetchPermissionRules,
   fetchSafetyJudgeStatus,
   fetchWebSearchStatus,
@@ -26,8 +28,11 @@ import {
   testProvider,
   testSafetyJudge,
   upsertMcpServer,
+  type NetworkStatusResponse,
+  type PairingCodeResponse,
   type WebSearchStatusResponse,
 } from "../lib/api";
+import { generateQrMatrix } from "../lib/qr-svg";
 import {
   AGENT_SOUND_PRESETS,
   playAgentSound,
@@ -492,6 +497,29 @@ export function SettingsView() {
   const [editingProviderName, setEditingProviderName] = createSignal<string>("");
   const [formName, setFormName] = createSignal(TEMPLATE_PRESETS.local.defaultName);
   const [formModel, setFormModel] = createSignal(TEMPLATE_PRESETS.local.defaultModel);
+  const [formEditFormat, setFormEditFormat] = createSignal<"auto" | "search_replace" | "hashline">("auto");
+  const [networkStatus, setNetworkStatus] = createSignal<NetworkStatusResponse | null>(null);
+  const [pairingInfo, setPairingInfo] = createSignal<PairingCodeResponse | null>(null);
+  const [generatingPair, setGeneratingPair] = createSignal(false);
+
+  const pairingQrPath = createMemo(() => {
+    const firstUrl = pairingInfo()?.urls[0];
+    if (!firstUrl) {
+      return null;
+    }
+    const matrix = generateQrMatrix(firstUrl);
+    const size = matrix.length;
+    const margin = 2;
+    const paths: string[] = [];
+    for (let row = 0; row < size; row += 1) {
+      for (let col = 0; col < size; col += 1) {
+        if (matrix[row]![col]) {
+          paths.push(`M${col + margin},${row + margin}h1v1h-1z`);
+        }
+      }
+    }
+    return { viewSize: size + margin * 2, d: paths.join(""), url: firstUrl };
+  });
   const [formTarget, setFormTarget] = createSignal(TEMPLATE_PRESETS.local.defaultTarget);
   const [formApiKeyEnv, setFormApiKeyEnv] = createSignal("");
   const [formApiKeySecret, setFormApiKeySecret] = createSignal("");
@@ -670,6 +698,7 @@ export function SettingsView() {
           apiKeyEnv: cleanApiKeyEnv || undefined,
           envKeys: cleanApiKeyEnv ? [cleanApiKeyEnv] : [],
           defaultModel: cleanModel,
+          editFormat: formEditFormat(),
           models: mergedModels,
           supportedEfforts: existing?.supportedEfforts ?? ["low", "medium", "high", "max"],
           capabilities: existing?.capabilities,
@@ -806,6 +835,7 @@ export function SettingsView() {
     setEditingProfileSnapshot(profile);
     setFormName(readableName);
     setFormModel(profile.defaultModel);
+    setFormEditFormat(profile.editFormat ?? "auto");
     setFormApiKeyEnv(profile.apiKeyEnv ?? profile.envKeys[0] ?? "");
     setFormApiKeySecret("");
     setFormPlatformKeySecret("");
@@ -3133,6 +3163,77 @@ export function SettingsView() {
             </SettingsRow>
           </SettingsSection>
 
+          <SettingsSection title="Remote access">
+            <SettingsRow
+              title="LAN / Tailscale QR pairing"
+              description="Start with batten up --lan to accept devices on your private LAN or Tailscale network using 2-minute single-use pairing codes."
+            >
+              <button
+                type="button"
+                disabled={generatingPair()}
+                onClick={() => {
+                  setGeneratingPair(true);
+                  void Promise.all([fetchNetworkStatus(), createPairingCode()])
+                    .then(([status, codeInfo]) => {
+                      setNetworkStatus(status);
+                      setPairingInfo(codeInfo);
+                    })
+                    .catch(() => battenStore.showToast("Failed to generate pairing QR"))
+                    .finally(() => setGeneratingPair(false));
+                }}
+                class="h-8 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shrink-0"
+              >
+                {generatingPair() ? "Generating..." : "Generate pairing QR"}
+              </button>
+            </SettingsRow>
+            <Show when={pairingInfo()}>
+              {(info) => (
+                <div class="rounded-card border border-line bg-surface-2/40 p-3 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                  <Show when={pairingQrPath()}>
+                    {(qr) => (
+                      <svg
+                        viewBox={`0 0 ${qr().viewSize} ${qr().viewSize}`}
+                        width="136"
+                        height="136"
+                        shape-rendering="crispEdges"
+                        aria-label="LAN pairing QR code"
+                        class="rounded-control bg-white p-1 shrink-0 border border-line"
+                      >
+                        <rect width={qr().viewSize} height={qr().viewSize} fill="#ffffff" />
+                        <path d={qr().d} fill="#111114" />
+                      </svg>
+                    )}
+                  </Show>
+                  <div class="flex flex-col gap-1.5 min-w-0 flex-1">
+                    <div class="font-mono text-[14px] font-semibold text-fg tracking-wider">
+                      {info().code}
+                    </div>
+                    <div class="text-[11.5px] text-muted">
+                      Expires {new Date(info().expiresAt).toLocaleTimeString()}. Single-use code.
+                      {networkStatus()?.lanEnabled
+                        ? ""
+                        : " Restart daemon with batten up --lan for phone/Tailscale access."}
+                    </div>
+                    <Show when={info().urls[0]}>
+                      {(firstUrl) => (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(firstUrl());
+                            battenStore.showToast("Copied pairing URL");
+                          }}
+                          class="self-start rounded-pill bg-surface border border-line hover:bg-surface-2 px-2.5 py-1 text-[11.5px] font-mono text-fg truncate max-w-full"
+                        >
+                          {firstUrl()}
+                        </button>
+                      )}
+                    </Show>
+                  </div>
+                </div>
+              )}
+            </Show>
+          </SettingsSection>
+
           <SettingsSection title="Workspace">
             <SettingsRow
               title="Folder for general chats"
@@ -4571,6 +4672,26 @@ export function SettingsView() {
               <p class="text-[11.5px] text-subtle">
                 Create keys in os.openmathmodel.org -&gt; Settings -&gt; API keys. Keys stay local in ~/.batten/secrets.env.
               </p>
+            </div>
+          </Show>
+          <Show when={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"}>
+            <div class="sm:col-span-2 flex items-center justify-between gap-3 pt-1">
+              <div class="flex flex-col gap-0.5">
+                <span class="text-[12px] font-medium text-muted">Edit format</span>
+                <span class="text-[11px] text-subtle">
+                  Auto enables hashline anchors for local/small models (swage, ollama, llamacpp).
+                </span>
+              </div>
+              <SelectControl
+                ariaLabel="Edit format"
+                value={formEditFormat()}
+                onChange={(value) => setFormEditFormat(value as "auto" | "search_replace" | "hashline")}
+                options={[
+                  { value: "auto", label: "Auto" },
+                  { value: "search_replace", label: "Search & Replace" },
+                  { value: "hashline", label: "Hashline" },
+                ]}
+              />
             </div>
           </Show>
         </div>

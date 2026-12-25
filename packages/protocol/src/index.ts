@@ -112,6 +112,9 @@ export function clampEffortToSupported(
   return best;
 }
 
+export const EditFormatSchema = z.enum(["search_replace", "hashline", "auto"]);
+export type EditFormat = z.infer<typeof EditFormatSchema>;
+
 export const ExecutionModeSchema = z.enum([
   "auto",
   "plan",
@@ -149,6 +152,7 @@ export const RuntimeProfileSchema = z
     supportedEfforts: z.array(ReasoningEffortSchema).default([]),
     defaultEffort: ReasoningEffortSchema.optional(),
     defaultMode: ExecutionModeSchema.default("auto"),
+    editFormat: EditFormatSchema.optional(),
     enabled: z.boolean().default(true),
     capabilities: RuntimeCapabilitiesSchema.default({}),
   })
@@ -173,6 +177,26 @@ export const RuntimeProfileSchema = z
   });
 
 export type RuntimeProfile = z.infer<typeof RuntimeProfileSchema>;
+
+const LOCAL_SMALL_PROFILE_PATTERN = /\b(?:swage|ollama|llamacpp|llama\.cpp|lmstudio|vllm|glimmer|qwen.*(?:0\.5|1\.5|3b|4b|7b|8b))\b/i;
+
+export function resolveEffectiveEditFormat(
+  profile: Pick<RuntimeProfile, "id" | "label" | "baseUrl" | "editFormat">,
+  model?: string | null,
+): "search_replace" | "hashline" {
+  const configured = profile.editFormat ?? "auto";
+  if (configured === "hashline" || configured === "search_replace") {
+    return configured;
+  }
+  const probe = `${profile.id} ${profile.label} ${profile.baseUrl ?? ""} ${model ?? ""}`;
+  if (
+    LOCAL_SMALL_PROFILE_PATTERN.test(probe) ||
+    /(?:^|\/\/)(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(profile.baseUrl ?? "")
+  ) {
+    return "hashline";
+  }
+  return "search_replace";
+}
 
 export const ApprovalRiskSchema = z.enum([
   "reversible",

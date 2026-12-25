@@ -87,6 +87,62 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   return parsed as T;
 }
 
+export interface NetworkStatusResponse {
+  bindHost: string;
+  port: number;
+  lanEnabled: boolean;
+  urls: string[];
+}
+
+export interface PairingCodeResponse {
+  code: string;
+  expiresAt: string;
+  urls: string[];
+}
+
+export interface ProjectHooksStatusResponse {
+  projectPath: string;
+  projectExists: boolean;
+  projectHash: string | null;
+  projectTrusted: boolean;
+  projectHooks: Array<{ name: string; event: string; command: string[]; matcher?: string; timeoutMs?: number }>;
+  globalHooks: Array<{ name: string; event: string; command: string[]; matcher?: string; timeoutMs?: number }>;
+}
+
+export function fetchNetworkStatus(): Promise<NetworkStatusResponse> {
+  return requestJson<NetworkStatusResponse>("/api/network/status");
+}
+
+export function createPairingCode(): Promise<PairingCodeResponse> {
+  return requestJson<PairingCodeResponse>("/api/auth/pairing-code", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function exchangePairingCode(code: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/api/auth/pair", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export function fetchProjectHooks(cwd: string): Promise<ProjectHooksStatusResponse> {
+  return requestJson<ProjectHooksStatusResponse>(
+    `/api/projects/hooks?cwd=${encodeURIComponent(cwd)}`,
+  );
+}
+
+export function setProjectHooksTrustApi(
+  cwd: string,
+  trusted: boolean,
+): Promise<ProjectHooksStatusResponse> {
+  return requestJson<ProjectHooksStatusResponse>("/api/projects/hooks/trust", {
+    method: "POST",
+    body: JSON.stringify({ cwd, trusted }),
+  });
+}
+
 export function fetchGitShipStatus(threadId: string): Promise<GitShipStatusResponse> {
   return requestJson<GitShipStatusResponse>(
     `/api/threads/${encodeURIComponent(threadId)}/git/status`,

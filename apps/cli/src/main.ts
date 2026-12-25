@@ -74,7 +74,7 @@ function printHelp(): void {
 
 Usage:
   batten doctor [--json]
-  batten up [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten] [--static-dir <dir>] [--no-open]
+  batten up [--port 4710] [--bind 127.0.0.1] [--lan] [--data-dir ~/.batten] [--static-dir <dir>] [--no-open]
   batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
   batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
   batten threads [--db <path>]
@@ -626,7 +626,8 @@ async function main(): Promise<void> {
 
   if (command === "up") {
     const port = Number(readFlagValue(args, "--port") ?? "4710");
-    const bindHost = readFlagValue(args, "--bind") ?? "127.0.0.1";
+    const lanMode = args.includes("--lan");
+    const bindHost = readFlagValue(args, "--bind") ?? (lanMode ? "0.0.0.0" : "127.0.0.1");
     const dataDirectory = readFlagValue(args, "--data-dir") ?? join(homedir(), ".batten");
     const noOpen = args.includes("--no-open");
     const explicitStaticDir = readFlagValue(args, "--static-dir");
@@ -636,6 +637,7 @@ async function main(): Promise<void> {
     const daemon = startBattenDaemon({
       port: Number.isFinite(port) && port > 0 ? port : 4710,
       hostname: bindHost,
+      allowLanOrigins: lanMode,
       dataDirectory,
       staticDir: webDistDir,
     });
@@ -643,6 +645,9 @@ async function main(): Promise<void> {
     const bootstrapUrl = `http://${displayHost}:${daemon.port}/#token=${daemon.token}`;
     console.log(`batten web UI: ${bootstrapUrl}`);
     console.log(`batten daemon: ${daemon.url}`);
+    if (lanMode) {
+      console.log("LAN/Tailscale pairing enabled. Open Settings > Remote access to generate a 2-minute QR pairing code.");
+    }
     if (!noOpen) {
       if (process.platform === "win32") {
         Bun.spawn(["cmd.exe", "/c", "start", "", bootstrapUrl], {

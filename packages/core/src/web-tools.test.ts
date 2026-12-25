@@ -505,4 +505,90 @@ describe("web-tools", () => {
     expect(forbidden.ok).toBe(false);
     expect(forbidden.suggestedCapabilities).toEqual(["browser_connector"]);
   });
+
+  test("probes /llms.txt on doc roots and supports arxiv, pypi, and stackoverflow fast-paths", async () => {
+    const llmsResult = await executeWebFetch(
+      { url: "https://docs.example.org/" },
+      {
+        lookupFn: async () => ["93.184.216.34"],
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/llms.txt")) {
+            return new Response("# Example Docs\n\nComplete markdown reference for Example Docs API.", {
+              status: 200,
+              headers: { "content-type": "text/plain" },
+            });
+          }
+          return new Response("<html><body>fallback</body></html>", { status: 200 });
+        },
+      },
+    );
+    expect(llmsResult.ok).toBe(true);
+    expect(llmsResult.content).toContain("Example Docs");
+    expect(llmsResult.content).toContain("/llms.txt");
+
+    const arxivResult = await executeWebSearch(
+      { query: "site:arxiv.org transformer" },
+      {
+        provider: "auto",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () =>
+          new Response(
+            "<feed><entry><id>http://arxiv.org/abs/2401.00001</id><title>Attention Paper</title><summary>Fast summary.</summary></entry></feed>",
+            { status: 200 },
+          ),
+      },
+    );
+    expect(arxivResult.ok).toBe(true);
+    expect(arxivResult.provider).toBe("arxiv");
+    expect(arxivResult.results[0]?.title).toBe("Attention Paper");
+
+    const pypiResult = await executeWebSearch(
+      { query: "site:pypi.org ruff" },
+      {
+        provider: "auto",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              info: {
+                name: "ruff",
+                version: "0.9.0",
+                summary: "An extremely fast Python linter.",
+                project_url: "https://pypi.org/project/ruff/",
+              },
+            }),
+            { status: 200 },
+          ),
+      },
+    );
+    expect(pypiResult.ok).toBe(true);
+    expect(pypiResult.provider).toBe("pypi");
+    expect(pypiResult.results[0]?.title).toContain("ruff");
+
+    const soResult = await executeWebSearch(
+      { query: "site:stackoverflow.com bun sqlite wal" },
+      {
+        provider: "auto",
+        minEngineIntervalMs: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  title: "Enable WAL in Bun SQLite",
+                  link: "https://stackoverflow.com/questions/123",
+                  score: 42,
+                  answer_count: 2,
+                  is_answered: true,
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+      },
+    );
+    expect(soResult.ok).toBe(true);
+    expect(soResult.provider).toBe("stackexchange");
+    expect(soResult.results[0]?.title).toContain("WAL");
+  });
 });

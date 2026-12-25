@@ -3194,4 +3194,86 @@ for (const entry of events) {
       rmSync(dataDirectory, { recursive: true, force: true });
     }
   });
+
+  test("supports LAN single-use pairing code auth and project hooks trust endpoints", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-phase3-"));
+    const dataDirectory = mkdtempSync(join(tmpdir(), "batten-phase3-data-"));
+    mkdirSync(join(tempDirectory, ".batten"), { recursive: true });
+    writeFileSync(
+      join(tempDirectory, ".batten", "hooks.toml"),
+      '[[hooks]]\nname = "noop"\nevent = "turn_end"\ncommand = ["echo", "ok"]\n',
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      databasePath: ":memory:",
+      allowLanOrigins: true,
+      providerDirectories: [join(import.meta.dir, "../../../templates/providers")],
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = (authResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      // Pairing endpoints require auth to mint code, allow unauthenticated redeem once
+      const unauthMint = await fetch(`${daemon.url}/api/auth/pairing-code`, { method: "POST" });
+      expect(unauthMint.status).toBe(401);
+
+      const minted = (await (
+        await fetch(`${daemon.url}/api/auth/pairing-code`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({}),
+        })
+      ).json()) as { code: string; expiresAt: string; urls: string[] };
+      expect(minted.code.length).toBe(8);
+
+      const firstPair = await fetch(`${daemon.url}/api/auth/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: minted.code }),
+      });
+      expect(firstPair.status).toBe(200);
+      expect(firstPair.headers.get("set-cookie")).toContain("batten_session=");
+
+      // Single-use: second attempt must fail
+      const secondPair = await fetch(`${daemon.url}/api/auth/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: minted.code }),
+      });
+      expect(secondPair.status).toBe(401);
+
+      // Project hooks inspect & trust toggle
+      const initialHooks = (await (
+        await fetch(
+          `${daemon.url}/api/projects/hooks?cwd=${encodeURIComponent(tempDirectory)}`,
+          { headers: { Cookie: cookie } },
+        )
+      ).json()) as { projectExists: boolean; projectTrusted: boolean };
+      expect(initialHooks.projectExists).toBe(true);
+      expect(initialHooks.projectTrusted).toBe(false);
+
+      const trustedHooks = (await (
+        await fetch(`${daemon.url}/api/projects/hooks/trust`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ cwd: tempDirectory, trusted: true }),
+        })
+      ).json()) as { projectTrusted: boolean };
+      expect(trustedHooks.projectTrusted).toBe(true);
+    } finally {
+      await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
+  });
 });

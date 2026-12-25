@@ -49,6 +49,13 @@ export {
   type RunIsolatedNativeSubagentInput,
 } from "./native-llm-driver";
 export {
+  applyHashlineEdit,
+  computeLineHash,
+  formatWithHashlines,
+  type HashlineEditRequest,
+  type HashlineEditResult,
+} from "./hashline-edit";
+export {
   StreamCliDriver,
   StreamCliInstance,
   type StreamCliDriverOptions,

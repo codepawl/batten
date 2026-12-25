@@ -2,7 +2,10 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   fetchContextBudget,
   fetchProjectConfig,
+  fetchProjectHooks,
+  setProjectHooksTrustApi,
   updateProjectConfig,
+  type ProjectHooksStatusResponse,
 } from "../lib/api";
 import type { ContextBudgetReport, ExecutionMode, ProjectConfig } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
@@ -58,21 +61,25 @@ export function ProjectSettingsPanel() {
   const [readRepoAgentsMd, setReadRepoAgentsMd] = createSignal(false);
   const [defaultMode, setDefaultMode] = createSignal<string>("__inherit__");
   const [budget, setBudget] = createSignal<ContextBudgetReport | null>(null);
+  const [hooksStatus, setHooksStatus] = createSignal<ProjectHooksStatusResponse | null>(null);
+  const [hooksUpdating, setHooksUpdating] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
 
   const loadForDirectory = async (directory: string) => {
     setLoading(true);
     try {
-      const [configRes, budgetRes] = await Promise.all([
+      const [configRes, budgetRes, hooksRes] = await Promise.all([
         fetchProjectConfig(directory),
         fetchContextBudget(directory === "general" ? undefined : directory),
+        directory === "general" ? Promise.resolve(null) : fetchProjectHooks(directory).catch(() => null),
       ]);
       setConfig(configRes.config);
       setInstructions(configRes.config.instructions);
       setReadRepoAgentsMd(configRes.config.readRepoAgentsMd);
       setDefaultMode(configRes.config.defaultMode ?? "__inherit__");
       setBudget(budgetRes.report);
+      setHooksStatus(hooksRes);
     } catch (error) {
       battenStore.showToast(error instanceof Error ? error.message : "Failed to load project config");
     } finally {
@@ -313,6 +320,66 @@ export function ProjectSettingsPanel() {
           </button>
         </div>
       </section>
+
+      <Show when={selectedDirectory() !== "general"}>
+        <section class="rounded-card border border-line bg-surface p-4 flex flex-col gap-3">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <span class="text-[13.5px] font-medium text-fg">Lifecycle hooks (.batten/hooks.toml)</span>
+              <span class="text-[12px] text-muted">
+                Declarative scripts for pre_tool, post_edit, turn_end, and goal_gate. Project hooks require one-time SHA-256 trust.
+              </span>
+            </div>
+            <Show when={hooksStatus()?.projectExists}>
+              <button
+                type="button"
+                disabled={hooksUpdating()}
+                onClick={() => {
+                  const dir = selectedDirectory();
+                  const nextTrusted = !hooksStatus()?.projectTrusted;
+                  setHooksUpdating(true);
+                  void setProjectHooksTrustApi(dir, nextTrusted)
+                    .then((updated) => {
+                      setHooksStatus(updated);
+                      battenStore.showToast(nextTrusted ? "Trusted project hooks" : "Revoked project hooks trust");
+                    })
+                    .catch(() => battenStore.showToast("Failed to update hook trust"))
+                    .finally(() => setHooksUpdating(false));
+                }}
+                class={`rounded-pill px-3 py-1 text-[12px] font-medium shrink-0 transition-colors ${
+                  hooksStatus()?.projectTrusted
+                    ? "bg-surface-2 hover:bg-surface-hover text-bad"
+                    : "bg-action text-action-fg hover:opacity-90"
+                }`}
+              >
+                {hooksStatus()?.projectTrusted ? "Revoke trust" : "Trust hooks"}
+              </button>
+            </Show>
+          </div>
+          <Show
+            when={hooksStatus()?.projectExists && (hooksStatus()?.projectHooks.length ?? 0) > 0}
+            fallback={
+              <span class="text-[12px] text-subtle">
+                No <span class="font-mono text-fg">.batten/hooks.toml</span> found in this workspace.
+              </span>
+            }
+          >
+            <div class="flex flex-col gap-1.5">
+              <div class="text-[11.5px] font-medium text-muted">
+                Status: {hooksStatus()?.projectTrusted ? "Trusted" : "Untrusted (blocked until approved)"}
+              </div>
+              <For each={hooksStatus()?.projectHooks ?? []}>
+                {(hook) => (
+                  <div class="rounded-control bg-surface-2/50 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11.5px] font-mono">
+                    <span class="text-fg font-medium">{hook.name}</span>
+                    <span class="text-muted">{hook.event}</span>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </section>
+      </Show>
     </div>
   );
 }
