@@ -316,11 +316,30 @@ export function App() {
               </Show>
               <Show when={battenStore.state.toast}>
                 <div
-                  class={`absolute left-1/2 -translate-x-1/2 z-50 rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass pointer-events-none whitespace-nowrap ${
+                  class={`absolute inset-x-0 z-50 flex justify-center pointer-events-none px-3 ${
                     battenStore.state.view === "settings" ? "bottom-5" : "bottom-[118px]"
                   }`}
                 >
-                  {battenStore.state.toast}
+                  <div class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium shadow-glass whitespace-nowrap">
+                    {battenStore.state.toast}
+                  </div>
+                </div>
+              </Show>
+              <Show when={battenStore.state.updateAvailable}>
+                <div class="absolute inset-x-0 top-3 z-50 flex justify-center pointer-events-none px-3">
+                  <div
+                    data-update-banner="true"
+                    class="pointer-events-auto rounded-pill bg-surface border border-line shadow-glass pl-3.5 pr-1.5 py-1 flex items-center gap-2.5 text-[12.5px] whitespace-nowrap"
+                  >
+                    <span class="text-fg font-medium leading-none">App updated</span>
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      class="h-6 rounded-pill bg-action text-action-fg px-2.5 text-[11.5px] font-medium leading-none inline-flex items-center justify-center hover:opacity-90 transition-opacity"
+                    >
+                      Reload
+                    </button>
+                  </div>
                 </div>
               </Show>
             </div>
@@ -343,18 +362,6 @@ export function App() {
           <MoveFolderModal />
           <ConfirmModal />
           <ContextMenus />
-          <Show when={battenStore.state.updateAvailable}>
-            <div class="fixed top-[52px] left-1/2 -translate-x-1/2 z-50 rounded-pill bg-surface border border-line shadow-glass px-3.5 py-1.5 flex items-center gap-2.5 text-[12.5px]">
-              <span class="text-fg font-medium">App updated</span>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                class="rounded-pill bg-action text-action-fg px-2.5 py-0.5 text-[11.5px] font-medium hover:opacity-90 transition-opacity"
-              >
-                Reload
-              </button>
-            </div>
-          </Show>
         </div>
       </Show>
     </Show>

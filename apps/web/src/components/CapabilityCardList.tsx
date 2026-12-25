@@ -100,8 +100,13 @@ export function CapabilityCardList(props: {
   };
 
   const handleAction = async (id: CapabilityCardId) => {
-    if (id === "tavily_search" || id === "searxng_search") {
-      battenStore.setState("settingsScrollTarget", "batten-web-search-section");
+    if (id === "tavily_search") {
+      battenStore.setState("settingsScrollTarget", "web-search:tavily");
+      battenStore.openSettings("mcp");
+      return;
+    }
+    if (id === "searxng_search") {
+      battenStore.setState("settingsScrollTarget", "web-search:searxng");
       battenStore.openSettings("mcp");
       return;
     }

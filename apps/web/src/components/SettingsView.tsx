@@ -330,7 +330,7 @@ function SettingsRow(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class="py-3 px-3 -mx-3 rounded-card border border-transparent hover:border-line/70 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-colors">
+    <div class="py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
       <div class="flex flex-col gap-0.5 min-w-0 flex-1">
         <span class="text-[13.5px] font-medium text-fg">{props.title}</span>
         <Show when={props.description}>
@@ -525,6 +525,9 @@ export function SettingsView() {
   const [savingSearxng, setSavingSearxng] = createSignal(false);
   const [webSearchKeyDrafts, setWebSearchKeyDrafts] = createSignal<Record<string, string>>({});
   const [savingWebSearchKey, setSavingWebSearchKey] = createSignal<string | null>(null);
+  const [pendingWebSearchKeyTarget, setPendingWebSearchKeyTarget] = createSignal<
+    "tavily" | "exa" | "perplexity" | "brave" | "searxng" | null
+  >(null);
   const [environmentReport, setEnvironmentReport] = createSignal<EnvironmentReport | null>(null);
   const [environmentsLoading, setEnvironmentsLoading] = createSignal(false);
   const [editingToolName, setEditingToolName] = createSignal<string | null>(null);
@@ -1406,9 +1409,25 @@ export function SettingsView() {
       const scrollTarget = battenStore.state.settingsScrollTarget;
       if (scrollTarget) {
         battenStore.setState("settingsScrollTarget", null);
-        setTimeout(() => {
-          document.getElementById(scrollTarget)?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }, 100);
+        if (scrollTarget.startsWith("web-search:")) {
+          const requestedBackend = scrollTarget.slice("web-search:".length);
+          if (
+            requestedBackend === "tavily" ||
+            requestedBackend === "exa" ||
+            requestedBackend === "perplexity" ||
+            requestedBackend === "brave" ||
+            requestedBackend === "searxng"
+          ) {
+            setPendingWebSearchKeyTarget(requestedBackend);
+          }
+          setTimeout(() => {
+            document.getElementById("batten-web-search-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 100);
+        } else {
+          setTimeout(() => {
+            document.getElementById(scrollTarget)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 100);
+        }
       }
     } else if (tab === "environments") {
       stopJudgePolling();
@@ -2928,6 +2947,7 @@ export function SettingsView() {
                 ariaLabel="Web search provider"
                 value={battenStore.state.settings.webSearchProvider ?? "auto"}
                 onChange={(value) => {
+                  setPendingWebSearchKeyTarget(null);
                   void battenStore
                     .updateSettings({ webSearchProvider: value as WebSearchProvider })
                     .then(() => refreshWebSearchStatus());
@@ -2948,87 +2968,97 @@ export function SettingsView() {
               />
             </SettingsRow>
 
-            <Show
-              when={
-                battenStore.state.settings.webSearchProvider === "auto" ||
-                battenStore.state.settings.webSearchProvider === "searxng"
-              }
-            >
-              <SettingsRow
-                title="SearXNG base URL"
-                description="Optional self-hosted endpoint (for example http://127.0.0.1:8080)."
-              >
-                <div class="flex items-center gap-2 w-full sm:w-auto">
-                  <input
-                    type="url"
-                    value={searxngDraft()}
-                    onInput={(event) => setSearxngDraft(event.currentTarget.value)}
-                    placeholder="http://127.0.0.1:8080"
-                    class="h-8 w-full sm:w-56 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono text-fg placeholder:text-subtle outline-none focus:border-fg/40"
-                  />
-                  <button
-                    type="button"
-                    disabled={savingSearxng()}
-                    onClick={() => void handleSaveSearxngUrl()}
-                    class="h-8 rounded-pill bg-action text-action-fg disabled:opacity-40 px-3 text-[12px] font-medium shrink-0 transition-opacity"
-                  >
-                    {savingSearxng() ? "Saving..." : "Save"}
-                  </button>
-                </div>
-              </SettingsRow>
-            </Show>
-
-            <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
-              <For
-                each={[
-                  { envKey: "TAVILY_API_KEY" as const, label: "Tavily", hint: "1,000 free/mo" },
-                  { envKey: "EXA_API_KEY" as const, label: "Exa", hint: "Semantic & code" },
-                  { envKey: "PERPLEXITY_API_KEY" as const, label: "Perplexity", hint: "Fast snippets" },
-                  { envKey: "BRAVE_API_KEY" as const, label: "Brave Search", hint: "Independent index" },
-                ]}
-              >
-                {(providerRow) => {
-                  const isConfigured = () =>
-                    Boolean(webSearchStatus()?.configuredKeys[providerRow.envKey]);
-                  const draft = () => webSearchKeyDrafts()[providerRow.envKey] ?? "";
-                  const isSaving = () => savingWebSearchKey() === providerRow.envKey;
-                  return (
-                    <div class="px-3 py-2 rounded-control flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-[12.5px]">
-                      <div class="flex items-baseline gap-2 min-w-0">
-                        <span class="font-medium text-fg">{providerRow.label}</span>
-                        <span class="text-[11.5px] text-subtle">{providerRow.hint}</span>
-                        <span class={`text-[11.5px] ${isConfigured() ? "text-ok" : "text-subtle"}`}>
-                          {isConfigured() ? "Configured" : "Not set"}
-                        </span>
-                      </div>
-                      <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+            {(() => {
+              const activeConfigBackend = () =>
+                pendingWebSearchKeyTarget() ?? battenStore.state.settings.webSearchProvider ?? "auto";
+              const keySpecs = {
+                tavily: { envKey: "TAVILY_API_KEY" as const, label: "Tavily API key", hint: "1,000 free/mo, no card" },
+                exa: { envKey: "EXA_API_KEY" as const, label: "Exa API key", hint: "Semantic & code search" },
+                perplexity: { envKey: "PERPLEXITY_API_KEY" as const, label: "Perplexity API key", hint: "Fast snippets" },
+                brave: { envKey: "BRAVE_API_KEY" as const, label: "Brave Search API key", hint: "Independent index" },
+              };
+              const selectedKeySpec = () => {
+                const backend = activeConfigBackend();
+                if (
+                  backend === "tavily" ||
+                  backend === "exa" ||
+                  backend === "perplexity" ||
+                  backend === "brave"
+                ) {
+                  return keySpecs[backend];
+                }
+                return null;
+              };
+              return (
+                <>
+                  <Show when={activeConfigBackend() === "searxng"}>
+                    <SettingsRow
+                      title="SearXNG base URL"
+                      description="Self-hosted endpoint (for example http://127.0.0.1:8080)."
+                    >
+                      <div class="flex items-center gap-2 w-full sm:w-auto">
                         <input
-                          type="password"
-                          value={draft()}
-                          onInput={(event) => {
-                            const nextValue = event.currentTarget.value;
-                            setWebSearchKeyDrafts((previous) => ({
-                              ...previous,
-                              [providerRow.envKey]: nextValue,
-                            }));
-                          }}
-                          placeholder={isConfigured() ? "Replace key..." : providerRow.envKey}
-                          class="h-7 w-full sm:w-44 rounded-control border border-line bg-surface-2/40 px-2.5 text-[12px] font-mono text-fg placeholder:text-subtle outline-none focus:border-fg/40"
+                          type="url"
+                          value={searxngDraft()}
+                          onInput={(event) => setSearxngDraft(event.currentTarget.value)}
+                          placeholder="http://127.0.0.1:8080"
+                          class="h-8 w-full sm:w-56 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono text-fg placeholder:text-subtle outline-none focus:border-fg/40"
                         />
                         <button
                           type="button"
-                          disabled={isSaving() || !draft().trim()}
-                          onClick={() => void handleSaveWebSearchKey(providerRow.envKey)}
-                          class="h-7 rounded-pill bg-action text-action-fg disabled:opacity-40 px-3 text-[11.5px] font-medium shrink-0 transition-opacity"
+                          disabled={
+                            savingSearxng() ||
+                            searxngDraft().trim() === (battenStore.state.settings.searxngUrl ?? "").trim()
+                          }
+                          onClick={() => void handleSaveSearxngUrl()}
+                          class="h-8 rounded-pill bg-action text-action-fg disabled:opacity-40 px-3.5 text-[12px] font-medium shrink-0 transition-opacity"
                         >
-                          {isSaving() ? "Saving..." : "Save"}
+                          {savingSearxng() ? "Saving..." : "Save"}
                         </button>
                       </div>
-                    </div>
-                  );
-                }}
-              </For>
-            </div>
+                    </SettingsRow>
+                  </Show>
+                  <Show when={selectedKeySpec()}>
+                    {(spec) => {
+                      const isConfigured = () =>
+                        Boolean(webSearchStatus()?.configuredKeys[spec().envKey]);
+                      const draft = () => webSearchKeyDrafts()[spec().envKey] ?? "";
+                      const isSaving = () => savingWebSearchKey() === spec().envKey;
+                      return (
+                        <SettingsRow
+                          title={spec().label}
+                          description={`${spec().hint}. Status: ${isConfigured() ? "Configured" : "Not set"}.`}
+                        >
+                          <div class="flex items-center gap-2 w-full sm:w-auto">
+                            <input
+                              type="password"
+                              value={draft()}
+                              onInput={(event) => {
+                                const nextValue = event.currentTarget.value;
+                                setWebSearchKeyDrafts((previous) => ({
+                                  ...previous,
+                                  [spec().envKey]: nextValue,
+                                }));
+                              }}
+                              placeholder={isConfigured() ? "Replace key..." : spec().envKey}
+                              class="h-8 w-full sm:w-56 rounded-control border border-line bg-surface px-2.5 text-[12px] font-mono text-fg placeholder:text-subtle outline-none focus:border-fg/40"
+                            />
+                            <button
+                              type="button"
+                              disabled={isSaving() || !draft().trim()}
+                              onClick={() => void handleSaveWebSearchKey(spec().envKey)}
+                              class="h-8 rounded-pill bg-action text-action-fg disabled:opacity-40 px-3.5 text-[12px] font-medium shrink-0 transition-opacity"
+                            >
+                              {isSaving() ? "Saving..." : "Save"}
+                            </button>
+                          </div>
+                        </SettingsRow>
+                      );
+                    }}
+                  </Show>
+                </>
+              );
+            })()}
           </SettingsSection>
         </Show>
 
@@ -3363,76 +3393,78 @@ export function SettingsView() {
                 }
               />
             </SettingsRow>
-            <SettingsRow
-              title="Sound style"
-              description="Choose a built-in chime or upload your own short audio clip."
-            >
-              <SelectControl
-                ariaLabel="Agent sound style"
-                value={battenStore.state.settings.agentSoundPreset ?? "chime"}
-                onChange={(value) =>
-                  void battenStore.updateSettings({
-                    agentSoundPreset: value as AgentSoundPreset,
-                  })
-                }
-                options={AGENT_SOUND_PRESETS.map((option) => ({
-                  value: option.value,
-                  label: option.label,
-                }))}
-              />
-              <button
-                type="button"
-                aria-label="Preview agent sound"
-                onClick={() =>
-                  playAgentSound(
-                    battenStore.state.settings.agentSoundPreset ?? "chime",
-                    battenStore.state.settings.agentSoundCustomDataUrl ?? null,
-                  )
-                }
-                class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12.5px] font-medium text-fg inline-flex items-center gap-1.5 transition-colors"
-              >
-                <PlayIcon class="w-3 h-3" />
-                <span>Play</span>
-              </button>
-            </SettingsRow>
-            <Show when={(battenStore.state.settings.agentSoundPreset ?? "chime") === "custom"}>
+            <Show when={battenStore.state.settings.agentSound}>
               <SettingsRow
-                title="Custom audio file"
-                description={
-                  battenStore.state.settings.agentSoundCustomDataUrl
-                    ? "Saved locally. Plays when a turn finishes."
-                    : "WAV, MP3, OGG, or M4A up to 250 KB."
-                }
+                title="Sound style"
+                description="Choose a built-in chime or upload your own short audio clip."
               >
-                <input
-                  ref={customAudioInputRef}
-                  type="file"
-                  accept="audio/*"
-                  class="hidden"
-                  onChange={handleCustomAudioUpload}
+                <SelectControl
+                  ariaLabel="Agent sound style"
+                  value={battenStore.state.settings.agentSoundPreset ?? "chime"}
+                  onChange={(value) =>
+                    void battenStore.updateSettings({
+                      agentSoundPreset: value as AgentSoundPreset,
+                    })
+                  }
+                  options={AGENT_SOUND_PRESETS.map((option) => ({
+                    value: option.value,
+                    label: option.label,
+                  }))}
                 />
                 <button
                   type="button"
-                  onClick={() => customAudioInputRef?.click()}
-                  class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12.5px] font-medium text-fg transition-colors"
+                  aria-label="Preview agent sound"
+                  onClick={() =>
+                    playAgentSound(
+                      battenStore.state.settings.agentSoundPreset ?? "chime",
+                      battenStore.state.settings.agentSoundCustomDataUrl ?? null,
+                    )
+                  }
+                  class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12.5px] font-medium text-fg inline-flex items-center gap-1.5 transition-colors"
                 >
-                  {battenStore.state.settings.agentSoundCustomDataUrl ? "Replace audio" : "Upload audio"}
+                  <PlayIcon class="w-3 h-3" />
+                  <span>Play</span>
                 </button>
-                <Show when={battenStore.state.settings.agentSoundCustomDataUrl}>
+              </SettingsRow>
+              <Show when={(battenStore.state.settings.agentSoundPreset ?? "chime") === "custom"}>
+                <SettingsRow
+                  title="Custom audio file"
+                  description={
+                    battenStore.state.settings.agentSoundCustomDataUrl
+                      ? "Saved locally. Plays when a turn finishes."
+                      : "WAV, MP3, OGG, or M4A up to 250 KB."
+                  }
+                >
+                  <input
+                    ref={customAudioInputRef}
+                    type="file"
+                    accept="audio/*"
+                    class="hidden"
+                    onChange={handleCustomAudioUpload}
+                  />
                   <button
                     type="button"
-                    onClick={() =>
-                      void battenStore.updateSettings({
-                        agentSoundCustomDataUrl: null,
-                        agentSoundPreset: "chime",
-                      })
-                    }
-                    class="h-8 rounded-pill px-2.5 text-[12px] font-medium text-muted hover:text-bad hover:bg-bad/5 transition-colors"
+                    onClick={() => customAudioInputRef?.click()}
+                    class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12.5px] font-medium text-fg transition-colors"
                   >
-                    Clear
+                    {battenStore.state.settings.agentSoundCustomDataUrl ? "Replace audio" : "Upload audio"}
                   </button>
-                </Show>
-              </SettingsRow>
+                  <Show when={battenStore.state.settings.agentSoundCustomDataUrl}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void battenStore.updateSettings({
+                          agentSoundCustomDataUrl: null,
+                          agentSoundPreset: "chime",
+                        })
+                      }
+                      class="h-8 rounded-pill px-2.5 text-[12px] font-medium text-muted hover:text-bad hover:bg-bad/5 transition-colors"
+                    >
+                      Clear
+                    </button>
+                  </Show>
+                </SettingsRow>
+              </Show>
             </Show>
             <SettingsRow
               title="Test notification"
@@ -3625,10 +3657,18 @@ export function SettingsView() {
                       }
                     />
                   </SettingsRow>
-                  <Show when={judgeStatus()}>
-                    {(status) => (
-                      <div class="flex flex-col gap-2 pt-1">
-                        <For each={status().models}>
+                  <Show
+                    when={
+                      judgeStatus() &&
+                      (battenStore.state.settings.autoJudgeEnabled ||
+                        judgeStatus()!.models.some(
+                          (entry) =>
+                            entry.state === "downloading" || entry.state === "downloading_runtime",
+                        ))
+                    }
+                  >
+                    <div class="flex flex-col gap-2 pt-1">
+                      <For each={judgeStatus()!.models}>
                           {(model) => {
                             const isSelected = () =>
                               battenStore.state.settings.autoJudgeModelId === model.id;
@@ -3644,8 +3684,8 @@ export function SettingsView() {
                               <div class="rounded-card border border-line bg-surface px-4 py-3 flex flex-col gap-2">
                                 <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                                   <div class="flex flex-col gap-0.5 min-w-0 flex-1">
-                                    <div class="flex items-center gap-2 min-w-0">
-                                      <span class="text-[13.5px] font-medium text-fg truncate">
+                                    <div class="flex items-baseline gap-2 min-w-0">
+                                      <span class="text-[13.5px] font-medium text-fg batten-truncate-baseline">
                                         {model.name}
                                       </span>
                                       <span class="text-[11.5px] font-mono text-subtle shrink-0">
@@ -3732,7 +3772,7 @@ export function SettingsView() {
                         <Show
                           when={
                             battenStore.state.settings.autoJudgeModelId &&
-                            status().models.some(
+                            judgeStatus()!.models.some(
                               (entry) =>
                                 entry.id === battenStore.state.settings.autoJudgeModelId &&
                                 entry.state === "downloaded",
@@ -3762,7 +3802,6 @@ export function SettingsView() {
                           </div>
                         </Show>
                       </div>
-                    )}
                   </Show>
                 </SettingsSection>
 
