@@ -1470,7 +1470,7 @@ export function PromptComposer(props: {
                 battenStore.closeAllPopovers(next ? "model" : undefined);
                 battenStore.setState("modelPopoverOpen", next);
               }}
-              class="batten-reveal-host rounded-pill px-2.5 py-1 text-[12px] text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1.5 transition-colors"
+              class="h-7 rounded-pill px-2.5 text-[12px] leading-none text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors"
             >
               <Show when={activeProfile()}>
                 {(profile) => (
@@ -1520,7 +1520,11 @@ export function PromptComposer(props: {
                   </span>
                 )}
               </Show>
-              <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5" />
+              <ChevronDownIcon
+                class={`w-3.5 h-3.5 text-subtle shrink-0 transition-transform duration-150 ${
+                  battenStore.state.modelPopoverOpen ? "rotate-180 text-fg" : ""
+                }`}
+              />
             </button>
 
             <div class="flex items-center gap-1.5">
