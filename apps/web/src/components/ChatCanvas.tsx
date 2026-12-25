@@ -1814,11 +1814,7 @@ export function ChatCanvas() {
                     turnUserNodeId: precedingUser?.id,
                   });
                 }}
-                class={`w-6 h-6 rounded-control flex items-center justify-center transition-colors ${
-                  isMessageMenuOpen()
-                    ? "bg-surface-2 text-fg"
-                    : "hover:bg-surface-2 hover:text-fg"
-                }`}
+                class="w-6 h-6 rounded-control flex items-center justify-center transition-colors hover:bg-surface-2 hover:text-fg"
               >
                 <MoreIcon class="w-3.5 h-3.5" />
               </button>

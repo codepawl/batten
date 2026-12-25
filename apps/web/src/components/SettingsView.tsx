@@ -1729,7 +1729,7 @@ export function SettingsView() {
                     aria-haspopup="true"
                     onClick={() => setProviderFilterOpen(!providerFilterOpen())}
                     class={`h-7 rounded-control px-2 flex items-center gap-1.5 text-[12px] font-medium transition-colors ${
-                      providerFilterOpen() || activeProviderFilterCount() > 0
+                      activeProviderFilterCount() > 0
                         ? "bg-action text-action-fg"
                         : "text-muted hover:text-fg hover:bg-surface-2"
                     }`}

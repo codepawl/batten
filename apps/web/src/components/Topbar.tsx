@@ -397,11 +397,7 @@ export function Topbar() {
               setActiveSubmenu(null);
             }
           }}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-            battenStore.state.appMenuOpen
-              ? "bg-surface-hover text-fg"
-              : "text-fg hover:bg-surface-hover"
-          }`}
+          class="w-7 h-7 rounded-control flex items-center justify-center transition-colors text-fg hover:bg-surface-hover"
         >
           <BattenMarkIcon class="w-4 h-4 shrink-0" />
         </button>
@@ -593,11 +589,7 @@ export function Topbar() {
                     isGeneral,
                   });
                 }}
-                class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-                  isThreadMenuOpen()
-                    ? "bg-surface-hover text-fg"
-                    : "text-muted hover:text-fg hover:bg-surface-hover"
-                }`}
+                class="w-7 h-7 rounded-control flex items-center justify-center transition-colors text-muted hover:text-fg hover:bg-surface-hover"
               >
                 <MoreIcon class="w-4 h-4" />
               </button>

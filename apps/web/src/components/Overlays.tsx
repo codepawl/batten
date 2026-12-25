@@ -998,7 +998,7 @@ export function ModelEffortPopover(props: {
                 class={`h-8 rounded-control flex items-center justify-center shrink-0 transition-colors ${
                   activeFilterCount() > 0 ? "px-2 gap-1" : "w-8"
                 } ${
-                  filtersOpen() || activeFilterCount() > 0
+                  activeFilterCount() > 0
                     ? "bg-action text-action-fg"
                     : "text-muted hover:text-fg hover:bg-surface-2"
                 }`}

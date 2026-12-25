@@ -34,7 +34,24 @@ export function SelectControl(props: {
       <select
         aria-label={props.ariaLabel}
         value={props.value}
-        onChange={(event) => props.onChange(event.currentTarget.value)}
+        onPointerDown={(event) => {
+          event.currentTarget.dataset.pointerFocus = "true";
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Tab") {
+            delete event.currentTarget.dataset.pointerFocus;
+          }
+        }}
+        onBlur={(event) => {
+          delete event.currentTarget.dataset.pointerFocus;
+        }}
+        onChange={(event) => {
+          const select = event.currentTarget;
+          props.onChange(select.value);
+          if (select.dataset.pointerFocus === "true") {
+            select.blur();
+          }
+        }}
         class={selectClass()}
       >
         <For each={props.options}>

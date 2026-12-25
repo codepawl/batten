@@ -387,7 +387,7 @@ export function Sidebar() {
           class={`group relative w-full rounded-control flex items-center justify-between transition-colors ${
             isDragging() ? "opacity-40" : ""
           } ${
-            isActive() || isThreadMenuOpen()
+            isActive()
               ? "bg-surface-hover text-fg font-medium"
               : "text-fg hover:bg-surface-hover"
           }`}
@@ -741,7 +741,7 @@ export function Sidebar() {
                     <div class="flex flex-col gap-1">
                       <div class="px-2 py-1 flex items-center justify-between">
                         <span class="text-[11px] font-medium text-muted tracking-wide">Projects</span>
-                        <div class="flex items-center gap-1 shrink-0">
+                        <div class="flex items-center gap-0.5 shrink-0">
                           <button
                             ref={projectsFilterButtonRef}
                             type="button"
@@ -752,16 +752,15 @@ export function Sidebar() {
                             onClick={(event) =>
                               toggleSectionFilterMenu("projects", event.currentTarget)
                             }
-                            class={`h-6 min-w-[24px] px-1 rounded-pill flex items-center justify-center gap-0.5 transition-colors ${
-                              openFilterMenu()?.section === "projects" ||
+                            class={`h-5 min-w-[20px] rounded-pill flex items-center justify-center gap-0.5 transition-colors ${
                               activeProjectsFilterCount() > 0
-                                ? "bg-action text-action-fg"
-                                : "text-muted hover:text-fg hover:bg-surface-hover"
+                                ? "px-1.5 bg-action text-action-fg"
+                                : "px-0.5 text-muted hover:text-fg hover:bg-surface-hover"
                             }`}
                           >
-                            <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
+                            <SlidersIcon class="w-3 h-3 shrink-0" />
                             <Show when={activeProjectsFilterCount() > 0}>
-                              <span class="text-[10px] tabular-nums leading-none">
+                              <span class="text-[10px] font-medium tabular-nums leading-none">
                                 {activeProjectsFilterCount()}
                               </span>
                             </Show>
@@ -774,9 +773,9 @@ export function Sidebar() {
                               battenStore.openNewThread();
                               void battenStore.pickWorkspaceFolder();
                             }}
-                            class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                            class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
                           >
-                            <PlusIcon class="w-3.5 h-3.5" />
+                            <PlusIcon class="w-3 h-3 shrink-0" />
                           </button>
                         </div>
                       </div>
@@ -923,9 +922,7 @@ export function Sidebar() {
                                   } ${
                                     isThreadDropTarget()
                                       ? "ring-1 ring-fg/35 bg-surface-hover"
-                                      : isProjectMenuOpen()
-                                        ? "bg-surface-hover"
-                                        : "hover:bg-surface-hover"
+                                      : "hover:bg-surface-hover"
                                   }`}
                                 >
                                   <Show when={projectDropSide() === "before"}>
@@ -949,9 +946,7 @@ export function Sidebar() {
                                       }
                                       toggleProject(group.key);
                                     }}
-                                    class={`flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[12.5px] font-normal text-left transition-colors ${
-                                      isProjectMenuOpen() ? "text-fg" : "text-muted group-hover:text-fg"
-                                    }`}
+                                    class="flex-1 min-w-0 px-2 py-1.5 flex items-center gap-2 text-[12.5px] font-normal text-left transition-colors text-muted group-hover:text-fg"
                                   >
                                     <Show
                                       when={!isCollapsed()}
@@ -1096,7 +1091,7 @@ export function Sidebar() {
                       <span class="text-[11px] font-medium text-muted tracking-wide">
                         Conversations
                       </span>
-                      <div class="flex items-center gap-1 shrink-0">
+                      <div class="flex items-center gap-0.5 shrink-0">
                         <button
                           ref={conversationsFilterButtonRef}
                           type="button"
@@ -1107,16 +1102,15 @@ export function Sidebar() {
                           onClick={(event) =>
                             toggleSectionFilterMenu("conversations", event.currentTarget)
                           }
-                          class={`h-6 min-w-[24px] px-1 rounded-pill flex items-center justify-center gap-0.5 transition-colors ${
-                            openFilterMenu()?.section === "conversations" ||
+                          class={`h-5 min-w-[20px] rounded-pill flex items-center justify-center gap-0.5 transition-colors ${
                             activeConversationsFilterCount() > 0
-                              ? "bg-action text-action-fg"
-                              : "text-muted hover:text-fg hover:bg-surface-hover"
+                              ? "px-1.5 bg-action text-action-fg"
+                              : "px-0.5 text-muted hover:text-fg hover:bg-surface-hover"
                           }`}
                         >
-                          <SlidersIcon class="w-3.5 h-3.5 shrink-0" />
+                          <SlidersIcon class="w-3 h-3 shrink-0" />
                           <Show when={activeConversationsFilterCount() > 0}>
-                            <span class="text-[10px] tabular-nums leading-none">
+                            <span class="text-[10px] font-medium tabular-nums leading-none">
                               {activeConversationsFilterCount()}
                             </span>
                           </Show>
@@ -1126,9 +1120,9 @@ export function Sidebar() {
                           aria-label="New conversation"
                           title="New conversation"
                           onClick={() => battenStore.openNewThread("")}
-                          class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                          class="w-5 h-5 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
                         >
-                          <PlusIcon class="w-3.5 h-3.5" />
+                          <PlusIcon class="w-3 h-3 shrink-0" />
                         </button>
                       </div>
                     </div>

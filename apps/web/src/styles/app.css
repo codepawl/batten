@@ -437,11 +437,20 @@ dialog::backdrop {
     transition: background-color 150ms ease, border-color 150ms ease;
   }
 
-  .batten-select:hover {
+  .batten-select:not(:open):hover {
     background-color: var(--surface-2);
   }
 
-  .batten-select:focus-visible {
+  .batten-select:focus {
+    outline: none;
+  }
+
+  .batten-select:open {
+    background-color: var(--surface);
+    border-color: var(--line);
+  }
+
+  .batten-select:focus-visible:not([data-pointer-focus="true"]):not(:open) {
     outline: none;
     border-color: var(--fg);
   }
