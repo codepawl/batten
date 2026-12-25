@@ -10,14 +10,16 @@ export function MasterDetailDialog(props: {
   headerLeading?: JSX.Element;
   onClose: () => void;
   sidebar?: JSX.Element;
+  showSidebar?: boolean;
   sidebarWidthClass?: string;
   dialogSizeClass?: string;
   footerLeading?: JSX.Element;
   footerActions: JSX.Element;
   children: JSX.Element;
 }) {
+  const hasSidebar = () => props.showSidebar ?? Boolean(props.sidebar);
   const sizeClass = () =>
-    props.dialogSizeClass ?? (props.sidebar ? "w-[700px] sm:h-[500px]" : "w-[520px]");
+    props.dialogSizeClass ?? (hasSidebar() ? "w-[700px] sm:h-[500px]" : "w-[520px]");
 
   return (
     <dialog
@@ -29,7 +31,7 @@ export function MasterDetailDialog(props: {
       class={`m-auto max-w-[calc(100vw-32px)] max-h-[calc(100dvh-48px)] rounded-plate bg-surface border border-line shadow-glass p-0 text-fg overflow-hidden backdrop:bg-fg/20 ${sizeClass()}`}
     >
       <div class="h-full flex flex-col sm:flex-row min-h-0">
-        <Show when={props.sidebar}>
+        <Show when={hasSidebar()}>
           <aside
             class={`bg-shell p-3 flex sm:flex-col gap-1.5 sm:gap-3 overflow-x-auto sm:overflow-x-hidden sm:overflow-y-auto shrink-0 ${
               props.sidebarWidthClass ?? "sm:w-[208px]"

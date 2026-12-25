@@ -4302,11 +4302,11 @@ export function SettingsView() {
             class="w-4 h-4 text-fg shrink-0"
           />
         }
-        dialogSizeClass={editingProviderId() ? "w-[520px]" : "w-[700px] sm:h-[500px]"}
+        dialogSizeClass={editingProviderId() ? "w-[540px]" : "w-[700px] sm:h-[500px]"}
+        showSidebar={!editingProviderId()}
         onClose={() => closeProviderModal()}
         sidebar={
-          <Show when={!editingProviderId()}>
-            <>
+          <>
               <div class="px-2 pb-0.5 text-[13px] font-medium text-fg hidden sm:block">
                 Add provider
               </div>
@@ -4357,7 +4357,6 @@ export function SettingsView() {
                 ))}
               </div>
             </>
-          </Show>
         }
         footerLeading={
           <>
@@ -4404,7 +4403,7 @@ export function SettingsView() {
           </>
         }
       >
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
           <div class="flex flex-col gap-1.5">
             <label for="provider-name-input" class="text-[12px] font-medium text-muted">
               Name
@@ -4421,7 +4420,7 @@ export function SettingsView() {
                 setFormName(event.currentTarget.value);
                 setValidationError(null);
               }}
-              class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg"
             />
           </div>
           <div class="flex flex-col gap-1.5">
@@ -4436,7 +4435,7 @@ export function SettingsView() {
               spellcheck={false}
               value={formModel()}
               onInput={(event) => setFormModel(event.currentTarget.value)}
-              class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg"
             />
           </div>
           <div class="sm:col-span-2 flex flex-col gap-1.5">
@@ -4456,13 +4455,13 @@ export function SettingsView() {
                 setFormTarget(event.currentTarget.value);
                 setValidationError(null);
               }}
-              class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+              class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
             />
           </div>
           <Show when={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"}>
             <div class="flex flex-col gap-1.5">
               <label for="provider-envkey-input" class="text-[12px] font-medium text-muted">
-                API key env var
+                Env variable
               </label>
               <input
                 id="provider-envkey-input"
@@ -4473,12 +4472,12 @@ export function SettingsView() {
                 value={formApiKeyEnv()}
                 placeholder="Optional for local Ollama"
                 onInput={(event) => setFormApiKeyEnv(event.currentTarget.value)}
-                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
               />
             </div>
             <div class="flex flex-col gap-1.5">
               <label for="provider-secret-input" class="text-[12px] font-medium text-muted">
-                API key (saved locally)
+                API key
               </label>
               <input
                 id="provider-secret-input"
@@ -4495,12 +4494,12 @@ export function SettingsView() {
                       )
                     : null;
                   if (status && !status.missingEnvKey && formApiKeyEnv().trim()) {
-                    return "Saved locally (leave blank to keep)";
+                    return "Saved (blank to keep)";
                   }
                   return templateChoice() === "openmath" ? "Paste nuc_ak_... key" : "Paste API key";
                 })()}
                 onInput={(event) => setFormApiKeySecret(event.currentTarget.value)}
-                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
               />
             </div>
           </Show>
@@ -4518,11 +4517,11 @@ export function SettingsView() {
                 value={formPlatformKeySecret()}
                 placeholder={
                   battenStore.state.providers?.platformKeyConfigured
-                    ? "Saved locally (leave blank to keep)"
+                    ? "Saved (blank to keep)"
                     : "Paste nuc_oc_... key"
                 }
                 onInput={(event) => setFormPlatformKeySecret(event.currentTarget.value)}
-                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+                class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
               />
               <p class="text-[11.5px] text-subtle">
                 Create keys in os.openmathmodel.org -&gt; Settings -&gt; API keys. Keys stay local in ~/.batten/secrets.env.
