@@ -234,9 +234,9 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
     try {
       const windowsAppsDir = join(tempDir, "Microsoft", "WindowsApps");
       mkdirSync(windowsAppsDir, { recursive: true });
-      const zeroStub = join(windowsAppsDir, "python.exe");
+      const zeroStub = join(windowsAppsDir, "batten-fake-stub.exe");
       writeFileSync(zeroStub, "", "utf8");
-      const realBin = join(windowsAppsDir, "real-python.exe");
+      const realBin = join(windowsAppsDir, "batten-fake-real.exe");
       writeFileSync(realBin, "MZ-binary", "utf8");
 
       expect(isWindowsStoreAliasStub(zeroStub, "win32")).toBe(true);
@@ -244,10 +244,10 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       expect(isWindowsStoreAliasStub(zeroStub, "linux")).toBe(false);
 
       expect(
-        resolveExecutablePath("python", { which: () => zeroStub, platform: "win32" }),
+        resolveExecutablePath("batten-fake-stub", { which: () => zeroStub, platform: "win32" }),
       ).toBeNull();
       expect(
-        resolveExecutablePath("real-python", { which: () => realBin, platform: "win32" }),
+        resolveExecutablePath("batten-fake-real", { which: () => realBin, platform: "win32" }),
       ).toBe(realBin);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
