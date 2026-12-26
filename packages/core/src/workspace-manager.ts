@@ -274,6 +274,181 @@ export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
   };
 }
 
+const LIVE_DIFF_CACHE_TTL_MS = 2_000;
+const liveDiffCache = new Map<string, { report: LiveDiffReport; cachedAtMs: number }>();
+const liveDiffInflight = new Map<string, Promise<LiveDiffReport>>();
+
+function normalizeDiffCacheKey(targetPath: string): string {
+  return resolve(targetPath).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function invalidateLiveDiffCache(workingDirectory?: string): void {
+  if (!workingDirectory) {
+    liveDiffCache.clear();
+    return;
+  }
+  const normalizedTarget = normalizeDiffCacheKey(workingDirectory);
+  liveDiffCache.delete(normalizedTarget);
+  for (const key of liveDiffCache.keys()) {
+    if (normalizedTarget === key || normalizedTarget.startsWith(`${key}/`)) {
+      liveDiffCache.delete(key);
+    }
+  }
+}
+
+async function runGitTextAsync(args: string[]): Promise<{ exitCode: number; stdout: string }> {
+  const subprocess = Bun.spawn(args, {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [stdout, exitCode] = await Promise.all([
+    new Response(subprocess.stdout).text(),
+    subprocess.exited,
+  ]);
+  return { exitCode, stdout };
+}
+
+function buildLiveDiffReportFromOutputs(
+  repoRoot: string,
+  statusStdout: string,
+  diffStdout: string,
+): LiveDiffReport {
+  const diffMap = parseGitUnifiedDiffByFile(diffStdout);
+  const files: LiveDiffFile[] = [];
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+
+  for (const rawLine of statusStdout.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (line.length < 4) {
+      continue;
+    }
+    const statusCode = line.slice(0, 2);
+    const rawPath = line.slice(3).trim();
+    const renamedParts = rawPath.split(" -> ");
+    const filePath = (renamedParts[renamedParts.length - 1] ?? rawPath).replaceAll("\\", "/");
+    if (isWorktreeMetadataPath(filePath) || filePath.endsWith("/")) {
+      continue;
+    }
+    const status = mapPorcelainStatus(statusCode);
+    let rawPatch = diffMap.get(filePath) ?? "";
+
+    if (status === "untracked" && !rawPatch) {
+      const fullPath = resolve(repoRoot, filePath);
+      if (existsSync(fullPath)) {
+        try {
+          if (statSync(fullPath).isDirectory()) {
+            continue;
+          }
+          const content = readFileSync(fullPath, "utf8");
+          const contentLines = content.split(/\r?\n/);
+          const synthetic = contentLines.map((entry) => `+${entry}`).join("\n");
+          rawPatch = `diff --git a/${filePath} b/${filePath}\nnew file\n--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${contentLines.length} @@\n${synthetic}`;
+        } catch {
+          rawPatch = `@@ untracked binary or unreadable file: ${filePath} @@`;
+        }
+      }
+    }
+
+    const { patch, truncated } = truncatePatch(rawPatch);
+    const counts = countPatchLines(patch);
+    totalAdditions += counts.additions;
+    totalDeletions += counts.deletions;
+    files.push({
+      filePath,
+      status,
+      additions: counts.additions,
+      deletions: counts.deletions,
+      patch,
+      truncated,
+    });
+  }
+
+  return {
+    isGitRepo: true,
+    repoRoot,
+    files,
+    totalAdditions,
+    totalDeletions,
+  };
+}
+
+export async function collectLiveDiffAsync(workingDirectory: string): Promise<LiveDiffReport> {
+  const normalizedTarget = normalizeDiffCacheKey(workingDirectory);
+  const now = Date.now();
+  const cachedDirect = liveDiffCache.get(normalizedTarget);
+  if (cachedDirect && now - cachedDirect.cachedAtMs < LIVE_DIFF_CACHE_TTL_MS) {
+    return cachedDirect.report;
+  }
+
+  const inflightDirect = liveDiffInflight.get(normalizedTarget);
+  if (inflightDirect) {
+    return await inflightDirect;
+  }
+
+  const work = (async (): Promise<LiveDiffReport> => {
+    if (!existsSync(workingDirectory)) {
+      return {
+        isGitRepo: false,
+        repoRoot: null,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      };
+    }
+    const topLevel = await runGitTextAsync(["git", "-C", workingDirectory, "rev-parse", "--show-toplevel"]);
+    if (topLevel.exitCode !== 0) {
+      return {
+        isGitRepo: false,
+        repoRoot: null,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      };
+    }
+    const repoRoot = topLevel.stdout.trim();
+    if (!repoRoot) {
+      return {
+        isGitRepo: false,
+        repoRoot: null,
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+      };
+    }
+
+    const repoKey = normalizeDiffCacheKey(repoRoot);
+    const cachedRepo = liveDiffCache.get(repoKey);
+    if (cachedRepo && Date.now() - cachedRepo.cachedAtMs < LIVE_DIFF_CACHE_TTL_MS) {
+      liveDiffCache.set(normalizedTarget, cachedRepo);
+      return cachedRepo.report;
+    }
+
+    const [statusResult, initialDiffResult] = await Promise.all([
+      runGitTextAsync(["git", "-C", repoRoot, "status", "--porcelain"]),
+      runGitTextAsync(["git", "-C", repoRoot, "diff", "--diff-algorithm=histogram", "HEAD"]),
+    ]);
+    let diffStdout = initialDiffResult.stdout;
+    if (initialDiffResult.exitCode !== 0) {
+      const fallbackDiff = await runGitTextAsync(["git", "-C", repoRoot, "diff", "--diff-algorithm=histogram"]);
+      diffStdout = fallbackDiff.stdout;
+    }
+
+    const report = buildLiveDiffReportFromOutputs(repoRoot, statusResult.stdout, diffStdout);
+    const entry = { report, cachedAtMs: Date.now() };
+    liveDiffCache.set(repoKey, entry);
+    liveDiffCache.set(normalizedTarget, entry);
+    return report;
+  })();
+
+  liveDiffInflight.set(normalizedTarget, work);
+  try {
+    return await work;
+  } finally {
+    liveDiffInflight.delete(normalizedTarget);
+  }
+}
+
 interface SnapshotManifestEntry {
   relativePath: string;
   existed: boolean;

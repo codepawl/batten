@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceBus } from "./trace-bus";
-import { collectLiveDiff, WORKTREE_DIR_NAME, WorkspaceManager } from "./workspace-manager";
+import {
+  collectLiveDiff,
+  collectLiveDiffAsync,
+  invalidateLiveDiffCache,
+  WORKTREE_DIR_NAME,
+  WorkspaceManager,
+} from "./workspace-manager";
 
 function initTempGitRepo(): string {
   const repoDir = mkdtempSync(join(tmpdir(), "batten-ws-git-"));
@@ -217,6 +223,35 @@ describe("WorkspaceManager", () => {
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
       rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("collectLiveDiffAsync matches collectLiveDiff and respects invalidateLiveDiffCache", async () => {
+    const repoDir = initTempGitRepo();
+    try {
+      writeFileSync(join(repoDir, "README.md"), "# updated\n", "utf8");
+      writeFileSync(join(repoDir, "notes.txt"), "hello world\n", "utf8");
+
+      const syncReport = collectLiveDiff(repoDir);
+      const asyncReport = await collectLiveDiffAsync(repoDir);
+      expect(asyncReport.isGitRepo).toBe(true);
+      expect(asyncReport.totalAdditions).toBe(syncReport.totalAdditions);
+      expect(asyncReport.totalDeletions).toBe(syncReport.totalDeletions);
+      expect(asyncReport.files.map((file) => file.filePath)).toEqual(
+        syncReport.files.map((file) => file.filePath),
+      );
+
+      // Modify file while cache is warm -> should return cached result until invalidated
+      writeFileSync(join(repoDir, "extra.txt"), "new file\n", "utf8");
+      const cachedReport = await collectLiveDiffAsync(repoDir);
+      expect(cachedReport.files.some((file) => file.filePath === "extra.txt")).toBe(false);
+
+      invalidateLiveDiffCache(repoDir);
+      const freshReport = await collectLiveDiffAsync(repoDir);
+      expect(freshReport.files.some((file) => file.filePath === "extra.txt")).toBe(true);
+    } finally {
+      invalidateLiveDiffCache(repoDir);
+      rmSync(repoDir, { recursive: true, force: true });
     }
   });
 });

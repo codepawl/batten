@@ -586,7 +586,8 @@ export interface WorkspaceEntry {
 export interface SkillEntry {
   name: string;
   description: string;
-  source: "Workspace" | "Global";
+  icon?: string;
+  source: "Workspace" | "Global" | "Builtin";
 }
 
 export interface ComposerAttachment {

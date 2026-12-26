@@ -138,4 +138,19 @@ describe("batten-context", () => {
     expect(budget.prefixStable).toBe(true);
     expect(budget.sections.some((section) => section.id === "repo" && section.overCap)).toBe(true);
   });
+
+  it("parses optional icon frontmatter from SKILL.md", () => {
+    const builtinDir = makeTempDir("batten-skill-icon-builtin-");
+    const globalDir = makeTempDir("batten-skill-icon-global-");
+    const skillDir = join(globalDir, "deploy-check");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      "---\nname: deploy-check\ndescription: Verify deploy health\nicon: globe\n---\n\nCheck endpoints.\n",
+      "utf8",
+    );
+    const playbooks = listBattenPlaybooks({ builtinDir, globalDir });
+    const entry = playbooks.find((item) => item.name === "deploy-check");
+    expect(entry?.icon).toBe("globe");
+  });
 });

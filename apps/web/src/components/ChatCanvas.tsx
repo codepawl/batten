@@ -1910,116 +1910,59 @@ export function ChatCanvas() {
           />
         </Show>
 
-        <Show when={assistant && Boolean(assistant.payload["receipt"])}>
+        <Show when={assistant}>
           {(() => {
-            const receipt = assistant!.payload["receipt"] as TurnReceiptView;
             const nodeId = assistant!.id;
-            const isExpanded = () => Boolean(expandedReceiptNodeIds()[nodeId]);
-            if (!receipt || receipt.totalActions <= 0) {
-              return null;
-            }
+            const rawReceipt = assistant!.payload["receipt"] as TurnReceiptView | undefined;
+            const hasReceipt = Boolean(rawReceipt && rawReceipt.totalActions > 0);
+            const isReceiptExpanded = () =>
+              hasReceipt && Boolean(expandedReceiptNodeIds()[nodeId]);
             const summaryParts: string[] = [];
-            if (receipt.filesRead.length > 0) {
-              summaryParts.push(`${receipt.filesRead.length} read`);
-            }
-            if (receipt.filesEdited.length > 0) {
-              summaryParts.push(`${receipt.filesEdited.length} edited`);
-            }
-            if (receipt.commandsRun.length > 0) {
-              const lastCommand = receipt.commandsRun[receipt.commandsRun.length - 1];
-              const exitSuffix =
-                lastCommand && lastCommand.exitCode !== null ? ` (exit ${lastCommand.exitCode})` : "";
-              summaryParts.push(
-                `${receipt.commandsRun.length} ${receipt.commandsRun.length === 1 ? "cmd" : "cmds"}${exitSuffix}`,
-              );
+            let hasCommandFailure = false;
+            if (rawReceipt && hasReceipt) {
+              if (rawReceipt.filesRead.length > 0) {
+                summaryParts.push(`${rawReceipt.filesRead.length} read`);
+              }
+              if (rawReceipt.filesEdited.length > 0) {
+                summaryParts.push(`${rawReceipt.filesEdited.length} edited`);
+              }
+              if (rawReceipt.commandsRun.length > 0) {
+                const failedCmd = rawReceipt.commandsRun.find(
+                  (cmd) => !cmd.passed || (cmd.exitCode !== null && cmd.exitCode !== 0),
+                );
+                hasCommandFailure = Boolean(failedCmd);
+                const exitSuffix =
+                  failedCmd && failedCmd.exitCode !== null ? ` (exit ${failedCmd.exitCode})` : "";
+                summaryParts.push(
+                  `${rawReceipt.commandsRun.length} ${rawReceipt.commandsRun.length === 1 ? "cmd" : "cmds"}${exitSuffix}`,
+                );
+              }
             }
             const verifyLabel =
-              receipt.verifyStatus === "passed"
-                ? receipt.verifySummary ?? "Verified"
-                : receipt.verifyStatus === "failed"
-                  ? receipt.verifySummary ?? "Checks failed"
-                  : receipt.unverifiedEditsWarning
-                    ? "Unverified"
-                    : "";
+              rawReceipt && hasReceipt
+                ? rawReceipt.verifyStatus === "passed"
+                  ? rawReceipt.verifySummary ?? "Verified"
+                  : rawReceipt.verifyStatus === "failed"
+                    ? rawReceipt.verifySummary ?? "Checks failed"
+                    : rawReceipt.unverifiedEditsWarning
+                      ? "Unverified"
+                      : ""
+                : "";
+            const hasReceiptFailure =
+              hasCommandFailure || rawReceipt?.verifyStatus === "failed";
             return (
-              <div class="pt-1 flex flex-col gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedReceiptNodeIds((previous) => ({
-                      ...previous,
-                      [nodeId]: !previous[nodeId],
-                    }))
-                  }
-                  class="self-start inline-flex items-center flex-wrap gap-x-2 gap-y-0.5 rounded-pill bg-surface-2/70 hover:bg-surface-hover px-2.5 py-0.5 text-[11px] text-muted transition-colors"
+              <>
+                <div
+                  class={`flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-subtle pt-0.5 transition-opacity ${
+                    isMessageMenuOpen() ||
+                    Boolean(openForkMenuNodeId() === nodeId) ||
+                    isReceiptExpanded() ||
+                    hasReceiptFailure
+                      ? "opacity-100"
+                      : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                  }`}
                 >
-                  <span>{summaryParts.join(", ")}</span>
-                  <Show when={verifyLabel.length > 0}>
-                    <span
-                      class={
-                        receipt.verifyStatus === "passed"
-                          ? "text-ok font-medium"
-                          : receipt.verifyStatus === "failed"
-                            ? "text-bad font-medium"
-                            : "text-warn font-medium"
-                      }
-                    >
-                      {verifyLabel}
-                    </span>
-                  </Show>
-                </button>
-                <Show when={isExpanded()}>
-                  <div class="rounded-control border border-line bg-surface-2/40 p-2.5 flex flex-col gap-1.5 text-[11px] font-mono">
-                    <Show when={receipt.filesRead.length > 0}>
-                      <div class="flex flex-col gap-0.5">
-                        <span class="text-subtle font-sans font-medium">Files read</span>
-                        <For each={receipt.filesRead}>
-                          {(filePath) => <span class="text-muted truncate">{filePath}</span>}
-                        </For>
-                      </div>
-                    </Show>
-                    <Show when={receipt.filesEdited.length > 0}>
-                      <div class="flex flex-col gap-0.5">
-                        <span class="text-subtle font-sans font-medium">Files edited</span>
-                        <For each={receipt.filesEdited}>
-                          {(entry) => (
-                            <span class="text-fg truncate">
-                              {entry.path} (+{entry.additions}/-{entry.deletions})
-                            </span>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                    <Show when={receipt.commandsRun.length > 0}>
-                      <div class="flex flex-col gap-0.5">
-                        <span class="text-subtle font-sans font-medium">Commands run</span>
-                        <For each={receipt.commandsRun}>
-                          {(commandEntry) => (
-                            <span
-                              class={`truncate ${commandEntry.passed ? "text-ok" : "text-bad"}`}
-                            >
-                              [exit {commandEntry.exitCode ?? "?"}] {commandEntry.command}
-                            </span>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                  </div>
-                </Show>
-              </div>
-            );
-          })()}
-        </Show>
-
-        <Show when={assistant}>
-          <div
-            class={`flex items-center flex-wrap gap-2 text-[11.5px] text-subtle pt-0.5 transition-opacity ${
-              isMessageMenuOpen() || Boolean(assistant && openForkMenuNodeId() === assistant.id)
-                ? "opacity-100"
-                : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
-            }`}
-          >
-            <div class="flex items-center gap-1.5">
+                  <div class="flex items-center gap-0.5 shrink-0">
               <button
                 type="button"
                 aria-label="Copy"
@@ -2190,13 +2133,91 @@ export function ChatCanvas() {
                 <MoreIcon class="w-3.5 h-3.5" />
               </button>
             </div>
-            <span class="inline-flex items-center gap-1.5 tabular-nums pl-1.5">
-              <ProviderLogo brand={modelBrand} class="w-3.5 h-3.5 text-muted shrink-0" />
-              <span>
-                {modelLabel}, {formatTimeShort(assistant!.createdAt)}
-              </span>
-            </span>
-          </div>
+                  <span class="inline-flex items-center gap-1 tabular-nums pl-1 whitespace-nowrap shrink-0">
+                    <ProviderLogo brand={modelBrand} class="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span>
+                      {modelLabel}, {formatTimeShort(assistant!.createdAt)}
+                    </span>
+                  </span>
+                  <Show when={hasReceipt && summaryParts.length > 0}>
+                    <button
+                      type="button"
+                      data-receipt-toggle="true"
+                      aria-expanded={isReceiptExpanded()}
+                      onClick={() =>
+                        setExpandedReceiptNodeIds((previous) => ({
+                          ...previous,
+                          [nodeId]: !previous[nodeId],
+                        }))
+                      }
+                      class={`inline-flex items-center gap-0.5 rounded-control px-1 py-0.5 text-[11px] hover:bg-surface-2 hover:text-fg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
+                        hasReceiptFailure ? "text-bad font-medium" : "text-subtle"
+                      }`}
+                    >
+                      <span>{summaryParts.join(", ")}</span>
+                      <Show when={verifyLabel.length > 0}>
+                        <span
+                          class={
+                            rawReceipt?.verifyStatus === "passed"
+                              ? "text-ok font-medium"
+                              : rawReceipt?.verifyStatus === "failed"
+                                ? "text-bad font-medium"
+                                : "text-warn font-medium"
+                          }
+                        >
+                          {verifyLabel}
+                        </span>
+                      </Show>
+                      <Show
+                        when={isReceiptExpanded()}
+                        fallback={<ChevronRightIcon class="w-3 h-3 shrink-0" />}
+                      >
+                        <ChevronDownIcon class="w-3 h-3 shrink-0" />
+                      </Show>
+                    </button>
+                  </Show>
+                </div>
+                <Show when={isReceiptExpanded() && rawReceipt}>
+                  <div class="mt-1.5 rounded-control border border-line bg-surface-2/40 p-2.5 flex flex-col gap-1.5 text-[11px] font-mono">
+                    <Show when={rawReceipt!.filesRead.length > 0}>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="text-subtle font-sans font-medium">Files read</span>
+                        <For each={rawReceipt!.filesRead}>
+                          {(filePath) => <span class="text-muted truncate">{filePath}</span>}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={rawReceipt!.filesEdited.length > 0}>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="text-subtle font-sans font-medium">Files edited</span>
+                        <For each={rawReceipt!.filesEdited}>
+                          {(entry) => (
+                            <span class="text-fg truncate">
+                              {entry.path} (+{entry.additions}/-{entry.deletions})
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                    <Show when={rawReceipt!.commandsRun.length > 0}>
+                      <div class="flex flex-col gap-0.5">
+                        <span class="text-subtle font-sans font-medium">Commands run</span>
+                        <For each={rawReceipt!.commandsRun}>
+                          {(commandEntry) => (
+                            <span
+                              class={`truncate ${commandEntry.passed ? "text-ok" : "text-bad"}`}
+                            >
+                              [exit {commandEntry.exitCode ?? "?"}] {commandEntry.command}
+                            </span>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                </Show>
+              </>
+            );
+          })()}
         </Show>
       </div>
     );
@@ -2705,6 +2726,15 @@ export function ChatCanvas() {
                           </Show>
                           <Show when={live()?.text}>
                             {(streamingText) => <StreamingMarkdown markdown={streamingText()} active={Boolean(live())} />}
+                          </Show>
+                          <Show when={Boolean(live()) && !activeTool() && (hasText() || (live()?.tools.length ?? 0) > 0)}>
+                            <div class="flex items-center gap-2 text-[12.5px] pt-0.5" data-live-thinking="true">
+                              <ProviderLogo
+                                brand={streamingBrand()}
+                                class="w-3.5 h-3.5 text-fg/85 shrink-0 batten-breath"
+                              />
+                              <span class="batten-shimmer-text">Thinking</span>
+                            </div>
                           </Show>
                         </div>
                       );

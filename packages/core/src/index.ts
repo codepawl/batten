@@ -102,9 +102,11 @@ export {
 export {
   captureTurnSnapshot,
   collectLiveDiff,
+  collectLiveDiffAsync,
   commitWorkspaceChanges,
   detectGitRepoRoot,
   getGitShipStatus,
+  invalidateLiveDiffCache,
   pushAndCreatePullRequest,
   restoreTurnSnapshot,
   revertDiffHunk,

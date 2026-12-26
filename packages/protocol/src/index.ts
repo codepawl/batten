@@ -262,6 +262,7 @@ export type ExecutionStrategy = z.infer<typeof ExecutionStrategySchema>;
 export const PlaybookMetadataSchema = z.object({
   name: z.string().min(1),
   description: z.string().default(""),
+  icon: z.string().max(64).optional(),
   source: z.enum(["builtin", "global", "project"]),
   path: z.string().min(1),
   estimatedTokens: z.number().int().nonnegative(),

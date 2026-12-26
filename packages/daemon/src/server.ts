@@ -36,6 +36,7 @@ import {
   captureTurnSnapshot,
   checkMcpDrift,
   collectLiveDiff,
+  collectLiveDiffAsync,
   collectProviderQuotas,
   commitWorkspaceChanges,
   DEFAULT_CRITIC_OPTIONS,
@@ -55,6 +56,7 @@ import {
   importExternalMcpServers,
   inspectProjectHooks,
   inspectProviderStatus,
+  invalidateLiveDiffCache,
   listAvailableShells,
   listBattenPlaybooks,
   loadMcpConfigFile,
@@ -922,13 +924,20 @@ export function buildTurnSystemPromptAppend(input: {
 
 function listInstalledSkills(
   projectDirectory?: string,
-): Array<{ name: string; description: string; source: "Workspace" | "Global" | "Builtin"; estimatedTokens: number }> {
+): Array<{
+  name: string;
+  description: string;
+  icon?: string;
+  source: "Workspace" | "Global" | "Builtin";
+  estimatedTokens: number;
+}> {
   return listBattenPlaybooks({
     projectDir: projectDirectory && projectDirectory.trim() ? projectDirectory.trim() : undefined,
   })
     .map((entry) => ({
       name: entry.name,
       description: entry.description,
+      ...(entry.icon ? { icon: entry.icon } : {}),
       source: (entry.source === "project"
         ? "Workspace"
         : entry.source === "global"
@@ -4023,7 +4032,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
-        const liveDiff = collectLiveDiff(thread.workingDirectory);
+        const liveDiff = await collectLiveDiffAsync(thread.workingDirectory);
         let files = liveDiff.files;
         let totalAdditions = liveDiff.totalAdditions;
         let totalDeletions = liveDiff.totalDeletions;
@@ -4070,6 +4079,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         try {
           const result = workspaceManager.mergeWorktree(threadId);
+          invalidateLiveDiffCache(thread.workingDirectory);
           broadcast({ type: "workspace_updated", threadId, action: "merged", result });
           return reply({ ok: true, ...result });
         } catch (mergeError) {
@@ -4083,11 +4093,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const discardWorkspaceMatch = /^\/api\/threads\/([^/]+)\/workspace\/discard$/.exec(pathname);
       if (discardWorkspaceMatch && request.method === "POST") {
         const threadId = decodeURIComponent(discardWorkspaceMatch[1] ?? "");
-        if (!store.getThread(threadId)) {
+        const thread = store.getThread(threadId);
+        if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
         try {
           const result = workspaceManager.discardWorktree(threadId);
+          invalidateLiveDiffCache(thread.workingDirectory);
           broadcast({ type: "workspace_updated", threadId, action: "discarded", result });
           return reply({ ok: true, ...result });
         } catch (discardError) {
@@ -5565,6 +5577,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!outcome.reverted) {
           return reply({ error: outcome.message }, 400);
         }
+        invalidateLiveDiffCache(thread.workingDirectory);
         broadcast({ type: "workspace_updated", threadId, action: "hunk_reverted" });
         return reply({ ok: true, message: outcome.message });
       }
@@ -5582,6 +5595,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         try {
           const result = commitWorkspaceChanges(thread.workingDirectory, bodyResult.data);
+          invalidateLiveDiffCache(thread.workingDirectory);
           broadcast({ type: "workspace_updated", threadId, action: "committed" });
           return reply(result);
         } catch (commitError) {
@@ -5607,6 +5621,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!result.pushed) {
           return reply({ error: result.error ?? "Push failed", ...result }, 400);
         }
+        invalidateLiveDiffCache(thread.workingDirectory);
         broadcast({ type: "workspace_updated", threadId, action: "pushed" });
         return reply(result);
       }
@@ -5645,6 +5660,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           branchId: thread.activeBranchId,
           nodes,
         });
+        invalidateLiveDiffCache(thread.workingDirectory);
         broadcast({ type: "workspace_updated", threadId, action: "time_travel_undo" });
         return reply({
           ok: true,
@@ -5682,6 +5698,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           branchId: thread.activeBranchId,
           nodes,
         });
+        invalidateLiveDiffCache(thread.workingDirectory);
         broadcast({ type: "workspace_updated", threadId, action: "time_travel_redo" });
         return reply({
           ok: true,

@@ -19,33 +19,45 @@ interface PendingTokensRequest {
 
 type PendingRequest = PendingHtmlRequest | PendingTokensRequest;
 
-let sharedWorker: Worker | null = null;
+let markdownWorker: Worker | null = null;
+let highlightWorker: Worker | null = null;
 let nextRequestId = 1;
 const pending = new Map<number, PendingRequest>();
 const clientRenderCache = new MarkdownRenderCache(300);
 const clientTokenCache = new Map<string, SyntaxToken[][]>();
 const MAX_CLIENT_TOKEN_CACHE = 120;
 
-function getWorker(): Worker {
-  if (!sharedWorker) {
-    sharedWorker = new MarkdownWorker();
-    sharedWorker.addEventListener(
-      "message",
-      (event: MessageEvent<{ id: number; html?: string; tokens?: SyntaxToken[][] }>) => {
-        const request = pending.get(event.data.id);
-        if (!request) {
-          return;
-        }
-        pending.delete(event.data.id);
-        if (request.kind === "html") {
-          request.resolve(event.data.html ?? "");
-        } else {
-          request.resolve(event.data.tokens ?? []);
-        }
-      },
-    );
+function attachWorkerListener(worker: Worker): Worker {
+  worker.addEventListener(
+    "message",
+    (event: MessageEvent<{ id: number; html?: string; tokens?: SyntaxToken[][] }>) => {
+      const request = pending.get(event.data.id);
+      if (!request) {
+        return;
+      }
+      pending.delete(event.data.id);
+      if (request.kind === "html") {
+        request.resolve(event.data.html ?? "");
+      } else {
+        request.resolve(event.data.tokens ?? []);
+      }
+    },
+  );
+  return worker;
+}
+
+function getMarkdownWorker(): Worker {
+  if (!markdownWorker) {
+    markdownWorker = attachWorkerListener(new MarkdownWorker());
   }
-  return sharedWorker;
+  return markdownWorker;
+}
+
+function getHighlightWorker(): Worker {
+  if (!highlightWorker) {
+    highlightWorker = attachWorkerListener(new MarkdownWorker());
+  }
+  return highlightWorker;
 }
 
 export function getCachedRenderedMarkdown(markdown: string): string | null {
@@ -73,7 +85,7 @@ export function renderMarkdownInWorker(markdown: string): Promise<string> {
         resolve(html);
       },
     });
-    getWorker().postMessage({ type: "render", id, markdown });
+    getMarkdownWorker().postMessage({ type: "render", id, markdown });
   });
 }
 
@@ -108,19 +120,25 @@ export function highlightCodeLinesInWorker(
         resolve(tokens);
       },
     });
-    getWorker().postMessage({ type: "highlight_lines", id, lang, lines });
+    getHighlightWorker().postMessage({ type: "highlight_lines", id, lang, lines });
   });
 }
 
 export function releaseMarkdownWorkerCache(): void {
   clientRenderCache.clear();
   clientTokenCache.clear();
-  if (!sharedWorker) {
-    return;
+  if (markdownWorker) {
+    markdownWorker.postMessage({ type: "clear_cache" });
+    if (pending.size === 0) {
+      markdownWorker.terminate();
+      markdownWorker = null;
+    }
   }
-  sharedWorker.postMessage({ type: "clear_cache" });
-  if (pending.size === 0) {
-    sharedWorker.terminate();
-    sharedWorker = null;
+  if (highlightWorker) {
+    highlightWorker.postMessage({ type: "clear_cache" });
+    if (pending.size === 0) {
+      highlightWorker.terminate();
+      highlightWorker = null;
+    }
   }
 }

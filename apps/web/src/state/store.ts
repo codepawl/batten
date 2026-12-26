@@ -637,6 +637,85 @@ function createBattenStore() {
   const localSubmittingThreadIds = new Set<string>();
   let nextTerminalLineId = 1;
   let activeThreadLoadId = 0;
+  const MAX_CACHED_THREADS = 15;
+  const PREFETCH_FRESH_MS = 15_000;
+  interface CachedThreadEntry {
+    nodes: SessionNode[];
+    liveDiff: LiveDiffResponse | null;
+    threadTasks: ThreadTask[] | null;
+    fetchedAt: number;
+  }
+  const threadSessionCache = new Map<string, CachedThreadEntry>();
+  const inflightThreadPrefetches = new Map<string, Promise<SessionNode[] | null>>();
+  const threadCacheKey = (threadId: string, branchId?: string | null): string =>
+    `${threadId}::${branchId ?? "default"}`;
+  const readCachedThread = (
+    threadId: string,
+    branchId?: string | null,
+  ): CachedThreadEntry | null => {
+    const key = threadCacheKey(threadId, branchId);
+    const entry = threadSessionCache.get(key);
+    if (!entry) {
+      return null;
+    }
+    threadSessionCache.delete(key);
+    threadSessionCache.set(key, entry);
+    return entry;
+  };
+  const upsertCachedThread = (
+    threadId: string,
+    branchId: string | null | undefined,
+    patch: Partial<CachedThreadEntry>,
+  ): void => {
+    const key = threadCacheKey(threadId, branchId);
+    const existing = threadSessionCache.get(key);
+    const next: CachedThreadEntry = {
+      nodes: patch.nodes ?? existing?.nodes ?? [],
+      liveDiff: patch.liveDiff !== undefined ? patch.liveDiff : (existing?.liveDiff ?? null),
+      threadTasks:
+        patch.threadTasks !== undefined ? patch.threadTasks : (existing?.threadTasks ?? null),
+      fetchedAt: patch.fetchedAt ?? existing?.fetchedAt ?? Date.now(),
+    };
+    if (existing) {
+      threadSessionCache.delete(key);
+    }
+    threadSessionCache.set(key, next);
+    while (threadSessionCache.size > MAX_CACHED_THREADS) {
+      const oldestKey = threadSessionCache.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      threadSessionCache.delete(oldestKey);
+    }
+  };
+  const prefetchThread = (threadId: string): void => {
+    if (!threadId || state.activeThreadId === threadId) {
+      return;
+    }
+    const targetThread = state.threads.find((entry) => entry.id === threadId);
+    const branchId = targetThread?.activeBranchId ?? null;
+    const key = threadCacheKey(threadId, branchId);
+    const cached = threadSessionCache.get(key);
+    if (cached && cached.nodes.length > 0 && Date.now() - cached.fetchedAt < PREFETCH_FRESH_MS) {
+      return;
+    }
+    if (inflightThreadPrefetches.has(key)) {
+      return;
+    }
+    const pendingFetch = fetchThreadNodes(threadId, branchId ?? undefined)
+      .then((nodeRes) => {
+        upsertCachedThread(threadId, branchId, {
+          nodes: nodeRes.nodes,
+          fetchedAt: Date.now(),
+        });
+        return nodeRes.nodes;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightThreadPrefetches.delete(key);
+      });
+    inflightThreadPrefetches.set(key, pendingFetch);
+  };
   let activeDiffLoadId = 0;
   let activeTracesLoadId = 0;
   let lastGlobalSelection: SessionModelChoice | null = loadLastGlobalModel();
@@ -1100,6 +1179,8 @@ function createBattenStore() {
     }
     try {
       const diff = await fetchLiveDiff(threadId);
+      const branchId = state.threads.find((entry) => entry.id === threadId)?.activeBranchId ?? null;
+      upsertCachedThread(threadId, branchId, { liveDiff: diff });
       if (state.activeThreadId === threadId && requestId === activeDiffLoadId) {
         setState("liveDiff", diff);
       }
@@ -1150,6 +1231,8 @@ function createBattenStore() {
     setState("tasksLoading", true);
     try {
       const response = await fetchThreadTasks(threadId);
+      const branchId = state.threads.find((entry) => entry.id === threadId)?.activeBranchId ?? null;
+      upsertCachedThread(threadId, branchId, { threadTasks: response.tasks });
       if (state.activeThreadId === threadId) {
         setState("threadTasks", response.tasks);
       }
@@ -2113,27 +2196,47 @@ function createBattenStore() {
         pendingThreadModelRestoreId = threadId;
       }
     }
+    const cachedEntry =
+      previousThreadId !== threadId ? readCachedThread(threadId, branchId ?? targetThread?.activeBranchId ?? null) : null;
+    const hasWarmCache = Boolean(cachedEntry && cachedEntry.nodes.length > 0);
     if (previousThreadId !== threadId) {
-      setState("nodes", []);
-      setState("liveDiff", null);
+      if (hasWarmCache && cachedEntry) {
+        setState("nodes", cachedEntry.nodes);
+        setState("liveDiff", cachedEntry.liveDiff);
+        setState("threadTasks", cachedEntry.threadTasks ?? []);
+        setState("threadLoading", false);
+        setState("diffLoading", cachedEntry.liveDiff === null);
+        const warmBranchId = branchId ?? targetThread?.activeBranchId ?? "main";
+        syncDerivedWidgetAndQuestionState(threadId, warmBranchId, cachedEntry.nodes, {
+          markExistingAsSeen: true,
+        });
+        extractLatestReports(cachedEntry.nodes, false);
+      } else {
+        setState("nodes", []);
+        setState("liveDiff", null);
+        setState("threadTasks", []);
+        setState("threadLoading", true);
+        setState("diffLoading", true);
+      }
       setState("gitShipStatus", null);
       setState("diffComments", []);
-      setState("latestVerify", null);
-      setState("latestCritic", null);
+      if (!hasWarmCache) {
+        setState("latestVerify", null);
+        setState("latestCritic", null);
+      }
       setState("goalLedger", null);
       setState("goalRunning", false);
       setState("pendingNativeQuestion", null);
       setState("activeSubagentId", null);
-      setState("threadTasks", []);
       setState("activeFileView", null);
       setState("activeArtifactView", null);
       setState("quotedReply", null);
       if (state.traceScope === "thread") {
         setState("traces", []);
       }
-      setState("threadLoading", true);
-      setState("diffLoading", true);
-      setState("tracesLoading", true);
+      if (state.inspectorOpen && state.inspectorTab === "trace") {
+        setState("tracesLoading", true);
+      }
       if (state.streamingTurn && state.streamingTurn.threadId !== threadId) {
         setState("streamingTurn", null);
       }
@@ -2160,30 +2263,51 @@ function createBattenStore() {
       pushHistory({ view: "thread", threadId, settingsTab: state.settingsTab });
     }
     syncUrlForState("thread", threadId, state.settingsTab);
-    void refreshDiff(threadId);
-    void refreshTraces(threadId);
-    void refreshThreadTasks(threadId);
+
+    // Fetch approvals non-blockingly so critical-path chat prose never waits on it.
+    void fetchApprovals()
+      .then((approvalsRes) => {
+        if (requestId === activeThreadLoadId) {
+          setState("pendingApprovals", approvalsRes.approvals);
+        }
+      })
+      .catch(() => {
+        // Ignore transient approvals fetch errors.
+      });
+
     try {
-      const [nodeRes, approvalsRes] = await Promise.all([
-        fetchThreadNodes(threadId, branchId),
-        fetchApprovals(),
-      ]);
+      const inflightKey = threadCacheKey(threadId, branchId ?? targetThread?.activeBranchId ?? null);
+      const inflight = inflightThreadPrefetches.get(inflightKey);
+      const loadedNodes = inflight
+        ? ((await inflight) ?? (await fetchThreadNodes(threadId, branchId)).nodes)
+        : (await fetchThreadNodes(threadId, branchId)).nodes;
       if (requestId !== activeThreadLoadId) {
         return;
       }
-      setState("nodes", nodeRes.nodes);
       const loadedBranchId = branchId ?? targetThread?.activeBranchId ?? "main";
-      syncDerivedWidgetAndQuestionState(threadId, loadedBranchId, nodeRes.nodes, {
-        markExistingAsSeen: true,
+      upsertCachedThread(threadId, loadedBranchId, {
+        nodes: loadedNodes,
+        fetchedAt: Date.now(),
       });
+      const currentLastId = state.nodes[state.nodes.length - 1]?.id;
+      const nextLastId = loadedNodes[loadedNodes.length - 1]?.id;
+      const nodesChanged =
+        !hasWarmCache ||
+        state.nodes.length !== loadedNodes.length ||
+        currentLastId !== nextLastId;
+      if (nodesChanged) {
+        setState("nodes", loadedNodes);
+        syncDerivedWidgetAndQuestionState(threadId, loadedBranchId, loadedNodes, {
+          markExistingAsSeen: true,
+        });
+        extractLatestReports(loadedNodes, previousThreadId === threadId);
+      }
       if (
         state.inspectorTab === "widget" &&
         (state.escalatedWidgetsByScope[buildWidgetScopeKey(threadId, loadedBranchId)]?.length ?? 0) === 0
       ) {
         setState("inspectorTab", "diff");
       }
-      extractLatestReports(nodeRes.nodes, previousThreadId === threadId);
-      setState("pendingApprovals", approvalsRes.approvals);
       const currentThreadRecord =
         state.threads.find((entry) => entry.id === threadId) ?? targetThread ?? null;
       const profilesAfterLoad = state.providers?.profiles ?? [];
@@ -2194,7 +2318,7 @@ function createBattenStore() {
       ) {
         const fallbackChoice = resolveThreadModelSelection({
           thread: currentThreadRecord,
-          nodes: nodeRes.nodes,
+          nodes: loadedNodes,
           profiles: profilesAfterLoad,
           fallbackEffort: state.selectedEffort,
         });
@@ -2215,6 +2339,13 @@ function createBattenStore() {
     } finally {
       if (requestId === activeThreadLoadId) {
         setState("threadLoading", false);
+      }
+    }
+    if (requestId === activeThreadLoadId) {
+      void refreshDiff(threadId);
+      void refreshThreadTasks(threadId);
+      if (state.inspectorOpen && state.inspectorTab === "trace") {
+        void refreshTraces(threadId);
       }
     }
   };
@@ -2428,6 +2559,10 @@ function createBattenStore() {
             }
           }),
         );
+        upsertCachedThread(eventThreadId, currentBranchId, {
+          nodes: [...state.nodes],
+          fetchedAt: Date.now(),
+        });
         syncDerivedWidgetAndQuestionState(eventThreadId, currentBranchId, state.nodes);
         if (
           appendedNode.kind === "system_note" &&
@@ -2551,7 +2686,11 @@ function createBattenStore() {
 
     if (eventType === "tasks_updated" && eventThreadId && eventThreadId === state.activeThreadId) {
       if (Array.isArray(event["tasks"])) {
-        setState("threadTasks", event["tasks"] as ThreadTask[]);
+        const nextTasks = event["tasks"] as ThreadTask[];
+        setState("threadTasks", nextTasks);
+        upsertCachedThread(eventThreadId, state.activeBranchId || "main", {
+          threadTasks: nextTasks,
+        });
       } else {
         void refreshThreadTasks(eventThreadId);
       }
@@ -4438,6 +4577,7 @@ function createBattenStore() {
     clearImageAnnotations,
     isScratchDirectory,
     refreshDiff,
+    prefetchThread,
     refreshTraces,
     setTraceScope,
     openSubagentInspector,

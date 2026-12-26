@@ -31,19 +31,34 @@ import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
 import { resolveProjectDisplayDirectory, type WorkspaceEntry } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
+  ActivityIcon,
   ArrowUpIcon,
   AtSignIcon,
   ChatIcon,
+  CheckCircleIcon,
+  ChecklistIcon,
   ChevronDownIcon,
   CloseIcon,
   CommentIcon,
+  CompactIcon,
   CornerDownRightIcon,
+  DiffIcon,
+  FileIcon,
   FolderIcon,
+  ForkIcon,
   GaugeIcon,
+  GlobeIcon,
+  LayersIcon,
   PaperclipIcon,
   PlugIcon,
   PlusIcon,
+  RetryIcon,
+  SearchIcon,
+  SettingsIcon,
   SlashSquareIcon,
+  TerminalIcon,
+  TrashIcon,
+  UndoIcon,
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ModelEffortPopover } from "./Overlays";
@@ -79,8 +94,74 @@ interface SlashMenuItem {
   command: string;
   name: string;
   description: string;
-  source: "Action" | "Workspace" | "Global";
+  icon?: string;
+  source: "Action" | "Workspace" | "Global" | "Builtin";
   immediate: boolean;
+}
+
+function renderSlashItemIcon(item: SlashMenuItem): JSX.Element {
+  const iconClass = "w-3.5 h-3.5 text-muted shrink-0";
+  const key = (item.icon ?? item.name).trim().toLowerCase().replaceAll("_", "-");
+  switch (key) {
+    case "research":
+    case "search":
+      return <SearchIcon class={iconClass} />;
+    case "code":
+    case "terminal":
+    case "bash":
+      return <TerminalIcon class={iconClass} />;
+    case "goal":
+    case "activity":
+    case "chart":
+      return <ActivityIcon class={iconClass} />;
+    case "undo":
+      return <UndoIcon class={iconClass} />;
+    case "redo":
+    case "retry":
+      return <RetryIcon class={iconClass} />;
+    case "compact":
+      return <CompactIcon class={iconClass} />;
+    case "tasks":
+    case "checklist":
+      return <ChecklistIcon class={iconClass} />;
+    case "checks":
+    case "check":
+      return <CheckCircleIcon class={iconClass} />;
+    case "review":
+    case "diff":
+      return <DiffIcon class={iconClass} />;
+    case "fork":
+    case "branch":
+      return <ForkIcon class={iconClass} />;
+    case "new":
+    case "plus":
+      return <PlusIcon class={iconClass} />;
+    case "settings":
+    case "config":
+      return <SettingsIcon class={iconClass} />;
+    case "connect":
+    case "plug":
+    case "mcp":
+      return <PlugIcon class={iconClass} />;
+    case "clear":
+    case "trash":
+      return <TrashIcon class={iconClass} />;
+    case "globe":
+    case "web":
+      return <GlobeIcon class={iconClass} />;
+    case "file":
+    case "doc":
+    case "docs":
+      return <FileIcon class={iconClass} />;
+    case "folder":
+    case "project":
+      return <FolderIcon class={iconClass} />;
+    case "layers":
+    case "widget":
+      return <LayersIcon class={iconClass} />;
+    default:
+      return <SlashSquareIcon class={iconClass} />;
+  }
 }
 
 interface MentionMenuItem {
@@ -485,24 +566,39 @@ export function PromptComposer(props: {
       return [];
     }
     const query = trigger.query.trim().toLowerCase();
-    const combined: SlashMenuItem[] = [
-      ...BUILTIN_ACTIONS.map((entry) => ({
+    const seenNames = new Set<string>();
+    const combined: SlashMenuItem[] = [];
+    for (const entry of BUILTIN_ACTIONS) {
+      const normalized = entry.name.trim().toLowerCase();
+      if (seenNames.has(normalized)) {
+        continue;
+      }
+      seenNames.add(normalized);
+      combined.push({
         key: `action:${entry.command}`,
         command: entry.command,
         name: entry.name,
         description: entry.description,
         source: entry.source,
         immediate: entry.immediate,
-      })),
-      ...battenStore.state.installedSkills.map((skill) => ({
+      });
+    }
+    for (const skill of battenStore.state.installedSkills) {
+      const normalized = skill.name.trim().toLowerCase();
+      if (seenNames.has(normalized)) {
+        continue;
+      }
+      seenNames.add(normalized);
+      combined.push({
         key: `skill:${skill.source}:${skill.name}`,
         command: `/${skill.name}`,
         name: skill.name,
         description: skill.description || "Installed skill",
+        icon: skill.icon,
         source: skill.source,
         immediate: false,
-      })),
-    ];
+      });
+    }
     if (!query) {
       return combined.slice(0, 24);
     }
@@ -1614,7 +1710,7 @@ export function PromptComposer(props: {
           ref={menuContainerRef}
           role="listbox"
           aria-label="Actions and skills"
-          class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-0.5 ${popoverPlacementClass()}`}
+          class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 max-h-[256px] sm:max-h-[min(400px,56dvh)] overflow-y-auto flex flex-col gap-0.5 ${popoverPlacementClass()}`}
         >
           <For each={slashItems()}>
             {(item, index) => (
@@ -1628,19 +1724,19 @@ export function PromptComposer(props: {
                   event.preventDefault();
                   applySlashItem(item);
                 }}
-                class={`w-full px-2.5 py-1.5 rounded-control flex items-center gap-2.5 text-left transition-colors ${
+                class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center gap-2 text-left transition-colors ${
                   index() === activeIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
                 }`}
               >
-                <SlashSquareIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                {renderSlashItemIcon(item)}
                 <span class="flex items-baseline gap-2 min-w-0 flex-1">
-                  <span class="text-[12.5px] font-medium text-fg shrink-0 whitespace-nowrap">
+                  <span class="text-[12px] leading-[1.25] font-medium text-fg shrink-0 whitespace-nowrap">
                     <HighlightedText text={item.name} query={activeTrigger()?.query ?? ""} />
                   </span>
-                  <span class="text-[12px] text-subtle batten-truncate-baseline flex-1 min-w-0">
+                  <span class="text-[11.5px] leading-[1.25] text-subtle batten-truncate-baseline flex-1 min-w-0">
                     <HighlightedText text={item.description} query={activeTrigger()?.query ?? ""} />
                   </span>
-                  <span class="text-[11px] text-muted shrink-0 whitespace-nowrap">
+                  <span class="text-[11px] leading-[1.25] text-muted shrink-0 whitespace-nowrap">
                     {item.source}
                   </span>
                 </span>
@@ -1655,17 +1751,17 @@ export function PromptComposer(props: {
           ref={menuContainerRef}
           role="listbox"
           aria-label="Mentions"
-          class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-1.5 ${popoverPlacementClass()}`}
+          class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-1 ${popoverPlacementClass()}`}
         >
           <Show when={workspaceLoading()}>
-            <div class="px-2.5 py-1.5 text-[12px]" aria-busy="true">
+            <div class="px-2 py-1 text-[12px]" aria-busy="true">
               <span class="batten-shimmer-text">Searching files</span>
             </div>
           </Show>
           <For each={mentionGroups()}>
             {(group) => (
               <div class="flex flex-col gap-0.5">
-                <div class="px-2.5 py-0.5 text-[11px] font-medium text-subtle">
+                <div class="px-2 py-0.5 text-[11px] font-medium text-subtle">
                   {group.name}
                 </div>
                 <For each={group.entries}>
@@ -1680,7 +1776,7 @@ export function PromptComposer(props: {
                         event.preventDefault();
                         applyMentionItem(item);
                       }}
-                      class={`w-full px-2.5 py-1.5 rounded-control flex items-center gap-2.5 text-left transition-colors ${
+                      class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center gap-2 text-left transition-colors ${
                         item.flatIndex === activeIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
                       }`}
                     >

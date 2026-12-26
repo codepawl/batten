@@ -40,7 +40,12 @@ export function computePrefixHash(systemPrompt: string, sortedTools: unknown[]):
   return createHash("sha256").update(canonicalPayload).digest("hex").slice(0, 16);
 }
 
-function parseFrontmatter(content: string): { name?: string; description?: string; body: string } {
+function parseFrontmatter(content: string): {
+  name?: string;
+  description?: string;
+  icon?: string;
+  body: string;
+} {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(content);
   if (!match) {
     return { body: content };
@@ -49,6 +54,7 @@ function parseFrontmatter(content: string): { name?: string; description?: strin
   const body = match[2] ?? "";
   let name: string | undefined;
   let description: string | undefined;
+  let icon: string | undefined;
   for (const line of rawHeader.split(/\r?\n/)) {
     const colonIndex = line.indexOf(":");
     if (colonIndex <= 0) {
@@ -60,9 +66,11 @@ function parseFrontmatter(content: string): { name?: string; description?: strin
       name = value;
     } else if (key === "description" && value.length > 0) {
       description = value;
+    } else if (key === "icon" && value.length > 0) {
+      icon = value;
     }
   }
-  return { name, description, body };
+  return { name, description, icon, body };
 }
 
 export function defaultBuiltinSkillsDir(): string {
@@ -123,6 +131,7 @@ export function listBattenPlaybooks(
         byName.set(resolvedName, {
           name: resolvedName,
           description: parsed.description ?? fallbackDescription.slice(0, 120),
+          ...(parsed.icon ? { icon: parsed.icon } : {}),
           source,
           path: skillFile,
           estimatedTokens: estimateTokenCount(rawText),

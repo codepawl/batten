@@ -420,6 +420,14 @@ export function Sidebar() {
           </Show>
           <button
             type="button"
+            onPointerDown={() => battenStore.prefetchThread(thread.id)}
+            onPointerEnter={() => {
+              const target = window.setTimeout(() => {
+                battenStore.prefetchThread(thread.id);
+              }, 80);
+              const clear = () => window.clearTimeout(target);
+              document.addEventListener("pointerup", clear, { once: true });
+            }}
             onClick={(event) => {
               if (event.detail > 0) {
                 event.currentTarget.blur();
