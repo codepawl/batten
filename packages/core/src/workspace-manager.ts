@@ -275,11 +275,18 @@ export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
 }
 
 const LIVE_DIFF_CACHE_TTL_MS = 2_000;
-const liveDiffCache = new Map<string, { report: LiveDiffReport; cachedAtMs: number }>();
+const liveDiffCache = new Map<string, { report: LiveDiffReport; cachedAtMs: number; repoKey: string }>();
 const liveDiffInflight = new Map<string, Promise<LiveDiffReport>>();
 
 function normalizeDiffCacheKey(targetPath: string): string {
-  return resolve(targetPath).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const resolved = resolve(targetPath);
+  let canonical = resolved;
+  try {
+    canonical = existsSync(resolved) ? realpathSync.native(resolved) : safeRealpath(resolved);
+  } catch {
+    canonical = safeRealpath(resolved);
+  }
+  return canonical.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 }
 
 export function invalidateLiveDiffCache(workingDirectory?: string): void {
@@ -288,9 +295,17 @@ export function invalidateLiveDiffCache(workingDirectory?: string): void {
     return;
   }
   const normalizedTarget = normalizeDiffCacheKey(workingDirectory);
-  liveDiffCache.delete(normalizedTarget);
-  for (const key of liveDiffCache.keys()) {
-    if (normalizedTarget === key || normalizedTarget.startsWith(`${key}/`)) {
+  const resolvedTarget = resolve(workingDirectory).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const matchesTarget = (key: string): boolean =>
+    key === normalizedTarget ||
+    normalizedTarget.startsWith(`${key}/`) ||
+    key.startsWith(`${normalizedTarget}/`) ||
+    key === resolvedTarget ||
+    resolvedTarget.startsWith(`${key}/`) ||
+    key.startsWith(`${resolvedTarget}/`);
+
+  for (const [key, entry] of liveDiffCache.entries()) {
+    if (matchesTarget(key) || matchesTarget(entry.repoKey)) {
       liveDiffCache.delete(key);
     }
   }
@@ -435,7 +450,7 @@ export async function collectLiveDiffAsync(workingDirectory: string): Promise<Li
     }
 
     const report = buildLiveDiffReportFromOutputs(repoRoot, statusResult.stdout, diffStdout);
-    const entry = { report, cachedAtMs: Date.now() };
+    const entry = { report, cachedAtMs: Date.now(), repoKey };
     liveDiffCache.set(repoKey, entry);
     liveDiffCache.set(normalizedTarget, entry);
     return report;
