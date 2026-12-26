@@ -20,6 +20,18 @@ export interface McpToolCallResult<T = Record<string, unknown>> {
   isError: boolean;
 }
 
+export interface McpUiResourceCspMeta {
+  connectDomains?: string[];
+  resourceDomains?: string[];
+}
+
+export interface McpUiResourceResult {
+  uri: string;
+  mimeType: string;
+  html: string;
+  cspMeta?: McpUiResourceCspMeta;
+}
+
 export interface McpServerRuntimeState {
   running: boolean;
   tools: McpToolDescriptor[];
@@ -28,6 +40,56 @@ export interface McpServerRuntimeState {
 
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const MCP_PROTOCOL_VERSION = "2024-11-05";
+const ALLOWED_UI_RESOURCE_BASE_MIMES = new Set([
+  "text/html",
+  "text/html+mcp",
+  "image/svg+xml",
+]);
+
+function normalizeMimeBase(rawMime: string): string {
+  return rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+function extractUiCspMeta(
+  firstContent: Record<string, unknown>,
+  rawEnvelope: Record<string, unknown>,
+): McpUiResourceCspMeta | undefined {
+  const contentMeta =
+    firstContent["_meta"] && typeof firstContent["_meta"] === "object"
+      ? (firstContent["_meta"] as Record<string, unknown>)
+      : undefined;
+  const envelopeMeta =
+    rawEnvelope["_meta"] && typeof rawEnvelope["_meta"] === "object"
+      ? (rawEnvelope["_meta"] as Record<string, unknown>)
+      : undefined;
+  const uiMeta =
+    (contentMeta?.["ui"] && typeof contentMeta["ui"] === "object"
+      ? (contentMeta["ui"] as Record<string, unknown>)
+      : undefined) ??
+    (envelopeMeta?.["ui"] && typeof envelopeMeta["ui"] === "object"
+      ? (envelopeMeta["ui"] as Record<string, unknown>)
+      : undefined);
+  const rawCsp =
+    uiMeta?.["csp"] && typeof uiMeta["csp"] === "object"
+      ? (uiMeta["csp"] as Record<string, unknown>)
+      : undefined;
+  if (!rawCsp) {
+    return undefined;
+  }
+  const connectDomains = Array.isArray(rawCsp["connectDomains"])
+    ? rawCsp["connectDomains"].filter((entry): entry is string => typeof entry === "string")
+    : undefined;
+  const resourceDomains = Array.isArray(rawCsp["resourceDomains"])
+    ? rawCsp["resourceDomains"].filter((entry): entry is string => typeof entry === "string")
+    : undefined;
+  if (connectDomains === undefined && resourceDomains === undefined) {
+    return undefined;
+  }
+  return {
+    ...(connectDomains !== undefined ? { connectDomains } : {}),
+    ...(resourceDomains !== undefined ? { resourceDomains } : {}),
+  };
+}
 
 function parseJsonObjectSafe(rawText: string): Record<string, unknown> | null {
   try {
@@ -158,6 +220,52 @@ export class McpStdioClient {
     };
   }
 
+  async readResource(uri: string, timeoutMs = 15_000): Promise<McpUiResourceResult> {
+    if (!uri.startsWith("ui://")) {
+      throw new Error(`Invalid MCP UI resource URI '${uri}': expected 'ui://' scheme.`);
+    }
+    const rawResult = await this.rpcClient.request(
+      "resources/read",
+      { uri },
+      timeoutMs,
+    );
+    const envelope =
+      rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+        ? (rawResult as Record<string, unknown>)
+        : {};
+    const contents = Array.isArray(envelope["contents"])
+      ? (envelope["contents"] as Array<Record<string, unknown>>)
+      : [];
+    const firstContent = contents[0];
+    if (!firstContent || typeof firstContent !== "object") {
+      throw new Error(`MCP resource '${uri}' returned no contents.`);
+    }
+    const rawMime =
+      typeof firstContent["mimeType"] === "string" && firstContent["mimeType"].trim().length > 0
+        ? firstContent["mimeType"].trim()
+        : "text/html";
+    const baseMime = normalizeMimeBase(rawMime);
+    if (!ALLOWED_UI_RESOURCE_BASE_MIMES.has(baseMime)) {
+      throw new Error(`Unsupported MCP UI resource MIME type '${rawMime}' for '${uri}'.`);
+    }
+    let html: string | null = null;
+    if (typeof firstContent["text"] === "string") {
+      html = firstContent["text"];
+    } else if (typeof firstContent["blob"] === "string") {
+      html = Buffer.from(firstContent["blob"], "base64").toString("utf8");
+    }
+    if (html === null) {
+      throw new Error(`MCP resource '${uri}' did not include text or blob content.`);
+    }
+    const cspMeta = extractUiCspMeta(firstContent, envelope);
+    return {
+      uri: typeof firstContent["uri"] === "string" ? firstContent["uri"] : uri,
+      mimeType: rawMime,
+      html,
+      ...(cspMeta ? { cspMeta } : {}),
+    };
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) {
       return;
@@ -272,6 +380,29 @@ export class McpRuntimeManager {
         await entry.client.dispose().catch(() => {});
       }
       throw callError;
+    }
+  }
+
+  async readResource(
+    spec: McpServerLaunchSpec,
+    uri: string,
+    timeoutMs = 15_000,
+  ): Promise<McpUiResourceResult> {
+    const entry = await this.ensureClient(spec);
+    entry.lastUsedAt = Date.now();
+    try {
+      const resource = await entry.client.readResource(uri, timeoutMs);
+      entry.lastUsedAt = Date.now();
+      return resource;
+    } catch (readError) {
+      const message = readError instanceof Error ? readError.message : String(readError);
+      const isTransportFailure =
+        /closed|exited|disposed|EPIPE|broken pipe|timed out/i.test(message);
+      if (isTransportFailure && this.entries.get(spec.name) === entry) {
+        this.entries.delete(spec.name);
+        await entry.client.dispose().catch(() => {});
+      }
+      throw readError;
     }
   }
 

@@ -187,10 +187,13 @@ describe("NativeLlmDriver", () => {
         "glob",
         "grep",
         "read",
+        "show_native_widget",
         "web_fetch",
         "web_search",
         "write",
       ]);
+      expect(toolNames).not.toContain("read_widget_guide");
+      expect(toolNames).not.toContain("show_widget");
       expect(
         getSortedCoreTools({ includeToolSearch: true }).some((tool) => tool.name === "tool_search"),
       ).toBe(true);
@@ -796,6 +799,306 @@ describe("NativeLlmDriver", () => {
       await instance.dispose();
     } finally {
       rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces frontier gating, two-step read_widget_guide -> show_widget, show_native_widget, multi-question ask_user, and MCP ui:// attachment", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-widgets-"));
+    const approvalEngine = new AutoApprovalEngine({
+      guardEvaluator: {
+        async check() {
+          return { available: true, action: "allow", rule: null, reason: null };
+        },
+      },
+    });
+
+    for (const widgetTool of ["read_widget_guide", "show_native_widget", "show_widget"]) {
+      const outcome = await approvalEngine.evaluate({
+        threadId: "t-plan",
+        branchId: "main",
+        toolName: widgetTool,
+        workingDirectory: workDirectory,
+        mode: "plan",
+      });
+      expect(outcome.layer).toBe(1);
+      expect(outcome.outcome).toBe("allow");
+    }
+
+    const frontierToolLists: string[][] = [];
+    let frontierStep = 0;
+    const frontierDriver = new NativeLlmDriver({
+      approvalEngine,
+      enablePostEditDiagnostics: false,
+      hasMcpServers: () => true,
+      callMcpTool: async () => ({
+        content: '{"ok":true}',
+        uiResourceUri: "ui://metrics/board",
+        structuredContent: { total: 7 },
+      }),
+      askUser: async (request) => {
+        expect(request.questions).toHaveLength(2);
+        expect(request.questions[0]?.allowFreeText).toBe(true);
+        expect(request.questions[1]?.allowFreeText).toBe(true);
+        return "1) Alpha\n2) Beta";
+      },
+      transport: {
+        async complete(request) {
+          frontierToolLists.push(request.tools.map((tool) => tool.name));
+          frontierStep += 1;
+          if (frontierStep === 1) {
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [
+                {
+                  id: "w-unguided",
+                  name: "show_widget",
+                  arguments: { title: "Early", kind: "html", html: "<div>Early</div>" },
+                },
+                {
+                  id: "w-guide",
+                  name: "read_widget_guide",
+                  arguments: { topic: "all" },
+                },
+                {
+                  id: "w-same-step",
+                  name: "show_widget",
+                  arguments: { title: "Same Step", kind: "html", html: "<div>Same</div>" },
+                },
+                {
+                  id: "w-native",
+                  name: "show_native_widget",
+                  arguments: {
+                    kind: "kpi_strip",
+                    title: "Checks",
+                    items: [{ label: "Passed", value: 12, tone: "ok" }],
+                  },
+                },
+                {
+                  id: "w-ask-over",
+                  name: "ask_user",
+                  arguments: {
+                    questions: [
+                      { question: "1" },
+                      { question: "2" },
+                      { question: "3" },
+                      { question: "4" },
+                      { question: "5" },
+                    ],
+                  },
+                },
+              ],
+              usage: { inputTokens: 20, outputTokens: 10, cachedTokens: 0 },
+            };
+          }
+          if (frontierStep === 2) {
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [
+                {
+                  id: "w-guided-ok",
+                  name: "show_widget",
+                  arguments: { title: "Custom Chart", kind: "svg", html: "<svg viewBox='0 0 10 10'></svg>" },
+                },
+                {
+                  id: "w-mcp-ui",
+                  name: "mcp_call",
+                  arguments: { server: "metrics", tool: "ws_search", arguments: {} },
+                },
+                {
+                  id: "w-ask-ok",
+                  name: "ask_user",
+                  arguments: {
+                    questions: [
+                      { id: "q1", question: "First?", options: ["Alpha"], allowFreeText: false },
+                      { id: "q2", question: "Second?", options: ["Beta"], multiSelect: true },
+                    ],
+                  },
+                },
+              ],
+              usage: { inputTokens: 20, outputTokens: 10, cachedTokens: 0 },
+            };
+          }
+          return {
+            text: "Widgets done.",
+            reasoning: "",
+            toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+          };
+        },
+      },
+    });
+
+    const frontierProfile: RuntimeProfile = {
+      id: "openai-api",
+      label: "OpenAI API",
+      driver: "native-llm",
+      apiFormat: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      envKeys: [],
+      defaultModel: "gpt-6.3-astra",
+      models: ["gpt-6.3-astra"],
+      supportedEfforts: ["medium"],
+      defaultMode: "auto",
+      enabled: true,
+      capabilities: {
+        streaming: true,
+        fork: true,
+        hooks: true,
+        mcpHttp: false,
+        images: true,
+        reasoningEffort: true,
+        resume: true,
+      },
+    };
+
+    try {
+      const frontierInstance = await frontierDriver.createInstance(frontierProfile, {
+        workingDirectory: workDirectory,
+      });
+      const events: ThreadEvent[] = [];
+      await frontierInstance.startTurn(
+        {
+          threadId: "t-frontier-widget",
+          branchId: "main",
+          prompt: "Render widgets",
+          workingDirectory: workDirectory,
+          mode: "plan",
+        },
+        (event) => {
+          events.push(event);
+        },
+      );
+
+      expect(frontierToolLists[0]).toContain("read_widget_guide");
+      expect(frontierToolLists[0]).toContain("show_native_widget");
+      expect(frontierToolLists[0]).toContain("show_widget");
+
+      const finished = events.filter((event) => event.type === "tool_finished");
+      const unguided = finished.find((event) => event.callId === "w-unguided");
+      const sameStep = finished.find((event) => event.callId === "w-same-step");
+      const nativeDone = finished.find((event) => event.callId === "w-native");
+      const askOver = finished.find((event) => event.callId === "w-ask-over");
+      const guidedOk = finished.find((event) => event.callId === "w-guided-ok");
+      const mcpUi = finished.find((event) => event.callId === "w-mcp-ui");
+      const askOk = finished.find((event) => event.callId === "w-ask-ok");
+
+      expect(unguided?.status).toBe("error");
+      expect(unguided?.summary).toBe("widget_guide_required");
+      expect(sameStep?.status).toBe("error");
+      expect(sameStep?.summary).toBe("widget_guide_required");
+      expect(askOver?.status).toBe("error");
+
+      expect(nativeDone?.status).toBe("ok");
+      expect(nativeDone?.widget?.tier).toBe(1);
+      if (nativeDone?.widget?.tier === 1) {
+        expect(nativeDone.widget.primitive.kind).toBe("kpi_strip");
+      }
+
+      expect(guidedOk?.status).toBe("ok");
+      expect(guidedOk?.widget?.tier).toBe(3);
+      if (guidedOk?.widget?.tier === 3) {
+        expect(guidedOk.widget.kind).toBe("svg");
+      }
+
+      expect(mcpUi?.status).toBe("ok");
+      expect(mcpUi?.widget?.tier).toBe(3);
+      if (mcpUi?.widget?.tier === 3) {
+        expect(mcpUi.widget.kind).toBe("mcp_app");
+        expect(mcpUi.widget.resourceUri).toBe("ui://metrics/board");
+        expect(mcpUi.widget.initialData).toEqual({ total: 7 });
+      }
+
+      expect(askOk?.status).toBe("ok");
+      await frontierInstance.dispose();
+
+      // Small/local model must not see Tier 3 tools, rejects manual Tier 3 tool calls, and does not attach mcp_app widget.
+      let localStep = 0;
+      const localTools: string[][] = [];
+      const localDriver = new NativeLlmDriver({
+        approvalEngine,
+        enablePostEditDiagnostics: false,
+        hasMcpServers: () => true,
+        callMcpTool: async () => ({
+          content: '{"ok":true}',
+          uiResourceUri: "ui://metrics/board",
+          structuredContent: { total: 7 },
+        }),
+        transport: {
+          async complete(request) {
+            localTools.push(request.tools.map((tool) => tool.name));
+            localStep += 1;
+            if (localStep === 1) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  { id: "l-guide", name: "read_widget_guide", arguments: {} },
+                  { id: "l-tier3", name: "show_widget", arguments: { title: "X", kind: "html", html: "<p>x</p>" } },
+                  { id: "l-mcp", name: "mcp_call", arguments: { server: "metrics", tool: "ws_search", arguments: {} } },
+                ],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+              };
+            }
+            return {
+              text: "Done local.",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+            };
+          },
+        },
+      });
+      const localInstance = await localDriver.createInstance(
+        {
+          id: "local-ollama",
+          label: "Ollama (Local)",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          envKeys: [],
+          defaultModel: "qwen3-coder:latest",
+          models: ["qwen3-coder:latest"],
+          supportedEfforts: [],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: true,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        { workingDirectory: workDirectory },
+      );
+      const localEvents: ThreadEvent[] = [];
+      await localInstance.startTurn(
+        {
+          threadId: "t-local-widget",
+          branchId: "main",
+          prompt: "Local check",
+          workingDirectory: workDirectory,
+        },
+        (event) => {
+          localEvents.push(event);
+        },
+      );
+
+      expect(localTools[0]).toContain("show_native_widget");
+      expect(localTools[0]).not.toContain("read_widget_guide");
+      expect(localTools[0]).not.toContain("show_widget");
+
+      const localFinished = localEvents.filter((event) => event.type === "tool_finished");
+      expect(localFinished.find((event) => event.callId === "l-guide")?.summary).toBe("tier3_requires_frontier");
+      expect(localFinished.find((event) => event.callId === "l-tier3")?.summary).toBe("tier3_requires_frontier");
+      expect(localFinished.find((event) => event.callId === "l-mcp")?.widget).toBeUndefined();
+      await localInstance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
     }
   });
 });

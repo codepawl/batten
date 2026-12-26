@@ -8,6 +8,7 @@ import {
 } from "@batten/protocol";
 import { createEffect, createMemo, createRoot, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import {
+  ApiError,
   cancelSafetyJudgeDownload,
   createPairingCode,
   deleteMcpServer,
@@ -24,6 +25,7 @@ import {
   revokeAlwaysAllowRule,
   saveProvider,
   saveProviderSecret,
+  setRemoteAccessEnabled,
   syncMcp,
   testProvider,
   testSafetyJudge,
@@ -70,6 +72,7 @@ import {
   type ShortcutCategory,
 } from "../lib/shortcuts";
 import type {
+  DaemonMetrics,
   EnvironmentReport,
   ExecutionMode,
   JudgeStatusReport,
@@ -81,9 +84,11 @@ import type {
   QuotaBucket,
   ReasoningEffort,
   RuntimeProfile,
+  SettingsTab,
   ThemePreference,
   UsageWindow,
 } from "../lib/types";
+import { resolveProjectDisplayDirectory } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
@@ -298,6 +303,52 @@ function formatRelativeTime(isoString: string | null): string {
   return `${deltaDays}d ago`;
 }
 
+const MOBILE_SETTINGS_TABS: Array<{ tab: SettingsTab; label: string }> = [
+  { tab: "providers", label: "Providers" },
+  { tab: "usage", label: "Usage" },
+  { tab: "mcp", label: "MCP & Tools" },
+  { tab: "permissions", label: "Permissions" },
+  { tab: "project", label: "Project & Budget" },
+  { tab: "general", label: "General" },
+  { tab: "appearance", label: "Appearance" },
+  { tab: "notifications", label: "Notifications" },
+  { tab: "shortcuts", label: "Shortcuts" },
+  { tab: "environments", label: "Environments" },
+  { tab: "storage", label: "Data & Storage" },
+];
+
+const SAFE_ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function validateHttpUrl(raw: string, fieldLabel = "API base URL"): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return `${fieldLabel} is required.`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "URL must start with http:// or https://.";
+    }
+    if (!parsed.hostname || parsed.hostname.trim().length === 0) {
+      return "Enter a valid URL with a hostname.";
+    }
+    return null;
+  } catch {
+    return "Enter a valid http:// or https:// URL.";
+  }
+}
+
+function formatGuardLatency(metrics: DaemonMetrics | null): string {
+  if (!metrics) {
+    return "Unavailable";
+  }
+  if (metrics.guard.callCount === 0) {
+    return "No checks yet";
+  }
+  const fmt = (ms: number) => (ms < 10 ? `${ms.toFixed(3)}ms` : `${ms.toFixed(1)}ms`);
+  return `${fmt(metrics.guard.p50Ms)} / ${fmt(metrics.guard.p95Ms)}`;
+}
+
 function formatCompactPath(rawPath: string): string {
   if (rawPath.length <= 34) {
     return rawPath;
@@ -352,32 +403,35 @@ function ThemePreview(props: { variant: ThemePreference }) {
   const isDark = () => props.variant === "dark";
   const isSystem = () => props.variant === "system";
   return (
-    <div class="w-full h-16 rounded-control border border-line overflow-hidden flex bg-surface">
+    <div
+      data-theme={isSystem() ? undefined : isDark() ? "dark" : "light"}
+      class="w-full h-16 rounded-control border border-line overflow-hidden flex bg-surface"
+    >
       <Show
         when={isSystem()}
         fallback={
           <>
-            <div class={`w-1/4 h-full p-2 flex flex-col gap-1.5 ${isDark() ? "bg-fg" : "bg-surface-2"}`}>
-              <div class={`w-full h-1.5 rounded-pill ${isDark() ? "bg-surface/25" : "bg-line"}`} />
-              <div class={`w-3/4 h-1.5 rounded-pill ${isDark() ? "bg-surface/15" : "bg-line"}`} />
+            <div class="w-1/4 h-full p-2 flex flex-col gap-1.5 bg-surface-2">
+              <div class="w-full h-1.5 rounded-pill bg-line" />
+              <div class="w-3/4 h-1.5 rounded-pill bg-line" />
             </div>
-            <div class={`flex-1 h-full p-2.5 flex flex-col gap-2 ${isDark() ? "bg-fg/95" : "bg-surface"}`}>
-              <div class={`w-1/2 h-2 rounded-pill ${isDark() ? "bg-surface/75" : "bg-fg/75"}`} />
-              <div class={`w-4/5 h-1.5 rounded-pill ${isDark() ? "bg-surface/25" : "bg-line"}`} />
-              <div class={`w-3/5 h-1.5 rounded-pill ${isDark() ? "bg-surface/20" : "bg-line"}`} />
+            <div class="flex-1 h-full p-2.5 flex flex-col gap-2 bg-surface">
+              <div class="w-1/2 h-2 rounded-pill bg-fg/75" />
+              <div class="w-4/5 h-1.5 rounded-pill bg-line" />
+              <div class="w-3/5 h-1.5 rounded-pill bg-line" />
             </div>
           </>
         }
       >
-        <div class="w-1/2 h-full p-2.5 flex flex-col gap-1.5 bg-surface">
+        <div data-theme="light" class="w-1/2 h-full p-2.5 flex flex-col gap-1.5 bg-surface">
           <div class="w-3/5 h-2 rounded-pill bg-fg/75" />
           <div class="w-4/5 h-1.5 rounded-pill bg-line" />
           <div class="w-1/2 h-1.5 rounded-pill bg-line" />
         </div>
-        <div class="w-1/2 h-full p-2.5 flex flex-col gap-1.5 bg-fg">
-          <div class="w-3/5 h-2 rounded-pill bg-surface/80" />
-          <div class="w-4/5 h-1.5 rounded-pill bg-surface/25" />
-          <div class="w-1/2 h-1.5 rounded-pill bg-surface/20" />
+        <div data-theme="dark" class="w-1/2 h-full p-2.5 flex flex-col gap-1.5 bg-surface">
+          <div class="w-3/5 h-2 rounded-pill bg-fg/75" />
+          <div class="w-4/5 h-1.5 rounded-pill bg-line" />
+          <div class="w-1/2 h-1.5 rounded-pill bg-line" />
         </div>
       </Show>
     </div>
@@ -387,6 +441,7 @@ function ThemePreview(props: { variant: ThemePreference }) {
 function SwitchPill(props: {
   checked: boolean;
   label: string;
+  disabled?: boolean;
   onToggle: () => void;
 }) {
   return (
@@ -395,8 +450,9 @@ function SwitchPill(props: {
       role="switch"
       aria-checked={props.checked}
       aria-label={props.label}
+      disabled={props.disabled}
       onClick={props.onToggle}
-      class={`w-10 h-6 rounded-pill p-0.5 flex items-center transition-colors shrink-0 ${
+      class={`w-10 h-6 rounded-pill p-0.5 flex items-center transition-colors shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
         props.checked ? "bg-action justify-end" : "bg-line justify-start"
       }`}
     >
@@ -501,6 +557,56 @@ export function SettingsView() {
   const [networkStatus, setNetworkStatus] = createSignal<NetworkStatusResponse | null>(null);
   const [pairingInfo, setPairingInfo] = createSignal<PairingCodeResponse | null>(null);
   const [generatingPair, setGeneratingPair] = createSignal(false);
+  const [togglingRemote, setTogglingRemote] = createSignal(false);
+
+  const handleToggleRemoteAccess = async (nextEnabled: boolean) => {
+    setTogglingRemote(true);
+    try {
+      const updated = await setRemoteAccessEnabled(nextEnabled);
+      setNetworkStatus(updated);
+      battenStore.setState("settings", "remoteAccessEnabled", Boolean(updated.lanEnabled));
+      if (!updated.lanEnabled) {
+        setPairingInfo(null);
+        battenStore.showToast("Remote access disabled");
+      } else {
+        battenStore.showToast("Remote access enabled");
+      }
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.code === "not_found")) {
+        battenStore.showToast("Daemon is outdated. Restart batten to enable remote access in UI.");
+      } else {
+        battenStore.showToast(
+          error instanceof Error ? error.message : "Failed to update remote access",
+        );
+      }
+    } finally {
+      setTogglingRemote(false);
+    }
+  };
+
+  const handleGeneratePairing = async () => {
+    setGeneratingPair(true);
+    try {
+      if (!networkStatus()?.lanEnabled) {
+        const enabledStatus = await setRemoteAccessEnabled(true);
+        setNetworkStatus(enabledStatus);
+        battenStore.setState("settings", "remoteAccessEnabled", Boolean(enabledStatus.lanEnabled));
+      }
+      const [status, codeInfo] = await Promise.all([fetchNetworkStatus(), createPairingCode()]);
+      setNetworkStatus(status);
+      setPairingInfo(codeInfo);
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.code === "not_found")) {
+        battenStore.showToast("Daemon is outdated. Restart batten to enable remote access in UI.");
+      } else {
+        battenStore.showToast(
+          error instanceof Error ? error.message : "Failed to generate pairing QR",
+        );
+      }
+    } finally {
+      setGeneratingPair(false);
+    }
+  };
 
   const pairingQrPath = createMemo(() => {
     const firstUrl = pairingInfo()?.urls[0];
@@ -565,6 +671,17 @@ export function SettingsView() {
   const [guardPathDraft, setGuardPathDraft] = createSignal("");
   const [newEnvKey, setNewEnvKey] = createSignal("");
   const [newEnvValue, setNewEnvValue] = createSignal("");
+  const [compactionModelSaved, setCompactionModelSaved] = createSignal(false);
+  const [newAllowRuleDraft, setNewAllowRuleDraft] = createSignal("");
+  const [addingAllowRule, setAddingAllowRule] = createSignal(false);
+  const [editingAllowRuleKey, setEditingAllowRuleKey] = createSignal<string | null>(null);
+  const [editingAllowRuleDraft, setEditingAllowRuleDraft] = createSignal("");
+  const [savingAllowRuleEdit, setSavingAllowRuleEdit] = createSignal(false);
+  const [compactingStorage, setCompactingStorage] = createSignal(false);
+  const [compactFeedback, setCompactFeedback] = createSignal<string | null>(null);
+  const [exportingData, setExportingData] = createSignal(false);
+  const [mcpFormTouched, setMcpFormTouched] = createSignal(false);
+  let compactionSavedTimer: ReturnType<typeof setTimeout> | null = null;
   let customAudioInputRef: HTMLInputElement | undefined;
   let judgePollTimer: ReturnType<typeof setInterval> | null = null;
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
@@ -643,33 +760,28 @@ export function SettingsView() {
     return `${baseSlug}-${counter}`;
   };
 
-  const validateProviderForm = (): string | null => {
+  const providerNameError = createMemo(() =>
+    formName().trim().length === 0 ? "Provider name is required." : null,
+  );
+
+  const providerModelError = createMemo(() =>
+    formModel().trim().length === 0 ? "Default model is required." : null,
+  );
+
+  const providerTargetError = createMemo(() => {
     const preset = TEMPLATE_PRESETS[templateChoice()];
-    const cleanName = formName().trim();
     const cleanTarget = formTarget().trim();
-    if (!cleanName) {
-      return "Enter a provider name.";
-    }
-    if (!cleanTarget) {
-      return preset.defaultDriver === "native-llm"
-        ? "Enter an API base URL."
-        : "Enter a CLI command.";
-    }
     if (preset.defaultDriver === "native-llm") {
-      try {
-        const parsed = new URL(cleanTarget);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          return "URL must start with http:// or https://.";
-        }
-      } catch {
-        return "Enter a valid http:// or https:// URL.";
-      }
+      return validateHttpUrl(cleanTarget, "API base URL");
     }
-    return null;
-  };
+    return cleanTarget.length === 0 ? "CLI command is required." : null;
+  });
+
+  const validateProviderForm = (): string | null =>
+    providerNameError() ?? providerModelError() ?? providerTargetError();
 
   const canSubmitProviderForm = createMemo(
-    () => formName().trim().length > 0 && formTarget().trim().length > 0,
+    () => !providerNameError() && !providerModelError() && !providerTargetError(),
   );
 
   const buildProfilePayload = () => {
@@ -1003,6 +1115,7 @@ export function SettingsView() {
     setMcpFormUrl("");
     setMcpFormEnv("");
     setMcpFormEnabled(true);
+    setMcpFormTouched(false);
     setMcpFormError(null);
     setMcpModalOpen(true);
   };
@@ -1016,14 +1129,34 @@ export function SettingsView() {
     setMcpFormUrl(entry.url ?? "");
     setMcpFormEnv("");
     setMcpFormEnabled(entry.enabled !== false);
+    setMcpFormTouched(false);
     setMcpFormError(null);
     setMcpModalOpen(true);
   };
 
   const closeMcpModal = () => {
     setMcpModalOpen(false);
+    setMcpFormTouched(false);
     setMcpFormError(null);
   };
+
+  const mcpNameError = createMemo(() =>
+    mcpFormName().trim().length === 0 ? "Server name is required." : null,
+  );
+
+  const mcpCommandError = createMemo(() =>
+    mcpFormTransport() === "stdio" && mcpFormCommand().trim().length === 0
+      ? "Command is required."
+      : null,
+  );
+
+  const mcpUrlError = createMemo(() =>
+    mcpFormTransport() === "http" ? validateHttpUrl(mcpFormUrl(), "Endpoint URL") : null,
+  );
+
+  const canSubmitMcpForm = createMemo(
+    () => !mcpNameError() && !mcpCommandError() && !mcpUrlError(),
+  );
 
   const parseEnvLines = (raw: string): Record<string, string> => {
     const env: Record<string, string> = {};
@@ -1045,24 +1178,18 @@ export function SettingsView() {
   };
 
   const handleSaveMcp = async () => {
-    const cleanName = mcpFormName().trim();
-    if (!cleanName) {
-      setMcpFormError("Enter a server name.");
+    setMcpFormTouched(true);
+    const firstError = mcpNameError() ?? mcpCommandError() ?? mcpUrlError();
+    if (firstError) {
+      setMcpFormError(firstError);
       return;
     }
+    const cleanName = mcpFormName().trim();
     const transport = mcpFormTransport();
     const cleanCommand = mcpFormCommand().trim();
     const cleanUrl = mcpFormUrl().trim();
-    if (transport === "stdio" && !cleanCommand) {
-      setMcpFormError("Enter a command to launch this MCP server.");
-      return;
-    }
-    if (transport === "http" && !cleanUrl) {
-      setMcpFormError("Enter a valid HTTP(S) URL.");
-      return;
-    }
     const argsList = mcpFormArgs().trim().split(/\s+/).filter(Boolean);
-    const envMap = parseEnvLines(mcpFormEnv());
+    const envMap = transport === "stdio" ? parseEnvLines(mcpFormEnv()) : {};
     setMcpFormError(null);
     setSavingMcp(true);
     try {
@@ -1098,9 +1225,10 @@ export function SettingsView() {
   };
 
   const handleDeleteMcp = (serverName: string) => {
+    const canonicalPath = battenStore.state.mcpDrift?.canonicalPath ?? "~/.batten/mcp.json";
     battenStore.requestConfirmation({
       title: `Remove "${serverName}"?`,
-      description: "Deletes this server entry from ~/.batten/mcp.json. External clients are left untouched until you sync.",
+      description: `Deletes this server entry from ${canonicalPath}. External clients are left untouched until you sync.`,
       confirmLabel: "Remove",
       tone: "danger",
       onConfirm: async () => {
@@ -1152,6 +1280,10 @@ export function SettingsView() {
 
   onCleanup(() => {
     stopJudgePolling();
+    if (compactionSavedTimer !== null) {
+      clearTimeout(compactionSavedTimer);
+      compactionSavedTimer = null;
+    }
   });
 
   const formatMegabytes = (bytes: number): string => {
@@ -1294,9 +1426,21 @@ export function SettingsView() {
     battenStore.showToast(trimmed ? "Updated guard binary path" : "Reset guard path to default");
   };
 
+  const envKeyValidationError = createMemo(() => {
+    const key = newEnvKey().trim();
+    if (!key) {
+      return null;
+    }
+    return SAFE_ENV_KEY_REGEX.test(key)
+      ? null
+      : "Use a valid env key (start with a letter or _, then letters, numbers, or _).";
+  });
+
+  const canAddEnvVar = createMemo(() => SAFE_ENV_KEY_REGEX.test(newEnvKey().trim()));
+
   const handleAddEnvVar = async () => {
     const key = newEnvKey().trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    if (!SAFE_ENV_KEY_REGEX.test(key)) {
       battenStore.showToast("Use a valid env key (letters, numbers, underscore)");
       return;
     }
@@ -1325,7 +1469,7 @@ export function SettingsView() {
       `connection: ${battenStore.state.connectionState}`,
       `host: ${typeof window !== "undefined" ? window.location.origin : "127.0.0.1"}`,
       `guard: ${battenStore.state.health?.guardAvailable ? "Active" : "Unavailable"}`,
-      `guard latency: ${battenStore.state.metrics ? `${battenStore.state.metrics.guard.p50Ms}ms / ${battenStore.state.metrics.guard.p95Ms}ms` : "n/a"}`,
+      `guard latency: ${formatGuardLatency(battenStore.state.metrics)}`,
       `sessions (active / hibernated): ${battenStore.state.metrics?.activeInstances ?? 0} / ${battenStore.state.metrics?.hibernatedSessions ?? 0}`,
       `shell: ${battenStore.state.settings.defaultShell}`,
     ];
@@ -1334,6 +1478,90 @@ export function SettingsView() {
       battenStore.showToast("Copied diagnostics");
     } catch {
       battenStore.showToast("Could not copy diagnostics");
+    }
+  };
+
+  const saveCompactionModel = async (rawValue: string, showToastEvenIfUnchanged = false) => {
+    const trimmed = rawValue.trim();
+    const current = battenStore.state.settings.compactionModel ?? "";
+    if (!showToastEvenIfUnchanged && trimmed === current) {
+      return;
+    }
+    await battenStore.updateSettings({ compactionModel: trimmed || null });
+    setCompactionModelSaved(true);
+    if (compactionSavedTimer !== null) {
+      clearTimeout(compactionSavedTimer);
+    }
+    compactionSavedTimer = setTimeout(() => {
+      setCompactionModelSaved(false);
+    }, 2400);
+    battenStore.showToast("Saved compaction model");
+  };
+
+  const handleAddAlwaysAllowRule = async () => {
+    const key = newAllowRuleDraft().trim();
+    if (!key) {
+      return;
+    }
+    setAddingAllowRule(true);
+    try {
+      const updated = await battenStore.addAlwaysAllowRule(key);
+      if (updated) {
+        setPermissionRules((previous) =>
+          previous ? { ...previous, alwaysAllowRules: updated } : previous,
+        );
+        setNewAllowRuleDraft("");
+      }
+    } finally {
+      setAddingAllowRule(false);
+    }
+  };
+
+  const handleSaveEditAlwaysAllowRule = async (oldKey: string) => {
+    const nextKey = editingAllowRuleDraft().trim();
+    if (!nextKey) {
+      return;
+    }
+    setSavingAllowRuleEdit(true);
+    try {
+      const updated = await battenStore.updateAlwaysAllowRule(oldKey, nextKey);
+      if (updated) {
+        setPermissionRules((previous) =>
+          previous ? { ...previous, alwaysAllowRules: updated } : previous,
+        );
+        setEditingAllowRuleKey(null);
+        setEditingAllowRuleDraft("");
+      }
+    } finally {
+      setSavingAllowRuleEdit(false);
+    }
+  };
+
+  const handleCompactStorage = async () => {
+    setCompactingStorage(true);
+    setCompactFeedback(null);
+    try {
+      const result = await battenStore.compactStorage();
+      if (result) {
+        const formatSize = (bytes: number) =>
+          bytes >= 1024 * 1024
+            ? `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+            : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+        setCompactFeedback(
+          `${formatSize(result.databaseBytesBefore)} -> ${formatSize(result.databaseBytesAfter)}`,
+        );
+      }
+    } finally {
+      setCompactingStorage(false);
+    }
+  };
+
+  const handleExportAllData = async () => {
+    setExportingData(true);
+    try {
+      await battenStore.exportAllData();
+    } finally {
+      setExportingData(false);
     }
   };
 
@@ -1437,29 +1665,11 @@ export function SettingsView() {
     } else if (tab === "mcp") {
       stopJudgePolling();
       void refreshWebSearchStatus();
-      const scrollTarget = battenStore.state.settingsScrollTarget;
-      if (scrollTarget) {
-        battenStore.setState("settingsScrollTarget", null);
-        if (scrollTarget.startsWith("web-search:")) {
-          const requestedBackend = scrollTarget.slice("web-search:".length);
-          if (
-            requestedBackend === "tavily" ||
-            requestedBackend === "exa" ||
-            requestedBackend === "perplexity" ||
-            requestedBackend === "brave" ||
-            requestedBackend === "searxng"
-          ) {
-            setPendingWebSearchKeyTarget(requestedBackend);
-          }
-          setTimeout(() => {
-            document.getElementById("batten-web-search-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }, 100);
-        } else {
-          setTimeout(() => {
-            document.getElementById(scrollTarget)?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }, 100);
-        }
-      }
+    } else if (tab === "general") {
+      stopJudgePolling();
+      void fetchNetworkStatus()
+        .then(setNetworkStatus)
+        .catch(() => setNetworkStatus(null));
     } else if (tab === "environments") {
       stopJudgePolling();
       void refreshEnvironments();
@@ -1467,6 +1677,38 @@ export function SettingsView() {
       stopJudgePolling();
     }
   });
+
+  createEffect(() => {
+    const tab = battenStore.state.settingsTab;
+    const scrollTarget = battenStore.state.settingsScrollTarget;
+    if (!scrollTarget) {
+      return;
+    }
+    battenStore.setState("settingsScrollTarget", null);
+    if (tab === "mcp" && scrollTarget.startsWith("web-search:")) {
+      const requestedBackend = scrollTarget.slice("web-search:".length);
+      if (
+        requestedBackend === "tavily" ||
+        requestedBackend === "exa" ||
+        requestedBackend === "perplexity" ||
+        requestedBackend === "brave" ||
+        requestedBackend === "searxng"
+      ) {
+        setPendingWebSearchKeyTarget(requestedBackend);
+      }
+      setTimeout(() => {
+        document.getElementById("batten-web-search-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 100);
+      return;
+    }
+    setTimeout(() => {
+      document.getElementById(scrollTarget)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 100);
+  });
+
+  const effectiveDefaultProfileId = createMemo(() =>
+    battenStore.resolvedDefaultProfileId() ?? battenStore.state.settings.defaultProfileId,
+  );
 
   const statuses = createMemo(() => battenStore.state.providers?.statuses ?? []);
   const activeProviderFilterCount = createMemo(() =>
@@ -1647,7 +1889,7 @@ export function SettingsView() {
     void battenStore.state.settingsTab;
     setRecordingActionId(null);
     setProviderFilterOpen(false);
-    if (scrollContainerRef) {
+    if (scrollContainerRef && !battenStore.state.settingsScrollTarget) {
       scrollContainerRef.scrollTop = 0;
     }
   });
@@ -1694,6 +1936,7 @@ export function SettingsView() {
           normalizeShortcutCombo(resolveShortcut(entry.id, existingBindings)) === captured.combo,
       );
       if (conflict) {
+        setRecordingActionId(null);
         battenStore.showToast(`Already used by ${conflict.label}`);
         return;
       }
@@ -1719,7 +1962,37 @@ export function SettingsView() {
 
   return (
     <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0 min-h-0">
-      <div class="max-w-[720px] mx-auto px-6 sm:px-10 py-8 flex flex-col gap-8">
+      <div class="sticky top-0 z-20 bg-surface/95 backdrop-blur-sm">
+        <div class="max-w-[720px] mx-auto px-4 sm:px-10 h-11 flex items-center justify-between gap-3">
+          <div class="md:hidden min-w-0">
+            <SelectControl
+              ariaLabel="Settings section"
+              align="start"
+              class="[&_select:focus-visible]:outline [&_select:focus-visible]:outline-[1.5px] [&_select:focus-visible]:outline-fg/40"
+              value={battenStore.state.settingsTab}
+              onChange={(value) => battenStore.openSettings(value as SettingsTab)}
+              options={MOBILE_SETTINGS_TABS.map((item) => ({
+                value: item.tab,
+                label: item.label,
+              }))}
+            />
+          </div>
+          <span class="hidden md:inline text-[12.5px] font-medium text-muted">
+            Settings
+          </span>
+          <button
+            type="button"
+            aria-label="Close settings"
+            title="Close settings (Escape)"
+            onClick={() => battenStore.closeSettings()}
+            class="h-7 rounded-pill px-2.5 -mr-1 text-[12.5px] font-medium text-muted hover:text-fg hover:bg-surface-2 flex items-center gap-1 transition-colors shrink-0"
+          >
+            <CloseIcon class="w-3.5 h-3.5 shrink-0" />
+            <span>Close</span>
+          </button>
+        </div>
+      </div>
+      <div class="max-w-[720px] mx-auto px-4 sm:px-10 py-6 sm:py-8 flex flex-col gap-8">
         <Show when={battenStore.state.settingsTab === "providers"}>
           <div class="flex flex-wrap items-center justify-between gap-4">
             <div class="flex flex-col gap-1">
@@ -1976,7 +2249,7 @@ export function SettingsView() {
                   <For each={filteredStatuses()}>
                     {(entry) => {
                       const isDefault = () =>
-                        battenStore.state.settings.defaultProfileId === entry.profile.id;
+                        effectiveDefaultProfileId() === entry.profile.id;
                       return (
                         <div class="py-2.5 px-3 rounded-control hover:bg-surface-2/60 flex flex-wrap items-center justify-between gap-3 transition-colors">
                           <div class="flex items-center gap-3 min-w-0 flex-1">
@@ -3107,10 +3380,10 @@ export function SettingsView() {
             </p>
           </div>
 
-          <SettingsSection title="Automation">
+          <SettingsSection id="settings-automation" title="Automation">
             <SettingsRow
               title="Auto-run checks after edit"
-              description="Runs .batten/verify.toml tests automatically when a turn modifies files."
+              description="Runs project test and lint commands defined in .batten/verify.toml (or auto-detected checks) automatically when a turn modifies files."
             >
               <SwitchPill
                 checked={battenStore.state.settings.autoVerifyAfterEdit}
@@ -3124,7 +3397,7 @@ export function SettingsView() {
             </SettingsRow>
             <SettingsRow
               title="Auto-compact long sessions"
-              description="Builds a background checkpoint once a conversation crosses 75% context usage."
+              description="Builds a background summary checkpoint once a conversation reaches 75% of the model context window."
             >
               <SwitchPill
                 checked={battenStore.state.settings.autoCompactEnabled}
@@ -3141,16 +3414,29 @@ export function SettingsView() {
                 title="Compaction model"
                 description="Optional model ID for summarizing older turns (leave blank for fast deterministic summary)."
               >
-                <input
-                  type="text"
-                  value={battenStore.state.settings.compactionModel ?? ""}
-                  placeholder="Optional model ID"
-                  onBlur={(event) => {
-                    const value = event.currentTarget.value.trim();
-                    void battenStore.updateSettings({ compactionModel: value || null });
-                  }}
-                  class="h-8 w-[180px] rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle outline-none focus:border-fg/40"
-                />
+                <div class="flex items-center gap-2">
+                  <Show when={compactionModelSaved()}>
+                    <span class="text-[11.5px] font-medium text-ok shrink-0">
+                      Saved compaction model
+                    </span>
+                  </Show>
+                  <input
+                    type="text"
+                    aria-label="Compaction model"
+                    value={battenStore.state.settings.compactionModel ?? ""}
+                    placeholder="Optional model ID"
+                    onBlur={(event) => {
+                      void saveCompactionModel(event.currentTarget.value);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void saveCompactionModel(event.currentTarget.value, true);
+                      }
+                    }}
+                    class="h-8 w-[180px] rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle outline-none focus:border-fg/40"
+                  />
+                </div>
               </SettingsRow>
             </Show>
             <SettingsRow
@@ -3169,27 +3455,41 @@ export function SettingsView() {
             </SettingsRow>
           </SettingsSection>
 
-          <SettingsSection title="Remote access">
+          <SettingsSection id="settings-remote-access" title="Remote access">
             <SettingsRow
-              title="LAN / Tailscale QR pairing"
-              description="Start with batten up --lan to accept devices on your private LAN or Tailscale network using 2-minute single-use pairing codes."
+              title="Allow LAN / Tailscale access"
+              description={
+                networkStatus()?.lanLockedByCli
+                  ? "Enabled for this session via the --lan startup flag."
+                  : networkStatus()?.lanEnabled
+                    ? networkStatus()?.urls[0]
+                      ? `Listening on ${networkStatus()!.urls[0]} for devices on your local Wi-Fi or Tailscale.`
+                      : "Devices on your local Wi-Fi or Tailscale can connect to this batten instance."
+                    : "Let phones or laptops on your local Wi-Fi or Tailscale connect without restarting batten."
+              }
+            >
+              <SwitchPill
+                checked={Boolean(networkStatus()?.lanEnabled)}
+                disabled={togglingRemote() || Boolean(networkStatus()?.lanLockedByCli)}
+                label="Allow LAN / Tailscale access"
+                onToggle={() => void handleToggleRemoteAccess(!networkStatus()?.lanEnabled)}
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Pair another device"
+              description="Create a 2-minute single-use QR code and link to sign in from another device."
             >
               <button
                 type="button"
-                disabled={generatingPair()}
-                onClick={() => {
-                  setGeneratingPair(true);
-                  void Promise.all([fetchNetworkStatus(), createPairingCode()])
-                    .then(([status, codeInfo]) => {
-                      setNetworkStatus(status);
-                      setPairingInfo(codeInfo);
-                    })
-                    .catch(() => battenStore.showToast("Failed to generate pairing QR"))
-                    .finally(() => setGeneratingPair(false));
-                }}
-                class="h-8 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shrink-0"
+                disabled={generatingPair() || togglingRemote()}
+                onClick={() => void handleGeneratePairing()}
+                class="h-8 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
               >
-                {generatingPair() ? "Generating..." : "Generate pairing QR"}
+                {generatingPair()
+                  ? "Generating..."
+                  : networkStatus()?.lanEnabled
+                    ? "Generate pairing QR"
+                    : "Enable & generate QR"}
               </button>
             </SettingsRow>
             <Show when={pairingInfo()}>
@@ -3211,14 +3511,11 @@ export function SettingsView() {
                     )}
                   </Show>
                   <div class="flex flex-col gap-1.5 min-w-0 flex-1">
-                    <div class="font-mono text-[14px] font-semibold text-fg tracking-wider">
+                    <div class="font-mono text-[14px] font-semibold text-fg tracking-wider select-text">
                       {info().code}
                     </div>
                     <div class="text-[11.5px] text-muted">
                       Expires {new Date(info().expiresAt).toLocaleTimeString()}. Single-use code.
-                      {networkStatus()?.lanEnabled
-                        ? ""
-                        : " Restart daemon with batten up --lan for phone/Tailscale access."}
                     </div>
                     <Show when={info().urls[0]}>
                       {(firstUrl) => (
@@ -3247,7 +3544,7 @@ export function SettingsView() {
             >
               <Show when={currentDefaultFolder()}>
                 <span
-                  class="hidden sm:inline font-mono text-[12px] text-muted max-w-[210px] truncate"
+                  class="hidden sm:inline font-mono text-[12px] text-muted max-w-[210px] truncate select-text"
                   title={currentDefaultFolder()}
                 >
                   {formatCompactPath(currentDefaultFolder())}
@@ -3276,8 +3573,8 @@ export function SettingsView() {
               </Show>
               <button
                 type="button"
-                aria-label="Edit default folder path"
-                title={manualFolderOpen() ? "Close path editor" : "Edit path manually"}
+                aria-label={manualFolderOpen() ? "Close path editor" : "Edit path"}
+                title={manualFolderOpen() ? "Close path editor" : "Edit default folder path manually"}
                 onClick={() => {
                   const nextOpen = !manualFolderOpen();
                   setManualFolderOpen(nextOpen);
@@ -3288,13 +3585,14 @@ export function SettingsView() {
                     });
                   }
                 }}
-                class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
+                class={`h-8 rounded-pill border px-3 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors ${
                   manualFolderOpen()
-                    ? "bg-surface-hover text-fg"
-                    : "text-muted hover:text-fg hover:bg-surface-2"
+                    ? "border-fg/30 bg-surface-hover text-fg"
+                    : "border-line bg-surface text-muted hover:text-fg hover:bg-surface-2"
                 }`}
               >
-                <EditIcon class="w-3.5 h-3.5" />
+                <EditIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>{manualFolderOpen() ? "Close" : "Edit path"}</span>
               </button>
               <Show when={currentDefaultFolder()}>
                 <button
@@ -3698,6 +3996,7 @@ export function SettingsView() {
                             type="button"
                             aria-label={`Edit shortcut for ${item.label}`}
                             aria-pressed={isRecording()}
+                            data-shortcut-recording={isRecording() ? "true" : "false"}
                             onClick={() =>
                               setRecordingActionId((previous) =>
                                 previous === item.id ? null : item.id,
@@ -3981,8 +4280,32 @@ export function SettingsView() {
 
                 <SettingsSection
                   title="Always-allow approvals"
-                  subtitle="Commands and actions approved for automatic execution."
+                  subtitle="Commands and actions approved for automatic execution (e.g. prefix:git status, cmd:npm test, tool:read_file)."
                 >
+                  <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 pb-2">
+                    <input
+                      type="text"
+                      aria-label="New always-allow rule"
+                      value={newAllowRuleDraft()}
+                      placeholder="prefix:git status or cmd:npm test"
+                      onInput={(event) => setNewAllowRuleDraft(event.currentTarget.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleAddAlwaysAllowRule();
+                        }
+                      }}
+                      class="flex-1 min-w-[200px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg"
+                    />
+                    <button
+                      type="button"
+                      disabled={addingAllowRule() || newAllowRuleDraft().trim().length === 0}
+                      onClick={() => void handleAddAlwaysAllowRule()}
+                      class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
+                    >
+                      {addingAllowRule() ? "Adding..." : "Add rule"}
+                    </button>
+                  </div>
                   <Show
                     when={report().alwaysAllowRules.length > 0}
                     fallback={
@@ -3993,20 +4316,79 @@ export function SettingsView() {
                   >
                     <div class="flex flex-col gap-2">
                       <For each={report().alwaysAllowRules}>
-                        {(entry) => (
-                          <SettingsRow
-                            title={entry.label || entry.key}
-                            description={entry.key}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => void handleRevokeAlwaysAllow(entry.key)}
-                              class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12px] font-medium text-bad transition-colors"
+                        {(entry) => {
+                          const isEditing = () => editingAllowRuleKey() === entry.key;
+                          return (
+                            <Show
+                              when={!isEditing()}
+                              fallback={
+                                <div class="py-2 flex flex-wrap sm:flex-nowrap items-center gap-2">
+                                  <input
+                                    type="text"
+                                    aria-label={`Edit rule ${entry.key}`}
+                                    value={editingAllowRuleDraft()}
+                                    onInput={(event) => setEditingAllowRuleDraft(event.currentTarget.value)}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        void handleSaveEditAlwaysAllowRule(entry.key);
+                                      } else if (event.key === "Escape") {
+                                        event.stopPropagation();
+                                        setEditingAllowRuleKey(null);
+                                        setEditingAllowRuleDraft("");
+                                      }
+                                    }}
+                                    class="flex-1 min-w-[180px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      savingAllowRuleEdit() ||
+                                      editingAllowRuleDraft().trim().length === 0
+                                    }
+                                    onClick={() => void handleSaveEditAlwaysAllowRule(entry.key)}
+                                    class="h-7 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
+                                  >
+                                    {savingAllowRuleEdit() ? "Saving..." : "Save"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingAllowRuleKey(null);
+                                      setEditingAllowRuleDraft("");
+                                    }}
+                                    class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors shrink-0"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              }
                             >
-                              Revoke
-                            </button>
-                          </SettingsRow>
-                        )}
+                              <SettingsRow
+                                title={entry.label || entry.key}
+                                description={entry.key}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAllowRuleKey(entry.key);
+                                    setEditingAllowRuleDraft(entry.key);
+                                  }}
+                                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRevokeAlwaysAllow(entry.key)}
+                                  class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12px] font-medium text-bad transition-colors"
+                                >
+                                  Revoke
+                                </button>
+                              </SettingsRow>
+                            </Show>
+                          );
+                        }}
                       </For>
                       <div class="flex justify-end pt-1">
                         <button
@@ -4053,7 +4435,7 @@ export function SettingsView() {
           >
             {(report) => (
               <div class="flex flex-col gap-6">
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] font-mono text-subtle">
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] font-mono text-muted">
                   <span>{report().platform} / {report().arch}</span>
                   <span>{report().activeProvidersCount} enabled providers</span>
                 </div>
@@ -4088,10 +4470,10 @@ export function SettingsView() {
                     <span
                       class={`text-[12px] font-medium mr-1 ${
                         !battenStore.state.settings.useNativeGuard
-                          ? "text-subtle"
+                          ? "text-muted"
                           : report().guardAvailable
                             ? "text-ok"
-                            : "text-warn"
+                            : "text-bad"
                       }`}
                     >
                       {!battenStore.state.settings.useNativeGuard
@@ -4110,9 +4492,9 @@ export function SettingsView() {
                           setGuardPathDraft(report().guardBinaryOverride ?? "");
                         }
                       }}
-                      class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                      class="h-6 px-2.5 rounded-pill text-[11.5px] font-medium text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
                     >
-                      <EditIcon class="w-3.5 h-3.5" />
+                      Path
                     </button>
                     <SwitchPill
                       checked={battenStore.state.settings.useNativeGuard}
@@ -4177,7 +4559,7 @@ export function SettingsView() {
                           >
                             <span
                               class={`text-[12px] font-medium ${
-                                tool.available ? "text-ok" : "text-warn"
+                                tool.available ? "text-ok" : "text-bad"
                               }`}
                             >
                               {tool.overridePath
@@ -4269,36 +4651,45 @@ export function SettingsView() {
                       </For>
                     </div>
                   </Show>
-                  <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1">
-                    <input
-                      type="text"
-                      aria-label="Environment variable name"
-                      value={newEnvKey()}
-                      placeholder="KEY"
-                      onInput={(event) => setNewEnvKey(event.currentTarget.value)}
-                      class="w-36 h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
-                    />
-                    <input
-                      type="text"
-                      aria-label="Environment variable value"
-                      value={newEnvValue()}
-                      placeholder="value"
-                      onInput={(event) => setNewEnvValue(event.currentTarget.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          void handleAddEnvVar();
-                        }
-                      }}
-                      class="flex-1 min-w-[140px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleAddEnvVar()}
-                      class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12px] font-medium hover:opacity-90 transition-opacity shrink-0"
-                    >
-                      Add
-                    </button>
+                  <div class="flex flex-col gap-1 pt-1">
+                    <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                      <input
+                        type="text"
+                        aria-label="Environment variable name"
+                        aria-invalid={Boolean(envKeyValidationError())}
+                        value={newEnvKey()}
+                        placeholder="KEY"
+                        onInput={(event) => setNewEnvKey(event.currentTarget.value)}
+                        class="w-36 h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                      />
+                      <input
+                        type="text"
+                        aria-label="Environment variable value"
+                        value={newEnvValue()}
+                        placeholder="value"
+                        onInput={(event) => setNewEnvValue(event.currentTarget.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && canAddEnvVar()) {
+                            event.preventDefault();
+                            void handleAddEnvVar();
+                          }
+                        }}
+                        class="flex-1 min-w-[140px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                      />
+                      <button
+                        type="button"
+                        disabled={!canAddEnvVar()}
+                        onClick={() => void handleAddEnvVar()}
+                        class="h-8 rounded-pill bg-action text-action-fg px-3.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                    <Show when={envKeyValidationError()}>
+                      {(message) => (
+                        <p class="text-[11.5px] text-bad">{message()}</p>
+                      )}
+                    </Show>
                   </div>
                 </SettingsSection>
               </div>
@@ -4318,6 +4709,31 @@ export function SettingsView() {
             <SettingsRow title="Active threads" description="Stored locally in SQLite WAL with zstd compression.">
               <span class="font-mono text-[13px] text-fg">{activeThreads().length}</span>
             </SettingsRow>
+            <SettingsRow
+              title="Database maintenance"
+              description={
+                compactFeedback()
+                  ? `Compacted SQLite database (${compactFeedback()}).`
+                  : "Reclaim unused space in the local SQLite database or export all conversations."
+              }
+            >
+              <button
+                type="button"
+                disabled={compactingStorage()}
+                onClick={() => void handleCompactStorage()}
+                class="h-8 rounded-pill bg-surface border border-line hover:bg-surface-2 disabled:opacity-50 px-3 text-[12.5px] font-medium text-fg transition-colors shrink-0"
+              >
+                {compactingStorage() ? "Compacting..." : "Compact storage"}
+              </button>
+              <button
+                type="button"
+                disabled={exportingData()}
+                onClick={() => void handleExportAllData()}
+                class="h-8 rounded-pill bg-action text-action-fg hover:opacity-90 disabled:opacity-50 px-3 text-[12.5px] font-medium transition-opacity shrink-0"
+              >
+                {exportingData() ? "Exporting..." : "Export all threads (JSON)"}
+              </button>
+            </SettingsRow>
           </SettingsSection>
 
           <SettingsSection
@@ -4331,7 +4747,7 @@ export function SettingsView() {
             <Show
               when={archivedThreads().length > 0}
               fallback={
-                <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-subtle">
+                <div class="rounded-card border border-dashed border-line p-4 text-[13px] text-muted">
                   No archived threads.
                 </div>
               }
@@ -4340,7 +4756,7 @@ export function SettingsView() {
                 {(thread) => (
                   <SettingsRow
                     title={thread.title}
-                    description={basenameOfPath(thread.workingDirectory)}
+                    description={basenameOfPath(resolveProjectDisplayDirectory(thread.workingDirectory))}
                   >
                     <button
                       type="button"
@@ -4401,12 +4817,12 @@ export function SettingsView() {
               </span>
             </SettingsRow>
             <SettingsRow title="Host">
-              <span class="font-mono text-[12.5px] text-fg">
+              <span class="font-mono text-[12.5px] text-fg select-text">
                 {typeof window !== "undefined" ? window.location.origin : "127.0.0.1"}
               </span>
             </SettingsRow>
             <SettingsRow title="Version">
-              <span class="font-mono text-[12.5px] text-fg">
+              <span class="font-mono text-[12.5px] text-fg select-text">
                 {battenStore.state.health?.version ?? "unknown"}
               </span>
             </SettingsRow>
@@ -4417,9 +4833,7 @@ export function SettingsView() {
             </SettingsRow>
             <SettingsRow title="Guard latency (p50 / p95)">
               <span class="font-mono text-[12.5px] text-fg">
-                {battenStore.state.metrics
-                  ? `${battenStore.state.metrics.guard.p50Ms}ms / ${battenStore.state.metrics.guard.p95Ms}ms`
-                  : "0ms / 0ms"}
+                {formatGuardLatency(battenStore.state.metrics)}
               </span>
             </SettingsRow>
             <SettingsRow title="Active / Hibernated sessions">
@@ -4463,7 +4877,10 @@ export function SettingsView() {
                 Add provider
               </div>
               <div class="flex sm:flex-col gap-1 sm:gap-0.5 shrink-0">
-                <span class="hidden sm:block px-2 pb-1 text-[11px] font-medium text-subtle">
+                <span
+                  class="hidden sm:block px-2 pb-1 text-[11px] font-medium text-subtle"
+                  title="Local CLI coding agent tools run as subprocesses on your machine"
+                >
                   CLI agents
                 </span>
                 {(["antigravity", "codex", "claude"] as TemplateChoice[]).map((choice) => (
@@ -4555,7 +4972,7 @@ export function SettingsView() {
           </>
         }
       >
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
           <div class="flex flex-col gap-1.5">
             <label for="provider-name-input" class="text-[12px] font-medium text-muted">
               Name
@@ -4565,6 +4982,8 @@ export function SettingsView() {
               name="batten-provider-name"
               ref={providerNameInputRef}
               type="text"
+              required
+              aria-invalid={Boolean(providerNameError())}
               autocomplete="off"
               spellcheck={false}
               value={formName()}
@@ -4574,6 +4993,9 @@ export function SettingsView() {
               }}
               class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg"
             />
+            <Show when={providerNameError()}>
+              {(message) => <p class="text-[11.5px] text-bad">{message()}</p>}
+            </Show>
           </div>
           <div class="flex flex-col gap-1.5">
             <label for="provider-model-input" class="text-[12px] font-medium text-muted">
@@ -4583,12 +5005,20 @@ export function SettingsView() {
               id="provider-model-input"
               name="batten-provider-model"
               type="text"
+              required
+              aria-invalid={Boolean(providerModelError())}
               autocomplete="off"
               spellcheck={false}
               value={formModel()}
-              onInput={(event) => setFormModel(event.currentTarget.value)}
+              onInput={(event) => {
+                setFormModel(event.currentTarget.value);
+                setValidationError(null);
+              }}
               class="h-9 rounded-control border border-line bg-surface px-3 text-[13px] text-fg focus:outline-none focus:border-fg"
             />
+            <Show when={providerModelError()}>
+              {(message) => <p class="text-[11.5px] text-bad">{message()}</p>}
+            </Show>
           </div>
           <div class="sm:col-span-2 flex flex-col gap-1.5">
             <label for="provider-target-input" class="text-[12px] font-medium text-muted">
@@ -4599,7 +5029,9 @@ export function SettingsView() {
             <input
               id="provider-target-input"
               name="batten-provider-target"
-              type="text"
+              type={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm" ? "url" : "text"}
+              required
+              aria-invalid={Boolean(providerTargetError())}
               autocomplete="off"
               spellcheck={false}
               value={formTarget()}
@@ -4609,10 +5041,17 @@ export function SettingsView() {
               }}
               class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
             />
+            <Show when={providerTargetError()}>
+              {(message) => <p class="text-[11.5px] text-bad">{message()}</p>}
+            </Show>
           </div>
           <Show when={TEMPLATE_PRESETS[templateChoice()].defaultDriver === "native-llm"}>
             <div class="flex flex-col gap-1.5">
-              <label for="provider-envkey-input" class="text-[12px] font-medium text-muted">
+              <label
+                for="provider-envkey-input"
+                class="text-[12px] font-medium text-muted"
+                title="Environment variable name read from your environment or secrets.env"
+              >
                 Env variable
               </label>
               <input
@@ -4628,7 +5067,11 @@ export function SettingsView() {
               />
             </div>
             <div class="flex flex-col gap-1.5">
-              <label for="provider-secret-input" class="text-[12px] font-medium text-muted">
+              <label
+                for="provider-secret-input"
+                class="text-[12px] font-medium text-muted"
+                title="Paste an API key directly (saved locally in secrets.env)"
+              >
                 API key
               </label>
               <input
@@ -4654,6 +5097,9 @@ export function SettingsView() {
                 class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
               />
             </div>
+            <p class="sm:col-span-2 text-[11.5px] text-subtle">
+              API key (paste directly) OR Env variable name (read from environment). Leave both blank for local servers.
+            </p>
           </Show>
           <Show when={templateChoice() === "openmath"}>
             <div class="sm:col-span-2 flex flex-col gap-1.5">
@@ -4676,7 +5122,7 @@ export function SettingsView() {
                 class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
               />
               <p class="text-[11.5px] text-subtle">
-                Create keys in os.openmathmodel.org -&gt; Settings -&gt; API keys. Keys stay local in ~/.batten/secrets.env.
+                Open Math OS is a hosted model router (os.openmathmodel.org). Create API keys in Settings -&gt; API keys; keys stay local in secrets.env.
               </p>
             </div>
           </Show>
@@ -4685,7 +5131,7 @@ export function SettingsView() {
               <div class="flex flex-col gap-0.5">
                 <span class="text-[12px] font-medium text-muted">Edit format</span>
                 <span class="text-[11px] text-subtle">
-                  Auto enables hashline anchors for local/small models (swage, ollama, llamacpp).
+                  Auto enables hashline anchors (content-hashed line numbers for reliable edits) on local/small models (swage, ollama, llamacpp).
                 </span>
               </div>
               <SelectControl
@@ -4717,7 +5163,7 @@ export function SettingsView() {
         }}
         ariaLabel={editingMcpName() ? `Edit ${editingMcpName()}` : "Add MCP server"}
         title={mcpFormTransport() === "stdio" ? "Stdio command" : "HTTP URL"}
-        subtitle="Saved to ~/.batten/mcp.json and hot-reloaded automatically."
+        subtitle={`Saved to ${battenStore.state.mcpDrift?.canonicalPath ?? "~/.batten/mcp.json"} and hot-reloaded automatically.`}
         headerLeading={
           mcpFormTransport() === "stdio" ? (
             <TerminalIcon class="w-4 h-4 text-fg shrink-0" />
@@ -4740,7 +5186,10 @@ export function SettingsView() {
               <button
                 type="button"
                 aria-pressed={mcpFormTransport() === "stdio"}
-                onClick={() => setMcpFormTransport("stdio")}
+                onClick={() => {
+                  setMcpFormTransport("stdio");
+                  setMcpFormError(null);
+                }}
                 class={`w-auto sm:w-full px-2.5 py-1.5 rounded-control flex items-center gap-2 text-[12.5px] whitespace-nowrap transition-colors text-left ${
                   mcpFormTransport() === "stdio"
                     ? "bg-surface text-fg font-medium shadow-viewport"
@@ -4753,7 +5202,10 @@ export function SettingsView() {
               <button
                 type="button"
                 aria-pressed={mcpFormTransport() === "http"}
-                onClick={() => setMcpFormTransport("http")}
+                onClick={() => {
+                  setMcpFormTransport("http");
+                  setMcpFormError(null);
+                }}
                 class={`w-auto sm:w-full px-2.5 py-1.5 rounded-control flex items-center gap-2 text-[12.5px] whitespace-nowrap transition-colors text-left ${
                   mcpFormTransport() === "http"
                     ? "bg-surface text-fg font-medium shadow-viewport"
@@ -4782,7 +5234,7 @@ export function SettingsView() {
             </button>
             <button
               type="button"
-              disabled={savingMcp()}
+              disabled={savingMcp() || !canSubmitMcpForm()}
               onClick={() => void handleSaveMcp()}
               class="rounded-pill bg-action text-action-fg disabled:opacity-50 px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
             >
@@ -4800,15 +5252,22 @@ export function SettingsView() {
               ref={mcpNameInputRef}
               id="mcp-name-input"
               type="text"
+              required
               disabled={Boolean(editingMcpName())}
+              aria-invalid={Boolean(mcpFormTouched() && mcpNameError())}
               value={mcpFormName()}
               placeholder="e.g. context7"
               onInput={(event) => {
                 setMcpFormName(event.currentTarget.value);
+                setMcpFormTouched(true);
                 setMcpFormError(null);
               }}
+              onBlur={() => setMcpFormTouched(true)}
               class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg disabled:opacity-60 focus:outline-none focus:border-fg"
             />
+            <Show when={mcpFormTouched() && mcpNameError()}>
+              {(message) => <p class="text-[11.5px] text-bad">{message()}</p>}
+            </Show>
           </div>
 
           <Show
@@ -4821,14 +5280,21 @@ export function SettingsView() {
                 <input
                   id="mcp-url-input"
                   type="url"
+                  required
+                  aria-invalid={Boolean((mcpFormTouched() || mcpFormUrl().trim().length > 0) && mcpUrlError())}
                   value={mcpFormUrl()}
                   placeholder="https://mcp.example.com/sse"
                   onInput={(event) => {
                     setMcpFormUrl(event.currentTarget.value);
+                    setMcpFormTouched(true);
                     setMcpFormError(null);
                   }}
+                  onBlur={() => setMcpFormTouched(true)}
                   class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
                 />
+                <Show when={(mcpFormTouched() || mcpFormUrl().trim().length > 0) && mcpUrlError()}>
+                  {(message) => <p class="text-[11.5px] text-bad">{message()}</p>}
+                </Show>
               </div>
             }
           >
@@ -4839,14 +5305,21 @@ export function SettingsView() {
               <input
                 id="mcp-command-input"
                 type="text"
+                required
+                aria-invalid={Boolean(mcpFormTouched() && mcpCommandError())}
                 value={mcpFormCommand()}
                 placeholder="npx.cmd"
                 onInput={(event) => {
                   setMcpFormCommand(event.currentTarget.value);
+                  setMcpFormTouched(true);
                   setMcpFormError(null);
                 }}
+                onBlur={() => setMcpFormTouched(true)}
                 class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12.5px] text-fg focus:outline-none focus:border-fg"
               />
+              <Show when={mcpFormTouched() && mcpCommandError()}>
+                {(message) => <p class="text-[11.5px] text-bad">{message()}</p>}
+              </Show>
             </div>
             <div class="flex flex-col gap-1.5">
               <label for="mcp-args-input" class="text-[12px] font-medium text-muted">
@@ -4863,19 +5336,28 @@ export function SettingsView() {
             </div>
           </Show>
 
-          <div class="flex flex-col gap-1.5">
-            <label for="mcp-env-input" class="text-[12px] font-medium text-muted">
-              Environment variables (optional, KEY=VALUE per line)
-            </label>
-            <textarea
-              id="mcp-env-input"
-              rows={2}
-              value={mcpFormEnv()}
-              placeholder="API_KEY=your_value"
-              onInput={(event) => setMcpFormEnv(event.currentTarget.value)}
-              class="rounded-control border border-line bg-surface px-3 py-2 font-mono text-[12px] text-fg focus:outline-none focus:border-fg resize-y"
-            />
-          </div>
+          <Show
+            when={mcpFormTransport() === "stdio"}
+            fallback={
+              <p class="text-[12px] text-muted">
+                Environment variables apply to stdio servers only.
+              </p>
+            }
+          >
+            <div class="flex flex-col gap-1.5">
+              <label for="mcp-env-input" class="text-[12px] font-medium text-muted">
+                Environment variables (optional, KEY=VALUE per line)
+              </label>
+              <textarea
+                id="mcp-env-input"
+                rows={2}
+                value={mcpFormEnv()}
+                placeholder="API_KEY=your_value"
+                onInput={(event) => setMcpFormEnv(event.currentTarget.value)}
+                class="rounded-control border border-line bg-surface px-3 py-2 font-mono text-[12px] text-fg focus:outline-none focus:border-fg resize-y"
+              />
+            </div>
+          </Show>
 
           <div class="flex items-center justify-between gap-3 pt-1">
             <span class="text-[12.5px] text-fg">Enabled</span>

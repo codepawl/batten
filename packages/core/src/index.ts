@@ -1,10 +1,13 @@
 export {
+  AlwaysAllowRuleNotFoundError,
+  AlwaysAllowRuleValidationError,
   analyzeShellCommand,
   AutoApprovalEngine,
   buildAllowTaskKey,
   extractAllowCommandPrefix,
   formatAlwaysAllowRuleLabel,
   GUARD_RULE_CATALOG,
+  normalizeAlwaysAllowRuleKey,
   type ApprovalDecisionTrace,
   type AutoApprovalInput,
   type AutoApprovalOutcome,
@@ -18,6 +21,7 @@ export {
   deleteUserProviderProfile,
   discoverOpenAiModels,
   inspectProviderStatus,
+  isWindowsStoreAliasStub,
   loadProviderCatalog,
   loadProviderProfiles,
   loadSecretEnvFile,
@@ -124,6 +128,7 @@ export {
 export {
   checkMcpDrift,
   deleteCanonicalMcpServer,
+  detectDefaultMcpTargets,
   importExternalMcpServers,
   loadMcpConfigFile,
   McpServerConfigSchema,
@@ -274,3 +279,7 @@ export {
   type HooksConfig,
   type LoadedHooksStatus,
 } from "./hooks-engine";
+export {
+  getWidgetGuide,
+  type WidgetGuideTopic,
+} from "./widget-guide";

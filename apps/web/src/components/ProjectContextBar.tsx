@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { attachDismissHandlers } from "../lib/dismiss";
+import { resolveProjectDisplayDirectory } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   CheckIcon,
@@ -79,15 +80,48 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
   });
 
   const selectedDirectory = createMemo(() => battenStore.state.newThreadDirectory.trim());
-  const hasProject = createMemo(() => selectedDirectory().length > 0);
-  const selectedKey = createMemo(() => normalizeKey(selectedDirectory()));
+  const displayDirectory = createMemo(() => resolveProjectDisplayDirectory(selectedDirectory()));
+  const hasProject = createMemo(() => displayDirectory().length > 0);
+  const selectedKey = createMemo(() => normalizeKey(displayDirectory()));
   const projectInfo = createMemo(() => battenStore.state.newThreadProjectInfo);
+  const isWorktreeSelected = createMemo(
+    () =>
+      battenStore.state.newThreadWorkspaceMode === "auto-worktree" ||
+      (selectedDirectory().length > 0 && displayDirectory() !== selectedDirectory()),
+  );
 
   const projectLabel = createMemo(() => {
     if (hasProject()) {
-      return basenameOfPath(selectedDirectory());
+      return basenameOfPath(displayDirectory());
     }
     return "Choose project";
+  });
+
+  const looksLikeFolderPath = (value: string): boolean => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return false;
+    }
+    return (
+      /^[A-Za-z]:[\\/]/.test(trimmed) ||
+      trimmed.startsWith("/") ||
+      trimmed.startsWith("~") ||
+      trimmed.startsWith("\\\\") ||
+      trimmed.includes("/") ||
+      trimmed.includes("\\")
+    );
+  };
+
+  const directFolderCandidate = createMemo(() => {
+    const trimmed = searchQuery().trim();
+    if (!looksLikeFolderPath(trimmed)) {
+      return null;
+    }
+    const normalizedInput = normalizeKey(resolveProjectDisplayDirectory(trimmed));
+    const exactKnown = battenStore.state.knownProjects.some(
+      (entry) => normalizeKey(resolveProjectDisplayDirectory(entry.path)) === normalizedInput,
+    );
+    return exactKnown ? null : trimmed;
   });
 
   const branchLabel = createMemo(() => {
@@ -165,6 +199,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
           ref={projectButtonRef}
           type="button"
           aria-label="Choose project"
+          title={hasProject() ? displayDirectory() : "Choose a project folder"}
           aria-expanded={projectMenuOpen()}
           data-revealed={projectMenuOpen() ? "true" : "false"}
           onClick={() => {
@@ -184,6 +219,11 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
         >
           <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
           <span class="truncate max-w-[180px] sm:max-w-[240px]">{projectLabel()}</span>
+          <Show when={isWorktreeSelected()}>
+            <span class="rounded-chip bg-surface-2 border border-line px-1.5 py-px text-[10.5px] font-medium text-muted shrink-0">
+              Worktree
+            </span>
+          </Show>
           <ChevronDownIcon
             class={`batten-hover-reveal w-3 h-3 text-muted shrink-0 transition-transform duration-150 ${
               projectMenuOpen() ? "rotate-180" : ""
@@ -201,8 +241,8 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
               <input
                 ref={searchInputRef}
                 type="text"
-                aria-label="Search projects"
-                placeholder="Search projects"
+                aria-label="Search projects or paste folder path"
+                placeholder="Search projects or paste path..."
                 value={searchQuery()}
                 onInput={(event) => setSearchQuery(event.currentTarget.value)}
                 onKeyDown={(event) => {
@@ -211,6 +251,8 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
                     const firstMatch = filteredProjects()[0];
                     if (firstMatch) {
                       handleSelectProject(firstMatch.path);
+                    } else if (directFolderCandidate()) {
+                      handleSelectProject(directFolderCandidate()!);
                     }
                   }
                 }}
@@ -219,8 +261,21 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
             </div>
 
             <div class="max-h-[176px] sm:max-h-[212px] overflow-y-auto p-1 flex flex-col gap-0.5">
+              <Show when={directFolderCandidate()}>
+                {(candidate) => (
+                  <button
+                    type="button"
+                    title={candidate()}
+                    onClick={() => handleSelectProject(candidate())}
+                    class="w-full rounded-control px-2.5 py-1.5 text-left text-[12px] text-fg hover:bg-surface-2 flex items-center gap-2 transition-colors"
+                  >
+                    <FolderPlusIcon class="w-3.5 h-3.5 text-info shrink-0" />
+                    <span class="truncate font-mono">Use folder: {candidate()}</span>
+                  </button>
+                )}
+              </Show>
               <Show
-                when={filteredProjects().length > 0}
+                when={filteredProjects().length > 0 || Boolean(directFolderCandidate())}
                 fallback={
                   <div class="px-2.5 py-3 text-[12px] text-subtle text-center">
                     No matching projects
@@ -229,16 +284,18 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
               >
                 <For each={filteredProjects()}>
                   {(entry) => {
+                    const entryDisplayPath = () => resolveProjectDisplayDirectory(entry.path);
+                    const entryDisplayName = () => basenameOfPath(entryDisplayPath());
                     const isSelected = () =>
-                      hasProject() && normalizeKey(entry.path) === selectedKey();
+                      hasProject() && normalizeKey(entryDisplayPath()) === selectedKey();
                     const showParent = () =>
-                      duplicateNames().has(entry.name.toLowerCase()) &&
-                      parentFolderLabel(entry.path).length > 0;
+                      duplicateNames().has(entryDisplayName().toLowerCase()) &&
+                      parentFolderLabel(entryDisplayPath()).length > 0;
                     return (
                       <button
                         type="button"
-                        title={entry.path}
-                        onClick={() => handleSelectProject(entry.path)}
+                        title={entryDisplayPath()}
+                        onClick={() => handleSelectProject(entryDisplayPath())}
                         class={`w-full rounded-control px-2.5 py-1.5 text-left text-[12.5px] flex items-center gap-2 transition-colors ${
                           isSelected()
                             ? "bg-surface-hover text-fg font-medium"
@@ -247,10 +304,10 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
                       >
                         <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span class="truncate flex-1 min-w-0">
-                          {entry.name}
+                          {entryDisplayName()}
                           <Show when={showParent()}>
                             <span class="text-subtle font-normal ml-1.5 text-[11.5px]">
-                              {parentFolderLabel(entry.path)}
+                              {parentFolderLabel(entryDisplayPath())}
                             </span>
                           </Show>
                         </span>
@@ -295,6 +352,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
               <button
                 type="button"
                 disabled={pickingFolder()}
+                title="Browse or enter a project directory path"
                 onClick={() => void handleNewProject()}
                 class="w-full rounded-control px-2.5 py-1.5 text-left text-[12.5px] text-fg hover:bg-surface-hover flex items-center gap-2 transition-colors disabled:opacity-60"
               >
@@ -304,6 +362,7 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
 
               <button
                 type="button"
+                title="Start a general conversation without a project folder"
                 onClick={() => handleSelectProject("")}
                 class={`w-full rounded-control px-2.5 py-1.5 text-left text-[12.5px] flex items-center gap-2 transition-colors ${
                   !hasProject()

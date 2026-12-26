@@ -56,6 +56,8 @@ export function attachDismissHandlers(
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
       onDismiss();
     }
   };

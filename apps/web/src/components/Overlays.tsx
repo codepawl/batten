@@ -25,7 +25,14 @@ import {
 import { resolveThreadPreviousModel } from "../lib/session-model";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { summarizeMarkdownPreview } from "../lib/turn-rail";
-import type { ExecutionMode, ReasoningEffort, RuntimeProfile, SearchHit, SettingsTab } from "../lib/types";
+import {
+  resolveProjectDisplayDirectory,
+  type ExecutionMode,
+  type ReasoningEffort,
+  type RuntimeProfile,
+  type SearchHit,
+  type SettingsTab,
+} from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { ProviderLogo, resolveBrandFromId } from "./ProviderLogo";
 import {
@@ -57,6 +64,7 @@ import {
   SettingsIcon,
   ShieldIcon,
   SlidersIcon,
+  SparkleIcon,
   StopCircleIcon,
   TerminalIcon,
   TrashIcon,
@@ -800,7 +808,7 @@ export function ModelEffortPopover(props: {
       }}
       class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
         panel() === "main"
-          ? "w-[316px] overflow-visible"
+          ? "w-[324px] overflow-visible"
           : panel() === "usage"
             ? "w-[336px] overflow-hidden"
             : "w-[324px] overflow-hidden"
@@ -808,29 +816,13 @@ export function ModelEffortPopover(props: {
     >
       <Show when={panel() === "main"}>
         <div class="p-2.5 flex flex-col gap-2.5">
-          <div class="flex items-center justify-between gap-1.5">
-            <button
-              type="button"
-              aria-label="Select permissions"
-              title={`Permissions: ${activePermissionLabel()}`}
-              onClick={() => setPanel("permissions")}
-              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
-                battenStore.state.selectedMode === "accept-edits"
-                  ? "text-warn hover:bg-warn/10"
-                  : battenStore.state.selectedMode === "plan"
-                    ? "text-info hover:bg-surface-2"
-                    : "text-muted hover:text-fg hover:bg-surface-2"
-              }`}
-            >
-              <ShieldIcon class="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              aria-label="Select model"
-              onClick={() => setPanel("models")}
-              class="batten-reveal-host flex-1 min-w-0 h-7 rounded-pill hover:bg-surface-2 px-2.5 flex items-center justify-center gap-1.5 text-[12px] leading-none whitespace-nowrap transition-colors"
-            >
+          <button
+            type="button"
+            aria-label="Select model"
+            onClick={() => setPanel("models")}
+            class="batten-reveal-host w-full min-w-0 h-8 rounded-control bg-surface-2/60 hover:bg-surface-2 px-2.5 flex items-center justify-between gap-2 text-[12px] leading-none whitespace-nowrap transition-colors"
+          >
+            <span class="flex items-center gap-1.5 min-w-0">
               <Show when={activeProfile()}>
                 {(profile) => (
                   <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
@@ -840,30 +832,12 @@ export function ModelEffortPopover(props: {
               <Show when={hasEffortSlider() && activeEffortLabel()}>
                 <span class="text-muted shrink-0">{activeEffortLabel()}</span>
               </Show>
-              <ChevronRightIcon class="batten-hover-reveal w-3 h-3 text-muted shrink-0" />
-            </button>
-
-            <button
-              type="button"
-              aria-label="View usage"
-              title={usageButtonTooltip()}
-              data-quota-level={activeQuotaIndicator()?.level ?? "ok"}
-              onClick={() =>
-                openUsagePanel("main", battenStore.state.selectedProfileId || "all")
-              }
-              class={`w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors hover:bg-surface-2 ${
-                activeQuotaIndicator()?.level === "critical"
-                  ? "text-bad"
-                  : activeQuotaIndicator()?.level === "warn"
-                    ? "text-warn"
-                    : "text-muted hover:text-fg"
-              }`}
-            >
-              <GaugeIcon class="w-4 h-4" />
-            </button>
-          </div>
+            </span>
+            <ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+          </button>
 
           <Show when={hasEffortSlider()}>
+          <div class="flex flex-col gap-1">
           <div
             ref={sliderTrackRef}
             onPointerDown={handleSliderPointerDown}
@@ -971,7 +945,74 @@ export function ModelEffortPopover(props: {
               class="absolute inset-0 w-full h-full opacity-0 pointer-events-none m-0"
             />
           </div>
+          <div class="flex items-center justify-between px-1.5 text-[10.5px]">
+            <For each={effortOptions()}>
+              {(option, stepIndex) => {
+                const shortLabel = () =>
+                  option === "medium"
+                    ? "Med"
+                    : option === "persistent"
+                      ? "Persist"
+                      : formatEffortDisplayLabel(option);
+                const isSelected = () => stepIndex() === activeEffortIndex();
+                return (
+                  <button
+                    type="button"
+                    onClick={() => handleEffortIndex(stepIndex())}
+                    class={`transition-colors ${
+                      isSelected()
+                        ? "text-fg font-medium"
+                        : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    {shortLabel()}
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+          </div>
           </Show>
+
+          <div class="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              aria-label="Select permissions"
+              title={`Permissions: ${activePermissionLabel()}`}
+              onClick={() => setPanel("permissions")}
+              class={`flex-1 h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors ${
+                battenStore.state.selectedMode === "accept-edits"
+                  ? "bg-warn/10 text-warn hover:bg-warn/15"
+                  : battenStore.state.selectedMode === "plan"
+                    ? "bg-surface-2 text-info hover:bg-surface-hover"
+                    : "bg-surface-2/70 text-muted hover:text-fg hover:bg-surface-2"
+              }`}
+            >
+              <ShieldIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Permissions</span>
+              <span class="text-subtle font-normal truncate">({activePermissionLabel()})</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="View usage"
+              title={usageButtonTooltip()}
+              data-quota-level={activeQuotaIndicator()?.level ?? "ok"}
+              onClick={() =>
+                openUsagePanel("main", battenStore.state.selectedProfileId || "all")
+              }
+              class={`h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] font-medium shrink-0 transition-colors bg-surface-2/70 hover:bg-surface-2 ${
+                activeQuotaIndicator()?.level === "critical"
+                  ? "text-bad"
+                  : activeQuotaIndicator()?.level === "warn"
+                    ? "text-warn"
+                    : "text-muted hover:text-fg"
+              }`}
+            >
+              <GaugeIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Usage</span>
+            </button>
+          </div>
           <Show when={isStreamingCurrentThread()}>
             <div class="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
               <span class="text-muted">Applies to next turn</span>
@@ -1046,7 +1087,7 @@ export function ModelEffortPopover(props: {
                     }
                   }}
                   placeholder="Search models..."
-                  class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none"
+                  class="flex-1 min-w-0 bg-transparent text-[12px] text-fg placeholder:text-subtle focus:outline-none focus-visible:outline-none"
                 />
                 <Show when={modelQuery().length > 0}>
                   <button
@@ -1780,15 +1821,26 @@ const SEARCH_KIND_LABELS: Record<string, string> = {
   system_note: "Note",
 };
 
-const SETTINGS_SEARCH_ITEMS: Array<{ tab: SettingsTab; label: string; keywords: string }> = [
-  { tab: "providers", label: "Providers", keywords: "provider model api key antigravity codex claude ollama openai local" },
-  { tab: "usage", label: "Usage", keywords: "usage tokens billing quota limits turns activity latency share" },
-  { tab: "mcp", label: "MCP & Tools", keywords: "mcp tools sync drift config servers loupe" },
-  { tab: "general", label: "General", keywords: "general permissions approval mode full access checks verify workspace folder default effort" },
-  { tab: "appearance", label: "Appearance", keywords: "appearance theme light dark system" },
-  { tab: "notifications", label: "Notifications", keywords: "notifications alerts desktop browser sound" },
-  { tab: "shortcuts", label: "Keyboard shortcuts", keywords: "keyboard shortcuts hotkeys keybindings rebind" },
-  { tab: "storage", label: "Data & Storage", keywords: "storage archived threads export sqlite connections daemon health guard latency" },
+const SETTINGS_SEARCH_ITEMS: Array<{
+  id: string;
+  tab: SettingsTab;
+  scrollTarget?: string;
+  label: string;
+  keywords: string;
+}> = [
+  { id: "providers", tab: "providers", label: "Providers", keywords: "provider model api key antigravity codex claude ollama openai local" },
+  { id: "usage", tab: "usage", label: "Usage", keywords: "usage tokens billing quota limits turns activity latency share" },
+  { id: "mcp", tab: "mcp", label: "MCP & Tools", keywords: "mcp tools sync drift config servers loupe" },
+  { id: "permissions", tab: "permissions", label: "Permissions", keywords: "permissions approval rules always allow guard safety" },
+  { id: "environments", tab: "environments", label: "Environments", keywords: "environments shell python tools env vars" },
+  { id: "project", tab: "project", label: "Project & Budget", keywords: "project budget agents.md instructions context" },
+  { id: "general", tab: "general", label: "General", keywords: "general permissions approval mode full access checks verify workspace folder default effort" },
+  { id: "remote-access", tab: "general", scrollTarget: "settings-remote-access", label: "Remote access / Connections", keywords: "remote access connections pairing qr lan tailscale mobile" },
+  { id: "automation", tab: "general", scrollTarget: "settings-automation", label: "Checks & Verification", keywords: "checks verification verify.toml auto-run automation" },
+  { id: "appearance", tab: "appearance", label: "Appearance", keywords: "appearance theme light dark system" },
+  { id: "notifications", tab: "notifications", label: "Notifications", keywords: "notifications alerts desktop browser sound" },
+  { id: "shortcuts", tab: "shortcuts", label: "Keyboard shortcuts", keywords: "keyboard shortcuts hotkeys keybindings rebind" },
+  { id: "storage", tab: "storage", label: "Data & Storage", keywords: "storage archived threads export compact sqlite daemon health guard latency" },
 ];
 
 export function CommandPalette() {
@@ -1845,13 +1897,20 @@ export function CommandPalette() {
     const needle = query().trim().toLowerCase();
     return battenStore.state.threads
       .filter((entry) => !needle || entry.title.toLowerCase().includes(needle))
+      .sort((left, right) => {
+        if (Boolean(left.archived) !== Boolean(right.archived)) {
+          return left.archived ? 1 : -1;
+        }
+        return 0;
+      })
       .slice(0, 5);
   });
 
   const uniqueProjects = createMemo(() => {
     const map = new Map<string, number>();
     for (const thread of battenStore.state.threads) {
-      map.set(thread.workingDirectory, (map.get(thread.workingDirectory) ?? 0) + 1);
+      const displayDir = resolveProjectDisplayDirectory(thread.workingDirectory);
+      map.set(displayDir, (map.get(displayDir) ?? 0) + 1);
     }
     const needle = query().trim().toLowerCase();
     return Array.from(map.entries()).filter(
@@ -1878,7 +1937,11 @@ export function CommandPalette() {
         disabled: false,
         icon: () => <FolderIcon class="w-3.5 h-3.5 text-muted" />,
         run: () => {
-          void battenStore.pickWorkspaceFolder();
+          void battenStore.pickWorkspaceFolder().then((outcome) => {
+            if (outcome === "remote_fallback") {
+              battenStore.openManualFolderModal("new-thread");
+            }
+          });
         },
       },
       {
@@ -1956,17 +2019,24 @@ export function CommandPalette() {
     if (!needle) {
       return matchedCommands;
     }
-    const matchedSettings = SETTINGS_SEARCH_ITEMS.filter(
-      (item) =>
-        item.label.toLowerCase().includes(needle) ||
-        item.keywords.toLowerCase().includes(needle),
-    ).map((item) => ({
-      id: `settings-${item.tab}`,
+    const matchedSettings = SETTINGS_SEARCH_ITEMS.filter((item) => {
+      const fullLabel = `settings: ${item.label}`.toLowerCase();
+      return (
+        fullLabel.includes(needle) ||
+        item.keywords.toLowerCase().includes(needle)
+      );
+    }).map((item) => ({
+      id: `settings-${item.id}`,
       label: `Settings: ${item.label}`,
       hint: "Settings",
       disabled: false,
       icon: () => <SettingsIcon class="w-3.5 h-3.5 text-muted" />,
-      run: () => battenStore.openSettings(item.tab),
+      run: () => {
+        if (item.scrollTarget) {
+          battenStore.setState("settingsScrollTarget", item.scrollTarget);
+        }
+        battenStore.openSettings(item.tab);
+      },
     }));
     return [...matchedCommands, ...matchedSettings];
   });
@@ -2070,7 +2140,7 @@ export function CommandPalette() {
       closedby="any"
       aria-label="Command palette"
       onClose={() => closePalette()}
-      class="m-auto mt-[104px] w-[560px] max-w-[calc(100vw-32px)] rounded-plate bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-0 text-fg overflow-hidden"
+      class="m-auto w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-48px)] rounded-plate bg-glass-bg backdrop-blur-[14px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-0 text-fg overflow-hidden"
     >
       <div class="px-4 py-3 bg-surface/60 flex items-center justify-between gap-3">
         <div class="flex items-center gap-2.5 flex-1">
@@ -2085,7 +2155,7 @@ export function CommandPalette() {
             onInput={(event) => setQuery(event.currentTarget.value)}
             onKeyDown={handleSearchKeyDown}
             placeholder="Search threads, projects, or commands..."
-            class="w-full bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none"
+            class="w-full bg-transparent text-[13.5px] text-fg placeholder:text-subtle focus:outline-none focus-visible:outline-none"
           />
         </div>
         <button
@@ -2097,9 +2167,9 @@ export function CommandPalette() {
         </button>
       </div>
 
-      <div class="p-2 flex flex-col gap-3 max-h-[420px] overflow-y-auto">
+      <div class="p-2 flex flex-col gap-3 h-[420px] max-h-[calc(100dvh-140px)] overflow-y-auto">
         <Show when={query().trim().length > 0 && selectableItems().length === 0}>
-          <div class="px-3 py-6 text-center text-[12.5px] text-subtle">
+          <div class="flex-1 flex items-center justify-center px-3 py-6 text-center text-[12.5px] text-subtle">
             No matching threads, projects, or commands
           </div>
         </Show>
@@ -2124,12 +2194,21 @@ export function CommandPalette() {
                       void battenStore.openThread(thread.id);
                     }}
                     class={`w-full px-2.5 py-2 rounded-control flex items-baseline justify-between gap-2 text-[13px] text-fg transition-colors ${
+                      thread.archived ? "opacity-65 " : ""
+                    }${
                       activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-hover"
                     }`}
                   >
-                    <span class="batten-truncate-baseline font-medium min-w-0">{thread.title}</span>
+                    <span class="flex items-center gap-2 min-w-0">
+                      <span class="batten-truncate-baseline font-medium min-w-0">{thread.title}</span>
+                      <Show when={thread.archived}>
+                        <span class="rounded-control bg-surface-2 border border-line px-1.5 py-0.5 text-[10.5px] font-medium text-muted shrink-0">
+                          Archived
+                        </span>
+                      </Show>
+                    </span>
                     <span class="font-mono text-[11.5px] text-muted shrink-0">
-                      {basenameOfPath(thread.workingDirectory)}
+                      {basenameOfPath(resolveProjectDisplayDirectory(thread.workingDirectory))}
                     </span>
                   </button>
                 );
@@ -2389,9 +2468,17 @@ export function MoveFolderModal() {
       return;
     }
     closeModal();
+    if (modal.mode === "new-thread" || !modal.threadId) {
+      battenStore.openNewThread(trimmed);
+      void battenStore.refreshProjects();
+      battenStore.showToast(`Opened ${basenameOfPath(trimmed)}`);
+      return;
+    }
     await battenStore.handleThreadPatch(modal.threadId, { workingDirectory: trimmed });
     battenStore.showToast(`Moved to ${basenameOfPath(trimmed)}`);
   };
+
+  const isOpenFolderMode = () => battenStore.state.moveFolderModal?.mode === "new-thread";
 
   return (
     <dialog
@@ -2403,7 +2490,9 @@ export function MoveFolderModal() {
     >
       <form onSubmit={(event) => void handleSubmit(event)} class="p-4 flex flex-col gap-3">
         <div class="flex items-center justify-between">
-          <h1 id="move-folder-modal-title" class="text-[15px] font-medium text-fg">Move to project folder</h1>
+          <h1 id="move-folder-modal-title" class="text-[15px] font-medium text-fg">
+            {isOpenFolderMode() ? "Open project folder" : "Move to project folder"}
+          </h1>
           <button
             type="button"
             aria-label="Close modal"
@@ -2433,7 +2522,7 @@ export function MoveFolderModal() {
             type="submit"
             class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
           >
-            Move
+            {isOpenFolderMode() ? "Open" : "Move"}
           </button>
         </div>
       </form>
@@ -2599,6 +2688,8 @@ export function ContextMenus() {
     const handleKeyDown = (event: KeyboardEvent) => {
       const lowered = event.key.toLowerCase();
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         closeMenu();
         return;
       }
@@ -2754,13 +2845,16 @@ export function ContextMenus() {
                   const isGeneral = thread
                     ? battenStore.isScratchDirectory(thread.workingDirectory)
                     : Boolean(current().isGeneral);
-                  const projectKey = isGeneral
-                    ? "__general__"
-                    : thread?.workingDirectory ?? current().projectDirectory ?? "";
+                  const displayProjectDir = thread
+                    ? resolveProjectDisplayDirectory(thread.workingDirectory)
+                    : current().projectDirectory
+                      ? resolveProjectDisplayDirectory(current().projectDirectory!)
+                      : "";
+                  const projectKey = isGeneral ? "__general__" : displayProjectDir;
                   const projectLabel = isGeneral
                     ? "General"
-                    : thread
-                      ? basenameOfPath(thread.workingDirectory)
+                    : displayProjectDir
+                      ? basenameOfPath(displayProjectDir)
                       : current().projectLabel ?? "";
                   const isProjectPinned = () =>
                     projectKey.length > 0 && battenStore.state.pinnedProjectKeys.includes(projectKey);
@@ -2894,11 +2988,11 @@ export function ContextMenus() {
                                     Project Name
                                   </button>
                                 </Show>
-                                <Show when={!isGeneral && thread?.workingDirectory}>
+                                <Show when={!isGeneral && displayProjectDir}>
                                   <button
                                     type="button"
                                     role="menuitem"
-                                    onClick={() => copyText(thread!.workingDirectory, "Copied project path")}
+                                    onClick={() => copyText(displayProjectDir, "Copied project path")}
                                     class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
                                   >
                                     Project Path
@@ -3106,12 +3200,15 @@ export function ContextMenus() {
               <Show when={current().kind === "project"}>
                 {(() => {
                   const projectKey = current().projectKey ?? "";
+                  const displayProjectDir = current().projectDirectory
+                    ? resolveProjectDisplayDirectory(current().projectDirectory!)
+                    : "";
                   const projectLabel =
                     current().projectLabel ??
                     (current().isGeneral
                       ? "General"
-                      : current().projectDirectory
-                        ? basenameOfPath(current().projectDirectory!)
+                      : displayProjectDir
+                        ? basenameOfPath(displayProjectDir)
                         : "Project");
                   const isPinned = () =>
                     projectKey.length > 0 && battenStore.state.pinnedProjectKeys.includes(projectKey);
@@ -3125,7 +3222,10 @@ export function ContextMenus() {
                       }
                       return (
                         !battenStore.isScratchDirectory(thread.workingDirectory) &&
-                        thread.workingDirectory.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() ===
+                        resolveProjectDisplayDirectory(thread.workingDirectory)
+                          .replaceAll("\\", "/")
+                          .replace(/\/+$/, "")
+                          .toLowerCase() ===
                           projectKey.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()
                       );
                     }) ?? null;
@@ -3491,6 +3591,118 @@ export function BrowserConnectorModal() {
               : installing()
                 ? "Adding..."
                 : "Add chrome-devtools MCP"}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+export function QuickStartModal() {
+  let dialogRef: HTMLDialogElement | undefined;
+
+  const closeModal = () => battenStore.setState("quickStartModalOpen", false);
+
+  createEffect(() => {
+    if (!dialogRef) {
+      return;
+    }
+    const open = battenStore.state.quickStartModalOpen;
+    if (open && !dialogRef.open) {
+      dialogRef.showModal();
+    } else if (!open && dialogRef.open) {
+      dialogRef.close();
+    }
+  });
+
+  onMount(() => {
+    if (!dialogRef) {
+      return;
+    }
+    const cleanup = attachDialogBackdropDismiss(dialogRef, closeModal);
+    onCleanup(cleanup);
+  });
+
+  return (
+    <dialog
+      ref={dialogRef}
+      closedby="any"
+      aria-labelledby="quick-start-title"
+      onClose={() => closeModal()}
+      class="m-auto w-[min(480px,calc(100vw-32px))] rounded-plate border border-line bg-surface p-0 text-fg shadow-glass backdrop:bg-fg/20 backdrop:backdrop-blur-[2px]"
+    >
+      <div class="p-5 flex flex-col gap-4">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-8 h-8 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+              <SparkleIcon class="w-4 h-4 text-fg" />
+            </div>
+            <div class="flex flex-col gap-0.5">
+              <h2 id="quick-start-title" class="text-[15px] font-medium tracking-tight text-fg">
+                Quick start guide
+              </h2>
+              <p class="text-[12px] text-muted">
+                Three steps to run coding threads in your repository.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Close Quick start guide"
+            onClick={closeModal}
+            class="w-7 h-7 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+          >
+            <CloseIcon class="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div class="flex flex-col gap-2.5">
+          <div class="rounded-control bg-surface-2/60 p-3 flex items-baseline gap-2.5">
+            <span class="font-mono text-[11px] text-muted shrink-0">1</span>
+            <div class="flex flex-col gap-0.5 text-[12.5px]">
+              <span class="font-medium text-fg">Connect an AI provider</span>
+              <span class="text-muted">
+                Add an API key, connect local Ollama, or use a detected CLI in Settings &gt; Providers.
+              </span>
+            </div>
+          </div>
+          <div class="rounded-control bg-surface-2/60 p-3 flex items-baseline gap-2.5">
+            <span class="font-mono text-[11px] text-muted shrink-0">2</span>
+            <div class="flex flex-col gap-0.5 text-[12.5px]">
+              <span class="font-medium text-fg">Pick a project folder</span>
+              <span class="text-muted">
+                Choose a repository from the composer bar, mention files with <code class="font-mono text-fg">@</code>, or run <code class="font-mono text-fg">/</code> actions.
+              </span>
+            </div>
+          </div>
+          <div class="rounded-control bg-surface-2/60 p-3 flex items-baseline gap-2.5">
+            <span class="font-mono text-[11px] text-muted shrink-0">3</span>
+            <div class="flex flex-col gap-0.5 text-[12.5px]">
+              <span class="font-medium text-fg">Review diffs &amp; run checks</span>
+              <span class="text-muted">
+                Inspect edits live in the right panel, configure <code class="font-mono text-fg">.batten/verify.toml</code> checks, and run commands in the integrated terminal.
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              closeModal();
+              battenStore.openSettings("providers");
+            }}
+            class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 text-[12.5px] font-medium text-fg transition-colors"
+          >
+            Open Providers
+          </button>
+          <button
+            type="button"
+            onClick={closeModal}
+            class="h-8 rounded-pill bg-action text-action-fg px-4 text-[12.5px] font-medium hover:opacity-90 transition-opacity"
+          >
+            Got it
           </button>
         </div>
       </div>

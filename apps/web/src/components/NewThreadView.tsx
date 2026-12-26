@@ -1,3 +1,4 @@
+import { formatProviderDisplayName } from "@batten/protocol";
 import { createMemo, Show } from "solid-js";
 import { battenStore } from "../state/store";
 import { PlugIcon } from "./Icons";
@@ -5,9 +6,21 @@ import { ProjectContextBar } from "./ProjectContextBar";
 import { PromptComposer } from "./PromptComposer";
 
 export function NewThreadView() {
-  const readyCount = createMemo(
-    () => (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready).length,
+  const readyStatuses = createMemo(() =>
+    (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready),
   );
+  const readyCount = createMemo(() => readyStatuses().length);
+  const activeLocalCliProvider = createMemo(() => {
+    const selectedId = battenStore.state.selectedProfileId;
+    const selected =
+      readyStatuses().find((entry) => entry.profile.id === selectedId) ??
+      readyStatuses()[0] ??
+      null;
+    if (!selected || selected.profile.driver === "native-llm") {
+      return null;
+    }
+    return formatProviderDisplayName(selected.profile);
+  });
 
   return (
     <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col shadow-viewport overflow-hidden min-w-0">
@@ -25,6 +38,21 @@ export function NewThreadView() {
               workingDirectory={() => battenStore.state.newThreadDirectory}
             />
           </div>
+
+          <Show when={readyCount() > 0 && activeLocalCliProvider()}>
+            {(providerName) => (
+              <p class="text-[12px] text-muted text-center">
+                Using locally detected CLI ({providerName()}).{" "}
+                <button
+                  type="button"
+                  onClick={() => battenStore.openSettings("providers")}
+                  class="inline-flex items-center min-h-[24px] px-0.5 text-fg hover:underline font-medium"
+                >
+                  Manage providers
+                </button>
+              </p>
+            )}
+          </Show>
 
           <Show when={battenStore.state.providers && readyCount() === 0}>
             <div class="w-full rounded-card border border-dashed border-line bg-surface px-4 py-3 flex items-center justify-between gap-3">

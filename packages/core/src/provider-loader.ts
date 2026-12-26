@@ -3,11 +3,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix } from "node:path";
+import { delimiter, join, posix } from "node:path";
 import {
   RuntimeProfileSchema,
   type RuntimeProfile,
@@ -44,16 +45,81 @@ const LOCAL_NATIVE_EXECUTABLES: Record<string, string[]> = {
   "local-swage": ["swage"],
 };
 
-export function resolveExecutablePath(commandName: string): string | null {
-  const fromPath = Bun.which(commandName);
-  if (fromPath) {
+export function isWindowsStoreAliasStub(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== "win32") {
+    return false;
+  }
+  if (!/[\\/]microsoft[\\/]windowsapps[\\/]/i.test(filePath)) {
+    return false;
+  }
+  try {
+    return statSync(filePath).size === 0;
+  } catch {
+    // Windows Store AppExecutionAlias reparse points throw EACCES on statSync.
+    return true;
+  }
+}
+
+function findOnPathExcludingStubs(
+  commandName: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const rawPath = process.env["PATH"] ?? process.env["Path"] ?? "";
+  if (!rawPath) {
+    return null;
+  }
+  const pathSep = platform === "win32" ? ";" : delimiter;
+  const exts =
+    platform === "win32"
+      ? (process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM")
+          .split(";")
+          .map((ext) => ext.trim())
+          .filter(Boolean)
+      : [""];
+  const hasExt = /\.[a-z0-9]+$/i.test(commandName);
+  for (const dir of rawPath.split(pathSep)) {
+    const trimmedDir = dir.trim();
+    if (!trimmedDir) {
+      continue;
+    }
+    const names =
+      hasExt || platform !== "win32"
+        ? [commandName]
+        : exts.map((ext) => `${commandName}${ext}`);
+    for (const candidateName of names) {
+      const candidatePath = join(trimmedDir, candidateName);
+      if (existsSync(candidatePath) && !isWindowsStoreAliasStub(candidatePath, platform)) {
+        return candidatePath;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveExecutablePath(
+  commandName: string,
+  options?: { which?: (name: string) => string | null; platform?: NodeJS.Platform },
+): string | null {
+  const platform = options?.platform ?? process.platform;
+  const whichFn = options?.which ?? Bun.which;
+  const fromPath = whichFn(commandName);
+  if (fromPath && !isWindowsStoreAliasStub(fromPath, platform)) {
     return fromPath;
+  }
+  if (fromPath && platform === "win32") {
+    const nonStubFromPath = findOnPathExcludingStubs(commandName, platform);
+    if (nonStubFromPath) {
+      return nonStubFromPath;
+    }
   }
   const home = homedir();
   const lowered = commandName.toLowerCase();
   const candidates: string[] = [];
 
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     if (lowered === "agy") {
       candidates.push(join(home, ".local", "bin", "agy.exe"));
     } else if (lowered === "codex") {
@@ -94,7 +160,7 @@ export function resolveExecutablePath(commandName: string): string | null {
   }
 
   for (const candidate of candidates) {
-    if (existsSync(candidate)) {
+    if (existsSync(candidate) && !isWindowsStoreAliasStub(candidate, platform)) {
       return candidate;
     }
   }
@@ -218,13 +284,16 @@ export function loadProviderProfiles(directories: string[]): ProviderLoadResult 
 export function loadProviderCatalog(
   templateDirectory: string,
   userDirectory: string,
+  options: { isolated?: boolean } = {},
 ): ProviderCatalog {
   const templateResult = readDirectoryProfiles(templateDirectory);
   const userResult = readDirectoryProfiles(userDirectory);
 
   const byId = new Map<string, { profile: RuntimeProfile; source: "template" | "user" }>();
-  for (const profile of templateResult.profiles) {
-    byId.set(profile.id, { profile, source: "template" });
+  if (!options.isolated) {
+    for (const profile of templateResult.profiles) {
+      byId.set(profile.id, { profile, source: "template" });
+    }
   }
   for (const profile of userResult.profiles) {
     byId.set(profile.id, { profile, source: "user" });

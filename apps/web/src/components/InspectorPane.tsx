@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatModelDisplayName } from "@batten/protocol";
 import { inferCodeFenceLang, formatWorkedDuration } from "../lib/timeline-groups";
 import type { SubagentRunRecord } from "../lib/types";
+import { buildWidgetScopeKey } from "../lib/widget-state";
 import { battenStore } from "../state/store";
 import {
   ActivityIcon,
@@ -15,6 +16,7 @@ import {
   CollapseAllIcon,
   DiffIcon,
   FileIcon,
+  LayersIcon,
   PlusIcon,
   RetryIcon,
   StopCircleIcon,
@@ -22,7 +24,9 @@ import {
   TerminalIcon,
   UndoIcon,
 } from "./Icons";
+import { ChatWidgetHost } from "./ChatWidgetHost";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { DiffViewer } from "./DiffViewer";
 import { GoalAndTasksPanel } from "./GoalAndTasksPanel";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { LatencyPlot } from "./UsageChart";
@@ -57,46 +61,15 @@ export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
   const [commitPopoverOpen, setCommitPopoverOpen] = createSignal(false);
   const [commitMessageDraft, setCommitMessageDraft] = createSignal("");
-  const [commentTarget, setCommentTarget] = createSignal<{
-    filePath: string;
-    lineNumber: number;
-    codeLine: string;
-  } | null>(null);
-  const [commentDraft, setCommentDraft] = createSignal("");
 
   createEffect(() => {
     const threadId = battenStore.state.activeThreadId;
     setCollapsedFiles({});
     setCommitPopoverOpen(false);
-    setCommentTarget(null);
     if (threadId && battenStore.state.inspectorOpen && battenStore.state.inspectorTab === "diff") {
       void battenStore.refreshGitShipStatus(threadId);
     }
   });
-
-  const parseDiffHunks = (patch: string): Array<{ header: string; rawLines: string[]; startLine: number }> => {
-    const lines = patch.split(/\r?\n/).slice(0, 220);
-    const hunks: Array<{ header: string; rawLines: string[]; startLine: number }> = [];
-    let current: { header: string; rawLines: string[]; startLine: number } | null = null;
-    for (const line of lines) {
-      if (line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("---") || line.startsWith("+++")) {
-        continue;
-      }
-      if (line.startsWith("@@")) {
-        const match = /\+(\d+)/.exec(line);
-        const startLine = match ? Number.parseInt(match[1] ?? "1", 10) : 1;
-        current = { header: line, rawLines: [line], startLine };
-        hunks.push(current);
-        continue;
-      }
-      if (!current) {
-        current = { header: "", rawLines: [], startLine: 1 };
-        hunks.push(current);
-      }
-      current.rawLines.push(line);
-    }
-    return hunks;
-  };
 
   const diff = () => battenStore.state.liveDiff;
   const fileCount = createMemo(() => diff()?.files.length ?? 0);
@@ -169,8 +142,8 @@ export function InspectorPane() {
     <div class="shrink-0 flex flex-col gap-2.5">
       <Show when={!isChecksLoading()} fallback={renderChecksSkeleton()}>
       <div class="rounded-card border border-line bg-surface p-3 flex flex-col gap-2 batten-fade-in">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 min-w-0">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0">
             <Show
               when={
                 battenStore.state.latestVerify &&
@@ -192,7 +165,7 @@ export function InspectorPane() {
               <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0 text-bad" />
             </Show>
             <span class="text-[12px] font-medium text-fg">Checks</span>
-            <span class="text-[11.5px] text-muted truncate">{checksStatusLabel()}</span>
+            <span class="text-[11.5px] text-muted leading-snug">{checksStatusLabel()}</span>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <Show
@@ -204,6 +177,7 @@ export function InspectorPane() {
             >
               <button
                 type="button"
+                title="Save auto-detected checks to .batten/verify.toml"
                 onClick={() => {
                   if (battenStore.state.activeThreadId) {
                     void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
@@ -217,6 +191,7 @@ export function InspectorPane() {
             <button
               type="button"
               disabled={battenStore.state.verifyRunning || !battenStore.state.activeThreadId}
+              title="Run workspace verification checks"
               onClick={() => {
                 if (battenStore.state.activeThreadId) {
                   void battenStore.triggerVerify(battenStore.state.activeThreadId);
@@ -232,7 +207,7 @@ export function InspectorPane() {
         <Show
           when={battenStore.state.latestVerify}
           fallback={
-            <div class="text-[12px] text-subtle">
+            <div class="text-[12px] text-muted">
               Runs automatically after edits, or click <span class="font-medium text-fg">Run checks</span> now.
             </div>
           }
@@ -241,7 +216,7 @@ export function InspectorPane() {
             <Show
               when={report().results.length > 0}
               fallback={
-                <div class="text-[12px] text-subtle">
+                <div class="text-[12px] text-muted">
                   No <span class="font-mono text-fg">.batten/verify.toml</span> or runnable scripts detected in this folder.
                 </div>
               }
@@ -343,6 +318,30 @@ export function InspectorPane() {
     return runs.find((entry) => entry.subagentId === targetId) ?? null;
   });
 
+  const widgetScopeKey = createMemo(() =>
+    buildWidgetScopeKey(
+      battenStore.state.activeThreadId,
+      battenStore.state.activeBranchId,
+    ),
+  );
+
+  const escalatedWidgets = createMemo(
+    () => battenStore.state.escalatedWidgetsByScope[widgetScopeKey()] ?? [],
+  );
+
+  const activeEscalatedWidget = createMemo(() => {
+    const list = escalatedWidgets();
+    if (list.length === 0) {
+      return null;
+    }
+    const activeId = battenStore.state.activeWidgetIdByScope[widgetScopeKey()];
+    return (
+      (activeId ? list.find((entry) => entry.widgetId === activeId) : null) ??
+      list[list.length - 1] ??
+      null
+    );
+  });
+
   return (
     <Show
       when={
@@ -357,120 +356,170 @@ export function InspectorPane() {
           battenStore.state.inspectorWillCollapse ? "opacity-45 translate-x-1" : ""
         }`}
       >
-        <div class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-0.5 sm:gap-1 text-[12px] shrink-0 overflow-x-auto batten-scroll-strip">
-          <button
-            type="button"
-            onClick={() => battenStore.setState("inspectorTab", "diff")}
-            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-              battenStore.state.inspectorTab === "diff"
-                ? "border-fg font-medium text-fg"
-                : "border-transparent text-muted hover:text-fg"
-            }`}
-          >
-            <DiffIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>{isDiffInitialLoading() ? "Diff" : `Diff (${fileCount()})`}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              battenStore.setState("inspectorTab", "trace");
-              void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
-            }}
-            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-              battenStore.state.inspectorTab === "trace"
-                ? "border-fg font-medium text-fg"
-                : "border-transparent text-muted hover:text-fg"
-            }`}
-          >
-            <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>Trace</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              battenStore.setState("inspectorTab", "tasks");
-              if (battenStore.state.activeThreadId) {
-                void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
-              }
-            }}
-            class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-              battenStore.state.inspectorTab === "tasks"
-                ? "border-fg font-medium text-fg"
-                : "border-transparent text-muted hover:text-fg"
-            }`}
-          >
-            <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {battenStore.state.threadTasks.length > 0
-                ? `Tasks (${battenStore.state.threadTasks.length})`
-                : "Tasks"}
-            </span>
-          </button>
-          <Show when={subagentRuns().length > 0 || battenStore.state.inspectorTab === "subagents"}>
+        <div
+          role="tablist"
+          aria-label="Inspector views"
+          class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-1 text-[12px] shrink-0"
+        >
+          <div class="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto batten-scroll-strip">
             <button
               type="button"
-              onClick={() => battenStore.setState("inspectorTab", "subagents")}
+              role="tab"
+              aria-selected={battenStore.state.inspectorTab === "diff"}
+              title="View file changes and checks"
+              onClick={() => battenStore.setState("inspectorTab", "diff")}
               class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                battenStore.state.inspectorTab === "subagents"
+                battenStore.state.inspectorTab === "diff"
                   ? "border-fg font-medium text-fg"
                   : "border-transparent text-muted hover:text-fg"
               }`}
             >
-              <SubagentIcon class="w-3.5 h-3.5 shrink-0 text-info" />
-              <span>Subagents</span>
+              <DiffIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>{isDiffInitialLoading() ? "Diff" : `Diff (${fileCount()})`}</span>
             </button>
-          </Show>
-          <Show when={battenStore.state.inspectorTab === "file" || battenStore.state.activeFileView}>
             <button
               type="button"
-              onClick={() => battenStore.setState("inspectorTab", "file")}
-              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                battenStore.state.inspectorTab === "file"
-                  ? "border-fg font-medium text-fg"
-                  : "border-transparent text-muted hover:text-fg"
-              }`}
-            >
-              <FileIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>File</span>
-            </button>
-          </Show>
-          <Show when={battenStore.state.inspectorTab === "artifact" || battenStore.state.activeArtifactView}>
-            <button
-              type="button"
-              onClick={() => battenStore.setState("inspectorTab", "artifact")}
-              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                battenStore.state.inspectorTab === "artifact"
-                  ? "border-fg font-medium text-fg"
-                  : "border-transparent text-muted hover:text-fg"
-              }`}
-            >
-              <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />
-              <span>Artifact</span>
-            </button>
-          </Show>
-          <Show when={battenStore.state.inspectorTab === "background" || battenStore.state.backgroundTasks.length > 0}>
-            <button
-              type="button"
+              role="tab"
+              aria-selected={battenStore.state.inspectorTab === "trace"}
+              title="View daemon trace and latency events"
               onClick={() => {
-                battenStore.setState("inspectorTab", "background");
-                void battenStore.refreshBackgroundTasks();
+                battenStore.setState("inspectorTab", "trace");
+                void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
               }}
               class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                battenStore.state.inspectorTab === "background"
+                battenStore.state.inspectorTab === "trace"
                   ? "border-fg font-medium text-fg"
                   : "border-transparent text-muted hover:text-fg"
               }`}
             >
-              <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>Live</span>
+              <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Trace</span>
             </button>
-          </Show>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={battenStore.state.inspectorTab === "tasks"}
+              title="View thread tasks and verification goals"
+              onClick={() => {
+                battenStore.setState("inspectorTab", "tasks");
+                if (battenStore.state.activeThreadId) {
+                  void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
+                }
+              }}
+              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                battenStore.state.inspectorTab === "tasks"
+                  ? "border-fg font-medium text-fg"
+                  : "border-transparent text-muted hover:text-fg"
+              }`}
+            >
+              <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {battenStore.state.threadTasks.length > 0
+                  ? `Tasks (${battenStore.state.threadTasks.length})`
+                  : "Tasks"}
+              </span>
+            </button>
+            <Show when={escalatedWidgets().length > 0 || battenStore.state.inspectorTab === "widget"}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={battenStore.state.inspectorTab === "widget"}
+                title="View escalated interactive widgets"
+                onClick={() => battenStore.setState("inspectorTab", "widget")}
+                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  battenStore.state.inspectorTab === "widget"
+                    ? "border-fg font-medium text-fg"
+                    : "border-transparent text-muted hover:text-fg"
+                }`}
+              >
+                <LayersIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {escalatedWidgets().length > 1
+                    ? `Widget (${escalatedWidgets().length})`
+                    : "Widget"}
+                </span>
+              </button>
+            </Show>
+            <Show when={subagentRuns().length > 0 || battenStore.state.inspectorTab === "subagents"}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={battenStore.state.inspectorTab === "subagents"}
+                title="View subagent runs"
+                onClick={() => battenStore.setState("inspectorTab", "subagents")}
+                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  battenStore.state.inspectorTab === "subagents"
+                    ? "border-fg font-medium text-fg"
+                    : "border-transparent text-muted hover:text-fg"
+                }`}
+              >
+                <SubagentIcon class="w-3.5 h-3.5 shrink-0 text-info" />
+                <span>Subagents</span>
+              </button>
+            </Show>
+            <Show when={battenStore.state.inspectorTab === "file" || battenStore.state.activeFileView}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={battenStore.state.inspectorTab === "file"}
+                title="View open workspace file"
+                onClick={() => battenStore.setState("inspectorTab", "file")}
+                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  battenStore.state.inspectorTab === "file"
+                    ? "border-fg font-medium text-fg"
+                    : "border-transparent text-muted hover:text-fg"
+                }`}
+              >
+                <FileIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>File</span>
+              </button>
+            </Show>
+            <Show when={battenStore.state.inspectorTab === "artifact" || battenStore.state.activeArtifactView}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={battenStore.state.inspectorTab === "artifact"}
+                title="View structured artifact"
+                onClick={() => battenStore.setState("inspectorTab", "artifact")}
+                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  battenStore.state.inspectorTab === "artifact"
+                    ? "border-fg font-medium text-fg"
+                    : "border-transparent text-muted hover:text-fg"
+                }`}
+              >
+                <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />
+                <span>Artifact</span>
+              </button>
+            </Show>
+            <Show when={battenStore.state.inspectorTab === "background" || battenStore.state.backgroundTasks.length > 0}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={battenStore.state.inspectorTab === "background"}
+                title="View live background turns and terminals"
+                onClick={() => {
+                  battenStore.setState("inspectorTab", "background");
+                  void battenStore.refreshBackgroundTasks();
+                }}
+                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  battenStore.state.inspectorTab === "background"
+                    ? "border-fg font-medium text-fg"
+                    : "border-transparent text-muted hover:text-fg"
+                }`}
+              >
+                <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>Live</span>
+              </button>
+            </Show>
+          </div>
           <button
             type="button"
+            role="tab"
+            aria-selected={battenStore.state.inspectorTab === "new-tab"}
             aria-label="New workbench tab"
             title="New tab (Ctrl+T)"
             onClick={() => battenStore.setState("inspectorTab", "new-tab")}
-            class={`ml-0.5 w-6 h-6 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
+            class={`ml-0.5 w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
               battenStore.state.inspectorTab === "new-tab"
                 ? "bg-surface-hover text-fg"
                 : "text-muted hover:text-fg hover:bg-surface-2"
@@ -481,8 +530,9 @@ export function InspectorPane() {
           <button
             type="button"
             aria-label="Close inspector"
+            title="Close inspector"
             onClick={() => battenStore.setState("inspectorOpen", false)}
-            class="md:hidden ml-auto w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+            class="md:hidden w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
           >
             <CloseIcon class="w-3.5 h-3.5" />
           </button>
@@ -515,6 +565,7 @@ export function InspectorPane() {
                 <button
                   type="button"
                   disabled={battenStore.state.criticRunning || !battenStore.state.activeThreadId}
+                  title="Run AI code review on current diff (uses provider quota)"
                   onClick={() => {
                     if (battenStore.state.activeThreadId) {
                       void battenStore.triggerCritic(battenStore.state.activeThreadId);
@@ -541,15 +592,27 @@ export function InspectorPane() {
               <Show when={isWorktree() && battenStore.state.activeThreadId}>
                 <button
                   type="button"
+                  disabled={fileCount() === 0}
+                  title={
+                    fileCount() === 0
+                      ? "No changes to merge"
+                      : "Merge worktree changes into the main repository"
+                  }
                   onClick={() => battenStore.confirmMergeWorktree(battenStore.state.activeThreadId!)}
-                  class="rounded-pill bg-action text-action-fg px-3 py-1 text-[12px] font-medium hover:opacity-90 transition-opacity"
+                  class="rounded-pill bg-action text-action-fg px-3 py-1 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed transition-opacity"
                 >
                   Merge
                 </button>
                 <button
                   type="button"
+                  disabled={fileCount() === 0}
+                  title={
+                    fileCount() === 0
+                      ? "No changes to discard"
+                      : "Discard worktree and all uncommitted changes"
+                  }
                   onClick={() => battenStore.confirmDiscardWorktree(battenStore.state.activeThreadId!)}
-                  class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-1 text-[12px] font-medium text-bad transition-colors"
+                  class="rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-45 disabled:cursor-not-allowed px-2.5 py-1 text-[12px] font-medium text-bad transition-colors"
                 >
                   Discard
                 </button>
@@ -557,6 +620,7 @@ export function InspectorPane() {
               <Show when={!isWorktree() && snapshotCount() > 0 && battenStore.state.activeThreadId}>
                 <button
                   type="button"
+                  title="Revert all edits in this thread to pre-edit snapshot"
                   onClick={() => battenStore.confirmUndoChanges(battenStore.state.activeThreadId!)}
                   class="rounded-pill bg-surface-2 hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
                 >
@@ -567,7 +631,7 @@ export function InspectorPane() {
             </Show>
           </div>
 
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain">
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain select-text">
             <Show when={battenStore.state.gitShipStatus?.isGitRepo && battenStore.state.activeThreadId}>
               {(() => {
                 const ship = () => battenStore.state.gitShipStatus!;
@@ -583,6 +647,11 @@ export function InspectorPane() {
                         <button
                           type="button"
                           disabled={ship().changedCount === 0}
+                          title={
+                            ship().changedCount === 0
+                              ? "No uncommitted changes to commit"
+                              : "Stage and commit workspace changes"
+                          }
                           onClick={() => {
                             if (!commitPopoverOpen()) {
                               setCommitMessageDraft(ship().suggestedMessage || "chore: update workspace");
@@ -596,6 +665,11 @@ export function InspectorPane() {
                         <button
                           type="button"
                           disabled={ship().ahead === 0}
+                          title={
+                            ship().ahead === 0
+                              ? "No local commits to push"
+                              : "Push local commits to remote"
+                          }
                           onClick={() => void battenStore.handleGitPushPr(threadId(), { createPr: false })}
                           class="h-6 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-[11px] font-medium text-fg transition-colors"
                         >
@@ -611,7 +685,11 @@ export function InspectorPane() {
                               createPr: true,
                             })
                           }
-                          class="h-6 px-2.5 rounded-pill bg-action text-action-fg hover:opacity-90 disabled:opacity-40 text-[11px] font-medium transition-opacity"
+                          class={`h-6 px-2.5 rounded-pill text-[11px] font-medium transition-opacity ${
+                            ship().ghAvailable
+                              ? "bg-action text-action-fg hover:opacity-90"
+                              : "bg-surface-2 text-muted opacity-55 cursor-not-allowed"
+                          }`}
                         >
                           Create PR
                         </button>
@@ -691,183 +769,38 @@ export function InspectorPane() {
                   </div>
                 }
               >
-                <div class="shrink-0 flex flex-col gap-2.5 batten-fade-in">
-                  <For each={diff()?.files ?? []}>
-                {(file) => {
-                  const isCollapsed = () => Boolean(collapsedFiles()[file.filePath]);
-                  return (
-                    <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden">
-                      <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          aria-expanded={!isCollapsed()}
-                          data-revealed={!isCollapsed() ? "true" : "false"}
-                          onClick={() =>
-                            setCollapsedFiles((previous) => ({
-                              ...previous,
-                              [file.filePath]: !previous[file.filePath],
-                            }))
-                          }
-                          class="batten-reveal-host flex items-center gap-1.5 min-w-0 max-w-full text-left"
-                        >
-                          <FileTypeIcon path={file.filePath} class="w-3.5 h-3.5 shrink-0" />
-                          <span class="font-mono text-[11.5px] font-medium text-fg truncate">
-                            {file.filePath}
-                          </span>
-                          <Show
-                            when={!isCollapsed()}
-                            fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />}
-                          >
-                            <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
-                          </Show>
-                        </button>
-                        <div class="flex items-center gap-2 shrink-0">
-                          <span class="font-mono text-[11px] text-ok">+{file.additions}</span>
-                          <span class={`font-mono text-[11px] ${file.deletions > 0 ? "text-bad" : "text-muted"}`}>
-                            -{file.deletions}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={`Undo ${file.filePath}`}
-                            onClick={() => {
-                              if (battenStore.state.activeThreadId) {
-                                battenStore.confirmUndoChanges(battenStore.state.activeThreadId, file.filePath);
-                              }
-                            }}
-                            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-                          >
-                            <UndoIcon class="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                      <Show when={!isCollapsed()}>
-                        <div class="font-mono text-[11px] leading-relaxed bg-code-bg py-1.5 overflow-x-auto">
-                          <For each={parseDiffHunks(file.patch)}>
-                            {(hunk) => (
-                              <div class="flex flex-col">
-                                <Show when={hunk.header.startsWith("@@")}>
-                                  <div class="px-3 py-0.5 flex items-center justify-between gap-2 bg-surface-2/40">
-                                    <span class="text-subtle truncate">{hunk.header}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (battenStore.state.activeThreadId) {
-                                          void battenStore.handleRevertDiffHunk(
-                                            battenStore.state.activeThreadId,
-                                            file.filePath,
-                                            hunk.rawLines.join("\n"),
-                                          );
-                                        }
-                                      }}
-                                      class="text-[10.5px] font-sans font-medium text-muted hover:text-bad shrink-0 transition-colors"
-                                    >
-                                      Revert hunk
-                                    </button>
-                                  </div>
-                                </Show>
-                                <For each={hunk.rawLines.filter((line) => !line.startsWith("@@"))}>
-                                  {(line, lineOffset) => {
-                                    const isAdd = line.startsWith("+");
-                                    const isDel = line.startsWith("-");
-                                    const displayLineNumber = () => hunk.startLine + lineOffset();
-                                    const isCommentingHere = () => {
-                                      const target = commentTarget();
-                                      return Boolean(
-                                        target &&
-                                          target.filePath === file.filePath &&
-                                          target.lineNumber === displayLineNumber(),
-                                      );
-                                    };
-                                    return (
-                                      <>
-                                        <div
-                                          role="button"
-                                          tabIndex={0}
-                                          title="Click to add inline comment to composer"
-                                          onClick={() => {
-                                            setCommentTarget({
-                                              filePath: file.filePath,
-                                              lineNumber: displayLineNumber(),
-                                              codeLine: line,
-                                            });
-                                            setCommentDraft("");
-                                          }}
-                                          onKeyDown={(event) => {
-                                            if (event.key === "Enter") {
-                                              setCommentTarget({
-                                                filePath: file.filePath,
-                                                lineNumber: displayLineNumber(),
-                                                codeLine: line,
-                                              });
-                                              setCommentDraft("");
-                                            }
-                                          }}
-                                          class={`px-3 whitespace-pre-wrap break-words cursor-pointer hover:brightness-95 ${
-                                            isAdd
-                                              ? "bg-ok/[0.08] text-fg"
-                                              : isDel
-                                                ? "bg-bad/[0.08] text-bad"
-                                                : "text-muted"
-                                          }`}
-                                        >
-                                          {line || " "}
-                                        </div>
-                                        <Show when={isCommentingHere()}>
-                                          <form
-                                            onSubmit={(event) => {
-                                              event.preventDefault();
-                                              const note = commentDraft().trim();
-                                              if (!note) {
-                                                return;
-                                              }
-                                              battenStore.addDiffComment({
-                                                filePath: file.filePath,
-                                                lineNumber: displayLineNumber(),
-                                                codeLine: line,
-                                                comment: note,
-                                              });
-                                              setCommentTarget(null);
-                                              setCommentDraft("");
-                                            }}
-                                            class="px-3 py-1.5 bg-surface flex items-center gap-1.5 font-sans"
-                                          >
-                                            <input
-                                              type="text"
-                                              value={commentDraft()}
-                                              onInput={(event) => setCommentDraft(event.currentTarget.value)}
-                                              placeholder={`Comment on line ${displayLineNumber()}...`}
-                                              class="flex-1 min-w-0 h-6 rounded-control border border-line bg-surface-2/50 px-2 text-[11px] text-fg outline-none focus:border-fg/40"
-                                            />
-                                            <button
-                                              type="submit"
-                                              disabled={!commentDraft().trim()}
-                                              class="h-6 px-2 rounded-pill bg-action text-action-fg text-[10.5px] font-medium disabled:opacity-40"
-                                            >
-                                              Add
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => setCommentTarget(null)}
-                                              class="h-6 px-2 rounded-pill bg-surface-2 text-muted text-[10.5px]"
-                                            >
-                                              Cancel
-                                            </button>
-                                          </form>
-                                        </Show>
-                                      </>
-                                    );
-                                  }}
-                                </For>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-                </div>
+                <DiffViewer
+                  files={diff()?.files ?? []}
+                  collapsedFiles={collapsedFiles()}
+                  diffComments={battenStore.state.diffComments}
+                  onToggleFileCollapse={(filePath) =>
+                    setCollapsedFiles((previous) => ({
+                      ...previous,
+                      [filePath]: !previous[filePath],
+                    }))
+                  }
+                  onExpandFile={(filePath) =>
+                    setCollapsedFiles((previous) => ({
+                      ...previous,
+                      [filePath]: false,
+                    }))
+                  }
+                  onUndoFile={(filePath) => {
+                    if (battenStore.state.activeThreadId) {
+                      battenStore.confirmUndoChanges(battenStore.state.activeThreadId, filePath);
+                    }
+                  }}
+                  onRevertHunk={(filePath, rawHunkPatch) => {
+                    if (battenStore.state.activeThreadId) {
+                      battenStore.confirmRevertDiffHunk(
+                        battenStore.state.activeThreadId,
+                        filePath,
+                        rawHunkPatch,
+                      );
+                    }
+                  }}
+                  onAddDiffComment={(comment) => battenStore.addDiffComment(comment)}
+                />
               </Show>
             </Show>
             <Show when={!shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
@@ -875,12 +808,13 @@ export function InspectorPane() {
         </Show>
 
         <Show when={battenStore.state.inspectorTab === "trace"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0">
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0 select-text">
             <div class="flex items-center justify-between gap-2 shrink-0">
               <div class="flex items-center gap-0.5 p-0.5 rounded-pill bg-surface-2/80">
                 <button
                   type="button"
                   aria-pressed={battenStore.state.traceScope === "thread"}
+                  title="Show traces for the current thread only"
                   onClick={() => battenStore.setTraceScope("thread")}
                   class={`px-2.5 py-1 rounded-pill text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                     battenStore.state.traceScope === "thread"
@@ -893,6 +827,7 @@ export function InspectorPane() {
                 <button
                   type="button"
                   aria-pressed={battenStore.state.traceScope === "all"}
+                  title="Show traces across all threads"
                   onClick={() => battenStore.setTraceScope("all")}
                   class={`px-2.5 py-1 rounded-pill text-[11.5px] font-medium transition-colors whitespace-nowrap ${
                     battenStore.state.traceScope === "all"
@@ -988,11 +923,62 @@ export function InspectorPane() {
         <Show when={battenStore.state.inspectorTab === "tasks"}>
           <GoalAndTasksPanel />
         </Show>
+        <Show when={battenStore.state.inspectorTab === "widget"}>
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3 batten-scroll-contain min-h-0 select-text">
+            <Show when={escalatedWidgets().length > 1}>
+              <div
+                role="group"
+                aria-label="Escalated widgets"
+                class="shrink-0 flex items-center gap-1.5 overflow-x-auto batten-scroll-strip pb-0.5"
+              >
+                <For each={escalatedWidgets()}>
+                  {(entry) => {
+                    const isSelected = () =>
+                      activeEscalatedWidget()?.widgetId === entry.widgetId;
+                    return (
+                      <button
+                        type="button"
+                        aria-pressed={isSelected()}
+                        onClick={() => battenStore.setActiveWidgetId(entry.widgetId)}
+                        class={`px-2.5 py-1 rounded-pill text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          isSelected()
+                            ? "bg-action text-action-fg"
+                            : "bg-surface-2 text-muted hover:text-fg hover:bg-surface-hover"
+                        }`}
+                      >
+                        {entry.widget.title}
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+            <Show
+              when={activeEscalatedWidget()}
+              fallback={
+                <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center batten-fade-in">
+                  No escalated widgets in this thread yet.
+                </div>
+              }
+            >
+              {(entry) => (
+                <div class="batten-fade-in flex flex-col gap-2">
+                  <ChatWidgetHost
+                    widget={entry().widget}
+                    mode="inspector"
+                    surroundingText={entry().surroundingText ?? null}
+                    onActionPrompt={(promptText) => void battenStore.submitPrompt(promptText)}
+                  />
+                </div>
+              )}
+            </Show>
+          </div>
+        </Show>
         <Show when={battenStore.state.inspectorTab === "new-tab"}>
           <WorkbenchNewTabHub subagents={subagentRuns()} />
         </Show>
         <Show when={battenStore.state.inspectorTab === "file"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0 batten-fade-in">
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0 batten-fade-in select-text">
             <Show
               when={!battenStore.state.fileViewLoading}
               fallback={
@@ -1034,7 +1020,7 @@ export function InspectorPane() {
           </div>
         </Show>
         <Show when={battenStore.state.inspectorTab === "artifact"}>
-          <div class="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3 batten-scroll-contain min-h-0 batten-fade-in">
+          <div class="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3 batten-scroll-contain min-h-0 batten-fade-in select-text">
             <Show
               when={battenStore.state.activeArtifactView}
               fallback={
@@ -1056,7 +1042,7 @@ export function InspectorPane() {
           </div>
         </Show>
         <Show when={battenStore.state.inspectorTab === "background"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain min-h-0 batten-fade-in">
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain min-h-0 batten-fade-in select-text">
             <div class="flex items-center justify-between gap-2">
               <span class="text-[12.5px] font-medium text-fg">Background tasks</span>
               <button
@@ -1101,7 +1087,7 @@ export function InspectorPane() {
           </div>
         </Show>
         <Show when={battenStore.state.inspectorTab === "subagents"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3 batten-scroll-contain min-h-0">
+          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-3 batten-scroll-contain min-h-0 select-text">
             <Show
               when={selectedSubagent()}
               fallback={

@@ -576,6 +576,36 @@ describe("loadProviderProfiles and catalog", () => {
       rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
+
+  test("compactStorage checkpoints WAL and vacuums database size", () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-compact-test-"));
+    const dbPath = join(tempDirectory, "sessions.sqlite");
+    const store = new SqliteSessionStore(dbPath);
+    try {
+      const created = store.createThread({
+        title: "Compact target",
+        workingDirectory: tempDirectory,
+      });
+      const bigText = "compact-test-payload-".repeat(600);
+      for (let i = 0; i < 8; i += 1) {
+        store.appendNode({
+          threadId: created.id,
+          branchId: created.activeBranchId,
+          kind: "assistant_message",
+          payload: { text: `${i}:${bigText}` },
+        });
+      }
+      store.deleteThread(created.id);
+      const result = store.compactStorage();
+      expect(result.beforeBytes).toBeGreaterThan(0);
+      expect(result.afterBytes).toBeGreaterThan(0);
+      expect(result.afterBytes).toBeLessThanOrEqual(result.beforeBytes);
+    } finally {
+      store.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
   test("persists per-thread model selection, rotates previous model, and preserves updatedAt", () => {
     const store = new SqliteSessionStore(":memory:");
     try {

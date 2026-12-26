@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -13,6 +14,7 @@ import {
   AutoApprovalEngine,
   checkMcpDrift,
   DEFAULT_CRITIC_OPTIONS,
+  detectDefaultMcpTargets,
   forkThreadWithBridge,
   loadProviderProfiles,
   runCrossVendorCritic,
@@ -40,6 +42,31 @@ import {
   parseApprovalChoice,
 } from "./run-formatter";
 
+function defaultDataDir(): string {
+  return resolve(join(homedir(), ".batten"));
+}
+
+function hasHelpFlag(args: string[]): boolean {
+  const stopIndex = args.indexOf("--");
+  const slice = stopIndex >= 0 ? args.slice(0, stopIndex) : args;
+  return slice.includes("--help") || slice.includes("-h");
+}
+
+function readCheckedFlag(
+  args: string[],
+  flagName: string,
+): { ok: true; present: boolean; value?: string } | { ok: false; error: string } {
+  const flagIndex = args.indexOf(flagName);
+  if (flagIndex < 0) {
+    return { ok: true, present: false };
+  }
+  const value = args[flagIndex + 1];
+  if (value === undefined || value.startsWith("--") || value === "-h") {
+    return { ok: false, error: `Flag '${flagName}' requires a value.` };
+  }
+  return { ok: true, present: true, value };
+}
+
 function readFlagValue(args: string[], flagName: string): string | undefined {
   const flagIndex = args.indexOf(flagName);
   if (flagIndex < 0) {
@@ -59,6 +86,82 @@ function readRepeatedFlagValues(args: string[], flagName: string): string[] {
   return values;
 }
 
+function resolveDataDirFromArgs(args: string[]):
+  | { ok: true; dataDirectory: string; isCustomDataDir: boolean; explicit: boolean }
+  | { ok: false; error: string } {
+  const flag = readCheckedFlag(args, "--data-dir");
+  if (!flag.ok) {
+    return flag;
+  }
+  const baseDefault = defaultDataDir();
+  const dataDirectory = flag.present && flag.value ? resolve(flag.value) : baseDefault;
+  return {
+    ok: true,
+    dataDirectory,
+    isCustomDataDir: flag.present && dataDirectory !== baseDefault,
+    explicit: flag.present,
+  };
+}
+
+function resolveDatabaseFromArgs(
+  args: string[],
+  dataDirectory: string,
+):
+  | { ok: true; databasePath: string; explicitDb: boolean }
+  | { ok: false; error: string } {
+  const flag = readCheckedFlag(args, "--db");
+  if (!flag.ok) {
+    return flag;
+  }
+  return {
+    ok: true,
+    databasePath:
+      flag.present && flag.value
+        ? resolve(flag.value)
+        : join(dataDirectory, "sessions.sqlite"),
+    explicitDb: flag.present,
+  };
+}
+
+function extractPositionalArgs(
+  args: string[],
+  valueFlags: ReadonlySet<string>,
+  booleanFlags: ReadonlySet<string>,
+): { ok: true; positionals: string[] } | { ok: false; error: string } {
+  const positionals: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index] ?? "";
+    if (token === "--") {
+      positionals.push(...args.slice(index + 1));
+      break;
+    }
+    if (valueFlags.has(token)) {
+      const next = args[index + 1];
+      if (next === undefined || next.startsWith("--") || next === "-h") {
+        return { ok: false, error: `Flag '${token}' requires a value.` };
+      }
+      index += 1;
+      continue;
+    }
+    if (booleanFlags.has(token)) {
+      continue;
+    }
+    if (token.startsWith("-")) {
+      return { ok: false, error: `Unknown flag '${token}'.` };
+    }
+    positionals.push(token);
+  }
+  return { ok: true, positionals };
+}
+
+function directoryExists(dirPath: string): boolean {
+  try {
+    return existsSync(dirPath) && statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function defaultGuardBinaryPath(): string {
   const executableName =
     process.platform === "win32" ? "batten-exec.exe" : "batten-exec";
@@ -69,21 +172,75 @@ function defaultGuardBinaryPath(): string {
   );
 }
 
+const SUBCOMMAND_HELP: Record<string, string> = {
+  doctor: `Usage: batten doctor [--data-dir <dir>] [--db <path>] [--json]
+
+Inspect local Bun, Git, guard binary, provider profiles, database, and CLI tools.`,
+  up: `Usage: batten up [--port 4710] [--bind 127.0.0.1] [--lan] [--data-dir ~/.batten] [--static-dir <dir>] [--no-open]
+
+Start the authenticated batten daemon and web UI.`,
+  daemon: `Usage: batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
+
+Start the headless batten HTTP/WebSocket daemon.`,
+  "daemon start": `Usage: batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
+
+Start the headless batten HTTP/WebSocket daemon.`,
+  run: `Usage: batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--data-dir <dir>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
+
+Run a single prompt turn against a configured provider profile.`,
+  threads: `Usage: batten threads [--data-dir <dir>] [--db <path>] [--json]
+
+List saved conversation threads from the session SQLite database.`,
+  export: `Usage: batten export <thread-id> [--format jsonl|md] [--data-dir <dir>] [--db <path>] [--branch <branch-id>]
+
+Export a saved thread branch as JSONL or Markdown.`,
+  fork: `Usage: batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--data-dir <dir>] [--db <path>] [--json]
+
+Fork a thread branch onto a different provider profile with a ContextBridge checkpoint.`,
+  verify: `Usage: batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
+
+Run repository verification checks configured in .batten/verify.toml.`,
+  critic: `Usage: batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
+
+Run a cross-vendor AI review over uncommitted workspace changes.`,
+  mcp: `Usage: batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
+
+Check MCP configuration drift or sync canonical MCP servers to target clients.`,
+  "mcp drift": `Usage: batten mcp drift [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--json]
+
+Compare canonical <data-dir>/mcp.json against target MCP configs.`,
+  "mcp sync": `Usage: batten mcp sync [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
+
+Preview or apply canonical <data-dir>/mcp.json entries to target MCP configs.`,
+  trace: `Usage: batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
+
+Read structured trace events from <data-dir>/logs/trace.jsonl.`,
+};
+
+function printSubcommandHelp(subcommand: string): void {
+  const usage = SUBCOMMAND_HELP[subcommand];
+  if (usage) {
+    console.log(usage);
+    return;
+  }
+  printHelp();
+}
+
 function printHelp(): void {
   console.log(`batten CLI
 
 Usage:
-  batten doctor [--json]
+  batten doctor [--data-dir <dir>] [--db <path>] [--json]
   batten up [--port 4710] [--bind 127.0.0.1] [--lan] [--data-dir ~/.batten] [--static-dir <dir>] [--no-open]
   batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
-  batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
-  batten threads [--db <path>]
-  batten export <thread-id> [--format jsonl|md] [--db <path>] [--branch <branch-id>]
-  batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--db <path>] [--json]
-  batten verify [--cwd <dir>] [--json]
-  batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--json]
-  batten mcp <drift|sync> [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
-  batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--file <path>] [--json]
+  batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--data-dir <dir>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
+  batten threads [--data-dir <dir>] [--db <path>] [--json]
+  batten export <thread-id> [--format jsonl|md] [--data-dir <dir>] [--db <path>] [--branch <branch-id>]
+  batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--data-dir <dir>] [--db <path>] [--json]
+  batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
+  batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
+  batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
+  batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
 `);
 }
 
@@ -97,6 +254,7 @@ function extractPromptArg(args: string[]): string {
     "--system-append",
     "--add-dir",
     "--timeout",
+    "--data-dir",
     "--db",
   ]);
   const positional: string[] = [];
@@ -129,6 +287,24 @@ async function promptForApproval(reason: string): Promise<string> {
 }
 
 async function runPromptCommand(args: string[]): Promise<void> {
+  if (hasHelpFlag(args)) {
+    printSubcommandHelp("run");
+    return;
+  }
+
+  const dataDirRes = resolveDataDirFromArgs(args);
+  if (!dataDirRes.ok) {
+    console.error(dataDirRes.error);
+    process.exitCode = 2;
+    return;
+  }
+  const dbRes = resolveDatabaseFromArgs(args, dataDirRes.dataDirectory);
+  if (!dbRes.ok) {
+    console.error(dbRes.error);
+    process.exitCode = 2;
+    return;
+  }
+
   const profileId = readFlagValue(args, "--profile");
   const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
   const requestedModel = readFlagValue(args, "--model");
@@ -139,8 +315,7 @@ async function runPromptCommand(args: string[]): Promise<void> {
     (entry) => resolve(entry),
   );
   const rawTimeout = readFlagValue(args, "--timeout");
-  const databasePath =
-    readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
+  const databasePath = dbRes.databasePath;
   const disablePersistence = args.includes("--no-save");
   const showThinking = args.includes("--thinking");
   const showEvents = args.includes("--events");
@@ -148,10 +323,14 @@ async function runPromptCommand(args: string[]): Promise<void> {
   const prompt = extractPromptArg(args);
 
   if (!profileId || prompt.length === 0) {
-    console.error(
-      'Usage: batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <level>] [--mode <mode>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"',
-    );
+    console.error(SUBCOMMAND_HELP["run"]);
     process.exitCode = 2;
+    return;
+  }
+
+  if (!directoryExists(workingDirectory)) {
+    console.error(`Directory not found: ${workingDirectory}`);
+    process.exitCode = 1;
     return;
   }
 
@@ -194,7 +373,7 @@ async function runPromptCommand(args: string[]): Promise<void> {
 
   const providerDirectories = [
     join(import.meta.dir, "../../../templates/providers"),
-    join(homedir(), ".batten", "providers"),
+    join(dataDirRes.dataDirectory, "providers"),
   ];
   const loaded = loadProviderProfiles(providerDirectories);
   const profile = loaded.profiles.find((entry) => entry.id === profileId);
@@ -208,7 +387,9 @@ async function runPromptCommand(args: string[]): Promise<void> {
 
   const traceBus = disablePersistence
     ? new TraceBus()
-    : new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+    : new TraceBus({
+        filePath: join(dataDirRes.dataDirectory, "logs", "trace.jsonl"),
+      });
   const guardClient = new GuardClient(defaultGuardBinaryPath(), { traceBus });
   const approvalEngine = new AutoApprovalEngine({
     guardEvaluator: guardClient,
@@ -568,8 +749,9 @@ async function runPromptCommand(args: string[]): Promise<void> {
   }
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+export async function runCli(
+  args: string[] = process.argv.slice(2),
+): Promise<void> {
   const command = args[0];
 
   if (!command || command === "--help" || command === "-h") {
@@ -578,8 +760,28 @@ async function main(): Promise<void> {
   }
 
   if (command === "doctor") {
-    const asJson = args.includes("--json");
-    const report = await runDoctor();
+    if (hasHelpFlag(args.slice(1))) {
+      printSubcommandHelp("doctor");
+      return;
+    }
+    const subArgs = args.slice(1);
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const dbRes = resolveDatabaseFromArgs(subArgs, dataDirRes.dataDirectory);
+    if (!dbRes.ok) {
+      console.error(dbRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const asJson = subArgs.includes("--json");
+    const report = await runDoctor({
+      dataDirectory: dataDirRes.dataDirectory,
+      databasePath: dbRes.explicitDb ? dbRes.databasePath : undefined,
+    });
     if (asJson) {
       console.log(JSON.stringify(report, null, 2));
     } else {
@@ -604,12 +806,58 @@ async function main(): Promise<void> {
   }
 
   if (command === "threads") {
-    const databasePath =
-      readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
-    const store = new SqliteSessionStore(databasePath);
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("threads");
+      return;
+    }
+    const asJson = subArgs.includes("--json");
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(asJson ? JSON.stringify({ error: dataDirRes.error }) : dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const dbRes = resolveDatabaseFromArgs(subArgs, dataDirRes.dataDirectory);
+    if (!dbRes.ok) {
+      console.error(asJson ? JSON.stringify({ error: dbRes.error }) : dbRes.error);
+      process.exitCode = 2;
+      return;
+    }
+
+    if (!existsSync(dbRes.databasePath)) {
+      if (dbRes.explicitDb || dataDirRes.explicit) {
+        const errorMessage = `Database file not found: ${dbRes.databasePath}`;
+        console.error(asJson ? JSON.stringify({ error: errorMessage }) : errorMessage);
+        process.exitCode = 1;
+        return;
+      }
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            { databasePath: dbRes.databasePath, count: 0, threads: [] },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.log("No saved threads.");
+      }
+      return;
+    }
+
+    const store = new SqliteSessionStore(dbRes.databasePath);
     try {
       const threads = store.listThreads();
-      if (threads.length === 0) {
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            { databasePath: dbRes.databasePath, count: threads.length, threads },
+            null,
+            2,
+          ),
+        );
+      } else if (threads.length === 0) {
         console.log("No saved threads.");
       } else {
         for (const thread of threads) {
@@ -625,12 +873,24 @@ async function main(): Promise<void> {
   }
 
   if (command === "up") {
-    const port = Number(readFlagValue(args, "--port") ?? "4710");
-    const lanMode = args.includes("--lan");
-    const bindHost = readFlagValue(args, "--bind") ?? (lanMode ? "0.0.0.0" : "127.0.0.1");
-    const dataDirectory = readFlagValue(args, "--data-dir") ?? join(homedir(), ".batten");
-    const noOpen = args.includes("--no-open");
-    const explicitStaticDir = readFlagValue(args, "--static-dir");
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("up");
+      return;
+    }
+    const port = Number(readFlagValue(subArgs, "--port") ?? "4710");
+    const lanMode = subArgs.includes("--lan");
+    const bindHost =
+      readFlagValue(subArgs, "--bind") ?? (lanMode ? "0.0.0.0" : "127.0.0.1");
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const dataDirectory = dataDirRes.dataDirectory;
+    const noOpen = subArgs.includes("--no-open");
+    const explicitStaticDir = readFlagValue(subArgs, "--static-dir");
     const webDistDir = explicitStaticDir
       ? resolve(explicitStaticDir)
       : join(import.meta.dir, "../../web/dist");
@@ -646,7 +906,9 @@ async function main(): Promise<void> {
     console.log(`batten web UI: ${bootstrapUrl}`);
     console.log(`batten daemon: ${daemon.url}`);
     if (lanMode) {
-      console.log("LAN/Tailscale pairing enabled. Open Settings > Remote access to generate a 2-minute QR pairing code.");
+      console.log(
+        "LAN/Tailscale pairing enabled. Open Settings > Remote access to generate a 2-minute QR pairing code.",
+      );
     }
     if (!noOpen) {
       if (process.platform === "win32") {
@@ -678,51 +940,117 @@ async function main(): Promise<void> {
     await new Promise(() => {});
   }
 
-  if (command === "daemon" && args[1] === "start") {
-    const portText = readFlagValue(args, "--port");
-    const port = portText ? Number(portText) : 4710;
-    const hostname = readFlagValue(args, "--bind") ?? "127.0.0.1";
-    const dataDirectory =
-      readFlagValue(args, "--data-dir") ?? join(homedir(), ".batten");
+  if (command === "daemon") {
+    const subcommand = args[1];
+    if (subcommand === "start") {
+      const startArgs = args.slice(2);
+      if (hasHelpFlag(startArgs)) {
+        printSubcommandHelp("daemon start");
+        return;
+      }
+      const portText = readFlagValue(startArgs, "--port");
+      const port = portText ? Number(portText) : 4710;
+      const hostname = readFlagValue(startArgs, "--bind") ?? "127.0.0.1";
+      const dataDirRes = resolveDataDirFromArgs(startArgs);
+      if (!dataDirRes.ok) {
+        console.error(dataDirRes.error);
+        process.exitCode = 2;
+        return;
+      }
+      const dataDirectory = dataDirRes.dataDirectory;
 
-    const daemon = startBattenDaemon({
-      port,
-      hostname,
-      dataDirectory,
-    });
-    console.log(`batten daemon listening on ${daemon.url}`);
-    console.log(`token file: ${join(dataDirectory, "daemon.token")}`);
+      const daemon = startBattenDaemon({
+        port,
+        hostname,
+        dataDirectory,
+      });
+      console.log(`batten daemon listening on ${daemon.url}`);
+      console.log(`token file: ${join(dataDirectory, "daemon.token")}`);
 
-    const shutdown = async (): Promise<void> => {
-      await daemon.close();
-      process.exit(0);
-    };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
+      const shutdown = async (): Promise<void> => {
+        await daemon.close();
+        process.exit(0);
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+      return;
+    }
+    if (hasHelpFlag(args.slice(1))) {
+      printSubcommandHelp("daemon");
+      return;
+    }
+    console.error(SUBCOMMAND_HELP["daemon start"]);
+    process.exitCode = 2;
     return;
   }
 
   if (command === "export") {
-    const threadId = args[1];
-    if (!threadId) {
-      console.error("Missing <thread-id>.");
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("export");
+      return;
+    }
+    const parsedArgs = extractPositionalArgs(
+      subArgs,
+      new Set(["--format", "--db", "--data-dir", "--branch"]),
+      new Set(["--help", "-h"]),
+    );
+    if (!parsedArgs.ok) {
+      console.error(parsedArgs.error);
+      console.error(SUBCOMMAND_HELP["export"]);
       process.exitCode = 2;
       return;
     }
-    const format = (readFlagValue(args, "--format") ?? "jsonl").toLowerCase();
-    const databasePath =
-      readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
-    const branchId = readFlagValue(args, "--branch");
+    const threadId = parsedArgs.positionals[0];
+    if (!threadId || threadId.startsWith("-") || parsedArgs.positionals.length > 1) {
+      console.error(
+        parsedArgs.positionals.length > 1
+          ? `Unexpected positional arguments: ${parsedArgs.positionals.slice(1).join(" ")}`
+          : "Missing <thread-id>.",
+      );
+      console.error(SUBCOMMAND_HELP["export"]);
+      process.exitCode = 2;
+      return;
+    }
 
-    const store = new SqliteSessionStore(databasePath);
+    const format = (readFlagValue(subArgs, "--format") ?? "jsonl").toLowerCase();
+    if (format !== "md" && format !== "markdown" && format !== "jsonl") {
+      console.error(`Unsupported export format: ${format}. Use jsonl or md.`);
+      process.exitCode = 2;
+      return;
+    }
+
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const dbRes = resolveDatabaseFromArgs(subArgs, dataDirRes.dataDirectory);
+    if (!dbRes.ok) {
+      console.error(dbRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    if (!existsSync(dbRes.databasePath)) {
+      console.error(`Database file not found: ${dbRes.databasePath}`);
+      process.exitCode = 1;
+      return;
+    }
+    const branchId = readFlagValue(subArgs, "--branch");
+
+    const store = new SqliteSessionStore(dbRes.databasePath);
     try {
+      const thread = store.getThread(threadId);
+      if (!thread) {
+        console.error(`Thread '${threadId}' not found.`);
+        process.exitCode = 1;
+        return;
+      }
       if (format === "md" || format === "markdown") {
         console.log(store.exportMarkdown(threadId, branchId));
-      } else if (format === "jsonl") {
-        console.log(store.exportJsonl(threadId, branchId));
       } else {
-        console.error(`Unsupported export format: ${format}. Use jsonl or md.`);
-        process.exitCode = 2;
+        console.log(store.exportJsonl(threadId, branchId));
       }
     } finally {
       store.close();
@@ -731,23 +1059,59 @@ async function main(): Promise<void> {
   }
 
   if (command === "fork") {
-    const threadId = args[1];
-    const targetProfileId = readFlagValue(args, "--to-profile");
-    if (!threadId || !targetProfileId) {
-      console.error(
-        "Usage: batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--db <path>] [--json]",
-      );
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("fork");
+      return;
+    }
+    const parsedArgs = extractPositionalArgs(
+      subArgs,
+      new Set([
+        "--to-profile",
+        "--from-node",
+        "--label",
+        "--goal",
+        "--db",
+        "--data-dir",
+      ]),
+      new Set(["--json", "--help", "-h"]),
+    );
+    if (!parsedArgs.ok) {
+      console.error(parsedArgs.error);
+      console.error(SUBCOMMAND_HELP["fork"]);
       process.exitCode = 2;
       return;
     }
-    const databasePath =
-      readFlagValue(args, "--db") ?? join(homedir(), ".batten", "sessions.sqlite");
-    const explicitFromNodeId = readFlagValue(args, "--from-node");
-    const explicitLabel = readFlagValue(args, "--label");
-    const explicitGoal = readFlagValue(args, "--goal");
-    const asJson = args.includes("--json");
+    const threadId = parsedArgs.positionals[0];
+    const targetProfileId = readFlagValue(subArgs, "--to-profile");
+    if (!threadId || !targetProfileId) {
+      console.error(SUBCOMMAND_HELP["fork"]);
+      process.exitCode = 2;
+      return;
+    }
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const dbRes = resolveDatabaseFromArgs(subArgs, dataDirRes.dataDirectory);
+    if (!dbRes.ok) {
+      console.error(dbRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    if (!existsSync(dbRes.databasePath)) {
+      console.error(`Database file not found: ${dbRes.databasePath}`);
+      process.exitCode = 1;
+      return;
+    }
+    const explicitFromNodeId = readFlagValue(subArgs, "--from-node");
+    const explicitLabel = readFlagValue(subArgs, "--label");
+    const explicitGoal = readFlagValue(subArgs, "--goal");
+    const asJson = subArgs.includes("--json");
 
-    const store = new SqliteSessionStore(databasePath);
+    const store = new SqliteSessionStore(dbRes.databasePath);
     try {
       const thread = store.getThread(threadId);
       if (!thread) {
@@ -791,12 +1155,33 @@ async function main(): Promise<void> {
   }
 
   if (command === "verify") {
-    const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
-    const asJson = args.includes("--json");
-    const traceBus = new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("verify");
+      return;
+    }
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const cwdFlag = readCheckedFlag(subArgs, "--cwd");
+    if (!cwdFlag.ok) {
+      console.error(cwdFlag.error);
+      process.exitCode = 2;
+      return;
+    }
+    const workingDirectory = resolve(cwdFlag.value ?? process.cwd());
+    const asJson = subArgs.includes("--json");
+    const traceBus = new TraceBus({
+      filePath: join(dataDirRes.dataDirectory, "logs", "trace.jsonl"),
+    });
     const report = await runVerifyGate({ workingDirectory, traceBus });
     if (asJson) {
       console.log(JSON.stringify(report, null, 2));
+    } else if (report.error) {
+      console.error(report.error);
     } else if (!report.configFound) {
       console.log(`No verify config found at ${report.configPath}.`);
     } else {
@@ -804,7 +1189,9 @@ async function main(): Promise<void> {
         const marker = check.passed ? "PASS" : check.required ? "FAIL" : "WARN";
         console.log(`  [${marker}] ${check.name} (${check.durationMs}ms)`);
       }
-      console.log(`verify: ${report.passed ? "PASSED" : "FAILED"} (${report.totalDurationMs}ms)`);
+      console.log(
+        `verify: ${report.passed ? "PASSED" : "FAILED"} (${report.totalDurationMs}ms)`,
+      );
     }
     if (!report.passed) {
       process.exitCode = 1;
@@ -813,12 +1200,48 @@ async function main(): Promise<void> {
   }
 
   if (command === "critic") {
-    const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
-    const profileId = readFlagValue(args, "--profile") ?? DEFAULT_CRITIC_OPTIONS.profileId;
-    const model = readFlagValue(args, "--model") ?? DEFAULT_CRITIC_OPTIONS.model;
-    const rawEffort = readFlagValue(args, "--effort");
-    const goal = readFlagValue(args, "--goal") ?? "Review uncommitted changes for real bugs.";
-    const asJson = args.includes("--json");
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("critic");
+      return;
+    }
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const cwdFlag = readCheckedFlag(subArgs, "--cwd");
+    if (!cwdFlag.ok) {
+      console.error(cwdFlag.error);
+      process.exitCode = 2;
+      return;
+    }
+    const workingDirectory = resolve(cwdFlag.value ?? process.cwd());
+    const asJson = subArgs.includes("--json");
+    if (!directoryExists(workingDirectory)) {
+      const errorMessage = `Directory not found: ${workingDirectory}`;
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            { verdict: "error", summary: errorMessage, findings: [], durationMs: 0 },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.error(errorMessage);
+      }
+      process.exitCode = 1;
+      return;
+    }
+
+    const profileId =
+      readFlagValue(subArgs, "--profile") ?? DEFAULT_CRITIC_OPTIONS.profileId;
+    const model = readFlagValue(subArgs, "--model") ?? DEFAULT_CRITIC_OPTIONS.model;
+    const rawEffort = readFlagValue(subArgs, "--effort");
+    const goal =
+      readFlagValue(subArgs, "--goal") ?? "Review uncommitted changes for real bugs.";
 
     let effort: ReasoningEffort = DEFAULT_CRITIC_OPTIONS.effort;
     if (rawEffort !== undefined) {
@@ -833,7 +1256,7 @@ async function main(): Promise<void> {
 
     const providerDirectories = [
       join(import.meta.dir, "../../../templates/providers"),
-      join(homedir(), ".batten", "providers"),
+      join(dataDirRes.dataDirectory, "providers"),
     ];
     const loaded = loadProviderProfiles(providerDirectories);
     const profile = loaded.profiles.find((entry) => entry.id === profileId);
@@ -843,7 +1266,9 @@ async function main(): Promise<void> {
       return;
     }
 
-    const traceBus = new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+    const traceBus = new TraceBus({
+      filePath: join(dataDirRes.dataDirectory, "logs", "trace.jsonl"),
+    });
     const guardClient = new GuardClient(defaultGuardBinaryPath(), { traceBus });
     const approvalEngine = new AutoApprovalEngine({ guardEvaluator: guardClient });
     const registry = new DriverRegistry();
@@ -908,7 +1333,9 @@ async function main(): Promise<void> {
       if (asJson) {
         console.log(JSON.stringify(review, null, 2));
       } else {
-        console.log(`[critic] verdict=${review.verdict} (${review.durationMs}ms): ${review.summary}`);
+        console.log(
+          `[critic] verdict=${review.verdict} (${review.durationMs}ms): ${review.summary}`,
+        );
         for (const finding of review.findings) {
           console.log(
             `  - [${finding.severity}] ${finding.file ?? "diff"}${finding.line ? `:${finding.line}` : ""}: ${finding.summary}`,
@@ -926,18 +1353,41 @@ async function main(): Promise<void> {
 
   if (command === "mcp") {
     const subcommand = args[1];
+    if (subcommand === "--help" || subcommand === "-h") {
+      printSubcommandHelp("mcp");
+      return;
+    }
     if (subcommand !== "drift" && subcommand !== "sync") {
-      console.error(
-        "Usage: batten mcp <drift|sync> [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]",
-      );
+      if (hasHelpFlag(args.slice(1))) {
+        printSubcommandHelp("mcp");
+        return;
+      }
+      console.error(SUBCOMMAND_HELP["mcp"]);
+      process.exitCode = 2;
+      return;
+    }
+    const subArgs = args.slice(2);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp(`mcp ${subcommand}`);
+      return;
+    }
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const canonicalFlag = readCheckedFlag(subArgs, "--canonical");
+    if (!canonicalFlag.ok) {
+      console.error(canonicalFlag.error);
       process.exitCode = 2;
       return;
     }
     const canonicalPath = resolve(
-      readFlagValue(args, "--canonical") ?? join(homedir(), ".batten", "mcp.json"),
+      canonicalFlag.value ?? join(dataDirRes.dataDirectory, "mcp.json"),
     );
-    const rawTargets = readRepeatedFlagValues(args, "--target");
-    const targets: McpTargetSpec[] = [];
+    const rawTargets = readRepeatedFlagValues(subArgs, "--target");
+    const explicitTargets: McpTargetSpec[] = [];
     for (const rawEntry of rawTargets) {
       const separator = rawEntry.indexOf("=");
       if (separator <= 0 || separator === rawEntry.length - 1) {
@@ -945,24 +1395,55 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
-      targets.push({
+      explicitTargets.push({
         id: rawEntry.slice(0, separator).trim(),
         filePath: resolve(rawEntry.slice(separator + 1).trim()),
       });
     }
-    const asJson = args.includes("--json");
-    const apply = args.includes("--apply");
-    const pruneExtra = args.includes("--prune");
-    const traceBus = new TraceBus({ filePath: join(homedir(), ".batten", "logs", "trace.jsonl") });
+    let targets = explicitTargets;
+    if (targets.length === 0 && !dataDirRes.isCustomDataDir) {
+      targets = detectDefaultMcpTargets(canonicalPath);
+    }
+
+    const asJson = subArgs.includes("--json");
+    const apply = subArgs.includes("--apply");
+    const pruneExtra = subArgs.includes("--prune");
+    const traceBus = new TraceBus({
+      filePath: join(dataDirRes.dataDirectory, "logs", "trace.jsonl"),
+    });
 
     if (subcommand === "drift") {
       const report = checkMcpDrift({ canonicalPath, targets, traceBus });
+      const targetsChecked = report.targets.length;
+      const note =
+        targetsChecked === 0
+          ? dataDirRes.isCustomDataDir
+            ? "No targets configured under custom --data-dir; pass --target <id>=<path> to check external targets."
+            : "No external MCP targets detected."
+          : undefined;
       if (asJson) {
-        console.log(JSON.stringify(report, null, 2));
+        console.log(
+          JSON.stringify(
+            { ...report, targetsChecked, ...(note ? { note } : {}) },
+            null,
+            2,
+          ),
+        );
+      } else if (targetsChecked === 0) {
+        console.log(
+          `mcp drift: NO_TARGETS (targetsChecked=0, canonical=${report.canonicalCount})`,
+        );
+        if (note) {
+          console.log(`  ${note}`);
+        }
       } else {
-        console.log(`mcp drift: ${report.allInSync ? "IN_SYNC" : "DRIFT"} (canonical=${report.canonicalCount})`);
+        console.log(
+          `mcp drift: ${report.allInSync ? "IN_SYNC" : "DRIFT"} (targetsChecked=${targetsChecked}, canonical=${report.canonicalCount})`,
+        );
         for (const target of report.targets) {
-          console.log(`  - ${target.id} (${target.filePath}): ${target.inSync ? "in_sync" : "drift"}`);
+          console.log(
+            `  - ${target.id} (${target.filePath}): ${target.inSync ? "in_sync" : "drift"}`,
+          );
         }
       }
       if (!report.allInSync) {
@@ -978,8 +1459,25 @@ async function main(): Promise<void> {
       pruneExtra,
       traceBus,
     });
+    const syncNote =
+      targets.length === 0 && dataDirRes.isCustomDataDir
+        ? "No targets configured under custom --data-dir; pass --target <id>=<path> to sync external targets."
+        : undefined;
     if (asJson) {
-      console.log(JSON.stringify({ dryRun: !apply, results }, null, 2));
+      console.log(
+        JSON.stringify(
+          {
+            dryRun: !apply,
+            targetsChecked: targets.length,
+            results,
+            ...(syncNote ? { note: syncNote } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+    } else if (results.length === 0) {
+      console.log(syncNote ?? "No external MCP targets detected.");
     } else {
       for (const result of results) {
         console.log(
@@ -991,16 +1489,51 @@ async function main(): Promise<void> {
   }
 
   if (command === "trace") {
-    const filePath =
-      readFlagValue(args, "--file") ??
-      join(homedir(), ".batten", "logs", "trace.jsonl");
-    const kind = readFlagValue(args, "--kind") as TraceKind | undefined;
-    const threadId = readFlagValue(args, "--thread");
-    const rawLimit = readFlagValue(args, "--limit");
-    const parsedLimit = rawLimit ? Number(rawLimit) : 50;
-    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.trunc(parsedLimit) : 50;
-    const asJson = args.includes("--json");
+    const subArgs = args.slice(1);
+    if (hasHelpFlag(subArgs)) {
+      printSubcommandHelp("trace");
+      return;
+    }
+    const dataDirRes = resolveDataDirFromArgs(subArgs);
+    if (!dataDirRes.ok) {
+      console.error(dataDirRes.error);
+      process.exitCode = 2;
+      return;
+    }
+    const fileFlag = readCheckedFlag(subArgs, "--file");
+    if (!fileFlag.ok) {
+      console.error(fileFlag.error);
+      process.exitCode = 2;
+      return;
+    }
+    const filePath = resolve(
+      fileFlag.value ?? join(dataDirRes.dataDirectory, "logs", "trace.jsonl"),
+    );
+    const kind = readFlagValue(subArgs, "--kind") as TraceKind | undefined;
+    const threadId = readFlagValue(subArgs, "--thread");
 
+    const limitIndex = subArgs.indexOf("--limit");
+    let limit = 50;
+    if (limitIndex >= 0) {
+      const rawLimit = subArgs[limitIndex + 1];
+      const trimmed = rawLimit?.trim() ?? "";
+      const parsedLimit = Number(trimmed);
+      if (
+        rawLimit === undefined ||
+        !/^\d+$/.test(trimmed) ||
+        !Number.isSafeInteger(parsedLimit) ||
+        parsedLimit <= 0
+      ) {
+        console.error(
+          `Invalid --limit '${rawLimit ?? ""}'. Expected a positive integer.`,
+        );
+        process.exitCode = 2;
+        return;
+      }
+      limit = parsedLimit;
+    }
+
+    const asJson = subArgs.includes("--json");
     const traces = TraceBus.readFromFile(filePath, { kind, threadId, limit });
     if (asJson) {
       console.log(JSON.stringify({ filePath, count: traces.length, traces }, null, 2));
@@ -1026,4 +1559,6 @@ async function main(): Promise<void> {
   process.exitCode = 2;
 }
 
-await main();
+if (import.meta.main) {
+  await runCli();
+}

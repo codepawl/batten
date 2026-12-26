@@ -3,7 +3,7 @@ import { battenStore } from "../state/store";
 import { AlertTriangleIcon, CheckIcon } from "./Icons";
 
 function isErrorToast(message: string): boolean {
-  return /\b(fail|failed|error|cannot|unable|blocked|invalid|denied)\b/i.test(message);
+  return /\b(fail|failed|error|cannot|unable|blocked|invalid|denied|not_found|not found|unauthorized|forbidden|timeout|timed out|unavailable|rejected|missing|expired|restart)\b/i.test(message);
 }
 
 export function AppNoticeStack(props: { floating?: boolean }) {
@@ -32,23 +32,17 @@ export function AppNoticeStack(props: { floating?: boolean }) {
           <div
             role="status"
             data-update-banner="true"
-            class={`pointer-events-auto rounded-card bg-surface border border-line px-3 py-2.5 flex items-center justify-between gap-2 ${
+            class={`pointer-events-auto rounded-card bg-surface border border-line px-3 py-2.5 flex items-center justify-between gap-3 ${
               props.floating ? "shadow-glass" : "shadow-viewport"
             }`}
           >
-            <div class="flex items-center gap-2 min-w-0">
-              <span
-                aria-hidden="true"
-                class="w-2 h-2 rounded-pill bg-good shrink-0"
-              />
-              <div class="flex flex-col gap-0.5 min-w-0 leading-tight">
-                <span class="text-[12.5px] font-medium text-fg truncate">
-                  App updated
-                </span>
-                <span class="text-[11px] text-muted truncate">
-                  Reload to apply
-                </span>
-              </div>
+            <div class="flex flex-col gap-0.5 min-w-0 leading-tight">
+              <span class="text-[12.5px] font-medium text-fg truncate">
+                App updated
+              </span>
+              <span class="text-[11px] text-muted truncate">
+                Reload to apply
+              </span>
             </div>
             <button
               type="button"

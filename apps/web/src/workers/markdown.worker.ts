@@ -10,13 +10,30 @@ type WorkerRequest =
       markdown: string;
     }
   | {
+      type: "highlight_lines";
+      id: number;
+      lang: string;
+      lines: string[];
+    }
+  | {
       type: "clear_cache";
     };
 
-interface WorkerResponse {
-  id: number;
-  html: string;
+interface SyntaxToken {
+  content: string;
+  color?: string;
+  fontStyle?: number;
 }
+
+type WorkerResponse =
+  | {
+      id: number;
+      html: string;
+    }
+  | {
+      id: number;
+      tokens: SyntaxToken[][];
+    };
 
 const cssVarTheme = createCssVariablesTheme({
   name: "batten-css-vars",
@@ -52,6 +69,7 @@ function normalizeLang(rawLang: string | undefined): string {
   const cleaned = (rawLang ?? "").trim().toLowerCase().split(/\s+/)[0] ?? "";
   if (cleaned === "ts") return "typescript";
   if (cleaned === "js") return "javascript";
+  if (cleaned === "jsx") return "tsx";
   if (cleaned === "sh" || cleaned === "shell") return "bash";
   if (cleaned === "rs") return "rust";
   if (cleaned === "py") return "python";
@@ -69,7 +87,9 @@ function escapeHtml(text: string): string {
 
 let highlighterPromise: Promise<HighlighterCore> | null = null;
 const blockCache = new Map<string, string>();
+const highlightCache = new Map<string, SyntaxToken[][]>();
 const MAX_CACHE_ENTRIES = 500;
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 200;
 
 function getHighlighter(): Promise<HighlighterCore> {
   if (!highlighterPromise) {
@@ -184,6 +204,7 @@ self.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
   const payload = event.data;
   if (payload.type === "clear_cache") {
     blockCache.clear();
+    highlightCache.clear();
     const activePromise = highlighterPromise;
     highlighterPromise = null;
     if (activePromise) {
@@ -197,6 +218,54 @@ self.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
         })
         .catch(() => {});
     }
+    return;
+  }
+  if (payload.type === "highlight_lines") {
+    const { id, lang, lines } = payload;
+    const normalized = normalizeLang(lang);
+    if (normalized === "text" || lines.length === 0) {
+      const plain: SyntaxToken[][] = lines.map((line) => [{ content: line }]);
+      self.postMessage({ id, tokens: plain } satisfies WorkerResponse);
+      return;
+    }
+    const joined = lines.join("\n");
+    const cacheKey = `${normalized}\0${joined}`;
+    const cached = highlightCache.get(cacheKey);
+    if (cached) {
+      self.postMessage({ id, tokens: cached } satisfies WorkerResponse);
+      return;
+    }
+    void (async () => {
+      let resultTokens: SyntaxToken[][] = lines.map((line) => [{ content: line }]);
+      try {
+        const highlighter = await getHighlighter();
+        const rawTokens = highlighter.codeToTokensBase(joined, {
+          lang: normalized,
+          theme: "batten-css-vars",
+        });
+        resultTokens = lines.map((line, index) => {
+          const lineTokens = rawTokens[index];
+          if (!lineTokens || lineTokens.length === 0) {
+            return [{ content: line }];
+          }
+          return lineTokens.map((token) => ({
+            content: token.content,
+            color: token.color,
+            fontStyle: token.fontStyle,
+          }));
+        });
+        if (highlightCache.size >= MAX_HIGHLIGHT_CACHE_ENTRIES) {
+          const oldestKey = highlightCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            highlightCache.delete(oldestKey);
+          }
+        }
+        highlightCache.set(cacheKey, resultTokens);
+      } catch {
+        // Fallback to plain unhighlighted tokens.
+      }
+      self.postMessage({ id, tokens: resultTokens } satisfies WorkerResponse);
+    })();
     return;
   }
   const { id, markdown } = payload;

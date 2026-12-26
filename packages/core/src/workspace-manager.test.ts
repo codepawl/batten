@@ -26,7 +26,7 @@ function initTempGitRepo(): string {
 }
 
 describe("WorkspaceManager", () => {
-  test("uses direct for first Git thread and auto-worktree for concurrent second thread", () => {
+  test("defaults Git threads to direct, requires explicit auto-worktree, and excludes .worktrees in git info/exclude", () => {
     const repoDir = initTempGitRepo();
     const dataDir = mkdtempSync(join(tmpdir(), "batten-ws-data-"));
     const traceBus = new TraceBus();
@@ -36,10 +36,30 @@ describe("WorkspaceManager", () => {
       expect(firstLease.mode).toBe("direct");
       expect(firstLease.worktreePath).toBeNull();
 
-      const secondLease = manager.acquire({ threadId: "thread-two", workingDirectory: repoDir });
+      // Second concurrent thread without requestedMode also defaults to direct (Q1).
+      const secondDirect = manager.acquire({ threadId: "thread-two-direct", workingDirectory: repoDir });
+      expect(secondDirect.mode).toBe("direct");
+      expect(secondDirect.worktreePath).toBeNull();
+
+      // Explicit auto-worktree creates isolated worktree and idempotently adds .worktrees/ to .git/info/exclude.
+      const secondLease = manager.acquire({
+        threadId: "thread-two",
+        workingDirectory: repoDir,
+        requestedMode: "auto-worktree",
+      });
       expect(secondLease.mode).toBe("auto-worktree");
       expect(secondLease.worktreePath).not.toBeNull();
       expect(existsSync(secondLease.effectiveDirectory)).toBe(true);
+
+      const excludePath = join(repoDir, ".git", "info", "exclude");
+      expect(existsSync(excludePath)).toBe(true);
+      const excludeContent = readFileSync(excludePath, "utf8");
+      expect(excludeContent).toContain(".worktrees/");
+
+      const porcelainStatus = new TextDecoder().decode(
+        Bun.spawnSync(["git", "-C", repoDir, "status", "--porcelain"], { stdout: "pipe" }).stdout,
+      );
+      expect(porcelainStatus).not.toContain(".worktrees");
 
       // Dirty worktree must be preserved on non-force release.
       writeFileSync(join(secondLease.effectiveDirectory, "dirty.txt"), "keep me", "utf8");
@@ -50,12 +70,22 @@ describe("WorkspaceManager", () => {
       // Clean up via git worktree remove --force directly.
       Bun.spawnSync(["git", "-C", repoDir, "worktree", "remove", "--force", secondLease.worktreePath!]);
 
-      // With thread-one still active, a new thread gets auto-worktree again.
-      const thirdLease = manager.acquire({ threadId: "thread-three", workingDirectory: repoDir });
+      // Explicit auto-worktree again does not duplicate .worktrees/ in .git/info/exclude.
+      const thirdLease = manager.acquire({
+        threadId: "thread-three",
+        workingDirectory: repoDir,
+        requestedMode: "auto-worktree",
+      });
       expect(thirdLease.mode).toBe("auto-worktree");
+      const excludeAfterSecond = readFileSync(excludePath, "utf8")
+        .split(/\r?\n/)
+        .filter((line) => line.trim() === ".worktrees/");
+      expect(excludeAfterSecond).toHaveLength(1);
+
       const forcedRelease = manager.release("thread-three", { force: true });
       expect(forcedRelease.removedWorktree).toBe(true);
       expect(existsSync(thirdLease.worktreePath!)).toBe(false);
+      manager.release("thread-two-direct");
       manager.release("thread-one");
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
@@ -129,7 +159,11 @@ describe("WorkspaceManager", () => {
       expect(reverted.action).toBe("git_checkout");
       expect(readFileSync(join(repoDir, "README.md"), "utf8").replaceAll("\r\n", "\n")).toBe("# demo\n");
 
-      const wtLease = manager.acquire({ threadId: "git-diff-wt", workingDirectory: repoDir });
+      const wtLease = manager.acquire({
+        threadId: "git-diff-wt",
+        workingDirectory: repoDir,
+        requestedMode: "auto-worktree",
+      });
       expect(wtLease.mode).toBe("auto-worktree");
       writeFileSync(join(repoDir, "README.md"), "# main dirty\n", "utf8");
       writeFileSync(join(wtLease.effectiveDirectory, "README.md"), "# worktree dirty\n", "utf8");
@@ -152,7 +186,11 @@ describe("WorkspaceManager", () => {
     const manager = new WorkspaceManager({ dataDirectory: dataDir });
     try {
       const firstLease = manager.acquire({ threadId: "t1", workingDirectory: repoDir });
-      const worktreeLease = manager.acquire({ threadId: "t2", workingDirectory: repoDir });
+      const worktreeLease = manager.acquire({
+        threadId: "t2",
+        workingDirectory: repoDir,
+        requestedMode: "auto-worktree",
+      });
       expect(firstLease.mode).toBe("direct");
       expect(worktreeLease.mode).toBe("auto-worktree");
 
@@ -164,7 +202,11 @@ describe("WorkspaceManager", () => {
       expect(merged.merged).toBe(true);
       expect(existsSync(join(repoDir, "feature.txt"))).toBe(true);
 
-      const discardLease = manager.acquire({ threadId: "t3", workingDirectory: repoDir });
+      const discardLease = manager.acquire({
+        threadId: "t3",
+        workingDirectory: repoDir,
+        requestedMode: "auto-worktree",
+      });
       writeFileSync(join(discardLease.effectiveDirectory, "scratch.txt"), "drop me\n", "utf8");
       const discarded = manager.discardWorktree("t3");
       expect(discarded.removedWorktree).toBe(true);

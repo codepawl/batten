@@ -74,6 +74,47 @@ export function resolveResponsivePanelVisibility(input: {
   };
 }
 
+export function resolveResponsivePanelTransition(input: {
+  viewportWidth: number;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  inspectorVisible: boolean;
+  previousSidebarOpen: boolean;
+  previousInspectorOpen: boolean;
+  sidebarAutoCollapsed: boolean;
+  crossedIntoMobile?: boolean;
+}): { sidebarOpen: boolean; inspectorOpen: boolean; sidebarAutoCollapsed: boolean } {
+  const base = resolveResponsivePanelVisibility(input);
+
+  if (!base.sidebarOpen && input.sidebarOpen) {
+    return {
+      sidebarOpen: false,
+      inspectorOpen: base.inspectorOpen,
+      sidebarAutoCollapsed: true,
+    };
+  }
+
+  if (
+    input.sidebarAutoCollapsed &&
+    !base.sidebarOpen &&
+    !input.crossedIntoMobile &&
+    (input.viewportWidth >= BOTH_PANELS_MIN_WIDTH ||
+      (input.viewportWidth >= MOBILE_BREAKPOINT && !input.inspectorVisible))
+  ) {
+    return {
+      sidebarOpen: true,
+      inspectorOpen: base.inspectorOpen,
+      sidebarAutoCollapsed: false,
+    };
+  }
+
+  return {
+    sidebarOpen: base.sidebarOpen,
+    inspectorOpen: base.inspectorOpen,
+    sidebarAutoCollapsed: base.sidebarOpen ? false : input.sidebarAutoCollapsed,
+  };
+}
+
 export function getPanelBounds(side: PanelSide): PanelBounds {
   return side === "left" ? LEFT_PANEL : RIGHT_PANEL;
 }

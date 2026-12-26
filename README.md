@@ -42,6 +42,13 @@ bun run doctor
 bun run apps/cli/src/main.ts up
 ```
 
+To invoke `batten` directly from any directory, link the CLI package globally (ensure Bun's global bin directory, such as `~/.bun/bin`, is on your `PATH`):
+
+```bash
+bun link --cwd apps/cli
+batten --help
+```
+
 <!-- CODEPAWL-SPONSORS:START -->
 ## Sponsors
 

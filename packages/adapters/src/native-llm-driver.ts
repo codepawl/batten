@@ -8,16 +8,23 @@ import {
   executeWebFetch,
   executeWebSearch,
   formatBridgePrompt,
+  getWidgetGuide,
   type AutoApprovalEngine,
   type FetchLike,
 } from "@batten/core";
 import {
+  AskUserInputSchema,
   clampEffortToSupported,
+  isFrontierWidgetCapable,
   ReasoningEffortSchema,
   resolveEffectiveEditFormat,
   resolveModelSupportedEfforts,
+  ShowNativeWidgetInputSchema,
+  ShowWidgetInputSchema,
+  Tier1PrimitiveSchema,
   type ApprovalDecision,
   type ApprovalRequest,
+  type ChatWidgetPayload,
   type DriverKind,
   type ExecutionMode,
   type ReasoningEffort,
@@ -26,6 +33,7 @@ import {
   type RuntimeProfile,
   type StartTurnInput,
   type ThreadEvent,
+  type Tier1Primitive,
   type TokenUsage,
   type WebSearchProvider,
 } from "@batten/protocol";
@@ -40,10 +48,21 @@ export type NativeToolName =
   | "grep"
   | "mcp_call"
   | "read"
+  | "read_widget_guide"
+  | "show_native_widget"
+  | "show_widget"
   | "tool_search"
   | "web_fetch"
   | "web_search"
   | "write";
+
+export interface AskUserQuestionItem {
+  id: string;
+  question: string;
+  options: string[];
+  allowFreeText: true;
+  multiSelect: boolean;
+}
 
 export interface AskUserRequest {
   questionId: string;
@@ -51,8 +70,9 @@ export interface AskUserRequest {
   branchId: string;
   question: string;
   options: string[];
-  allowFreeText: boolean;
+  allowFreeText: true;
   multiSelect: boolean;
+  questions: AskUserQuestionItem[];
 }
 
 export interface NativeToolDefinition {
@@ -129,7 +149,12 @@ export interface NativeLlmDriverOptions {
     toolName: string,
     argumentsPayload: Record<string, unknown>,
     signal: AbortSignal,
-  ) => Promise<{ content: string; isError?: boolean }>;
+  ) => Promise<{
+    content: string;
+    isError?: boolean;
+    uiResourceUri?: string;
+    structuredContent?: Record<string, unknown>;
+  }>;
   getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
   getWebFetchImpl?: () => FetchLike | undefined;
   renderSpaHtml?: (url: string) => Promise<string | null>;
@@ -167,6 +192,7 @@ const DEFAULT_MAX_TOOL_STEPS = 40;
 const PARALLEL_SAFE_TOOLS = new Set([
   "bash_output",
   "read",
+  "read_widget_guide",
   "glob",
   "grep",
   "web_search",
@@ -180,20 +206,37 @@ const decoder = new TextDecoder();
 const CORE_TOOLS: NativeToolDefinition[] = [
   {
     name: "ask_user",
-    description: "Ask the user a structured clarifying question and wait for their response.",
+    description:
+      "Ask the user 1 to 4 structured clarifying questions (each always allows a custom typed answer) and wait for their response.",
     inputSchema: {
       type: "object",
       properties: {
-        question: { type: "string", description: "Clear, concise question for the user." },
+        question: { type: "string", description: "Clear, concise question for the user (single-question mode)." },
         options: {
           type: "array",
           items: { type: "string" },
-          description: "Optional suggested choices (2 to 6 concise labels).",
+          description: "Optional suggested choices (up to 6 concise labels).",
         },
-        allowFreeText: { type: "boolean", description: "Allow custom typed answer (default true)." },
+        allowFreeText: { type: "boolean", description: "Custom typed answer is always enabled." },
         multiSelect: { type: "boolean", description: "Allow selecting multiple options (default false)." },
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          description: "Batch of 1 to 4 structured questions.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              question: { type: "string" },
+              options: { type: "array", items: { type: "string" } },
+              multiSelect: { type: "boolean" },
+              allowFreeText: { type: "boolean" },
+            },
+            required: ["question"],
+          },
+        },
       },
-      required: ["question"],
     },
   },
   {
@@ -307,6 +350,109 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "read_widget_guide",
+    description:
+      "Load widget theme tokens, CSP, canvas theme sync, and layout budget rules before calling show_widget.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: {
+          type: "string",
+          enum: ["all", "layout", "svg", "canvas", "tokens", "csp"],
+          description: "Widget rule section to load (default 'all').",
+        },
+      },
+    },
+  },
+  {
+    name: "show_native_widget",
+    description:
+      "Render a structured flat-JSON Tier 1 native widget (kpi_strip, comparison_table, decision_matrix, bar_line_chart, or checklist_card) in chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: [
+            "kpi_strip",
+            "comparison_table",
+            "decision_matrix",
+            "bar_line_chart",
+            "checklist_card",
+          ],
+          description: "Tier 1 native widget primitive kind.",
+        },
+        title: { type: "string", description: "Short widget heading." },
+        summary: { type: "string", description: "Concise non-duplicated caption." },
+        icon: { type: "string", description: "Semantic icon name." },
+        hasTabsOrFilters: { type: "boolean" },
+        actions: {
+          type: "array",
+          maxItems: 2,
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              prompt: { type: "string" },
+              variant: { type: "string", enum: ["primary", "secondary"] },
+            },
+            required: ["id", "label"],
+          },
+        },
+        items: { type: "array", items: { type: "object" } },
+        columns: { type: "array", items: { type: "string" } },
+        rows: { type: "array", items: { type: "array" } },
+        highlightColumn: { type: "integer" },
+        options: { type: "array", items: { type: "string" } },
+        criteria: { type: "array", items: { type: "object" } },
+        recommendedOptionIndex: { type: "integer" },
+        chartType: { type: "string", enum: ["bar", "line"] },
+        labels: { type: "array", items: { type: "string" } },
+        series: { type: "array", items: { type: "object" } },
+        unit: { type: "string" },
+        interactive: { type: "boolean" },
+      },
+      required: ["kind"],
+    },
+  },
+  {
+    name: "show_widget",
+    description:
+      "Render a sandboxed Tier 3 HTML, SVG, or MCP App (ui://) widget. Call read_widget_guide in an earlier step before emitting HTML or SVG.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Widget title." },
+        summary: { type: "string", description: "Concise non-duplicated caption." },
+        icon: { type: "string", description: "Semantic icon name." },
+        kind: { type: "string", enum: ["html", "svg", "mcp_app"] },
+        html: { type: "string", description: "Self-contained HTML or SVG markup." },
+        resourceUri: { type: "string", description: "MCP App ui:// resource URI." },
+        serverName: { type: "string", description: "MCP server name hosting the ui:// resource." },
+        initialData: { type: "object", description: "Initial structured data for MCP App tool-input." },
+        allowedConnectOrigins: { type: "array", items: { type: "string" } },
+        widthHint: { type: "string", enum: ["inline", "wide"] },
+        hasTabsOrFilters: { type: "boolean" },
+        actions: {
+          type: "array",
+          maxItems: 2,
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              prompt: { type: "string" },
+              variant: { type: "string", enum: ["primary", "secondary"] },
+            },
+            required: ["id", "label"],
+          },
+        },
+      },
+      required: ["title", "kind"],
+    },
+  },
+  {
     name: "tool_search",
     description: "Search deferred MCP tool metadata by keyword without loading all MCP schemas into the prefix.",
     inputSchema: {
@@ -370,10 +516,14 @@ export function getSortedCoreTools(options?: {
   readOnly?: boolean;
   allowedTools?: string[];
   includeToolSearch?: boolean;
+  enableTier3Widgets?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.includeToolSearch === false) {
     pool = pool.filter((tool) => tool.name !== "tool_search" && tool.name !== "mcp_call");
+  }
+  if (options?.enableTier3Widgets === false) {
+    pool = pool.filter((tool) => tool.name !== "read_widget_guide" && tool.name !== "show_widget");
   }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
@@ -390,6 +540,26 @@ export function getSortedCoreTools(options?: {
     );
   }
   return [...pool].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function defaultTitleForTier1Primitive(primitive: Tier1Primitive): string {
+  switch (primitive.kind) {
+    case "kpi_strip":
+      return "Key Metrics";
+    case "comparison_table":
+      return "Comparison";
+    case "decision_matrix":
+      return "Decision Matrix";
+    case "bar_line_chart":
+      return "Chart";
+    case "checklist_card":
+      return "Checklist";
+  }
+}
+
+function resolveTurnModel(profile: RuntimeProfile, requestedModel?: string | null): string {
+  const trimmed = typeof requestedModel === "string" ? requestedModel.trim() : "";
+  return trimmed.length > 0 ? trimmed : profile.defaultModel;
 }
 
 function capLinesAndBytes(text: string, maxLines = MAX_READ_LINES, maxBytes = MAX_READ_BYTES): string {
@@ -1141,7 +1311,12 @@ export class NativeLlmInstance implements RuntimeInstance {
     toolName: string,
     argumentsPayload: Record<string, unknown>,
     signal: AbortSignal,
-  ) => Promise<{ content: string; isError?: boolean }>;
+  ) => Promise<{
+    content: string;
+    isError?: boolean;
+    uiResourceUri?: string;
+    structuredContent?: Record<string, unknown>;
+  }>;
   private readonly getWebSearchConfig?: () => { provider: WebSearchProvider; searxngUrl?: string | null };
   private readonly getWebFetchImpl?: () => FetchLike | undefined;
   private readonly renderSpaHtml?: (url: string) => Promise<string | null>;
@@ -1163,6 +1338,7 @@ export class NativeLlmInstance implements RuntimeInstance {
   >();
   private activeAbortController: AbortController | null = null;
   private activeSubprocess: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
+  private widgetGuideReadAtStep: number | null = null;
 
   constructor(
     profile: RuntimeProfile,
@@ -1273,6 +1449,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     turnId: string,
     signal: AbortSignal,
     onEvent: (event: ThreadEvent) => void,
+    currentStep = 0,
   ): Promise<{
     content: string;
     status: "ok" | "error" | "blocked";
@@ -1280,6 +1457,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     summary: string;
     sources?: Array<{ title: string; url: string }>;
     suggestedCapabilities?: string[];
+    widget?: ChatWidgetPayload;
   }> {
     const executionMode: ExecutionMode = input.mode ?? "auto";
     const rawPath = typeof call.arguments["path"] === "string" ? call.arguments["path"] : "";
@@ -1358,22 +1536,32 @@ export class NativeLlmInstance implements RuntimeInstance {
     }
 
     if (call.name === "ask_user") {
-      const question =
-        typeof call.arguments["question"] === "string" ? call.arguments["question"].trim() : "";
-      if (!question) {
-        return { status: "error", content: "Missing question text.", summary: "invalid_args" };
+      const parsedAsk = AskUserInputSchema.safeParse(call.arguments);
+      if (!parsedAsk.success) {
+        const issueMessage = parsedAsk.error.issues
+          .map((issue) =>
+            issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+          )
+          .join("; ");
+        return {
+          status: "error",
+          content: `Invalid ask_user arguments: ${issueMessage}`,
+          summary: "invalid_args",
+        };
       }
-      const optionsList = Array.isArray(call.arguments["options"])
-        ? call.arguments["options"]
-            .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
-            .map((entry) => entry.trim())
-            .slice(0, 6)
-        : [];
-      const allowFreeText =
-        typeof call.arguments["allowFreeText"] === "boolean"
-          ? call.arguments["allowFreeText"]
-          : true;
-      const multiSelect = Boolean(call.arguments["multiSelect"]);
+      const rawItems =
+        "question" in parsedAsk.data ? [parsedAsk.data] : parsedAsk.data.questions;
+      const questions: AskUserQuestionItem[] = rawItems.map((item, index) => ({
+        id: item.id ?? `q-${index + 1}`,
+        question: item.question.trim(),
+        options: item.options
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0)
+          .slice(0, 6),
+        allowFreeText: true,
+        multiSelect: Boolean(item.multiSelect),
+      }));
+      const firstQuestion = questions[0]!;
       if (!this.askUser) {
         return {
           status: "ok",
@@ -1388,10 +1576,11 @@ export class NativeLlmInstance implements RuntimeInstance {
             questionId,
             threadId: input.threadId,
             branchId: input.branchId,
-            question,
-            options: optionsList,
-            allowFreeText,
-            multiSelect,
+            question: firstQuestion.question,
+            options: firstQuestion.options,
+            allowFreeText: true,
+            multiSelect: firstQuestion.multiSelect,
+            questions,
           },
           signal,
         );
@@ -1407,6 +1596,131 @@ export class NativeLlmInstance implements RuntimeInstance {
           summary: "ask_user_failed",
         };
       }
+    }
+
+    if (call.name === "read_widget_guide") {
+      const chosenModel = resolveTurnModel(this.profile, input.model);
+      if (!isFrontierWidgetCapable(this.profile, chosenModel)) {
+        return {
+          status: "error",
+          content: "Tier 3 widgets require a frontier model; use show_native_widget.",
+          summary: "tier3_requires_frontier",
+        };
+      }
+      const topic =
+        typeof call.arguments["topic"] === "string" && call.arguments["topic"].trim().length > 0
+          ? call.arguments["topic"].trim()
+          : "all";
+      this.widgetGuideReadAtStep = currentStep;
+      return {
+        status: "ok",
+        content: getWidgetGuide(topic),
+        summary: `read_widget_guide ${topic}`,
+      };
+    }
+
+    if (call.name === "show_native_widget") {
+      const parsedNative = ShowNativeWidgetInputSchema.safeParse(call.arguments);
+      if (!parsedNative.success) {
+        const issueMessage = parsedNative.error.issues
+          .map((issue) =>
+            issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+          )
+          .join("; ");
+        return {
+          status: "error",
+          content: `Invalid show_native_widget arguments: ${issueMessage}`,
+          summary: "invalid_args",
+        };
+      }
+      const primitive = Tier1PrimitiveSchema.parse(parsedNative.data);
+      const widgetId = `widget-${randomUUID()}`;
+      const title = primitive.title ?? defaultTitleForTier1Primitive(primitive);
+      const widget: ChatWidgetPayload = {
+        widgetId,
+        tier: 1,
+        title,
+        ...(parsedNative.data.summary ? { summary: parsedNative.data.summary } : {}),
+        ...(parsedNative.data.icon ? { icon: parsedNative.data.icon } : {}),
+        primitive,
+        ...(parsedNative.data.actions ? { actions: parsedNative.data.actions } : {}),
+        ...(parsedNative.data.hasTabsOrFilters !== undefined
+          ? { hasTabsOrFilters: parsedNative.data.hasTabsOrFilters }
+          : {}),
+      };
+      return {
+        status: "ok",
+        content: JSON.stringify({ widgetId, tier: 1, kind: primitive.kind, title }),
+        summary: `show_native_widget ${primitive.kind}`,
+        widget,
+      };
+    }
+
+    if (call.name === "show_widget") {
+      const chosenModel = resolveTurnModel(this.profile, input.model);
+      if (!isFrontierWidgetCapable(this.profile, chosenModel)) {
+        return {
+          status: "error",
+          content: "Tier 3 widgets require a frontier model; use show_native_widget.",
+          summary: "tier3_requires_frontier",
+        };
+      }
+      const parsedWidget = ShowWidgetInputSchema.safeParse(call.arguments);
+      if (!parsedWidget.success) {
+        const issueMessage = parsedWidget.error.issues
+          .map((issue) =>
+            issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+          )
+          .join("; ");
+        return {
+          status: "error",
+          content: `Invalid show_widget arguments: ${issueMessage}`,
+          summary: "invalid_args",
+        };
+      }
+      if (
+        (parsedWidget.data.kind === "html" || parsedWidget.data.kind === "svg") &&
+        (this.widgetGuideReadAtStep === null || currentStep <= this.widgetGuideReadAtStep)
+      ) {
+        return {
+          status: "error",
+          content:
+            "Call read_widget_guide in an earlier step before calling show_widget so theme tokens, CSP, and layout budget rules are loaded.",
+          summary: "widget_guide_required",
+        };
+      }
+      const widgetId = `widget-${randomUUID()}`;
+      const widget: ChatWidgetPayload = {
+        widgetId,
+        tier: 3,
+        title: parsedWidget.data.title,
+        kind: parsedWidget.data.kind,
+        ...(parsedWidget.data.summary ? { summary: parsedWidget.data.summary } : {}),
+        ...(parsedWidget.data.icon ? { icon: parsedWidget.data.icon } : {}),
+        ...(parsedWidget.data.html ? { html: parsedWidget.data.html } : {}),
+        ...(parsedWidget.data.resourceUri ? { resourceUri: parsedWidget.data.resourceUri } : {}),
+        ...(parsedWidget.data.serverName ? { serverName: parsedWidget.data.serverName } : {}),
+        ...(parsedWidget.data.initialData ? { initialData: parsedWidget.data.initialData } : {}),
+        ...(parsedWidget.data.allowedConnectOrigins
+          ? { allowedConnectOrigins: parsedWidget.data.allowedConnectOrigins }
+          : {}),
+        ...(parsedWidget.data.widthHint ? { widthHint: parsedWidget.data.widthHint } : {}),
+        ...(parsedWidget.data.hasTabsOrFilters !== undefined
+          ? { hasTabsOrFilters: parsedWidget.data.hasTabsOrFilters }
+          : {}),
+        ...(parsedWidget.data.actions ? { actions: parsedWidget.data.actions } : {}),
+      };
+      return {
+        status: "ok",
+        content: JSON.stringify({
+          widgetId,
+          tier: 3,
+          kind: parsedWidget.data.kind,
+          title: parsedWidget.data.title,
+        }),
+        summary: `show_widget ${parsedWidget.data.kind}`,
+        widget,
+      };
     }
 
     if (call.name === "bash_output") {
@@ -1590,10 +1904,29 @@ export class NativeLlmInstance implements RuntimeInstance {
       }
       try {
         const outcome = await this.callMcpTool(serverName, toolName, argumentsPayload, signal);
+        const chosenModel = resolveTurnModel(this.profile, input.model);
+        let widget: ChatWidgetPayload | undefined;
+        if (
+          !outcome.isError &&
+          typeof outcome.uiResourceUri === "string" &&
+          outcome.uiResourceUri.startsWith("ui://") &&
+          isFrontierWidgetCapable(this.profile, chosenModel)
+        ) {
+          widget = {
+            widgetId: `widget-${randomUUID()}`,
+            tier: 3,
+            title: `${serverName}: ${toolName}`,
+            kind: "mcp_app",
+            resourceUri: outcome.uiResourceUri,
+            serverName,
+            ...(outcome.structuredContent ? { initialData: outcome.structuredContent } : {}),
+          };
+        }
         return {
           status: outcome.isError ? "error" : "ok",
           content: capLinesAndBytes(outcome.content),
           summary: `mcp ${serverName}/${toolName}`,
+          ...(widget ? { widget } : {}),
         };
       } catch (mcpError) {
         const message = mcpError instanceof Error ? mcpError.message : String(mcpError);
@@ -1683,7 +2016,10 @@ export class NativeLlmInstance implements RuntimeInstance {
           ? Math.min(lines.length, Math.trunc(call.arguments["endLine"]))
           : lines.length;
       const slice = lines.slice(start - 1, end).join("\n");
-      const effectiveFormat = resolveEffectiveEditFormat(this.profile, input.model ?? this.profile.defaultModel);
+      const effectiveFormat = resolveEffectiveEditFormat(
+        this.profile,
+        resolveTurnModel(this.profile, input.model),
+      );
       const formattedSlice =
         effectiveFormat === "hashline" ? formatWithHashlines(slice, start) : slice;
       const capped = capLinesAndBytes(formattedSlice, MAX_READ_LINES, MAX_READ_BYTES);
@@ -1960,7 +2296,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     onEvent: (event: ThreadEvent) => void,
   ): Promise<void> {
     const turnId = `turn-${randomUUID()}`;
-    const chosenModel = input.model ?? this.profile.defaultModel;
+    const chosenModel = resolveTurnModel(this.profile, input.model);
+    this.widgetGuideReadAtStep = null;
     const abortController = new AbortController();
     this.activeAbortController = abortController;
 
@@ -1977,10 +2314,12 @@ export class NativeLlmInstance implements RuntimeInstance {
     const immutableSystemPrompt = input.systemPromptOverride ?? buildImmutableTier0Prompt();
     const includeToolSearch =
       this.mcpToolCatalog.length > 0 || Boolean(this.hasMcpServers?.());
+    const enableTier3Widgets = isFrontierWidgetCapable(this.profile, chosenModel);
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
       allowedTools: input.allowedTools,
       includeToolSearch,
+      enableTier3Widgets,
     });
     this.messages.push({ role: "user", content: effectivePrompt });
 
@@ -2095,7 +2434,7 @@ export class NativeLlmInstance implements RuntimeInstance {
             }
             const batchResults = await Promise.all(
               batch.map((call) =>
-                this.runCoreTool(call, input, turnId, abortController.signal, onEvent),
+                this.runCoreTool(call, input, turnId, abortController.signal, onEvent, step),
               ),
             );
             for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
@@ -2112,6 +2451,7 @@ export class NativeLlmInstance implements RuntimeInstance {
                 summary: toolResult.summary,
                 sources: toolResult.sources,
                 suggestedCapabilities: toolResult.suggestedCapabilities,
+                ...(toolResult.widget ? { widget: toolResult.widget } : {}),
                 timestamp: new Date().toISOString(),
               });
               this.messages.push({
@@ -2140,6 +2480,7 @@ export class NativeLlmInstance implements RuntimeInstance {
               turnId,
               abortController.signal,
               onEvent,
+              step,
             );
             onEvent({
               type: "tool_finished",
@@ -2152,6 +2493,7 @@ export class NativeLlmInstance implements RuntimeInstance {
               summary: toolResult.summary,
               sources: toolResult.sources,
               suggestedCapabilities: toolResult.suggestedCapabilities,
+              ...(toolResult.widget ? { widget: toolResult.widget } : {}),
               timestamp: new Date().toISOString(),
             });
             this.messages.push({
@@ -2303,7 +2645,7 @@ export async function runIsolatedNativeSubagent(
         branchId: "isolated",
         prompt: input.prompt,
         workingDirectory: input.workingDirectory,
-        model: input.model,
+        model: input.model?.trim() || undefined,
         readOnly: !input.allowBash,
         allowedTools,
         systemPromptOverride: input.systemPrompt,

@@ -1,4 +1,8 @@
-import { clampEffortToSupported, resolveModelSupportedEfforts } from "@batten/protocol";
+import {
+  clampEffortToSupported,
+  EFFORT_ORDER,
+  resolveModelSupportedEfforts,
+} from "@batten/protocol";
 import type { ReasoningEffort, RuntimeProfile, SessionNode, ThreadRecord } from "./types";
 
 export interface SessionModelChoice {
@@ -24,7 +28,7 @@ const RECENT_MODELS_STORAGE_KEY = "batten.recentModels.v1";
 const LAST_GLOBAL_MODEL_STORAGE_KEY = "batten.lastModelSelection.v1";
 const DEFAULT_MAX_RECENT_MODELS = 6;
 
-const VALID_EFFORTS = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh"]);
+const VALID_EFFORTS = new Set<ReasoningEffort>(EFFORT_ORDER);
 
 function isValidEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && VALID_EFFORTS.has(value as ReasoningEffort);

@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   discoverOpenAiModels,
   inspectProviderStatus,
+  isWindowsStoreAliasStub,
   loadProviderCatalog,
   loadSecretEnvFile,
+  resolveExecutablePath,
   saveSecretEnvKey,
   saveUserProviderProfile,
 } from "./provider-loader";
@@ -189,6 +191,65 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       } else {
         process.env["OPENMATHOS_API_KEY"] = savedOpenMathKey;
       }
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("loadProviderCatalog isolated mode skips host template auto-detection while preserving templates and user profiles", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-isolated-cat-"));
+    const templatesDir = join(import.meta.dir, "../../../templates/providers");
+    const savedOpenAiKey = process.env["OPENAI_API_KEY"];
+    process.env["OPENAI_API_KEY"] = "host-key-present";
+
+    try {
+      saveUserProviderProfile(tempDir, {
+        id: "user-custom",
+        label: "User Custom",
+        driver: "native-llm",
+        apiFormat: "openai",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        envKeys: [],
+        defaultModel: "qwen3",
+        models: ["qwen3"],
+        supportedEfforts: [],
+        defaultMode: "auto",
+        enabled: true,
+      });
+
+      const isolated = loadProviderCatalog(templatesDir, tempDir, { isolated: true });
+      expect(isolated.templates).toHaveLength(9);
+      expect(isolated.statuses.map((entry) => entry.profile.id)).toEqual(["user-custom"]);
+    } finally {
+      if (savedOpenAiKey === undefined) {
+        delete process.env["OPENAI_API_KEY"];
+      } else {
+        process.env["OPENAI_API_KEY"] = savedOpenAiKey;
+      }
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects Windows Store AppExecutionAlias 0-byte stubs under Microsoft\\WindowsApps", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-winapps-"));
+    try {
+      const windowsAppsDir = join(tempDir, "Microsoft", "WindowsApps");
+      mkdirSync(windowsAppsDir, { recursive: true });
+      const zeroStub = join(windowsAppsDir, "python.exe");
+      writeFileSync(zeroStub, "", "utf8");
+      const realBin = join(windowsAppsDir, "real-python.exe");
+      writeFileSync(realBin, "MZ-binary", "utf8");
+
+      expect(isWindowsStoreAliasStub(zeroStub, "win32")).toBe(true);
+      expect(isWindowsStoreAliasStub(realBin, "win32")).toBe(false);
+      expect(isWindowsStoreAliasStub(zeroStub, "linux")).toBe(false);
+
+      expect(
+        resolveExecutablePath("python", { which: () => zeroStub, platform: "win32" }),
+      ).toBeNull();
+      expect(
+        resolveExecutablePath("real-python", { which: () => realBin, platform: "win32" }),
+      ).toBe(realBin);
+    } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

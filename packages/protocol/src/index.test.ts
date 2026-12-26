@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   AppSettingsSchema,
   ContextBridgePacketSchema,
+  DEFAULT_KEYBINDINGS,
   DriverKindSchema,
   ExecutionModeSchema,
   formatModelDisplayName,
@@ -258,5 +259,10 @@ describe("@batten/protocol schemas", () => {
     expect(clampEffortToSupported("low", [])).toBeNull();
     expect(formatEffortDisplayLabel("xhigh")).toBe("XHigh");
     expect(formatEffortDisplayLabel("persistent")).toBe("Persistent");
+  });
+
+  test("uses browser-safe default keybindings for newThread", () => {
+    expect(DEFAULT_KEYBINDINGS.newThread).toBe("Alt+N");
+    expect(DEFAULT_KEYBINDINGS.commandPalette).toBe("Mod+K");
   });
 });

@@ -7,6 +7,7 @@ import {
   LEFT_PANEL,
   MIN_CENTER_WIDTH,
   reconcileBothPanelWidths,
+  resolveResponsivePanelTransition,
   resolveResponsivePanelVisibility,
   RIGHT_PANEL,
 } from "./panel-resize";
@@ -141,5 +142,83 @@ describe("panel-resize", () => {
         crossedIntoMobile: true,
       }),
     ).toEqual({ sidebarOpen: false, inspectorOpen: false });
+  });
+
+  test("auto-collapses sidebar at compact widths and restores it on desktop widen", () => {
+    const collapsed = resolveResponsivePanelTransition({
+      viewportWidth: 768,
+      sidebarOpen: true,
+      inspectorOpen: true,
+      inspectorVisible: true,
+      previousSidebarOpen: true,
+      previousInspectorOpen: true,
+      sidebarAutoCollapsed: false,
+    });
+    expect(collapsed).toEqual({
+      sidebarOpen: false,
+      inspectorOpen: true,
+      sidebarAutoCollapsed: true,
+    });
+
+    const restored = resolveResponsivePanelTransition({
+      viewportWidth: 1280,
+      sidebarOpen: collapsed.sidebarOpen,
+      inspectorOpen: collapsed.inspectorOpen,
+      inspectorVisible: true,
+      previousSidebarOpen: collapsed.sidebarOpen,
+      previousInspectorOpen: collapsed.inspectorOpen,
+      sidebarAutoCollapsed: collapsed.sidebarAutoCollapsed,
+    });
+    expect(restored).toEqual({
+      sidebarOpen: true,
+      inspectorOpen: true,
+      sidebarAutoCollapsed: false,
+    });
+
+    const manualClosedStayClosed = resolveResponsivePanelTransition({
+      viewportWidth: 1280,
+      sidebarOpen: false,
+      inspectorOpen: true,
+      inspectorVisible: true,
+      previousSidebarOpen: false,
+      previousInspectorOpen: true,
+      sidebarAutoCollapsed: false,
+    });
+    expect(manualClosedStayClosed).toEqual({
+      sidebarOpen: false,
+      inspectorOpen: true,
+      sidebarAutoCollapsed: false,
+    });
+
+    const mobileCollapsed = resolveResponsivePanelTransition({
+      viewportWidth: 390,
+      sidebarOpen: true,
+      inspectorOpen: false,
+      inspectorVisible: false,
+      previousSidebarOpen: true,
+      previousInspectorOpen: false,
+      sidebarAutoCollapsed: false,
+      crossedIntoMobile: true,
+    });
+    expect(mobileCollapsed).toEqual({
+      sidebarOpen: false,
+      inspectorOpen: false,
+      sidebarAutoCollapsed: true,
+    });
+
+    const restoredFromMobile = resolveResponsivePanelTransition({
+      viewportWidth: 1280,
+      sidebarOpen: false,
+      inspectorOpen: false,
+      inspectorVisible: false,
+      previousSidebarOpen: false,
+      previousInspectorOpen: false,
+      sidebarAutoCollapsed: true,
+    });
+    expect(restoredFromMobile).toEqual({
+      sidebarOpen: true,
+      inspectorOpen: false,
+      sidebarAutoCollapsed: false,
+    });
   });
 });

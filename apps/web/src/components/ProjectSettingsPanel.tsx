@@ -8,6 +8,7 @@ import {
   type ProjectHooksStatusResponse,
 } from "../lib/api";
 import type { ContextBudgetReport, ExecutionMode, ProjectConfig } from "../lib/types";
+import { resolveProjectDisplayDirectory } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { SelectControl } from "./SelectControl";
 
@@ -32,7 +33,7 @@ export function ProjectSettingsPanel() {
       (entry) => entry.id === battenStore.state.activeThreadId,
     );
     return thread && !battenStore.isScratchDirectory(thread.workingDirectory)
-      ? thread.workingDirectory
+      ? resolveProjectDisplayDirectory(thread.workingDirectory)
       : "";
   });
 
@@ -40,11 +41,17 @@ export function ProjectSettingsPanel() {
     const seen = new Map<string, string>();
     const activeDir = activeThreadDirectory();
     if (activeDir) {
-      seen.set(activeDir, basenameOfPath(activeDir));
+      seen.set(activeDir, basenameOfPath(resolveProjectDisplayDirectory(activeDir)));
     }
     for (const project of battenStore.state.knownProjects) {
-      if (!seen.has(project.path)) {
-        seen.set(project.path, project.name || basenameOfPath(project.path));
+      const displayDir = resolveProjectDisplayDirectory(project.path);
+      if (!seen.has(displayDir)) {
+        const rawName = project.name?.trim();
+        const safeName =
+          rawName && !/^batten-thread-/i.test(rawName)
+            ? rawName
+            : basenameOfPath(displayDir);
+        seen.set(displayDir, safeName);
       }
     }
     return [
@@ -254,7 +261,7 @@ export function ProjectSettingsPanel() {
                   )}
                 </For>
               </div>
-              <div class="flex items-center justify-between gap-2 pt-2 text-[11.5px] font-mono text-subtle">
+              <div class="flex items-center justify-between gap-2 pt-2 text-[11.5px] font-mono text-muted">
                 <span>Prefix hash: {report().prefixHash}</span>
                 <span class={report().prefixStable ? "text-ok" : "text-warn"}>
                   {report().prefixStable ? "Cache stable" : "Prefix changed"}
@@ -276,6 +283,7 @@ export function ProjectSettingsPanel() {
           <button
             type="button"
             role="switch"
+            aria-label="Read repo AGENTS.md (opt-in)"
             aria-checked={readRepoAgentsMd()}
             onClick={() => setReadRepoAgentsMd((previous) => !previous)}
             class={`w-10 h-6 rounded-pill p-0.5 transition-colors shrink-0 ${
@@ -305,7 +313,7 @@ export function ProjectSettingsPanel() {
         </div>
 
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[11.5px] text-subtle">
+          <span class="text-[11.5px] text-muted">
             {config()?.updatedAt && config()!.updatedAt !== new Date(0).toISOString()
               ? `Last saved ${new Date(config()!.updatedAt).toLocaleString()}`
               : "Using defaults"}

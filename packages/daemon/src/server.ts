@@ -26,6 +26,7 @@ import {
   type McpServerLaunchSpec,
 } from "@batten/adapters";
 import {
+  AlwaysAllowRuleNotFoundError,
   AutoApprovalEngine,
   buildContextBridgePacket,
   buildDeterministicCompactionCheckpoint,
@@ -40,6 +41,7 @@ import {
   DEFAULT_CRITIC_OPTIONS,
   deleteCanonicalMcpServer,
   deleteUserProviderProfile,
+  detectDefaultMcpTargets,
   detectDefaultVerifyChecks,
   detectGitRepoRoot,
   discoverOpenAiModels,
@@ -108,6 +110,7 @@ import {
   ExecutionStrategySchema,
   FontSizeSchema,
   formatProviderDisplayName,
+  isFrontierWidgetCapable,
   NodeKindSchema,
   ReasoningEffortSchema,
   RuntimeProfileSchema,
@@ -121,6 +124,8 @@ import {
   type ApprovalRequest,
   type AppSettings,
   type ContextBridgePacket,
+  type DriverKind,
+  type ModelWidgetProfileInput,
   type RuntimeInstance,
   type RuntimeProfile,
   type ThreadEvent,
@@ -133,24 +138,41 @@ import {
 import { PtySessionManager } from "./pty-manager";
 import { GuardClient } from "./guard-client";
 
-const CreateThreadBodySchema = z.object({
-  title: z.string().min(1),
-  workingDirectory: z.string().trim().min(1).optional(),
-  workspaceMode: WorkspaceModeSchema.optional(),
-  lastProfileId: z.string().min(1).optional(),
-  lastModel: z.string().optional(),
-  lastEffort: ReasoningEffortSchema.optional(),
-});
+const CreateThreadBodySchema = z
+  .object({
+    title: z.string().min(1),
+    workingDirectory: z.string().trim().min(1).optional(),
+    workspaceMode: WorkspaceModeSchema.optional(),
+    lastProfileId: z.string().min(1).optional(),
+    lastModel: z.string().optional(),
+    lastEffort: ReasoningEffortSchema.optional(),
+  })
+  .strict();
 
-const PatchThreadBodySchema = z.object({
-  title: z.string().min(1).max(200).optional(),
-  pinned: z.boolean().optional(),
-  archived: z.boolean().optional(),
-  workingDirectory: z.string().min(1).optional(),
-  lastProfileId: z.string().min(1).nullable().optional(),
-  lastModel: z.string().nullable().optional(),
-  lastEffort: ReasoningEffortSchema.nullable().optional(),
-});
+const PatchThreadBodySchema = z
+  .object({
+    title: z.string().min(1).max(200).optional(),
+    pinned: z.boolean().optional(),
+    archived: z.boolean().optional(),
+    workingDirectory: z.string().min(1).optional(),
+    lastProfileId: z.string().min(1).nullable().optional(),
+    lastModel: z.string().nullable().optional(),
+    lastEffort: ReasoningEffortSchema.nullable().optional(),
+  })
+  .strict();
+
+const AddAlwaysAllowBodySchema = z
+  .object({
+    key: z.string().trim().min(1).max(300),
+  })
+  .strict();
+
+const UpdateAlwaysAllowBodySchema = z
+  .object({
+    oldKey: z.string().trim().min(1).max(300),
+    newKey: z.string().trim().min(1).max(300),
+  })
+  .strict();
 
 const PatchSettingsBodySchema = z.object({
   autoVerifyAfterEdit: z.boolean().optional(),
@@ -189,6 +211,11 @@ const PatchSettingsBodySchema = z.object({
   compactThresholdRatio: z.number().min(0.4).max(0.95).optional(),
   compactionModel: z.string().min(1).nullable().optional(),
   preventSleepWhileRunning: z.boolean().optional(),
+  remoteAccessEnabled: z.boolean().optional(),
+});
+
+const RemoteAccessBodySchema = z.object({
+  enabled: z.boolean(),
 });
 
 const PairCodeBodySchema = z.object({
@@ -283,10 +310,18 @@ const GuardCheckBodySchema = z.object({
   disabledRules: z.array(z.string()).optional(),
 });
 
+const OptionalNonEmptyModelSchema = z
+  .string()
+  .optional()
+  .transform((value) => {
+    const trimmed = value?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  });
+
 const StartTurnBodySchema = z.object({
   profileId: z.string().min(1),
   prompt: z.string().min(1),
-  model: z.string().optional(),
+  model: OptionalNonEmptyModelSchema,
   reasoningEffort: ReasoningEffortSchema.optional(),
   mode: ExecutionModeSchema.optional(),
   systemPromptAppend: z.string().optional(),
@@ -303,7 +338,7 @@ const RunGoalBodySchema = z.object({
   maxRounds: z.number().int().min(1).max(3).optional(),
   replayFork: z.boolean().optional(),
   allowTestEdits: z.boolean().optional(),
-  model: z.string().optional(),
+  model: OptionalNonEmptyModelSchema,
   reasoningEffort: ReasoningEffortSchema.optional(),
 });
 
@@ -376,6 +411,7 @@ export interface DaemonOptions {
   port?: number;
   hostname?: string;
   dataDirectory?: string;
+  isolated?: boolean;
   providerDirectories?: string[];
   guardBinaryPath?: string;
   allowedOrigins?: string[];
@@ -521,9 +557,22 @@ function normalizeProjectPathKey(targetPath: string): string {
   return process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath;
 }
 
+function stripWorktreeSuffix(directory: string): string {
+  const trimmed = directory.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  const match = /^(.*?)[\\/]\.worktrees[\\/]batten-[^\\/]+(?:[\\/].*)?$/i.exec(trimmed);
+  if (match && match[1]) {
+    return match[1];
+  }
+  return trimmed;
+}
+
 function inspectProjectDirectory(directory: string): ProjectInspection {
   const resolvedDirectory = resolve(directory);
-  const projectName = basename(resolvedDirectory) || resolvedDirectory;
+  const displayDirectory = stripWorktreeSuffix(resolvedDirectory);
+  const projectName = basename(displayDirectory) || displayDirectory;
   try {
     if (!existsSync(resolvedDirectory) || !statSync(resolvedDirectory).isDirectory()) {
       return {
@@ -815,6 +864,8 @@ export function buildTurnSystemPromptAppend(input: {
   driver: string;
   prompt: string;
   workingDirectory: string;
+  model?: string;
+  profile?: ModelWidgetProfileInput & { defaultModel?: string };
   userSystemPromptAppend?: string;
   globalSkillsDir?: string;
   mode?: "auto" | "plan" | "ask" | "accept-edits";
@@ -833,6 +884,23 @@ export function buildTurnSystemPromptAppend(input: {
   if (input.userSystemPromptAppend && input.userSystemPromptAppend.trim().length > 0) {
     dynamicNotes.push(input.userSystemPromptAppend.trim());
   }
+  if (input.driver !== "native-llm") {
+    const widgetProfile: ModelWidgetProfileInput = input.profile ?? {
+      id: input.profileId,
+      label: input.profileId,
+      driver: (input.driver as DriverKind) ?? "acp",
+      baseUrl: undefined,
+    };
+    const resolvedModel =
+      (typeof input.model === "string" && input.model.trim().length > 0
+        ? input.model.trim()
+        : input.profile?.defaultModel?.trim()) || undefined;
+    if (!isFrontierWidgetCapable(widgetProfile, resolvedModel)) {
+      dynamicNotes.push(
+        "Widget constraint: This model tier supports Tier 1 native structured outputs only. Do NOT generate freeform HTML/CSS/SVG widgets.",
+      );
+    }
+  }
   const repoInstructions = readOptInRepoInstructions(
     input.workingDirectory,
     Boolean(input.readRepoAgentsMd),
@@ -850,45 +918,6 @@ export function buildTurnSystemPromptAppend(input: {
     dynamicNotes.push(repoInstructions.content);
   }
   return dynamicNotes.join("\n\n");
-}
-
-function detectDefaultMcpTargets(canonicalPath: string): McpTargetSpec[] {
-  const resolvedCanonical = resolve(canonicalPath);
-  const candidates: McpTargetSpec[] = [
-    {
-      id: "antigravity",
-      label: "Antigravity",
-      filePath: join(homedir(), ".gemini", "config", "mcp_config.json"),
-    },
-    {
-      id: "antigravity-legacy",
-      label: "Antigravity (Legacy)",
-      filePath: join(homedir(), ".gemini", "antigravity", "mcp_config.json"),
-    },
-    {
-      id: "codex",
-      label: "Codex",
-      filePath: join(homedir(), ".codex", "config.toml"),
-      readOnly: true,
-    },
-    {
-      id: "claude-code",
-      label: "Claude Code",
-      filePath: join(homedir(), ".claude.json"),
-    },
-  ];
-  const detected: McpTargetSpec[] = [];
-  const seen = new Set<string>([resolvedCanonical.toLowerCase()]);
-  for (const candidate of candidates) {
-    const resolvedTarget = resolve(candidate.filePath);
-    const key = resolvedTarget.toLowerCase();
-    if (seen.has(key) || !existsSync(resolvedTarget)) {
-      continue;
-    }
-    seen.add(key);
-    detected.push({ ...candidate, filePath: resolvedTarget });
-  }
-  return detected;
 }
 
 function listInstalledSkills(
@@ -1228,6 +1257,26 @@ function jsonResponse(
   });
 }
 
+function normalizeJsonError(error: unknown): string {
+  if (error instanceof SyntaxError) {
+    return "invalid_json: Invalid JSON request body";
+  }
+  if (error instanceof z.ZodError) {
+    const unrecognizedCwd = error.issues.some(
+      (issue) => issue.code === "unrecognized_keys" && issue.keys.includes("cwd"),
+    );
+    if (unrecognizedCwd) {
+      return "Unknown field 'cwd'; use 'workingDirectory'.";
+    }
+    return error.issues
+      .map((issue) =>
+        issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+      )
+      .join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function parseJsonBody<T>(
   request: Request,
   schema: z.ZodType<T>,
@@ -1238,13 +1287,34 @@ async function parseJsonBody<T>(
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: normalizeJsonError(error),
+    };
+  }
+}
+
+async function parseOptionalJsonBody<T>(
+  request: Request,
+  schema: z.ZodType<T>,
+): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+  try {
+    const rawText = await request.text();
+    const rawBody = rawText.trim().length > 0 ? JSON.parse(rawText) : {};
+    return { ok: true, data: schema.parse(rawBody) };
+  } catch (error) {
+    return {
+      ok: false,
+      error: normalizeJsonError(error),
     };
   }
 }
 
 export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const dataDirectory = options.dataDirectory ?? join(homedir(), ".batten");
+  const isDefaultDataDir =
+    resolve(dataDirectory).toLowerCase() === resolve(join(homedir(), ".batten")).toLowerCase();
+  const isolateProjects = options.isolated ?? !isDefaultDataDir;
+  const isolateProviders =
+    options.isolated ?? (!isDefaultDataDir && !options.providerDirectories);
   const hostname = options.hostname ?? "127.0.0.1";
   const requestedPort = options.port ?? 4710;
   const token =
@@ -1307,29 +1377,36 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       right.updatedAt.localeCompare(left.updatedAt),
     );
     for (const thread of sortedThreads) {
-      pushCandidate(thread.workingDirectory, "recent");
+      pushCandidate(stripWorktreeSuffix(thread.workingDirectory), "recent");
     }
-    pushCandidate(currentSettings.defaultWorkingDirectory, "recent");
+    pushCandidate(
+      currentSettings.defaultWorkingDirectory
+        ? stripWorktreeSuffix(currentSettings.defaultWorkingDirectory)
+        : null,
+      "recent",
+    );
 
-    pushCandidate(process.cwd(), "discovered");
-    const documentsDirectory = join(homedir(), "Documents");
-    try {
-      if (existsSync(documentsDirectory) && statSync(documentsDirectory).isDirectory()) {
-        const entries = readdirSync(documentsDirectory, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-          .sort((left, right) => left.name.localeCompare(right.name));
-        for (const entry of entries) {
-          if (projects.length >= MAX_KNOWN_PROJECTS) {
-            break;
-          }
-          const fullPath = join(documentsDirectory, entry.name);
-          if (isProjectDirectory(fullPath)) {
-            pushCandidate(fullPath, "discovered");
+    if (!isolateProjects) {
+      pushCandidate(process.cwd(), "discovered");
+      const documentsDirectory = join(homedir(), "Documents");
+      try {
+        if (existsSync(documentsDirectory) && statSync(documentsDirectory).isDirectory()) {
+          const entries = readdirSync(documentsDirectory, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+            .sort((left, right) => left.name.localeCompare(right.name));
+          for (const entry of entries) {
+            if (projects.length >= MAX_KNOWN_PROJECTS) {
+              break;
+            }
+            const fullPath = join(documentsDirectory, entry.name);
+            if (isProjectDirectory(fullPath)) {
+              pushCandidate(fullPath, "discovered");
+            }
           }
         }
+      } catch {
+        // Ignore unreadable home Documents directory.
       }
-    } catch {
-      // Ignore unreadable home Documents directory.
     }
     return projects;
   };
@@ -1471,10 +1548,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     },
   });
   const mcpCanonicalPath = options.mcpCanonicalPath ?? join(dataDirectory, "mcp.json");
-  const isDefaultDataDir =
-    resolve(dataDirectory).toLowerCase() === resolve(join(homedir(), ".batten")).toLowerCase();
   const mcpTargets =
-    options.mcpTargets ?? (isDefaultDataDir ? detectDefaultMcpTargets(mcpCanonicalPath) : []);
+    options.mcpTargets ??
+    (isDefaultDataDir || options.isolated === false
+      ? detectDefaultMcpTargets(mcpCanonicalPath)
+      : []);
+  let guardWarmupPromise: Promise<void> | null =
+    currentSettings.useNativeGuard && guardClient.isAvailable()
+      ? guardClient
+          .check({ tool: "read_file", command: "", paths: [] })
+          .then(() => undefined)
+          .catch(() => undefined)
+      : null;
   const mcpRuntime = new McpRuntimeManager({ idleTimeoutMs: options.mcpIdleTimeoutMs });
   let mcpToolCatalogCache: Array<{
     serverName: string;
@@ -1693,7 +1778,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           argumentsPayload,
           30_000,
         );
-        const rawContent = callResult.raw as { content?: Array<{ type?: string; text?: string }> } | undefined;
+        const rawRecord =
+          callResult.raw && typeof callResult.raw === "object" && !Array.isArray(callResult.raw)
+            ? (callResult.raw as Record<string, unknown>)
+            : undefined;
+        const rawContent = rawRecord as { content?: Array<{ type?: string; text?: string }> } | undefined;
         const textBlocks = Array.isArray(rawContent?.content)
           ? rawContent.content
               .filter((block) => block.type === "text" && typeof block.text === "string")
@@ -1704,9 +1793,27 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           textBlocks.trim().length > 0
             ? textBlocks
             : JSON.stringify(callResult.data ?? callResult.raw ?? {}, null, 2);
+        const metaRecord =
+          rawRecord?.["_meta"] && typeof rawRecord["_meta"] === "object"
+            ? (rawRecord["_meta"] as Record<string, unknown>)
+            : undefined;
+        const uiMeta =
+          metaRecord?.["ui"] && typeof metaRecord["ui"] === "object"
+            ? (metaRecord["ui"] as Record<string, unknown>)
+            : undefined;
+        const uiResourceUri =
+          typeof uiMeta?.["resourceUri"] === "string" ? uiMeta["resourceUri"] : undefined;
+        const structuredContent =
+          rawRecord?.["structuredContent"] &&
+          typeof rawRecord["structuredContent"] === "object" &&
+          !Array.isArray(rawRecord["structuredContent"])
+            ? (rawRecord["structuredContent"] as Record<string, unknown>)
+            : callResult.data;
         return {
           content: contentText,
           isError: Boolean(callResult.isError),
+          ...(uiResourceUri ? { uiResourceUri } : {}),
+          ...(structuredContent ? { structuredContent } : {}),
         };
       },
       getWebSearchConfig: () => ({
@@ -1742,6 +1849,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (activeGoalControllers.has(request.threadId)) {
           return "Proceed with your best reasonable assumption during unattended /goal execution.";
         }
+        const questionCount = Math.max(1, request.questions?.length ?? 1);
+        const timeoutMs = Math.max(60_000, questionCount * 60_000);
         return await new Promise<string>((resolveAnswer) => {
           const timer = setTimeout(() => {
             pendingQuestions.delete(request.questionId);
@@ -1752,8 +1861,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               questionId: request.questionId,
               answer: "",
             });
-            resolveAnswer("No user response within 60 seconds; proceed with your best judgment.");
-          }, 60_000);
+            resolveAnswer(
+              `No user response within ${Math.round(timeoutMs / 1000)} seconds; proceed with your best judgment.`,
+            );
+          }, timeoutMs);
           const onAbort = () => {
             clearTimeout(timer);
             pendingQuestions.delete(request.questionId);
@@ -1803,10 +1914,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const activeTerminals = new Map<string, ActiveTerminalProcess>();
   const ptyManager = new PtySessionManager();
   const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
-  const allowLanOrigins = Boolean(options.allowLanOrigins);
+  const lanForcedByCli = Boolean(options.allowLanOrigins) || hostname === "0.0.0.0";
+  let lanRuntimeEnabled = lanForcedByCli;
+  const lanServers = new Map<string, Bun.Server<WsConnectionData>>();
 
-  const detectLanUrls = (port: number): string[] => {
-    const urls: string[] = [];
+  const detectLanAddresses = (): string[] => {
+    const addresses = new Set<string>();
     const interfaces = networkInterfaces();
     for (const entries of Object.values(interfaces)) {
       if (!entries) {
@@ -1814,16 +1927,33 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
       for (const info of entries) {
         if (info.family === "IPv4" && !info.internal) {
-          urls.push(`http://${info.address}:${port}`);
+          addresses.add(info.address);
         }
       }
     }
-    urls.sort((left, right) => {
-      const leftTailscale = left.includes("://100.") ? 0 : 1;
-      const rightTailscale = right.includes("://100.") ? 0 : 1;
+    return Array.from(addresses).sort((left, right) => {
+      const leftTailscale = left.startsWith("100.") ? 0 : 1;
+      const rightTailscale = right.startsWith("100.") ? 0 : 1;
       return leftTailscale - rightTailscale;
     });
-    return urls;
+  };
+
+  const detectLanUrls = (port: number): string[] => {
+    return detectLanAddresses().map((address) => `http://${address}:${port}`);
+  };
+
+  const buildNetworkStatusPayload = () => {
+    const activeLanUrls =
+      lanRuntimeEnabled && !lanForcedByCli
+        ? Array.from(lanServers.keys()).map((address) => `http://${address}:${activePort}`)
+        : detectLanUrls(activePort);
+    return {
+      bindHost: lanRuntimeEnabled && !lanForcedByCli ? "127.0.0.1 + LAN" : hostname,
+      port: activePort,
+      lanEnabled: lanRuntimeEnabled,
+      lanLockedByCli: lanForcedByCli,
+      urls: activeLanUrls,
+    };
   };
 
   const wsBatchMs = Math.max(0, options.wsBatchMs ?? 16);
@@ -1968,6 +2098,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         ? loadProviderCatalog(
             providerDirectories[0] as string,
             providerDirectories[1] as string,
+            { isolated: isolateProviders },
           )
         : (() => {
             const loaded = loadProviderProfiles(providerDirectories);
@@ -2043,8 +2174,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     if (inflight) {
       return inflight;
     }
-    const loadedProviders = loadProviderProfiles(providerDirectories);
-    const profile = loadedProviders.profiles.find(
+    const loadedProfiles = loadProviderSnapshot().profiles;
+    const profile = loadedProfiles.find(
       (candidate) => candidate.id === profileId,
     );
     if (!profile) {
@@ -2069,16 +2200,85 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     return creationPromise;
   };
 
-  const server = Bun.serve<WsConnectionData>({
-    hostname,
-    port: requestedPort,
-    async fetch(request, bunServer) {
+  const websocketHandlers: Bun.WebSocketHandler<WsConnectionData> = {
+    open(socket) {
+      connectedSockets.add(socket);
+      socket.send(
+        JSON.stringify({
+          type: "daemon_hello",
+          connectedAt: socket.data.connectedAt,
+        }),
+      );
+    },
+    message(socket, rawMessage) {
+      const text =
+        typeof rawMessage === "string"
+          ? rawMessage
+          : new TextDecoder().decode(rawMessage);
+      if (text === "ping") {
+        socket.send(JSON.stringify({ type: "pong" }));
+        return;
+      }
+      if (text.startsWith("{")) {
+        try {
+          const frame = JSON.parse(text) as Record<string, unknown>;
+          const frameType = String(frame["type"] ?? "");
+          if (frameType === "terminal_pty_open") {
+            const threadId = String(frame["threadId"] ?? "general");
+            const thread = store.getThread(threadId);
+            const cwd = thread?.workingDirectory ?? defaultScratchDirectory;
+            const record = ptyManager.open(threadId, {
+              cwd,
+              cols: typeof frame["cols"] === "number" ? frame["cols"] : 100,
+              rows: typeof frame["rows"] === "number" ? frame["rows"] : 28,
+              env: resolveEffectiveEnv(),
+              onData: (chunk) => {
+                broadcast({ type: "terminal_pty_data", threadId, ptyId: record.ptyId, chunk });
+              },
+              onExit: (exitCode) => {
+                broadcast({ type: "terminal_pty_exit", threadId, ptyId: record.ptyId, exitCode });
+              },
+            });
+            socket.send(JSON.stringify({ type: "terminal_pty_opened", ...record }));
+          } else if (frameType === "terminal_pty_input") {
+            ptyManager.write(String(frame["ptyId"] ?? ""), String(frame["data"] ?? ""));
+          } else if (frameType === "terminal_pty_interrupt") {
+            ptyManager.sendInterrupt(String(frame["ptyId"] ?? ""));
+          } else if (frameType === "terminal_pty_resize") {
+            ptyManager.resize(
+              String(frame["ptyId"] ?? ""),
+              Number(frame["cols"] ?? 100),
+              Number(frame["rows"] ?? 28),
+            );
+          } else if (frameType === "terminal_pty_close") {
+            ptyManager.close(String(frame["ptyId"] ?? ""));
+          }
+        } catch {
+          // Ignore malformed client WS frame.
+        }
+      }
+    },
+    close(socket) {
+      connectedSockets.delete(socket);
+    },
+  };
+
+  let syncLanListeners = (_enable: boolean): { enabled: boolean; urls: string[]; failedAddresses: string[] } => ({
+    enabled: lanRuntimeEnabled,
+    urls: [],
+    failedAddresses: [],
+  });
+
+  const handleHttpRequest = async (
+    request: Request,
+    bunServer: Bun.Server<WsConnectionData>,
+  ): Promise<Response | undefined> => {
       const requestUrl = new URL(request.url);
       const pathname = requestUrl.pathname;
       const originHeader = request.headers.get("origin");
       const requestOrigin = requestUrl.origin;
 
-      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort, requestOrigin, allowLanOrigins)) {
+      if (!isAllowedOrigin(originHeader, explicitAllowedOrigins, activePort, requestOrigin, lanRuntimeEnabled)) {
         return jsonResponse({ error: "origin_not_allowed" }, 403);
       }
 
@@ -2107,6 +2307,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/health" && request.method === "GET") {
+        if (!auth.hasValidSession(request)) {
+          return reply({
+            ok: true,
+            version: "0.1.0",
+            authRequired: true,
+          });
+        }
         const providerSnapshot = loadProviderSnapshot();
         const activeTurnThreadIds = Array.from(
           new Set(
@@ -2116,6 +2323,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({
           ok: true,
           version: "0.1.0",
+          authRequired: false,
           buildId,
           guardAvailable: guardClient.isAvailable(),
           providersCount: providerSnapshot.statuses.length,
@@ -2131,12 +2339,25 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (authorization && authorization.toLowerCase().startsWith("bearer ")) {
           candidateToken = authorization.slice(7).trim();
         } else {
+          let rawText = "";
           try {
-            const parsedBody = (await request.json()) as { token?: string };
-            candidateToken =
-              typeof parsedBody?.token === "string" ? parsedBody.token : null;
+            rawText = await request.text();
           } catch {
-            candidateToken = null;
+            return reply({ error: "invalid_json" }, 400);
+          }
+          if (rawText.trim().length > 0) {
+            try {
+              const parsedBody = JSON.parse(rawText) as unknown;
+              candidateToken =
+                parsedBody &&
+                typeof parsedBody === "object" &&
+                !Array.isArray(parsedBody) &&
+                typeof (parsedBody as { token?: unknown }).token === "string"
+                  ? ((parsedBody as { token: string }).token)
+                  : null;
+            } catch {
+              return reply({ error: "invalid_json" }, 400);
+            }
           }
         }
         if (!auth.verifyMasterToken(candidateToken)) {
@@ -2189,17 +2410,67 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/network/status" && request.method === "GET") {
+        return reply(buildNetworkStatusPayload());
+      }
+
+      if (pathname === "/api/network/remote-access" && request.method === "POST") {
+        if (!isLoopbackAddress(requestUrl.hostname)) {
+          return reply(
+            {
+              error: "local_host_only",
+              message: "Remote access can only be toggled from this machine.",
+            },
+            403,
+          );
+        }
+        const bodyResult = await parseJsonBody(request, RemoteAccessBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        if (lanForcedByCli && !bodyResult.data.enabled) {
+          return reply(
+            {
+              error: "managed_by_cli",
+              message: "Remote access was enabled by the --lan startup flag.",
+            },
+            409,
+          );
+        }
+        const result = syncLanListeners(bodyResult.data.enabled);
+        if (bodyResult.data.enabled && !result.enabled) {
+          return reply(
+            {
+              error: "no_lan_interface",
+              message: "No local Wi-Fi or Tailscale network interface is available right now.",
+            },
+            400,
+          );
+        }
+        currentSettings = AppSettingsSchema.parse({
+          ...currentSettings,
+          remoteAccessEnabled: result.enabled,
+        });
+        saveAppSettings(settingsPath, currentSettings);
+        broadcast({ type: "settings_updated", settings: currentSettings });
         return reply({
-          bindHost: hostname,
-          port: activePort,
-          lanEnabled: allowLanOrigins || hostname === "0.0.0.0",
-          urls: detectLanUrls(activePort),
+          ...buildNetworkStatusPayload(),
+          settings: currentSettings,
         });
       }
 
       if (pathname === "/api/auth/pairing-code" && request.method === "POST") {
+        if (!lanRuntimeEnabled) {
+          return reply(
+            {
+              error: "lan_disabled",
+              message: "Enable Remote access in Settings or start with --lan to enable remote pairing codes.",
+            },
+            400,
+          );
+        }
         const createdCode = auth.createPairingCode();
-        const urls = detectLanUrls(activePort).map(
+        const statusPayload = buildNetworkStatusPayload();
+        const urls = statusPayload.urls.map(
           (base) => `${base}/?pair=${encodeURIComponent(createdCode.code)}`,
         );
         return reply({
@@ -2322,10 +2593,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         ) {
           return reply({ error: "invalid_judge_model" }, 400);
         }
+        const previousRemoteAccess = currentSettings.remoteAccessEnabled;
         currentSettings = AppSettingsSchema.parse({
           ...currentSettings,
           ...bodyResult.data,
         });
+        if (
+          bodyResult.data.remoteAccessEnabled !== undefined &&
+          currentSettings.remoteAccessEnabled !== previousRemoteAccess &&
+          !lanForcedByCli
+        ) {
+          const result = syncLanListeners(currentSettings.remoteAccessEnabled);
+          currentSettings = AppSettingsSchema.parse({
+            ...currentSettings,
+            remoteAccessEnabled: result.enabled,
+          });
+        }
         saveAppSettings(settingsPath, currentSettings);
         approvalEngine.setDisabledGuardRules(currentSettings.disabledGuardRules);
         broadcast({ type: "settings_updated", settings: currentSettings });
@@ -2664,8 +2947,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/mcp/servers" && request.method === "POST") {
-        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-        if (!body || typeof body["name"] !== "string" || body["name"].trim().length === 0) {
+        const bodyResult = await parseJsonBody(request, z.record(z.unknown()));
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const body = bodyResult.data;
+        if (typeof body["name"] !== "string" || body["name"].trim().length === 0) {
           return reply({ error: "Server name is required" }, 400);
         }
         const serverName = body["name"].trim();
@@ -2717,10 +3004,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!serverName) {
           return reply({ error: "Server name is required" }, 400);
         }
-        const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-        if (!body) {
-          return reply({ error: "Invalid JSON body" }, 400);
+        const bodyResult = await parseJsonBody(request, z.record(z.unknown()));
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
+        const body = bodyResult.data;
         try {
           const loaded = loadMcpConfigFile(mcpCanonicalPath);
           const existing = loaded.servers[serverName];
@@ -2815,7 +3103,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/mcp/reload" && request.method === "POST") {
-        const body = (await request.json().catch(() => ({}))) as Record<string, unknown> | null;
+        const bodyResult = await parseOptionalJsonBody(request, z.record(z.unknown()));
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const body = bodyResult.data;
         const targetServer =
           body && typeof body["serverName"] === "string" && body["serverName"].trim().length > 0
             ? body["serverName"].trim()
@@ -2904,6 +3196,37 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
       }
 
+      if (pathname === "/api/mcp/ui-resource" && request.method === "GET") {
+        const serverName = requestUrl.searchParams.get("server")?.trim() ?? "";
+        const resourceUri = requestUrl.searchParams.get("uri")?.trim() ?? "";
+        if (!serverName || !resourceUri || !resourceUri.startsWith("ui://")) {
+          return reply(
+            {
+              error: "Expected non-empty 'server' and 'ui://' 'uri' query parameters.",
+            },
+            400,
+          );
+        }
+        const spec = listEnabledCanonicalMcpSpecs().find((entry) => entry.name === serverName);
+        if (!spec) {
+          return reply({ error: "mcp_server_not_found" }, 404);
+        }
+        try {
+          const resource = await mcpRuntime.readResource(spec, resourceUri);
+          return reply(resource);
+        } catch (resourceError) {
+          return reply(
+            {
+              error:
+                resourceError instanceof Error
+                  ? resourceError.message
+                  : String(resourceError),
+            },
+            400,
+          );
+        }
+      }
+
       if (pathname === "/api/context/budget" && request.method === "GET") {
         const directory = requestUrl.searchParams.get("directory") ?? undefined;
         const normalizedKey = directory && directory.trim().length > 0 ? resolve(directory.trim()) : "general";
@@ -2933,6 +3256,52 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           alwaysAllowRules,
           disabledGuardRules: currentSettings.disabledGuardRules,
         });
+      }
+
+      if (pathname === "/api/permissions/always-allow" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(request, AddAlwaysAllowBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const normalizedKey = approvalEngine.addAlwaysAllowRule(bodyResult.data.key);
+          const alwaysAllowRules = approvalEngine.listAlwaysAllowRules().map((ruleKey) => ({
+            key: ruleKey,
+            label: formatAlwaysAllowRuleLabel(ruleKey),
+          }));
+          return reply({ ok: true, key: normalizedKey, alwaysAllowRules }, 201);
+        } catch (ruleError) {
+          return reply(
+            { error: ruleError instanceof Error ? ruleError.message : String(ruleError) },
+            400,
+          );
+        }
+      }
+
+      if (pathname === "/api/permissions/always-allow" && request.method === "PATCH") {
+        const bodyResult = await parseJsonBody(request, UpdateAlwaysAllowBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const normalizedKey = approvalEngine.updateAlwaysAllowRule(
+            bodyResult.data.oldKey,
+            bodyResult.data.newKey,
+          );
+          const alwaysAllowRules = approvalEngine.listAlwaysAllowRules().map((ruleKey) => ({
+            key: ruleKey,
+            label: formatAlwaysAllowRuleLabel(ruleKey),
+          }));
+          return reply({ ok: true, key: normalizedKey, alwaysAllowRules });
+        } catch (ruleError) {
+          if (ruleError instanceof AlwaysAllowRuleNotFoundError) {
+            return reply({ error: ruleError.message }, 404);
+          }
+          return reply(
+            { error: ruleError instanceof Error ? ruleError.message : String(ruleError) },
+            400,
+          );
+        }
       }
 
       if (pathname === "/api/permissions/always-allow" && request.method === "DELETE") {
@@ -3078,6 +3447,40 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         });
       }
 
+      if (pathname === "/api/storage/compact" && request.method === "POST") {
+        const compacted = store.compactStorage();
+        return reply({
+          ok: true,
+          databaseBytesBefore: compacted.beforeBytes,
+          databaseBytesAfter: compacted.afterBytes,
+        });
+      }
+
+      if (pathname === "/api/storage/export" && request.method === "GET") {
+        const exportedThreads = store.listThreads().map((thread) => {
+          const branches = store.listBranches(thread.id);
+          const nodesByBranch: Record<string, ReturnType<typeof store.getBranchNodes>> = {};
+          for (const branch of branches) {
+            nodesByBranch[branch.id] = store.getBranchNodes(thread.id, branch.id);
+          }
+          return {
+            ...thread,
+            branches,
+            nodesByBranch,
+          };
+        });
+        return reply(
+          {
+            exportedAt: new Date().toISOString(),
+            threads: exportedThreads,
+          },
+          200,
+          {
+            "content-disposition": 'attachment; filename="batten-export.json"',
+          },
+        );
+      }
+
       if (pathname === "/api/projects/config" && request.method === "GET") {
         const directory = requestUrl.searchParams.get("directory") ?? "";
         const normalizedKey = directory.trim().length > 0 ? resolve(directory.trim()) : "general";
@@ -3096,21 +3499,20 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/projects/config" && request.method === "PATCH") {
-        const rawBody = await request.json().catch(() => null);
-        const parsed = PatchProjectConfigBodySchema.safeParse(rawBody);
-        if (!parsed.success) {
-          return reply({ error: "invalid_body", issues: parsed.error.issues }, 400);
+        const bodyResult = await parseJsonBody(request, PatchProjectConfigBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
         const normalizedKey =
-          parsed.data.directory.trim().length > 0 && parsed.data.directory !== "general"
-            ? resolve(parsed.data.directory.trim())
+          bodyResult.data.directory.trim().length > 0 && bodyResult.data.directory !== "general"
+            ? resolve(bodyResult.data.directory.trim())
             : "general";
         const config = store.upsertProjectConfig(normalizedKey, {
-          instructions: parsed.data.instructions,
-          readRepoAgentsMd: parsed.data.readRepoAgentsMd,
-          defaultModel: parsed.data.defaultModel,
-          defaultEffort: parsed.data.defaultEffort,
-          defaultMode: parsed.data.defaultMode,
+          instructions: bodyResult.data.instructions,
+          readRepoAgentsMd: bodyResult.data.readRepoAgentsMd,
+          defaultModel: bodyResult.data.defaultModel,
+          defaultEffort: bodyResult.data.defaultEffort,
+          defaultMode: bodyResult.data.defaultMode,
         });
         return reply({ config });
       }
@@ -3130,15 +3532,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
-        const rawBody = await request.json().catch(() => null);
-        const parsed = CreateTaskBodySchema.safeParse(rawBody);
-        if (!parsed.success) {
-          return reply({ error: "invalid_body", issues: parsed.error.issues }, 400);
+        const bodyResult = await parseJsonBody(request, CreateTaskBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
         const task = store.createThreadTask({
           threadId,
-          title: parsed.data.title,
-          verifyCommand: parsed.data.verifyCommand,
+          title: bodyResult.data.title,
+          verifyCommand: bodyResult.data.verifyCommand,
         });
         return reply({ task }, 201);
       }
@@ -3147,13 +3548,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       if (threadTaskItemMatch && request.method === "PATCH") {
         const threadId = decodeURIComponent(threadTaskItemMatch[1] ?? "");
         const taskId = decodeURIComponent(threadTaskItemMatch[2] ?? "");
-        const rawBody = await request.json().catch(() => null);
-        const parsed = PatchTaskBodySchema.safeParse(rawBody);
-        if (!parsed.success) {
-          return reply({ error: "invalid_body", issues: parsed.error.issues }, 400);
+        const bodyResult = await parseJsonBody(request, PatchTaskBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
         try {
-          const updated = store.updateThreadTask(threadId, taskId, parsed.data);
+          const updated = store.updateThreadTask(threadId, taskId, bodyResult.data);
           if (!updated) {
             return reply({ error: "task_not_found" }, 404);
           }
@@ -3573,21 +3973,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
-        let filePath: string | undefined;
-        try {
-          const rawText = await request.text();
-          if (rawText.trim().length > 0) {
-            const parsed = UndoBodySchema.parse(JSON.parse(rawText));
-            filePath = parsed.filePath;
-          }
-        } catch (parseError) {
-          return reply(
-            {
-              error: parseError instanceof Error ? parseError.message : String(parseError),
-            },
-            400,
-          );
+        const bodyResult = await parseOptionalJsonBody(request, UndoBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
+        const filePath = bodyResult.data.filePath;
         try {
           if (filePath) {
             const result = workspaceManager.undoFile(
@@ -3787,22 +4177,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!isLoopbackAddress(requestUrl.hostname)) {
           return reply({ error: "local_host_only" }, 403);
         }
-        let initialDirectory: string | undefined;
-        try {
-          const rawText = await request.text();
-          if (rawText.trim().length > 0) {
-            const parsed = PickFolderBodySchema.parse(JSON.parse(rawText));
-            initialDirectory = parsed.initialDirectory;
-          }
-        } catch (parseError) {
-          return reply(
-            {
-              error:
-                parseError instanceof Error ? parseError.message : String(parseError),
-            },
-            400,
-          );
+        const bodyResult = await parseOptionalJsonBody(request, PickFolderBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
+        const initialDirectory = bodyResult.data.initialDirectory;
         try {
           const picked = await pickFolder(initialDirectory);
           if (!picked) {
@@ -4052,8 +4431,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         const criticAdapter: CriticExecutionAdapter = {
           async runReview(prompt, criticOptions) {
-            const loadedProviders = loadProviderProfiles(providerDirectories);
-            const profile = loadedProviders.profiles.find(
+            const loadedProfiles = loadProviderSnapshot().profiles;
+            const profile = loadedProfiles.find(
               (candidate) => candidate.id === criticOptions.profileId,
             );
             if (!profile) {
@@ -4598,6 +4977,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 driver: instance.profile.driver,
                 prompt: bodyResult.data.prompt,
                 workingDirectory: thread.workingDirectory,
+                model: bodyResult.data.model?.trim() || instance.profile.defaultModel,
+                profile: instance.profile,
                 userSystemPromptAppend: combinedUserSystemPrompt || undefined,
                 mode: bodyResult.data.mode,
                 readRepoAgentsMd: Boolean(
@@ -4690,6 +5071,28 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   searchText: event.summary,
                   payload: resultPayload,
                 });
+                if (event.widget) {
+                  const widgetNode = store.appendNode({
+                    threadId,
+                    branchId,
+                    kind: "system_note",
+                    profileId: bodyResult.data.profileId,
+                    model: bodyResult.data.model ?? null,
+                    searchText: event.widget.title,
+                    payload: {
+                      subtype: "chat_widget",
+                      turnId: event.turnId,
+                      callId: event.callId,
+                      widget: event.widget,
+                    },
+                  });
+                  broadcast({
+                    type: "node_appended",
+                    threadId,
+                    branchId,
+                    node: widgetNode,
+                  });
+                }
                 if (event.suggestedCapabilities && event.suggestedCapabilities.length > 0) {
                   const existingNodes = store.getBranchNodes(threadId, branchId);
                   const alreadySuggested = new Set<string>();
@@ -5324,15 +5727,39 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
 
       const answerQuestionMatch = /^\/api\/threads\/([^/]+)\/questions\/([^/]+)\/answer$/.exec(pathname);
       if (answerQuestionMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(answerQuestionMatch[1] ?? "");
         const questionId = decodeURIComponent(answerQuestionMatch[2] ?? "");
         const pending = pendingQuestions.get(questionId);
-        if (!pending) {
+        if (!pending || pending.request.threadId !== threadId) {
           return reply({ error: "question_not_found" }, 404);
         }
         const bodyResult = await parseJsonBody(request, AnswerQuestionBodySchema);
         if (!bodyResult.ok) {
           return reply({ error: bodyResult.error }, 400);
         }
+        const trimmedAnswer = bodyResult.data.answer.trim();
+        const submissionNote = store.appendNode({
+          threadId: pending.request.threadId,
+          branchId: pending.request.branchId,
+          kind: "system_note",
+          profileId: null,
+          model: null,
+          searchText: trimmedAnswer || "Skipped question",
+          payload: {
+            subtype: "asking_submission",
+            questionId: pending.request.questionId,
+            questions: pending.request.questions,
+            answer: bodyResult.data.answer,
+            status: trimmedAnswer.length > 0 ? "submitted" : "skipped",
+            submittedAt: new Date().toISOString(),
+          },
+        });
+        broadcast({
+          type: "node_appended",
+          threadId: pending.request.threadId,
+          branchId: pending.request.branchId,
+          node: submissionNote,
+        });
         pending.resolve(bodyResult.data.answer);
         return reply({ ok: true, questionId });
       }
@@ -5695,72 +6122,78 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       return reply({ error: "not_found" }, 404);
-    },
-    websocket: {
-      open(socket) {
-        connectedSockets.add(socket);
-        socket.send(
-          JSON.stringify({
-            type: "daemon_hello",
-            connectedAt: socket.data.connectedAt,
-          }),
-        );
-      },
-      message(socket, rawMessage) {
-        const text =
-          typeof rawMessage === "string"
-            ? rawMessage
-            : new TextDecoder().decode(rawMessage);
-        if (text === "ping") {
-          socket.send(JSON.stringify({ type: "pong" }));
-          return;
-        }
-        if (text.startsWith("{")) {
-          try {
-            const frame = JSON.parse(text) as Record<string, unknown>;
-            const frameType = String(frame["type"] ?? "");
-            if (frameType === "terminal_pty_open") {
-              const threadId = String(frame["threadId"] ?? "general");
-              const thread = store.getThread(threadId);
-              const cwd = thread?.workingDirectory ?? defaultScratchDirectory;
-              const record = ptyManager.open(threadId, {
-                cwd,
-                cols: typeof frame["cols"] === "number" ? frame["cols"] : 100,
-                rows: typeof frame["rows"] === "number" ? frame["rows"] : 28,
-                env: resolveEffectiveEnv(),
-                onData: (chunk) => {
-                  broadcast({ type: "terminal_pty_data", threadId, ptyId: record.ptyId, chunk });
-                },
-                onExit: (exitCode) => {
-                  broadcast({ type: "terminal_pty_exit", threadId, ptyId: record.ptyId, exitCode });
-                },
-              });
-              socket.send(JSON.stringify({ type: "terminal_pty_opened", ...record }));
-            } else if (frameType === "terminal_pty_input") {
-              ptyManager.write(String(frame["ptyId"] ?? ""), String(frame["data"] ?? ""));
-            } else if (frameType === "terminal_pty_interrupt") {
-              ptyManager.sendInterrupt(String(frame["ptyId"] ?? ""));
-            } else if (frameType === "terminal_pty_resize") {
-              ptyManager.resize(
-                String(frame["ptyId"] ?? ""),
-                Number(frame["cols"] ?? 100),
-                Number(frame["rows"] ?? 28),
-              );
-            } else if (frameType === "terminal_pty_close") {
-              ptyManager.close(String(frame["ptyId"] ?? ""));
-            }
-          } catch {
-            // Ignore malformed client WS frame.
-          }
-        }
-      },
-      close(socket) {
-        connectedSockets.delete(socket);
-      },
-    },
+  };
+
+  const server = Bun.serve<WsConnectionData>({
+    hostname,
+    port: requestedPort,
+    fetch: handleHttpRequest,
+    websocket: websocketHandlers,
   });
 
   activePort = server.port ?? requestedPort;
+
+  syncLanListeners = (enable: boolean) => {
+    if (lanForcedByCli) {
+      lanRuntimeEnabled = true;
+      return {
+        enabled: true,
+        urls: detectLanUrls(activePort),
+        failedAddresses: [],
+      };
+    }
+    if (!enable) {
+      for (const [, lanServer] of lanServers) {
+        try {
+          lanServer.stop(true);
+        } catch {
+          // Ignore already-stopped LAN listener.
+        }
+      }
+      lanServers.clear();
+      lanRuntimeEnabled = false;
+      return { enabled: false, urls: [], failedAddresses: [] };
+    }
+    const desiredAddresses = detectLanAddresses();
+    const desiredSet = new Set(desiredAddresses);
+    for (const [address, lanServer] of lanServers) {
+      if (!desiredSet.has(address)) {
+        try {
+          lanServer.stop(true);
+        } catch {
+          // Ignore already-stopped LAN listener.
+        }
+        lanServers.delete(address);
+      }
+    }
+    const failedAddresses: string[] = [];
+    for (const address of desiredAddresses) {
+      if (lanServers.has(address)) {
+        continue;
+      }
+      try {
+        const lanServer = Bun.serve<WsConnectionData>({
+          hostname: address,
+          port: activePort,
+          fetch: handleHttpRequest,
+          websocket: websocketHandlers,
+        });
+        lanServers.set(address, lanServer);
+      } catch {
+        failedAddresses.push(address);
+      }
+    }
+    lanRuntimeEnabled = lanServers.size > 0;
+    return {
+      enabled: lanRuntimeEnabled,
+      urls: Array.from(lanServers.keys()).map((address) => `http://${address}:${activePort}`),
+      failedAddresses,
+    };
+  };
+
+  if (!lanForcedByCli && currentSettings.remoteAccessEnabled) {
+    syncLanListeners(true);
+  }
 
   const close = async (): Promise<void> => {
     if (hibernationInterval) {
@@ -5816,9 +6249,24 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
       mcpConfigWatcher = null;
     }
+    for (const [, lanServer] of lanServers) {
+      try {
+        lanServer.stop(true);
+      } catch {
+        // Ignore already-stopped LAN listener.
+      }
+    }
+    lanServers.clear();
     server.stop(true);
     await judgeManager.dispose();
     await mcpRuntime.shutdownAll();
+    if (guardWarmupPromise) {
+      await Promise.race([
+        guardWarmupPromise.catch(() => {}),
+        new Promise<void>((resolveWait) => setTimeout(resolveWait, 1500)),
+      ]);
+      guardWarmupPromise = null;
+    }
     await guardClient.dispose();
     store.checkpoint();
     store.close();

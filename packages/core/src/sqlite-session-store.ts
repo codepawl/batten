@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
   ExecutionMode,
@@ -338,8 +338,10 @@ function escapeFtsQuery(rawQuery: string): string {
 
 export class SqliteSessionStore {
   private readonly database: Database;
+  private readonly databasePath: string;
 
   constructor(databasePath: string) {
+    this.databasePath = databasePath;
     if (databasePath !== ":memory:") {
       mkdirSync(dirname(databasePath), { recursive: true });
     }
@@ -2035,6 +2037,36 @@ export class SqliteSessionStore {
     });
     runRedo();
     return { checkpoint: { ...targetCheckpoint, state: "active" }, restoredCount };
+  }
+
+  private measureDatabaseBytes(): number {
+    if (this.databasePath === ":memory:") {
+      return 0;
+    }
+    let total = 0;
+    for (const candidate of [
+      this.databasePath,
+      `${this.databasePath}-wal`,
+      `${this.databasePath}-shm`,
+    ]) {
+      try {
+        if (existsSync(candidate)) {
+          total += statSync(candidate).size;
+        }
+      } catch {
+        // Ignore transient stat failures on WAL/SHM sidecars.
+      }
+    }
+    return total;
+  }
+
+  compactStorage(): { beforeBytes: number; afterBytes: number } {
+    const beforeBytes = this.measureDatabaseBytes();
+    this.checkpoint();
+    this.database.exec("VACUUM;");
+    this.checkpoint();
+    const afterBytes = this.measureDatabaseBytes();
+    return { beforeBytes, afterBytes };
   }
 
   checkpoint(): void {

@@ -3,8 +3,11 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AlwaysAllowRuleNotFoundError,
+  AlwaysAllowRuleValidationError,
   AutoApprovalEngine,
   buildAllowTaskKey,
+  normalizeAlwaysAllowRuleKey,
   type GuardEvaluator,
 } from "./auto-approval";
 
@@ -653,5 +656,50 @@ describe("AutoApprovalEngine", () => {
       mode: "auto",
     });
     expect(mutatingMcp.outcome).toBe("ask_user");
+  });
+
+  test("normalizes, adds, and atomically updates always-allow rules", () => {
+    const persistedSnapshots: string[][] = [];
+    const engine = new AutoApprovalEngine({
+      onAlwaysAllowChanged: (keys) => {
+        persistedSnapshots.push(keys);
+      },
+    });
+
+    expect(normalizeAlwaysAllowRuleKey("git push origin main")).toBe("prefix:git push");
+    expect(normalizeAlwaysAllowRuleKey("PREFIX:  Bun   Test ")).toBe("prefix:bun test");
+    expect(normalizeAlwaysAllowRuleKey("cmd:PowerShell.exe -Command ls")).toBe(
+      "cmd:powershell.exe -command ls",
+    );
+    expect(normalizeAlwaysAllowRuleKey("rule:one_way_publish:prefix:npm publish")).toBe(
+      "rule:one_way_publish:prefix:npm publish",
+    );
+    expect(normalizeAlwaysAllowRuleKey("tool:read_file")).toBe("tool:read_file");
+
+    for (const invalidKey of ["", "   ", "prefix:", "cmd:  ", "rule:bad", "rule:x:prefix:", "foo:"]) {
+      expect(() => normalizeAlwaysAllowRuleKey(invalidKey)).toThrow(
+        AlwaysAllowRuleValidationError,
+      );
+    }
+
+    const added = engine.addAlwaysAllowRule("git push origin main");
+    expect(added).toBe("prefix:git push");
+    expect(engine.listAlwaysAllowRules()).toEqual(["prefix:git push"]);
+
+    // Atomic update preserves oldKey when newKey is invalid.
+    expect(() => engine.updateAlwaysAllowRule("prefix:git push", "prefix:")).toThrow(
+      AlwaysAllowRuleValidationError,
+    );
+    expect(engine.listAlwaysAllowRules()).toEqual(["prefix:git push"]);
+
+    // Nonexistent oldKey throws AlwaysAllowRuleNotFoundError.
+    expect(() => engine.updateAlwaysAllowRule("prefix:missing", "prefix:bun test")).toThrow(
+      AlwaysAllowRuleNotFoundError,
+    );
+
+    const updated = engine.updateAlwaysAllowRule("prefix:git push", "bun test");
+    expect(updated).toBe("prefix:bun test");
+    expect(engine.listAlwaysAllowRules()).toEqual(["prefix:bun test"]);
+    expect(persistedSnapshots.at(-1)).toEqual(["prefix:bun test"]);
   });
 });

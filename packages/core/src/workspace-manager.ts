@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { WorkspaceMode } from "@batten/protocol";
 import type { TraceBus } from "./trace-bus";
 
@@ -191,12 +191,12 @@ export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
     stdout: "pipe",
     stderr: "pipe",
   });
-  let diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "HEAD"], {
+  let diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "--diff-algorithm=histogram", "HEAD"], {
     stdout: "pipe",
     stderr: "pipe",
   });
   if (diffResult.exitCode !== 0) {
-    diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff"], {
+    diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "--diff-algorithm=histogram"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -306,9 +306,35 @@ function safeRealpath(targetPath: string): string {
   }
 }
 
-function normalizeComparisonKey(targetPath: string): string {
-  const normalized = normalize(safeRealpath(targetPath));
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+function ensureWorktreeGitExclude(repoRoot: string): void {
+  const commonDirResult = Bun.spawnSync(
+    ["git", "-C", repoRoot, "rev-parse", "--git-common-dir"],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  if (commonDirResult.exitCode !== 0) {
+    return;
+  }
+  const rawCommonDir = decoder.decode(commonDirResult.stdout).trim();
+  if (!rawCommonDir) {
+    return;
+  }
+  const gitCommonDir = isAbsolute(rawCommonDir)
+    ? rawCommonDir
+    : resolve(repoRoot, rawCommonDir);
+  const infoDir = join(gitCommonDir, "info");
+  const excludePath = join(infoDir, "exclude");
+  mkdirSync(infoDir, { recursive: true });
+  const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
+  const lines = existing.split(/\r?\n/).map((line) => line.trim());
+  if (
+    lines.includes(".worktrees/") ||
+    lines.includes(".worktrees") ||
+    lines.includes("/.worktrees/")
+  ) {
+    return;
+  }
+  const separator = existing.length === 0 || existing.endsWith("\n") ? "" : "\n";
+  writeFileSync(excludePath, `${existing}${separator}.worktrees/\n`, "utf8");
 }
 
 function sanitizeThreadSlug(threadId: string): string {
@@ -405,19 +431,6 @@ export class WorkspaceManager {
     });
   }
 
-  private hasOtherActiveLeaseForRepo(threadId: string, repoRoot: string): boolean {
-    const targetKey = normalizeComparisonKey(repoRoot);
-    for (const [leaseThreadId, lease] of this.leases) {
-      if (leaseThreadId === threadId || !lease.repoRoot) {
-        continue;
-      }
-      if (normalizeComparisonKey(lease.repoRoot) === targetKey) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private createWorktree(
     threadId: string,
     repoRoot: string,
@@ -430,6 +443,8 @@ export class WorkspaceManager {
     if (headCheck.exitCode !== 0) {
       throw new Error("Cannot create auto-worktree: repository has no commits (unborn HEAD).");
     }
+
+    ensureWorktreeGitExclude(repoRoot);
 
     const slug = `${sanitizeThreadSlug(threadId)}-${randomUUID().slice(0, 6)}`;
     const worktreesRoot = join(repoRoot, ".worktrees");
@@ -488,10 +503,7 @@ export class WorkspaceManager {
     } else if (requestedMode === "undo-snapshot") {
       mode = "undo-snapshot";
       undoDir = join(this.dataDirectory, "undo", sanitizeThreadSlug(input.threadId));
-    } else if (
-      requestedMode === "auto-worktree" ||
-      (!requestedMode && this.hasOtherActiveLeaseForRepo(input.threadId, repoRoot))
-    ) {
+    } else if (requestedMode === "auto-worktree") {
       mode = "auto-worktree";
       const created = this.createWorktree(input.threadId, repoRoot, resolvedDir);
       worktreePath = created.worktreePath;
@@ -801,7 +813,19 @@ export function getGitShipStatus(workingDirectory: string): GitShipStatus {
   const changedLines = decoder
     .decode(statusResult.stdout)
     .split(/\r?\n/)
-    .filter((line) => line.trim().length > 0);
+    .filter((line) => {
+      if (line.trim().length === 0 || line.length < 4) {
+        return false;
+      }
+      const rawPath = line.slice(3).trim();
+      const renamedParts = rawPath.split(" -> ");
+      const filePath = (renamedParts[renamedParts.length - 1] ?? rawPath).replaceAll("\\", "/");
+      return (
+        filePath !== ".worktrees" &&
+        filePath !== ".worktrees/" &&
+        !filePath.startsWith(".worktrees/")
+      );
+    });
 
   let ahead = 0;
   let behind = 0;

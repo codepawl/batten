@@ -1,4 +1,5 @@
 import {
+  ChatWidgetPayloadSchema,
   clampEffortToSupported,
   resolveModelSupportedEfforts,
   type FollowUpBehavior,
@@ -50,11 +51,13 @@ import {
   type ImageAnnotationRect,
 } from "../lib/image-annotations";
 import {
+  addAlwaysAllowRule as addAlwaysAllowRuleApi,
   answerNativeQuestion,
   ApiError,
   cancelThreadGoal,
   cancelTurn,
   commitThreadGit,
+  compactStorage as compactStorageApi,
   compactThread,
   connectDaemonSocket,
   createAuthSession,
@@ -63,6 +66,7 @@ import {
   deleteThread,
   discardWorktree,
   fetchGitShipStatus,
+  formatApiErrorMessage,
   pushThreadGitPr,
   revertThreadDiffHunk,
   runThreadGoal,
@@ -110,52 +114,73 @@ import {
   startTurn,
   switchBranch,
   undoChanges,
+  updateAlwaysAllowRule as updateAlwaysAllowRuleApi,
   updateThreadTask,
 } from "../lib/api";
-import type {
-  ActiveView,
-  AppSettings,
-  ApprovalDecisionAction,
-  ApprovalRequest,
-  ArtifactView,
-  BackgroundTaskRecord,
-  BranchRecord,
-  ComposerAttachment,
-  ConfirmModalState,
-  ConnectionState,
-  ContextMenuState,
-  CriticReviewResult,
-  DaemonMetrics,
-  DiffCommentItem,
-  ExecutionMode,
-  GitShipStatusResponse,
-  GoalLedgerState,
-  HealthResponse,
-  InspectorTab,
-  LiveDiffResponse,
-  McpDriftResponse,
-  PendingNativeQuestion,
-  ProjectInspection,
-  ProjectListEntry,
-  ProviderCatalogResponse,
-  QuotedReplyState,
-  ReasoningEffort,
-  RuntimeProfile,
-  SessionNode,
-  SettingsTab,
-  SkillEntry,
-  StreamingTurnState,
-  TerminalLine,
-  ThemePreference,
-  ThreadRecord,
-  ThreadTask,
-  ThreadTaskStatus,
-  TraceEvent,
-  TurnReceiptView,
-  UsageReport,
-  UsageWindow,
-  WorkspaceFileView,
-  VerifyGateReport,
+import {
+  buildConciseSummaryChipText,
+  buildWidgetScopeKey,
+  extractStaticEscalatedWidgets,
+  loadPersistedSubmittedQuestions,
+  loadPersistedWidgetEscalations,
+  markWidgetEscalatedOnce,
+  normalizePendingNativeQuestion,
+  persistSubmittedQuestion,
+  persistWidgetEscalation,
+  reconstructSubmittedQuestionsFromNodes,
+} from "../lib/widget-state";
+import { evaluateWidgetEscalation } from "../lib/widget-escalation";
+import { sanitizeWidgetHtmlAndCss } from "../lib/widget-sanitizer";
+import {
+  resolveProjectDisplayDirectory,
+  type ActiveView,
+  type AppSettings,
+  type ApprovalDecisionAction,
+  type ApprovalRequest,
+  type ArtifactView,
+  type BackgroundTaskRecord,
+  type BranchRecord,
+  type ChatWidgetPayload,
+  type ComposerAttachment,
+  type ConfirmModalState,
+  type ConnectionState,
+  type ContextMenuState,
+  type CriticReviewResult,
+  type DaemonMetrics,
+  type DiffCommentItem,
+  type EscalatedWidgetEntry,
+  type ExecutionMode,
+  type GitShipStatusResponse,
+  type GoalLedgerState,
+  type HealthResponse,
+  type InspectorTab,
+  type LiveDiffResponse,
+  type McpDriftResponse,
+  type PendingNativeQuestion,
+  type PermissionRulesReport,
+  type ProjectInspection,
+  type ProjectListEntry,
+  type ProviderCatalogResponse,
+  type QuotedReplyState,
+  type ReasoningEffort,
+  type RuntimeProfile,
+  type SessionNode,
+  type SettingsTab,
+  type SkillEntry,
+  type StreamingTurnState,
+  type SubmittedQuestionRecord,
+  type TerminalLine,
+  type ThemePreference,
+  type ThreadRecord,
+  type ThreadTask,
+  type ThreadTaskStatus,
+  type TraceEvent,
+  type TurnReceiptView,
+  type UsageReport,
+  type UsageWindow,
+  type WorkspaceFileView,
+  type VerifyGateReport,
+  type WidgetEscalationReason,
 } from "../lib/types";
 
 const MAX_TERMINAL_LINES = 2000;
@@ -175,6 +200,7 @@ export interface BattenState {
   view: ActiveView;
   settingsTab: SettingsTab;
   sidebarOpen: boolean;
+  sidebarAutoCollapsed: boolean;
   sidebarWidth: number;
   sidebarWillCollapse: boolean;
   inspectorOpen: boolean;
@@ -251,6 +277,9 @@ export interface BattenState {
   threadOrderByGroup: Record<string, string[]>;
   bookmarkedTurnNodeIdsByThread: Record<string, string[]>;
   dismissedQuestionNodeIds: Record<string, boolean>;
+  escalatedWidgetsByScope: Record<string, EscalatedWidgetEntry[]>;
+  activeWidgetIdByScope: Record<string, string | null>;
+  submittedQuestionsByScope: Record<string, Record<string, SubmittedQuestionRecord>>;
   cmdkOpen: boolean;
   recordingShortcut: boolean;
   modelPopoverOpen: boolean;
@@ -258,8 +287,13 @@ export interface BattenState {
   moreMenuOpen: boolean;
   appMenuOpen: boolean;
   browserConnectorModalOpen: boolean;
+  quickStartModalOpen: boolean;
   renameModal: { threadId: string; currentTitle: string } | null;
-  moveFolderModal: { threadId: string; currentDirectory: string } | null;
+  moveFolderModal: {
+    mode?: "new-thread" | "move-thread";
+    threadId?: string;
+    currentDirectory: string;
+  } | null;
   confirmModal: ConfirmModalState | null;
   contextMenu: ContextMenuState | null;
   toast: string | null;
@@ -302,6 +336,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   compactThresholdRatio: 0.75,
   compactionModel: null,
   preventSleepWhileRunning: true,
+  remoteAccessEnabled: false,
 };
 
 let themeSwitchFrameOne: number | null = null;
@@ -431,6 +466,7 @@ function createBattenStore() {
         return true;
       }
     })(),
+    sidebarAutoCollapsed: false,
     sidebarWidth: readStoredPanelWidth("left"),
     sidebarWillCollapse: false,
     inspectorOpen: false,
@@ -575,6 +611,9 @@ function createBattenStore() {
       }
     })(),
     dismissedQuestionNodeIds: {},
+    escalatedWidgetsByScope: {},
+    activeWidgetIdByScope: {},
+    submittedQuestionsByScope: {},
     cmdkOpen: false,
     recordingShortcut: false,
     modelPopoverOpen: false,
@@ -582,6 +621,7 @@ function createBattenStore() {
     moreMenuOpen: false,
     appMenuOpen: false,
     browserConnectorModalOpen: false,
+    quickStartModalOpen: false,
     renameModal: null,
     moveFolderModal: null,
     confirmModal: null,
@@ -601,6 +641,7 @@ function createBattenStore() {
   let activeTracesLoadId = 0;
   let lastGlobalSelection: SessionModelChoice | null = loadLastGlobalModel();
   let pendingThreadModelRestoreId: string | null = null;
+  const autoEscalatedWidgetKeys = new Set<string>();
 
   const applySelectionLocally = (choice: SessionModelChoice): void => {
     setState("selectedProfileId", choice.profileId);
@@ -755,6 +796,17 @@ function createBattenStore() {
       return;
     }
     localSubmittingThreadIds.add(threadId);
+    recordRecentSelection({
+      profileId: state.selectedProfileId,
+      model: state.selectedModel,
+      effort: state.selectedEffort,
+    });
+    updateLocalThreadModelFields(
+      threadId,
+      state.selectedProfileId,
+      state.selectedModel,
+      state.selectedEffort,
+    );
     try {
       await startTurn(threadId, {
         profileId: state.selectedProfileId,
@@ -817,6 +869,17 @@ function createBattenStore() {
       removeQueuedPrompt(threadId, removeItemId);
     }
     localSubmittingThreadIds.add(threadId);
+    recordRecentSelection({
+      profileId: state.selectedProfileId,
+      model: state.selectedModel,
+      effort: state.selectedEffort,
+    });
+    updateLocalThreadModelFields(
+      threadId,
+      state.selectedProfileId,
+      state.selectedModel,
+      state.selectedEffort,
+    );
     try {
       await cancelTurn(threadId).catch(() => {});
       const deadlineMs = Date.now() + 1400;
@@ -920,6 +983,67 @@ function createBattenStore() {
     );
   };
 
+  const VALID_SETTINGS_TABS = new Set<string>([
+    "providers",
+    "usage",
+    "mcp",
+    "permissions",
+    "environments",
+    "project",
+    "general",
+    "appearance",
+    "notifications",
+    "shortcuts",
+    "storage",
+  ]);
+
+  const syncUrlForState = (
+    view: ActiveView,
+    threadId: string | null,
+    settingsTab: SettingsTab,
+  ): void => {
+    if (typeof window === "undefined" || typeof window.history?.replaceState !== "function") {
+      return;
+    }
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("pair") || url.hash.includes("token=")) {
+        return;
+      }
+      url.searchParams.delete("thread");
+      url.searchParams.delete("settings");
+      if (view === "thread" && threadId) {
+        url.searchParams.set("thread", threadId);
+      } else if (view === "settings") {
+        url.searchParams.set("settings", settingsTab);
+      }
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        window.history.replaceState(null, "", nextUrl);
+      }
+    } catch {
+      // Ignore URL update errors in non-standard environments.
+    }
+  };
+
+  const resolvedDefaultProfileId = (
+    catalog: ProviderCatalogResponse | null = state.providers,
+    settings: AppSettings = state.settings,
+  ): string | null => {
+    if (!catalog) {
+      return settings.defaultProfileId;
+    }
+    const ready = catalog.statuses.filter((entry) => entry.ready);
+    if (
+      settings.defaultProfileId &&
+      catalog.profiles.some((profile) => profile.id === settings.defaultProfileId)
+    ) {
+      return settings.defaultProfileId;
+    }
+    return ready[0]?.profile.id ?? catalog.profiles[0]?.id ?? null;
+  };
+
   const pickDefaultProvider = (catalog: ProviderCatalogResponse, settings: AppSettings): void => {
     if (state.activeThreadId && pendingThreadModelRestoreId === state.activeThreadId) {
       const pendingThread =
@@ -937,12 +1061,8 @@ function createBattenStore() {
       }
       pendingThreadModelRestoreId = null;
     }
-    const ready = catalog.statuses.filter((entry) => entry.ready);
-    const chosen =
-      ready.find((entry) => entry.profile.id === settings.defaultProfileId)?.profile ??
-      ready[0]?.profile ??
-      catalog.profiles[0] ??
-      null;
+    const chosenId = resolvedDefaultProfileId(catalog, settings);
+    const chosen = catalog.profiles.find((profile) => profile.id === chosenId) ?? null;
     if (!chosen) {
       return;
     }
@@ -1218,16 +1338,16 @@ function createBattenStore() {
   };
 
   const saveRecentProjectPath = (directory: string): void => {
-    const trimmed = directory.trim();
+    const trimmed = resolveProjectDisplayDirectory(directory);
     if (!trimmed || isScratchDirectory(trimmed)) {
       return;
     }
     const normalized = normalizePathForCompare(trimmed);
     const next = [
       trimmed,
-      ...readRecentProjectPaths().filter(
-        (entry) => normalizePathForCompare(entry) !== normalized,
-      ),
+      ...readRecentProjectPaths()
+        .map((entry) => resolveProjectDisplayDirectory(entry))
+        .filter((entry) => entry && normalizePathForCompare(entry) !== normalized),
     ].slice(0, 12);
     try {
       localStorage.setItem(RECENT_PROJECTS_STORAGE_KEY, JSON.stringify(next));
@@ -1239,10 +1359,19 @@ function createBattenStore() {
   const mergeProjects = (serverProjects: ProjectListEntry[]): ProjectListEntry[] => {
     const merged: ProjectListEntry[] = [];
     const seen = new Set<string>();
-    const pushEntry = (entry: ProjectListEntry) => {
-      if (isScratchDirectory(entry.path)) {
+    const pushEntry = (rawEntry: ProjectListEntry) => {
+      const displayPath = resolveProjectDisplayDirectory(rawEntry.path);
+      if (!displayPath || isScratchDirectory(displayPath)) {
         return;
       }
+      const entry: ProjectListEntry =
+        displayPath === rawEntry.path
+          ? rawEntry
+          : {
+              ...rawEntry,
+              path: displayPath,
+              name: basenameOfPath(displayPath),
+            };
       const key = normalizePathForCompare(entry.path);
       if (seen.has(key)) {
         return;
@@ -1252,16 +1381,27 @@ function createBattenStore() {
     };
     const byKey = new Map<string, ProjectListEntry>();
     for (const entry of serverProjects) {
-      byKey.set(normalizePathForCompare(entry.path), entry);
+      const displayPath = resolveProjectDisplayDirectory(entry.path);
+      if (displayPath) {
+        byKey.set(normalizePathForCompare(displayPath), {
+          ...entry,
+          path: displayPath,
+          name: basenameOfPath(displayPath),
+        });
+      }
     }
     for (const storedPath of readRecentProjectPaths()) {
-      const existing = byKey.get(normalizePathForCompare(storedPath));
+      const displayStored = resolveProjectDisplayDirectory(storedPath);
+      if (!displayStored) {
+        continue;
+      }
+      const existing = byKey.get(normalizePathForCompare(displayStored));
       if (existing) {
         pushEntry({ ...existing, source: "recent" });
       } else {
         pushEntry({
-          path: storedPath,
-          name: basenameOfPath(storedPath),
+          path: displayStored,
+          name: basenameOfPath(displayStored),
           isGitRepo: false,
           source: "recent",
         });
@@ -1492,6 +1632,251 @@ function createBattenStore() {
     setState("dismissedQuestionNodeIds", nodeId, true);
   };
 
+  const syncDerivedWidgetAndQuestionState = (
+    threadId: string,
+    branchId: string | null | undefined,
+    nodes: readonly SessionNode[],
+    options?: { markExistingAsSeen?: boolean },
+  ): void => {
+    const effectiveBranchId = branchId && branchId.trim().length > 0 ? branchId.trim() : "main";
+    const scopeKey = buildWidgetScopeKey(threadId, effectiveBranchId);
+    const persistedEscalations = loadPersistedWidgetEscalations(scopeKey);
+    const derivedEscalated = extractStaticEscalatedWidgets(
+      nodes,
+      threadId,
+      effectiveBranchId,
+      persistedEscalations,
+    );
+    const previousEntries = state.escalatedWidgetsByScope[scopeKey] ?? [];
+    const previousById = new Map(previousEntries.map((entry) => [entry.widgetId, entry]));
+    const mergedEscalated = derivedEscalated.map((entry) => {
+      const existing = previousById.get(entry.widgetId);
+      return existing?.surroundingText ? { ...entry, surroundingText: existing.surroundingText } : entry;
+    });
+
+    if (options?.markExistingAsSeen) {
+      for (const entry of mergedEscalated) {
+        markWidgetEscalatedOnce(autoEscalatedWidgetKeys, scopeKey, entry.widgetId);
+      }
+    }
+
+    const persistedQuestions = loadPersistedSubmittedQuestions(scopeKey);
+    const reconstructedQuestions = reconstructSubmittedQuestionsFromNodes(
+      nodes,
+      threadId,
+      effectiveBranchId,
+    );
+    const previousQuestions = state.submittedQuestionsByScope[scopeKey] ?? {};
+    const mergedQuestions: Record<string, SubmittedQuestionRecord> = {
+      ...persistedQuestions,
+      ...previousQuestions,
+    };
+    for (const [questionId, nodeRecord] of Object.entries(reconstructedQuestions)) {
+      const existingRecord = mergedQuestions[questionId];
+      mergedQuestions[questionId] = existingRecord
+        ? {
+            ...nodeRecord,
+            selections:
+              Object.keys(nodeRecord.selections).length > 0
+                ? nodeRecord.selections
+                : existingRecord.selections,
+          }
+        : nodeRecord;
+    }
+
+    setState(
+      produce((draft) => {
+        draft.escalatedWidgetsByScope[scopeKey] = mergedEscalated;
+        const currentActiveId = draft.activeWidgetIdByScope[scopeKey];
+        const activeStillExists =
+          typeof currentActiveId === "string" &&
+          mergedEscalated.some((entry) => entry.widgetId === currentActiveId);
+        if (!activeStillExists) {
+          draft.activeWidgetIdByScope[scopeKey] =
+            mergedEscalated[mergedEscalated.length - 1]?.widgetId ?? null;
+        }
+        draft.submittedQuestionsByScope[scopeKey] = mergedQuestions;
+      }),
+    );
+  };
+
+  const escalateWidget = (
+    threadId: string,
+    branchId: string,
+    widget: ChatWidgetPayload,
+    reason: WidgetEscalationReason,
+    options?: {
+      openInspector?: boolean;
+      measuredHeight?: number;
+      measuredWidth?: number;
+      surroundingText?: string;
+    },
+  ): void => {
+    const effectiveBranchId = branchId && branchId.trim().length > 0 ? branchId.trim() : "main";
+    const scopeKey = buildWidgetScopeKey(threadId, effectiveBranchId);
+    const existingList = state.escalatedWidgetsByScope[scopeKey] ?? [];
+    const existingEntry = existingList.find((item) => item.widgetId === widget.widgetId);
+    const existingPersisted = loadPersistedWidgetEscalations(scopeKey)[widget.widgetId];
+    const effectiveHeight =
+      options?.measuredHeight ?? existingEntry?.measuredHeight ?? existingPersisted?.measuredHeight;
+    const effectiveWidth =
+      options?.measuredWidth ?? existingEntry?.measuredWidth ?? existingPersisted?.measuredWidth;
+    let sanitizedHasTabsOrFilters = false;
+    if (widget.tier === 3 && widget.html) {
+      sanitizedHasTabsOrFilters = sanitizeWidgetHtmlAndCss(widget.html).hasTabsOrFilters;
+    }
+    const decision = evaluateWidgetEscalation({
+      widget,
+      measuredHeight: effectiveHeight ?? null,
+      sanitizedHasTabsOrFilters,
+      manuallyEscalated: true,
+    });
+    const preservedReason =
+      reason === "manual" && existingEntry && existingEntry.reason !== "manual"
+        ? existingEntry.reason
+        : reason === "manual" && existingPersisted && existingPersisted.reason !== "manual"
+          ? existingPersisted.reason
+          : (decision.primaryReason ?? existingEntry?.reason ?? reason);
+    const preservedReasonLabel =
+      reason === "manual" && existingEntry && existingEntry.reason !== "manual"
+        ? existingEntry.reasonLabel
+        : (decision.reasonLabel ?? existingEntry?.reasonLabel ?? "Opened in Inspector");
+    const persistedMap = persistWidgetEscalation(scopeKey, {
+      widgetId: widget.widgetId,
+      reason: preservedReason,
+      measuredHeight: effectiveHeight,
+      measuredWidth: effectiveWidth,
+      escalatedAt: existingPersisted?.escalatedAt ?? existingEntry?.escalatedAt,
+    });
+    const persistedEntry = persistedMap[widget.widgetId];
+    const mergedReasons = Array.from(
+      new Set<WidgetEscalationReason>([
+        preservedReason,
+        ...(existingEntry?.reasons ?? []),
+        ...decision.reasons,
+      ]),
+    );
+    const nextEntry: EscalatedWidgetEntry = {
+      widgetId: widget.widgetId,
+      threadId,
+      branchId: effectiveBranchId,
+      widget,
+      reason: preservedReason,
+      reasons: mergedReasons,
+      reasonLabel: preservedReasonLabel,
+      surroundingText: options?.surroundingText ?? existingEntry?.surroundingText,
+      measuredHeight: effectiveHeight,
+      measuredWidth: effectiveWidth,
+      escalatedAt: persistedEntry?.escalatedAt ?? existingEntry?.escalatedAt ?? new Date().toISOString(),
+    };
+
+    const activeBranch = state.activeBranchId || "main";
+    const isFirstAutoOpen =
+      options?.openInspector !== false &&
+      threadId === state.activeThreadId &&
+      effectiveBranchId === activeBranch &&
+      markWidgetEscalatedOnce(autoEscalatedWidgetKeys, scopeKey, widget.widgetId);
+
+    setState(
+      produce((draft) => {
+        const list = draft.escalatedWidgetsByScope[scopeKey] ?? [];
+        const existingIndex = list.findIndex((item) => item.widgetId === widget.widgetId);
+        if (existingIndex >= 0) {
+          const previousEntry = list[existingIndex]!;
+          list[existingIndex] = {
+            ...previousEntry,
+            ...nextEntry,
+            surroundingText: nextEntry.surroundingText ?? previousEntry.surroundingText,
+          };
+          if (isFirstAutoOpen) {
+            draft.activeWidgetIdByScope[scopeKey] = widget.widgetId;
+          }
+        } else {
+          list.push(nextEntry);
+          if (isFirstAutoOpen || !draft.activeWidgetIdByScope[scopeKey]) {
+            draft.activeWidgetIdByScope[scopeKey] = widget.widgetId;
+          }
+        }
+        draft.escalatedWidgetsByScope[scopeKey] = list;
+      }),
+    );
+
+    if (isFirstAutoOpen) {
+      setState("inspectorOpen", true);
+      setState("inspectorTab", "widget");
+    }
+  };
+
+  const openWidgetInspector = (
+    widget: ChatWidgetPayload,
+    options?: { surroundingText?: string },
+  ): void => {
+    const threadId = state.activeThreadId;
+    if (!threadId) {
+      return;
+    }
+    const branchId = state.activeBranchId || "main";
+    const scopeKey = buildWidgetScopeKey(threadId, branchId);
+    const existing = (state.escalatedWidgetsByScope[scopeKey] ?? []).find(
+      (entry) => entry.widgetId === widget.widgetId,
+    );
+    if (!existing) {
+      escalateWidget(threadId, branchId, widget, "manual", {
+        openInspector: false,
+        surroundingText: options?.surroundingText,
+      });
+    } else if (options?.surroundingText && !existing.surroundingText) {
+      setState(
+        produce((draft) => {
+          const list = draft.escalatedWidgetsByScope[scopeKey] ?? [];
+          const target = list.find((entry) => entry.widgetId === widget.widgetId);
+          if (target) {
+            target.surroundingText = options.surroundingText;
+          }
+        }),
+      );
+    }
+    setState("activeWidgetIdByScope", scopeKey, widget.widgetId);
+    setState("inspectorOpen", true);
+    setState("inspectorTab", "widget");
+  };
+
+  const setActiveWidgetId = (widgetId: string | null): void => {
+    const threadId = state.activeThreadId;
+    if (!threadId) {
+      return;
+    }
+    const scopeKey = buildWidgetScopeKey(threadId, state.activeBranchId);
+    setState("activeWidgetIdByScope", scopeKey, widgetId);
+  };
+
+  const recordSubmittedQuestion = (
+    record: SubmittedQuestionRecord,
+    options?: { persist?: boolean },
+  ): void => {
+    const threadId = record.threadId || state.activeThreadId;
+    if (!threadId) {
+      return;
+    }
+    const branchId = record.branchId || state.activeBranchId || "main";
+    const scopeKey = buildWidgetScopeKey(threadId, branchId);
+    const normalizedRecord: SubmittedQuestionRecord = {
+      ...record,
+      threadId,
+      branchId,
+    };
+    if (options?.persist !== false) {
+      persistSubmittedQuestion(scopeKey, normalizedRecord);
+    }
+    setState(
+      produce((draft) => {
+        const currentMap = draft.submittedQuestionsByScope[scopeKey] ?? {};
+        currentMap[normalizedRecord.id] = normalizedRecord;
+        draft.submittedQuestionsByScope[scopeKey] = currentMap;
+      }),
+    );
+  };
+
   const getThreadTurnBookmarks = (threadId: string | null): string[] => {
     if (!threadId) {
       return [];
@@ -1581,7 +1966,8 @@ function createBattenStore() {
       }
       return (
         !isScratchDirectory(thread.workingDirectory) &&
-        normalizePathForCompare(thread.workingDirectory) === normalizePathForCompare(projectKey)
+        normalizePathForCompare(resolveProjectDisplayDirectory(thread.workingDirectory)) ===
+          normalizePathForCompare(projectKey)
       );
     });
     if (targets.length === 0) {
@@ -1697,6 +2083,14 @@ function createBattenStore() {
     setState("view", "thread");
     setState("activeThreadId", threadId);
     setState("activeBranchId", branchId ?? null);
+    const effectiveTargetBranch = branchId || "main";
+    if (
+      state.pendingNativeQuestion &&
+      (state.pendingNativeQuestion.threadId !== threadId ||
+        (state.pendingNativeQuestion.branchId || "main") !== effectiveTargetBranch)
+    ) {
+      setState("pendingNativeQuestion", null);
+    }
     const requestId = ++activeThreadLoadId;
     const loadedProfiles = state.providers?.profiles ?? [];
     if (previousThreadId !== threadId) {
@@ -1742,7 +2136,12 @@ function createBattenStore() {
         setState("streamingTurn", null);
       }
     }
-    setState("inspectorOpen", true);
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setState("sidebarOpen", false);
+      setState("inspectorOpen", false);
+    } else {
+      setState("inspectorOpen", true);
+    }
     setState("modelPopoverOpen", false);
     setState(
       produce((draft) => {
@@ -1755,12 +2154,10 @@ function createBattenStore() {
     setState("moreMenuOpen", false);
     setState("appMenuOpen", false);
     setState("contextMenu", null);
-    if (typeof window !== "undefined" && window.innerWidth < 768) {
-      setState("sidebarOpen", false);
-    }
     if (!options.skipHistory) {
       pushHistory({ view: "thread", threadId, settingsTab: state.settingsTab });
     }
+    syncUrlForState("thread", threadId, state.settingsTab);
     void refreshDiff(threadId);
     void refreshTraces(threadId);
     void refreshThreadTasks(threadId);
@@ -1773,6 +2170,16 @@ function createBattenStore() {
         return;
       }
       setState("nodes", nodeRes.nodes);
+      const loadedBranchId = branchId ?? targetThread?.activeBranchId ?? "main";
+      syncDerivedWidgetAndQuestionState(threadId, loadedBranchId, nodeRes.nodes, {
+        markExistingAsSeen: true,
+      });
+      if (
+        state.inspectorTab === "widget" &&
+        (state.escalatedWidgetsByScope[buildWidgetScopeKey(threadId, loadedBranchId)]?.length ?? 0) === 0
+      ) {
+        setState("inspectorTab", "diff");
+      }
       extractLatestReports(nodeRes.nodes, previousThreadId === threadId);
       setState("pendingApprovals", approvalsRes.approvals);
       const currentThreadRecord =
@@ -1821,6 +2228,7 @@ function createBattenStore() {
     setState("latestVerify", null);
     setState("latestCritic", null);
     setState("activeSubagentId", null);
+    setState("pendingNativeQuestion", null);
     setState("quotedReply", null);
     setState("inspectorOpen", false);
     setState("contextMenu", null);
@@ -1832,7 +2240,9 @@ function createBattenStore() {
       setState("sidebarOpen", false);
     }
     if (directory) {
-      const targetDirectory = isScratchDirectory(directory) ? "" : directory;
+      const targetDirectory = isScratchDirectory(directory)
+        ? ""
+        : resolveProjectDisplayDirectory(directory);
       void selectNewThreadProject(targetDirectory);
     } else {
       setState("newThreadDirectory", state.settings.defaultWorkingDirectory ?? "");
@@ -1845,6 +2255,7 @@ function createBattenStore() {
       }
     }
     pushHistory({ view: "new-thread", threadId: null, settingsTab: state.settingsTab });
+    syncUrlForState("new-thread", null, state.settingsTab);
   };
 
   const openSettings = (tab: SettingsTab = state.settingsTab): void => {
@@ -1872,12 +2283,49 @@ function createBattenStore() {
     } else {
       pushHistory({ view: "settings", threadId: state.activeThreadId, settingsTab: tab });
     }
+    syncUrlForState("settings", state.activeThreadId, tab);
     void refreshProviders();
     void refreshMcp();
     void refreshWebSearchStatus();
     void refreshTraces(state.activeThreadId ?? undefined);
     if (tab === "usage" || !state.usageReport) {
       void refreshUsage();
+    }
+  };
+
+  const closeSettings = (): void => {
+    if (state.view !== "settings") {
+      return;
+    }
+    if (
+      state.activeThreadId &&
+      state.threads.some((entry) => entry.id === state.activeThreadId)
+    ) {
+      void openThread(state.activeThreadId);
+      return;
+    }
+    openNewThread();
+  };
+
+  const handlePopState = (): void => {
+    if (typeof window === "undefined" || state.authRequired || state.booting) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const threadParam = params.get("thread");
+    const settingsParam = params.get("settings");
+    if (threadParam && state.threads.some((entry) => entry.id === threadParam)) {
+      if (state.view !== "thread" || state.activeThreadId !== threadParam) {
+        void openThread(threadParam, { skipHistory: true });
+      }
+      return;
+    }
+    if (settingsParam && VALID_SETTINGS_TABS.has(settingsParam)) {
+      openSettings(settingsParam as SettingsTab);
+      return;
+    }
+    if (state.view !== "new-thread") {
+      openNewThread();
     }
   };
 
@@ -1892,6 +2340,7 @@ function createBattenStore() {
       setState("view", "settings");
       setState("settingsTab", entry.settingsTab);
       setState("inspectorOpen", false);
+      syncUrlForState("settings", state.activeThreadId, entry.settingsTab);
       return;
     }
     if (entry.view === "thread" && entry.threadId) {
@@ -1900,6 +2349,7 @@ function createBattenStore() {
     }
     setState("view", "new-thread");
     setState("inspectorOpen", false);
+    syncUrlForState("new-thread", null, state.settingsTab);
   };
 
   const handleWsEvent = (event: Record<string, unknown>): void => {
@@ -1945,8 +2395,78 @@ function createBattenStore() {
       return;
     }
 
-    if (eventType === "branch_truncated" && eventThreadId === state.activeThreadId && Array.isArray(event["nodes"])) {
-      setState("nodes", event["nodes"] as SessionNode[]);
+    if (
+      eventType === "branch_truncated" &&
+      eventThreadId !== null &&
+      eventThreadId === state.activeThreadId &&
+      Array.isArray(event["nodes"])
+    ) {
+      const truncatedNodes = event["nodes"] as SessionNode[];
+      setState("nodes", truncatedNodes);
+      syncDerivedWidgetAndQuestionState(eventThreadId, state.activeBranchId, truncatedNodes, {
+        markExistingAsSeen: true,
+      });
+      return;
+    }
+
+    if (
+      eventType === "node_appended" &&
+      eventThreadId !== null &&
+      eventThreadId === state.activeThreadId &&
+      event["node"]
+    ) {
+      const appendedNode = event["node"] as SessionNode;
+      const currentBranchId = state.activeBranchId || "main";
+      const appendedBranchId = appendedNode.branchId || "main";
+      if (appendedBranchId === currentBranchId) {
+        setState(
+          produce((draft) => {
+            if (!draft.nodes.some((entry) => entry.id === appendedNode.id)) {
+              draft.nodes.push(appendedNode);
+            }
+          }),
+        );
+        syncDerivedWidgetAndQuestionState(eventThreadId, currentBranchId, state.nodes);
+        if (
+          appendedNode.kind === "system_note" &&
+          appendedNode.payload["subtype"] === "chat_widget"
+        ) {
+          const parsedWidget = ChatWidgetPayloadSchema.safeParse(appendedNode.payload["widget"]);
+          if (parsedWidget.success) {
+            let sanitizedHasTabsOrFilters = false;
+            if (parsedWidget.data.tier === 3 && parsedWidget.data.html) {
+              sanitizedHasTabsOrFilters = sanitizeWidgetHtmlAndCss(
+                parsedWidget.data.html,
+              ).hasTabsOrFilters;
+            }
+            const decision = evaluateWidgetEscalation({
+              widget: parsedWidget.data,
+              sanitizedHasTabsOrFilters,
+            });
+            if (decision.escalated && decision.primaryReason) {
+              escalateWidget(
+                eventThreadId,
+                currentBranchId,
+                parsedWidget.data,
+                decision.primaryReason,
+                { openInspector: true },
+              );
+            }
+          }
+        }
+        if (
+          appendedNode.kind === "system_note" &&
+          appendedNode.payload["subtype"] === "asking_submission"
+        ) {
+          const questionId =
+            typeof appendedNode.payload["questionId"] === "string"
+              ? appendedNode.payload["questionId"]
+              : "";
+          if (questionId && state.pendingNativeQuestion?.questionId === questionId) {
+            setState("pendingNativeQuestion", null);
+          }
+        }
+      }
       return;
     }
 
@@ -1980,7 +2500,10 @@ function createBattenStore() {
     }
 
     if (eventType === "user_question_requested" && eventThreadId === state.activeThreadId && event["request"]) {
-      setState("pendingNativeQuestion", event["request"] as PendingNativeQuestion);
+      const request = event["request"] as PendingNativeQuestion;
+      if ((request.branchId || "main") === (state.activeBranchId || "main")) {
+        setState("pendingNativeQuestion", request);
+      }
       return;
     }
 
@@ -2285,8 +2808,15 @@ function createBattenStore() {
       }
       void (async () => {
         const nodeResponse = await fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined);
-        setState("nodes", nodeResponse.nodes);
-        extractLatestReports(nodeResponse.nodes, true);
+        if (state.activeThreadId === eventThreadId) {
+          setState("nodes", nodeResponse.nodes);
+          syncDerivedWidgetAndQuestionState(
+            eventThreadId,
+            state.activeBranchId,
+            nodeResponse.nodes,
+          );
+          extractLatestReports(nodeResponse.nodes, true);
+        }
         await Promise.all([refreshDiff(eventThreadId), refreshTraces(eventThreadId), refreshThreads()]);
         if (state.view === "settings" && state.settingsTab === "usage") {
           void refreshUsage();
@@ -2342,10 +2872,21 @@ function createBattenStore() {
 
   const bootstrap = async (): Promise<void> => {
     setState("booting", true);
-    await extractAndExchangeHashToken();
+    const hadHashToken =
+      typeof window !== "undefined" && window.location.hash.includes("token=");
+    const tokenExchanged = await extractAndExchangeHashToken();
     try {
-      const [health, settingsRes, providersRes, threadsRes, approvalsRes] = await Promise.all([
-        fetchHealth(),
+      const health = await fetchHealth();
+      setState("health", health);
+      if (health.authRequired === true) {
+        setState("authRequired", true);
+        if (hadHashToken && !tokenExchanged) {
+          setState("authError", formatApiErrorMessage("invalid_token"));
+        }
+        return;
+      }
+
+      const [settingsRes, providersRes, threadsRes, approvalsRes] = await Promise.all([
         fetchSettings(),
         fetchProviders(),
         fetchThreads(),
@@ -2353,7 +2894,6 @@ function createBattenStore() {
       ]);
       setState("authRequired", false);
       setState("authError", null);
-      setState("health", health);
       if (health.buildId && !state.initialBuildId) {
         setState("initialBuildId", health.buildId);
       }
@@ -2384,13 +2924,35 @@ function createBattenStore() {
       void refreshProjects();
       void refreshSkills(state.newThreadDirectory.trim() || undefined);
       void refreshMcp();
-    void refreshWebSearchStatus();
+      void refreshWebSearchStatus();
       void refreshMetrics();
       void refreshUsage();
       startSocket();
+
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const requestedThreadId = params.get("thread");
+        const requestedSettingsTab = params.get("settings");
+        if (
+          requestedThreadId &&
+          threadsRes.threads.some((entry) => entry.id === requestedThreadId)
+        ) {
+          await openThread(requestedThreadId, { skipHistory: true });
+        } else if (
+          requestedSettingsTab &&
+          VALID_SETTINGS_TABS.has(requestedSettingsTab)
+        ) {
+          openSettings(requestedSettingsTab as SettingsTab);
+        } else if (requestedThreadId || requestedSettingsTab) {
+          syncUrlForState(state.view, state.activeThreadId, state.settingsTab);
+        }
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setState("authRequired", true);
+        if (hadHashToken && !tokenExchanged) {
+          setState("authError", formatApiErrorMessage("invalid_token"));
+        }
       } else {
         setState("authError", error instanceof Error ? error.message : "Failed to connect to daemon");
       }
@@ -2426,7 +2988,10 @@ function createBattenStore() {
       await createAuthSession(token.trim());
       await bootstrap();
     } catch (error) {
-      setState("authError", error instanceof Error ? error.message : "Invalid daemon token");
+      setState(
+        "authError",
+        error instanceof Error ? error.message : formatApiErrorMessage("invalid_token"),
+      );
     }
   };
 
@@ -2464,6 +3029,20 @@ function createBattenStore() {
     } catch (revertError) {
       showToast(revertError instanceof Error ? revertError.message : "Failed to revert hunk");
     }
+  };
+
+  const confirmRevertDiffHunk = (
+    threadId: string,
+    filePath: string,
+    rawHunkPatch: string,
+  ): void => {
+    requestConfirmation({
+      title: "Revert hunk?",
+      description: `Restore this diff hunk in "${filePath}" to its previous state. This overwrites the current lines on disk.`,
+      confirmLabel: "Revert hunk",
+      tone: "danger",
+      onConfirm: () => handleRevertDiffHunk(threadId, filePath, rawHunkPatch),
+    });
   };
 
   const handleGitCommit = async (threadId: string, message: string): Promise<boolean> => {
@@ -2592,8 +3171,32 @@ function createBattenStore() {
   const submitNativeQuestionAnswer = async (
     question: PendingNativeQuestion,
     answer: string,
+    metadata?: {
+      selections?: SubmittedQuestionRecord["selections"];
+      questions?: SubmittedQuestionRecord["questions"];
+      summaryChipText?: string;
+      status?: "submitted" | "skipped";
+    },
   ): Promise<void> => {
     setState("pendingNativeQuestion", null);
+    const trimmedAnswer = answer.trim();
+    const resolvedStatus: "submitted" | "skipped" =
+      metadata?.status ?? (trimmedAnswer.length > 0 ? "submitted" : "skipped");
+    recordSubmittedQuestion(
+      {
+        id: question.questionId,
+        threadId: question.threadId,
+        branchId: question.branchId || state.activeBranchId || "main",
+        questions: metadata?.questions ?? normalizePendingNativeQuestion(question),
+        selections: metadata?.selections ?? {},
+        formattedAnswer: answer,
+        summaryChipText:
+          metadata?.summaryChipText ?? buildConciseSummaryChipText(answer, resolvedStatus),
+        status: resolvedStatus,
+        submittedAt: new Date().toISOString(),
+      },
+      { persist: true },
+    );
     try {
       await answerNativeQuestion(question.threadId, question.questionId, answer);
     } catch (answerError) {
@@ -2798,6 +3401,11 @@ function createBattenStore() {
             : state.health?.defaultScratchDirectory
               ? { workingDirectory: state.health.defaultScratchDirectory }
               : {}),
+        });
+        recordRecentSelection({
+          profileId: state.selectedProfileId,
+          model: state.selectedModel,
+          effort: state.selectedEffort,
         });
         setState("newThreadWorkspaceMode", "default");
         await refreshThreads();
@@ -3284,6 +3892,87 @@ function createBattenStore() {
     setState("activeTerminalExecId", null);
   };
 
+  const addAlwaysAllowRule = async (
+    key: string,
+  ): Promise<PermissionRulesReport["alwaysAllowRules"] | null> => {
+    try {
+      const response = await addAlwaysAllowRuleApi(key);
+      showToast("Added always-allow rule");
+      return response.alwaysAllowRules;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to add always-allow rule");
+      return null;
+    }
+  };
+
+  const updateAlwaysAllowRule = async (
+    oldKey: string,
+    newKey: string,
+  ): Promise<PermissionRulesReport["alwaysAllowRules"] | null> => {
+    try {
+      const response = await updateAlwaysAllowRuleApi(oldKey, newKey);
+      showToast("Updated always-allow rule");
+      return response.alwaysAllowRules;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to update always-allow rule");
+      return null;
+    }
+  };
+
+  const compactStorage = async (): Promise<{
+    ok: boolean;
+    databaseBytesBefore: number;
+    databaseBytesAfter: number;
+  } | null> => {
+    try {
+      const result = await compactStorageApi();
+      showToast("Storage compacted");
+      return result;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to compact storage");
+      return null;
+    }
+  };
+
+  const exportAllData = async (): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/storage/export", {
+        credentials: "include",
+      });
+      if (!response.ok) {
+        throw new ApiError(response.status, `export_failed_${response.status}`);
+      }
+      const payloadText = await response.text();
+      const blob = new Blob([payloadText], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "batten-export.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast("Exported all threads (JSON)");
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to export data");
+      return false;
+    }
+  };
+
+  const openManualFolderModal = (
+    mode: "new-thread" | "move-thread",
+    threadId?: string,
+  ): void => {
+    const currentDirectory =
+      mode === "move-thread" && threadId
+        ? (state.threads.find((entry) => entry.id === threadId)?.workingDirectory ?? "")
+        : state.newThreadDirectory.trim();
+    setState("moveFolderModal", {
+      mode,
+      threadId,
+      currentDirectory,
+    });
+  };
+
   const pickWorkspaceFolder = async (): Promise<"picked" | "cancelled" | "remote_fallback"> => {
     try {
       const initialDirectory = state.newThreadDirectory.trim() || undefined;
@@ -3298,12 +3987,8 @@ function createBattenStore() {
         return "picked";
       }
       return "cancelled";
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 403) {
-        return "remote_fallback";
-      }
-      showToast(error instanceof Error ? error.message : "Failed to open folder picker");
-      return "cancelled";
+    } catch {
+      return "remote_fallback";
     }
   };
 
@@ -3320,12 +4005,8 @@ function createBattenStore() {
         return "picked";
       }
       return "cancelled";
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 403) {
-        return "remote_fallback";
-      }
-      showToast(error instanceof Error ? error.message : "Failed to open folder picker");
-      return "cancelled";
+    } catch {
+      return "remote_fallback";
     }
   };
 
@@ -3348,12 +4029,8 @@ function createBattenStore() {
         await handleThreadPatch(threadId, { workingDirectory: result.path });
         showToast(`Moved to ${basenameOfPath(result.path)}`);
       }
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 403) {
-        setState("moveFolderModal", { threadId, currentDirectory });
-        return;
-      }
-      showToast(error instanceof Error ? error.message : "Failed to open folder picker");
+    } catch {
+      openManualFolderModal("move-thread", threadId);
     }
   };
 
@@ -3391,7 +4068,10 @@ function createBattenStore() {
         await triggerOpenFolderPath(fallbackDirectory);
         return;
       }
-      await pickWorkspaceFolder();
+      const outcome = await pickWorkspaceFolder();
+      if (outcome === "remote_fallback") {
+        openManualFolderModal("new-thread");
+      }
       return;
     }
     try {
@@ -3413,6 +4093,7 @@ function createBattenStore() {
   const handleToggleSidebar = (): void => {
     const next = !state.sidebarOpen;
     setState("sidebarOpen", next);
+    setState("sidebarAutoCollapsed", false);
     setState("sidebarWillCollapse", false);
     try {
       localStorage.setItem("batten-sidebar", next ? "open" : "closed");
@@ -3686,7 +4367,8 @@ function createBattenStore() {
       }
       return (
         !isScratchDirectory(thread.workingDirectory) &&
-        normalizePathForCompare(thread.workingDirectory) === normalizePathForCompare(projectKey)
+        normalizePathForCompare(resolveProjectDisplayDirectory(thread.workingDirectory)) ===
+          normalizePathForCompare(projectKey)
       );
     }).length;
     if (count === 0) {
@@ -3759,6 +4441,7 @@ function createBattenStore() {
     removeDiffComment,
     refreshGitShipStatus,
     handleRevertDiffHunk,
+    confirmRevertDiffHunk,
     handleGitCommit,
     handleGitPushPr,
     handleTimeTravelUndo,
@@ -3773,11 +4456,14 @@ function createBattenStore() {
     saveDetectedVerifyConfig,
     refreshConnectionStatus,
     refreshWebSearchStatus,
+    resolvedDefaultProfileId,
     openThread,
     openNewThread,
     selectSessionModel,
     selectSessionEffort,
     openSettings,
+    closeSettings,
+    handlePopState,
     navigateHistory,
     submitPrompt,
     getQueuedPrompts,
@@ -3800,6 +4486,11 @@ function createBattenStore() {
     toggleMcpServer,
     updateKeybinding,
     resetAllKeybindings,
+    addAlwaysAllowRule,
+    updateAlwaysAllowRule,
+    compactStorage,
+    exportAllData,
+    openManualFolderModal,
     runTerminal,
     killTerminal,
     pickWorkspaceFolder,
@@ -3822,6 +4513,10 @@ function createBattenStore() {
     getThreadTurnBookmarks,
     toggleTurnBookmark,
     dismissQuestionNode,
+    escalateWidget,
+    openWidgetInspector,
+    setActiveWidgetId,
+    recordSubmittedQuestion,
     toggleThreadUnread,
     stopThreadTurn,
     archiveProjectThreads,

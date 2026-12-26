@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ChatWidgetPayloadSchema } from "./widgets";
 
 export const DriverKindSchema = z.enum([
   "acp",
@@ -344,6 +345,7 @@ export const ThreadEventSchema = z.discriminatedUnion("type", [
     outputTruncated: z.boolean().optional(),
     sources: z.array(z.object({ title: z.string(), url: z.string() })).optional(),
     suggestedCapabilities: z.array(z.string().min(1)).optional(),
+    widget: ChatWidgetPayloadSchema.optional(),
   }),
   z.object({
     ...BaseThreadEventFields,
@@ -484,7 +486,7 @@ export type ShortcutActionId = z.infer<typeof ShortcutActionIdSchema>;
 
 export const DEFAULT_KEYBINDINGS: Record<ShortcutActionId, string> = {
   commandPalette: "Mod+K",
-  newThread: "Mod+N",
+  newThread: "Alt+N",
   openSettings: "Mod+,",
   toggleSidebar: "Mod+B",
   toggleInspector: "Mod+Shift+I",
@@ -612,6 +614,7 @@ export const AppSettingsSchema = z.object({
   compactThresholdRatio: z.number().min(0.4).max(0.95).default(0.75),
   compactionModel: z.string().min(1).nullable().default(null),
   preventSleepWhileRunning: z.boolean().default(true),
+  remoteAccessEnabled: z.boolean().default(false),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -733,6 +736,8 @@ export interface RuntimeInstance {
   resolveApproval(decision: ApprovalDecision): Promise<void>;
   dispose(): Promise<void>;
 }
+
+export * from "./widgets";
 
 export interface RuntimeDriver {
   readonly kind: DriverKind;

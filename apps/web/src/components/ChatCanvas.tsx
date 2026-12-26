@@ -1,4 +1,5 @@
 import {
+  ChatWidgetPayloadSchema,
   formatModelDisplayName,
   formatProviderDisplayName,
 } from "@batten/protocol";
@@ -19,8 +20,16 @@ import {
   type TimelineToolEntry,
   type TurnStep,
 } from "../lib/timeline-groups";
-import type { SessionNode, StreamingTurnState, TurnReceiptView, VerifyGateReport } from "../lib/types";
-import { battenStore } from "../state/store";
+import {
+  resolveProjectDisplayDirectory,
+  type ChatWidgetPayload,
+  type SessionNode,
+  type StreamingTurnState,
+  type SubmittedQuestionRecord,
+  type TurnReceiptView,
+  type VerifyGateReport,
+} from "../lib/types";
+import { basenameOfPath, battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
@@ -34,7 +43,9 @@ import {
   CornerDownRightIcon,
   EditIcon,
   FileIcon,
+  FolderIcon,
   ForkIcon,
+  GitBranchIcon,
   GlobeIcon,
   MoreIcon,
   RetryIcon,
@@ -43,6 +54,7 @@ import {
   UndoIcon,
 } from "./Icons";
 import { AskingPanel } from "./AskingPanel";
+import { ChatWidgetHost } from "./ChatWidgetHost";
 import { CapabilityCardList } from "./CapabilityCardList";
 import { extractValidCapabilityIds, type CapabilityCardId } from "../lib/capability-cards";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -65,6 +77,13 @@ import {
   parseAssistantQuestion,
   type ParsedQuestionPrompt,
 } from "../lib/question-parser";
+import {
+  buildConciseSummaryChipText,
+  buildWidgetScopeKey,
+  normalizeAskQuestionItems,
+  normalizePendingNativeQuestion,
+  reconstructSubmittedQuestionsFromNodes,
+} from "../lib/widget-state";
 
 type TimelineItem =
   | { id: string; kind: "handoff"; node: SessionNode }
@@ -77,6 +96,8 @@ type TimelineItem =
       toolCalls: TimelineToolEntry[];
       diffs: SessionNode[];
       steps: TurnStep[];
+      widgets: Array<{ node: SessionNode; widget: ChatWidgetPayload }>;
+      submittedQuestions: SubmittedQuestionRecord[];
       verifyReport?: VerifyGateReport | null;
       interruptedNote?: SessionNode | null;
       capabilitySuggestions?: CapabilityCardId[];
@@ -114,6 +135,8 @@ function groupNodesIntoTimeline(
   let pendingTools: TimelineToolEntry[] = [];
   let pendingDiffs: SessionNode[] = [];
   let pendingStepNodes: SessionNode[] = [];
+  let pendingWidgets: Array<{ node: SessionNode; widget: ChatWidgetPayload }> = [];
+  let pendingAskingNotes: SessionNode[] = [];
   let pendingAnchor: SessionNode | null = null;
   let pendingInterruptedNote: SessionNode | null = null;
   let pendingCapabilities: CapabilityCardId[] = [];
@@ -124,6 +147,13 @@ function groupNodesIntoTimeline(
       return;
     }
     const steps = buildTurnSteps(pendingTools, pendingDiffs, pendingStepNodes);
+    const reconstructedSubmissions = Object.values(
+      reconstructSubmittedQuestionsFromNodes(
+        pendingAskingNotes,
+        anchor.threadId,
+        anchor.branchId || "main",
+      ),
+    );
     items.push({
       id: anchor.id,
       kind: "assistant_group",
@@ -132,12 +162,16 @@ function groupNodesIntoTimeline(
       toolCalls: pendingTools,
       diffs: pendingDiffs,
       steps,
+      widgets: pendingWidgets,
+      submittedQuestions: reconstructedSubmissions,
       interruptedNote: pendingInterruptedNote,
       capabilitySuggestions: pendingCapabilities.length > 0 ? Array.from(new Set(pendingCapabilities)) : undefined,
     });
     pendingTools = [];
     pendingDiffs = [];
     pendingStepNodes = [];
+    pendingWidgets = [];
+    pendingAskingNotes = [];
     pendingAnchor = null;
     pendingInterruptedNote = null;
     pendingCapabilities = [];
@@ -207,6 +241,15 @@ function groupNodesIntoTimeline(
       ) {
         pendingAnchor = pendingAnchor ?? node;
         pendingStepNodes.push(node);
+      } else if (subtype === "chat_widget") {
+        const parsedWidget = ChatWidgetPayloadSchema.safeParse(node.payload["widget"]);
+        if (parsedWidget.success) {
+          pendingAnchor = pendingAnchor ?? node;
+          pendingWidgets.push({ node, widget: parsedWidget.data });
+        }
+      } else if (subtype === "asking_submission") {
+        pendingAnchor = pendingAnchor ?? node;
+        pendingAskingNotes.push(node);
       } else if (subtype === "turn_interrupted") {
         pendingAnchor = pendingAnchor ?? node;
         pendingInterruptedNote = node;
@@ -298,6 +341,18 @@ export function ChatCanvas() {
     groupNodesIntoTimeline(battenStore.state.nodes, battenStore.state.streamingTurn),
   );
 
+  createEffect(() => {
+    const thread = activeThread();
+    if (
+      thread &&
+      timelineItems().length === 0 &&
+      !battenStore.isScratchDirectory(thread.workingDirectory) &&
+      !battenStore.state.gitShipStatus
+    ) {
+      void battenStore.refreshGitShipStatus(thread.id);
+    }
+  });
+
   const turnRailEntries = createMemo<TurnRailEntry[]>(() => {
     const items = timelineItems();
     const entries: TurnRailEntry[] = [];
@@ -354,17 +409,38 @@ export function ChatCanvas() {
     ),
   );
 
+  const activeScopeKey = createMemo(() =>
+    buildWidgetScopeKey(
+      battenStore.state.activeThreadId,
+      battenStore.state.activeBranchId,
+    ),
+  );
+
   const activeQuestionPrompt = createMemo<ParsedQuestionPrompt | null>(() => {
     const nativeQuestion = battenStore.state.pendingNativeQuestion;
-    if (nativeQuestion && nativeQuestion.threadId === battenStore.state.activeThreadId) {
+    const activeBranch = battenStore.state.activeBranchId || "main";
+    if (
+      nativeQuestion &&
+      nativeQuestion.threadId === battenStore.state.activeThreadId &&
+      (nativeQuestion.branchId || "main") === activeBranch
+    ) {
+      const normalizedQuestions = normalizePendingNativeQuestion(nativeQuestion);
+      const primaryQuestion = normalizedQuestions[0];
+      if (!primaryQuestion) {
+        return null;
+      }
       return {
         id: `native:${nativeQuestion.questionId}`,
-        question: nativeQuestion.question,
-        multiSelect: nativeQuestion.multiSelect,
-        options: nativeQuestion.options.map((label, index) => ({
-          index: index + 1,
-          label,
-          recommended: false,
+        question: primaryQuestion.question,
+        multiSelect: primaryQuestion.multiSelect,
+        allowFreeText: true,
+        options: primaryQuestion.options,
+        questions: normalizedQuestions.map((questionItem) => ({
+          id: questionItem.id,
+          question: questionItem.question,
+          options: questionItem.options,
+          multiSelect: questionItem.multiSelect,
+          allowFreeText: true,
         })),
       };
     }
@@ -376,7 +452,12 @@ export function ChatCanvas() {
     if (!lastItem || lastItem.kind !== "assistant_group" || !lastItem.assistantNode) {
       return null;
     }
-    if (battenStore.state.dismissedQuestionNodeIds[lastItem.assistantNode.id]) {
+    const scopeSubmitted =
+      battenStore.state.submittedQuestionsByScope[activeScopeKey()] ?? {};
+    if (
+      battenStore.state.dismissedQuestionNodeIds[lastItem.assistantNode.id] ||
+      Boolean(scopeSubmitted[lastItem.assistantNode.id])
+    ) {
       return null;
     }
     const markdown = String(lastItem.assistantNode.payload["text"] ?? "");
@@ -1358,6 +1439,77 @@ export function ChatCanvas() {
           <MarkdownBlock markdown={text} />
         </Show>
 
+        <Show when={item.widgets.length > 0}>
+          <div class="flex flex-col gap-2.5">
+            <For each={item.widgets}>
+              {(widgetEntry) => {
+                const escalatedEntry = () =>
+                  (
+                    battenStore.state.escalatedWidgetsByScope[activeScopeKey()] ?? []
+                  ).find((entry) => entry.widgetId === widgetEntry.widget.widgetId);
+                return (
+                  <ChatWidgetHost
+                    widget={widgetEntry.widget}
+                    mode="inline"
+                    surroundingText={text}
+                    escalated={Boolean(escalatedEntry())}
+                    escalationReasonLabel={escalatedEntry()?.reasonLabel ?? null}
+                    onEscalate={(reason, metrics) => {
+                      const threadId = battenStore.state.activeThreadId;
+                      if (!threadId) {
+                        return;
+                      }
+                      battenStore.escalateWidget(
+                        threadId,
+                        battenStore.state.activeBranchId || "main",
+                        widgetEntry.widget,
+                        reason,
+                        {
+                          openInspector: true,
+                          measuredHeight: metrics?.height,
+                          measuredWidth: metrics?.width,
+                          surroundingText: text,
+                        },
+                      );
+                    }}
+                    onOpenInspector={(widget) =>
+                      battenStore.openWidgetInspector(widget, { surroundingText: text })
+                    }
+                    onActionPrompt={(promptText) => void battenStore.submitPrompt(promptText)}
+                  />
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+
+        {(() => {
+          const groupSubmittedQuestions = createMemo(() => {
+            const scopeSubmitted =
+              battenStore.state.submittedQuestionsByScope[activeScopeKey()] ?? {};
+            const recordsById = new Map<string, SubmittedQuestionRecord>();
+            for (const record of item.submittedQuestions) {
+              const enriched = scopeSubmitted[record.id];
+              recordsById.set(record.id, enriched ?? record);
+            }
+            if (assistant && scopeSubmitted[assistant.id]) {
+              recordsById.set(assistant.id, scopeSubmitted[assistant.id]!);
+            }
+            return Array.from(recordsById.values());
+          });
+          return (
+            <Show when={groupSubmittedQuestions().length > 0}>
+              <div class="flex flex-col gap-2">
+                <For each={groupSubmittedQuestions()}>
+                  {(submittedRecord) => (
+                    <AskingPanel submittedRecord={submittedRecord} />
+                  )}
+                </For>
+              </div>
+            </Show>
+          );
+        })()}
+
         <Show when={isFailed && classifiedError}>
           {(errorInfo) => {
             if (errorInfo().category === "quota") {
@@ -2082,7 +2234,7 @@ export function ChatCanvas() {
         onPointerDown={handlePointerDown}
         class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-14 batten-scroll-contain min-h-0"
       >
-        <div ref={contentWrapperRef} class="w-full max-w-[780px] mx-auto">
+        <div ref={contentWrapperRef} class="w-full max-w-[780px] mx-auto select-text">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0}>
             <div class="py-6 flex flex-col gap-5" aria-busy="true" aria-label="Loading conversation">
               <div class="self-end w-[220px] max-w-[70%] h-9 rounded-plate batten-skeleton-bar" />
@@ -2092,6 +2244,82 @@ export function ChatCanvas() {
                 <div class="h-3 rounded-[4px] batten-skeleton-bar" style={{ width: "76%" }} />
               </div>
             </div>
+          </Show>
+          <Show when={!battenStore.state.threadLoading && timelineItems().length === 0 && activeThread()}>
+            {(thread) => {
+              const isGeneral = () => battenStore.isScratchDirectory(thread().workingDirectory);
+              const displayDir = () => resolveProjectDisplayDirectory(thread().workingDirectory);
+              const repoName = () =>
+                isGeneral() ? "General conversation" : basenameOfPath(displayDir());
+              const branchName = () => battenStore.state.gitShipStatus?.branch ?? null;
+              const workspaceModeLabel = () => {
+                if (isGeneral()) {
+                  return "General";
+                }
+                return thread().workspaceMode === "auto-worktree" ? "Worktree" : "Direct";
+              };
+              const starterPrompts = () =>
+                isGeneral()
+                  ? [
+                      "Brainstorm an architecture",
+                      "Draft a technical plan",
+                      "Debug an error snippet",
+                    ]
+                  : [
+                      "Explain the codebase structure",
+                      "Review uncommitted changes",
+                      "Run checks and fix any failures",
+                      "Find and fix bugs",
+                    ];
+              return (
+                <div
+                  data-empty-thread-context="true"
+                  class="min-h-[240px] py-10 px-4 flex flex-col items-center justify-center gap-4 text-center batten-fade-in"
+                >
+                  <div class="w-full max-w-[560px] rounded-card border border-line bg-surface-2/40 p-5 flex flex-col items-center gap-3">
+                    <div class="flex items-center justify-center gap-2 flex-wrap">
+                      <FolderIcon class="w-4 h-4 text-muted shrink-0" />
+                      <h2 class="text-[16px] font-medium tracking-tight text-fg">
+                        {repoName()}
+                      </h2>
+                      <span class="rounded-chip border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted">
+                        {workspaceModeLabel()}
+                      </span>
+                      <Show when={branchName()}>
+                        {(branch) => (
+                          <span class="inline-flex items-center gap-1 rounded-chip border border-line bg-surface px-2 py-0.5 font-mono text-[11px] text-fg/85">
+                            <GitBranchIcon class="w-3 h-3 text-muted shrink-0" />
+                            <span>{branch()}</span>
+                          </span>
+                        )}
+                      </Show>
+                    </div>
+                    <Show when={!isGeneral() && displayDir()}>
+                      <p class="font-mono text-[11.5px] text-muted break-all max-w-full">
+                        {displayDir()}
+                      </p>
+                    </Show>
+                    <div class="pt-1 flex flex-wrap items-center justify-center gap-2">
+                      <For each={starterPrompts()}>
+                        {(starter) => (
+                          <button
+                            type="button"
+                            title={`Use starter prompt: ${starter}`}
+                            onClick={() => {
+                              battenStore.setState("composerDraft", starter);
+                              queueMicrotask(focusComposerEditor);
+                            }}
+                            class="rounded-pill border border-line bg-surface hover:bg-surface-hover px-3 py-1.5 text-[12px] text-fg transition-colors"
+                          >
+                            {starter}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </div>
+              );
+            }}
           </Show>
           <div
             style={{
@@ -2556,30 +2784,72 @@ export function ChatCanvas() {
           {(prompt) => (
             <AskingPanel
               prompt={prompt()}
-              onSubmit={(formattedAnswer) => {
+              onSubmit={(formattedAnswer, metadata) => {
+                const currentPrompt = prompt();
                 const nativeQuestion = battenStore.state.pendingNativeQuestion;
-                if (nativeQuestion && prompt().id === `native:${nativeQuestion.questionId}`) {
-                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, formattedAnswer);
+                if (nativeQuestion && currentPrompt.id === `native:${nativeQuestion.questionId}`) {
+                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, formattedAnswer, {
+                    selections: metadata?.selections,
+                    questions: metadata?.questions,
+                    summaryChipText: metadata?.summaryChipText,
+                    status: "submitted",
+                  });
                   return;
                 }
-                battenStore.dismissQuestionNode(prompt().id);
+                const threadId = battenStore.state.activeThreadId;
+                const branchId = battenStore.state.activeBranchId || "main";
+                if (threadId) {
+                  const fallbackQuestions = normalizeAskQuestionItems(
+                    (currentPrompt.questions && currentPrompt.questions.length > 0
+                      ? currentPrompt.questions
+                      : [currentPrompt]
+                    ).map((questionItem) => ({
+                      id: questionItem.id,
+                      question: questionItem.question,
+                      options: questionItem.options.map((optionItem) => optionItem.label),
+                      multiSelect: questionItem.multiSelect,
+                    })),
+                  );
+                  battenStore.recordSubmittedQuestion({
+                    id: currentPrompt.id,
+                    threadId,
+                    branchId,
+                    questions: metadata?.questions ?? fallbackQuestions,
+                    selections: metadata?.selections ?? {},
+                    formattedAnswer,
+                    summaryChipText:
+                      metadata?.summaryChipText ??
+                      buildConciseSummaryChipText(formattedAnswer, "submitted"),
+                    status: "submitted",
+                    submittedAt: new Date().toISOString(),
+                  });
+                }
+                battenStore.dismissQuestionNode(currentPrompt.id);
                 void battenStore.submitPrompt(formattedAnswer);
               }}
               onSkip={() => {
+                const currentPrompt = prompt();
                 const nativeQuestion = battenStore.state.pendingNativeQuestion;
-                if (nativeQuestion && prompt().id === `native:${nativeQuestion.questionId}`) {
-                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, "");
+                if (nativeQuestion && currentPrompt.id === `native:${nativeQuestion.questionId}`) {
+                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, "", {
+                    status: "skipped",
+                    summaryChipText: buildConciseSummaryChipText("", "skipped"),
+                  });
                   return;
                 }
-                battenStore.dismissQuestionNode(prompt().id);
+                battenStore.dismissQuestionNode(currentPrompt.id);
               }}
               onDismiss={() => {
+                const currentPrompt = prompt();
                 const nativeQuestion = battenStore.state.pendingNativeQuestion;
-                if (nativeQuestion && prompt().id === `native:${nativeQuestion.questionId}`) {
-                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, "");
+                if (nativeQuestion && currentPrompt.id === `native:${nativeQuestion.questionId}`) {
+                  void battenStore.submitNativeQuestionAnswer(nativeQuestion, "", {
+                    status: "skipped",
+                    summaryChipText: buildConciseSummaryChipText("", "skipped"),
+                  });
                   return;
                 }
-                battenStore.dismissQuestionNode(prompt().id);
+                battenStore.dismissQuestionNode(currentPrompt.id);
               }}
             />
           )}

@@ -51,6 +51,26 @@ export class ApiError extends Error {
   }
 }
 
+export function formatApiErrorMessage(code: string, fallbackMessage?: string): string {
+  const normalized = code.trim();
+  if (normalized === "invalid_token") {
+    return "Invalid daemon token. Check the token printed by batten up in your terminal.";
+  }
+  if (normalized === "invalid_or_expired_pairing_code") {
+    return "Invalid or expired pairing code. Generate a new 8-character code and try again.";
+  }
+  if (normalized === "lan_disabled") {
+    return fallbackMessage || "Remote pairing is disabled. Start the daemon with batten up --lan to enable it.";
+  }
+  if (normalized === "origin_not_allowed") {
+    return "This browser origin is not allowed by the daemon. Open the workspace from the URL printed by batten up.";
+  }
+  if (normalized === "invalid_json" || normalized.startsWith("invalid_json:")) {
+    return "Malformed request data. Please check your input and try again.";
+  }
+  return fallbackMessage || normalized;
+}
+
 async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("content-type")) {
@@ -75,7 +95,15 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
       parsed && typeof parsed === "object" && "error" in parsed
         ? String((parsed as { error: unknown }).error)
         : `http_${response.status}`;
-    throw new ApiError(response.status, errorCode);
+    const serverMessage =
+      parsed && typeof parsed === "object" && "message" in parsed && typeof (parsed as { message: unknown }).message === "string"
+        ? (parsed as { message: string }).message
+        : undefined;
+    throw new ApiError(
+      response.status,
+      errorCode,
+      formatApiErrorMessage(errorCode, serverMessage),
+    );
   }
   return parsed as T;
 }
@@ -84,6 +112,7 @@ export interface NetworkStatusResponse {
   bindHost: string;
   port: number;
   lanEnabled: boolean;
+  lanLockedByCli?: boolean;
   urls: string[];
 }
 
@@ -104,6 +133,18 @@ export interface ProjectHooksStatusResponse {
 
 export function fetchNetworkStatus(): Promise<NetworkStatusResponse> {
   return requestJson<NetworkStatusResponse>("/api/network/status");
+}
+
+export function setRemoteAccessEnabled(
+  enabled: boolean,
+): Promise<NetworkStatusResponse & { settings?: AppSettings }> {
+  return requestJson<NetworkStatusResponse & { settings?: AppSettings }>(
+    "/api/network/remote-access",
+    {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    },
+  );
 }
 
 export function createPairingCode(): Promise<PairingCodeResponse> {
@@ -405,6 +446,27 @@ export function deleteMcpServer(
   return requestJson(`/api/mcp/servers/${encodeURIComponent(serverName)}`, {
     method: "DELETE",
   });
+}
+
+export interface McpUiResourceResponse {
+  uri: string;
+  mimeType: string;
+  html: string;
+  cspMeta?: {
+    connectDomains?: string[];
+    resourceDomains?: string[];
+  };
+}
+
+export function fetchMcpUiResource(
+  serverName: string,
+  resourceUri: string,
+): Promise<McpUiResourceResponse> {
+  const params = new URLSearchParams({
+    server: serverName,
+    uri: resourceUri,
+  });
+  return requestJson<McpUiResourceResponse>(`/api/mcp/ui-resource?${params.toString()}`);
 }
 
 export function reloadMcpServers(input?: {
@@ -733,6 +795,41 @@ export function revokeAlwaysAllowRule(key?: string): Promise<{
   return requestJson("/api/permissions/always-allow", {
     method: "DELETE",
     body: JSON.stringify(key ? { key } : {}),
+  });
+}
+
+export function addAlwaysAllowRule(key: string): Promise<{
+  ok: boolean;
+  key: string;
+  alwaysAllowRules: PermissionRulesReport["alwaysAllowRules"];
+}> {
+  return requestJson("/api/permissions/always-allow", {
+    method: "POST",
+    body: JSON.stringify({ key }),
+  });
+}
+
+export function updateAlwaysAllowRule(
+  oldKey: string,
+  newKey: string,
+): Promise<{
+  ok: boolean;
+  key: string;
+  alwaysAllowRules: PermissionRulesReport["alwaysAllowRules"];
+}> {
+  return requestJson("/api/permissions/always-allow", {
+    method: "PATCH",
+    body: JSON.stringify({ oldKey, newKey }),
+  });
+}
+
+export function compactStorage(): Promise<{
+  ok: boolean;
+  databaseBytesBefore: number;
+  databaseBytesAfter: number;
+}> {
+  return requestJson("/api/storage/compact", {
+    method: "POST",
   });
 }
 

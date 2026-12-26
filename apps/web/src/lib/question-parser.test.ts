@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { formatQuestionAnswer, parseAssistantQuestion } from "./question-parser";
+import { WIDGET_MAX_QUESTIONS } from "@batten/protocol";
+import {
+  formatQuestionAnswer,
+  formatQuestionBatchAnswer,
+  parseAssistantQuestion,
+  parseAssistantQuestionBatch,
+} from "./question-parser";
 
 describe("question-parser", () => {
   test("parses Vietnamese multiple-choice question with (Recommended) option", () => {
@@ -15,6 +21,7 @@ describe("question-parser", () => {
     expect(parsed).not.toBeNull();
     expect(parsed?.id).toBe("node-1");
     expect(parsed?.multiSelect).toBe(false);
+    expect(parsed?.allowFreeText).toBe(true);
     expect(parsed?.options).toEqual([
       {
         index: 1,
@@ -44,6 +51,7 @@ describe("question-parser", () => {
 
     const parsed = parseAssistantQuestion("node-2", markdown);
     expect(parsed?.multiSelect).toBe(true);
+    expect(parsed?.allowFreeText).toBe(true);
     expect(parsed?.options.map((option) => option.label)).toEqual([
       "Desktop app",
       "CLI runner",
@@ -69,7 +77,43 @@ describe("question-parser", () => {
     expect(parseAssistantQuestion("node-4", codeOnly)).toBeNull();
   });
 
-  test("formats single, noted, Other, and multi-select answers cleanly", () => {
+  test("parses multi-question batches and caps at WIDGET_MAX_QUESTIONS (4)", () => {
+    const fiveQuestionsMarkdown = [
+      "1. Which storage engine should we use?",
+      "A) SQLite",
+      "B) Postgres",
+      "",
+      "2. Which runtime target do you prefer?",
+      "1. Bun",
+      "2. Node",
+      "",
+      "3. Which cache layer should we enable? (select all that apply)",
+      "A) Memory",
+      "B) Disk",
+      "",
+      "4. Which deploy mode works best?",
+      "1. Single binary",
+      "2. Container",
+      "",
+      "5. Which region should be primary?",
+      "A) US East",
+      "B) EU West",
+    ].join("\n");
+
+    const batch = parseAssistantQuestionBatch("node-batch", fiveQuestionsMarkdown);
+    expect(batch).toHaveLength(WIDGET_MAX_QUESTIONS);
+    expect(batch.every((item) => item.allowFreeText === true)).toBe(true);
+    expect(batch[0]?.id).toBe("node-batch#q1");
+    expect(batch[0]?.question).toBe("Which storage engine should we use?");
+    expect(batch[2]?.multiSelect).toBe(true);
+    expect(batch[3]?.question).toBe("Which deploy mode works best?");
+
+    const backwardCompatible = parseAssistantQuestion("node-batch", fiveQuestionsMarkdown);
+    expect(backwardCompatible?.id).toBe("node-batch");
+    expect(backwardCompatible?.questions).toHaveLength(WIDGET_MAX_QUESTIONS);
+  });
+
+  test("formats single, noted, Other, multi-select, and batch answers cleanly", () => {
     const prompt = parseAssistantQuestion(
       "node-5",
       "Which option do you prefer?\n1. (Recommended) Fast path\n2. Careful path",
@@ -114,6 +158,38 @@ describe("question-parser", () => {
       ),
     ).toBe(
       "Selected:\n- Option 1: Fast path\n- Option 2: Careful path (Note: add logs)\n- Other: skip cache",
+    );
+
+    const batchPrompts = parseAssistantQuestionBatch(
+      "node-6",
+      [
+        "Which storage engine should we use?",
+        "1. SQLite",
+        "2. Postgres",
+        "",
+        "Which runtime target do you prefer?",
+        "A) Bun",
+        "B) Node",
+      ].join("\n"),
+    );
+
+    expect(
+      formatQuestionBatchAnswer(batchPrompts, {
+        [batchPrompts[0]!.id]: {
+          selectedIndices: [1],
+          notesByIndex: {},
+          otherSelected: false,
+          otherText: "",
+        },
+        [batchPrompts[1]!.id]: {
+          selectedIndices: [],
+          notesByIndex: {},
+          otherSelected: true,
+          otherText: "Deno",
+        },
+      }),
+    ).toBe(
+      "Q1 (Which storage engine should we use?): Selected option 1: SQLite\n\nQ2 (Which runtime target do you prefer?): Deno",
     );
   });
 });

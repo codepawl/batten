@@ -1,3 +1,4 @@
+import { DEFAULT_KEYBINDINGS } from "@batten/protocol";
 import { describe, expect, test } from "bun:test";
 import {
   captureKeyboardEvent,
@@ -5,6 +6,7 @@ import {
   matchesKeyboardEvent,
   normalizeShortcutCombo,
   resolveShortcut,
+  SHORTCUT_DEFINITIONS,
 } from "./shortcuts";
 
 describe("shortcuts helpers", () => {
@@ -22,6 +24,14 @@ describe("shortcuts helpers", () => {
     expect(resolveShortcut("commandPalette", { commandPalette: "mod+shift+p" })).toBe(
       "Mod+Shift+P",
     );
+    expect(resolveShortcut("newThread", {})).toBe(
+      normalizeShortcutCombo(DEFAULT_KEYBINDINGS.newThread),
+    );
+    expect(resolveShortcut("newThread", { newThread: "alt+shift+n" })).toBe(
+      "Alt+Shift+N",
+    );
+    const newThreadDef = SHORTCUT_DEFINITIONS.find((entry) => entry.id === "newThread");
+    expect(newThreadDef?.defaultCombo).toBe(DEFAULT_KEYBINDINGS.newThread);
   });
 
   test("captures valid shortcuts, ignores bare modifiers, cancels on Escape", () => {

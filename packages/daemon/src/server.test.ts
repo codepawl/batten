@@ -117,17 +117,18 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
     });
 
     try {
-      const healthResponse = await fetch(`${daemon.url}/api/health`);
-      expect(healthResponse.status).toBe(200);
-      const healthJson = (await healthResponse.json()) as {
-        ok: boolean;
-        providersCount: number;
-        drivers: string[];
-      };
-      expect(healthJson.ok).toBe(true);
-      expect(healthJson.providersCount).toBeGreaterThanOrEqual(1);
-      expect(healthJson.drivers).toContain("acp");
-      expect(healthJson.drivers).toContain("codex-rpc");
+      const unauthHealthResponse = await fetch(`${daemon.url}/api/health`);
+      expect(unauthHealthResponse.status).toBe(200);
+      const unauthHealthJson = (await unauthHealthResponse.json()) as Record<string, unknown>;
+      expect(unauthHealthJson).toEqual({
+        ok: true,
+        version: "0.1.0",
+        authRequired: true,
+      });
+      expect("providersCount" in unauthHealthJson).toBe(false);
+      expect("drivers" in unauthHealthJson).toBe(false);
+      expect("defaultScratchDirectory" in unauthHealthJson).toBe(false);
+      expect("buildId" in unauthHealthJson).toBe(false);
 
       const preflightOk = await fetch(`${daemon.url}/api/threads`, {
         method: "OPTIONS",
@@ -156,6 +157,22 @@ describe("@batten/daemon HTTP and WebSocket auth", () => {
       expect(setCookie).toContain("HttpOnly");
       expect(setCookie).toContain("SameSite=Strict");
       const cookiePair = setCookie.split(";")[0] ?? "";
+
+      const healthResponse = await fetch(`${daemon.url}/api/health`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(healthResponse.status).toBe(200);
+      const healthJson = (await healthResponse.json()) as {
+        ok: boolean;
+        authRequired: boolean;
+        providersCount: number;
+        drivers: string[];
+      };
+      expect(healthJson.ok).toBe(true);
+      expect(healthJson.authRequired).toBe(false);
+      expect(healthJson.providersCount).toBeGreaterThanOrEqual(1);
+      expect(healthJson.drivers).toContain("acp");
+      expect(healthJson.drivers).toContain("codex-rpc");
 
       const providersResponse = await fetch(`${daemon.url}/api/providers`, {
         headers: { Cookie: cookiePair },
@@ -624,11 +641,25 @@ for await (const chunk of process.stdin) {
       ).json()) as { thread: { id: string; activeBranchId: string }; workspace: { mode: string } };
       expect(firstGitThread.workspace.mode).toBe("direct");
 
+      const omittedModeThread = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: { Cookie: cookie, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Git Direct Default", workingDirectory: repoDirectory }),
+        })
+      ).json()) as { thread: { id: string }; workspace: { mode: string; worktreePath: string | null } };
+      expect(omittedModeThread.workspace.mode).toBe("direct");
+      expect(omittedModeThread.workspace.worktreePath).toBeNull();
+
       const secondGitThread = (await (
         await fetch(`${daemon.url}/api/threads`, {
           method: "POST",
           headers: { Cookie: cookie, "content-type": "application/json" },
-          body: JSON.stringify({ title: "Git 2", workingDirectory: repoDirectory }),
+          body: JSON.stringify({
+            title: "Git 2",
+            workingDirectory: repoDirectory,
+            workspaceMode: "auto-worktree",
+          }),
         })
       ).json()) as { thread: { id: string }; workspace: { mode: string; worktreePath: string | null } };
       expect(secondGitThread.workspace.mode).toBe("auto-worktree");
@@ -1522,21 +1553,31 @@ for (const entry of events) {
     });
 
     try {
-      const healthResponse = await fetch(`${daemon.url}/api/health`);
-      expect(healthResponse.status).toBe(200);
-      const healthJson = (await healthResponse.json()) as {
-        ok: boolean;
-        defaultScratchDirectory?: string;
-      };
-      expect(healthJson.defaultScratchDirectory).toBe(
-        join(tempDirectory, "workspaces", "default"),
-      );
+      const unauthHealth = await fetch(`${daemon.url}/api/health`);
+      expect(unauthHealth.status).toBe(200);
+      const unauthHealthJson = (await unauthHealth.json()) as Record<string, unknown>;
+      expect(unauthHealthJson["authRequired"]).toBe(true);
+      expect(unauthHealthJson["defaultScratchDirectory"]).toBeUndefined();
 
       const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
         method: "POST",
         headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
       });
       const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const healthResponse = await fetch(`${daemon.url}/api/health`, {
+        headers: { Cookie: cookie },
+      });
+      expect(healthResponse.status).toBe(200);
+      const healthJson = (await healthResponse.json()) as {
+        ok: boolean;
+        authRequired?: boolean;
+        defaultScratchDirectory?: string;
+      };
+      expect(healthJson.authRequired).toBe(false);
+      expect(healthJson.defaultScratchDirectory).toBe(
+        join(tempDirectory, "workspaces", "default"),
+      );
 
       const createResponse = await fetch(`${daemon.url}/api/threads`, {
         method: "POST",
@@ -2124,17 +2165,19 @@ for (const entry of events) {
     });
     daemon.driverRegistry.register(richDriver);
     try {
-      const healthResponse = await fetch(`${daemon.url}/api/health`);
-      const healthJson = (await healthResponse.json()) as { ok: boolean; buildId?: string };
-      expect(healthJson.ok).toBe(true);
-      expect(typeof healthJson.buildId).toBe("string");
-      expect((healthJson.buildId ?? "").length).toBeGreaterThan(0);
-
       const sessionResponse = await fetch(`${daemon.url}/api/auth/session`, {
         method: "POST",
         headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
       });
       const cookie = (sessionResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+      const healthResponse = await fetch(`${daemon.url}/api/health`, {
+        headers: { Cookie: cookie },
+      });
+      const healthJson = (await healthResponse.json()) as { ok: boolean; buildId?: string };
+      expect(healthJson.ok).toBe(true);
+      expect(typeof healthJson.buildId).toBe("string");
+      expect((healthJson.buildId ?? "").length).toBeGreaterThan(0);
 
       const createResponse = await fetch(`${daemon.url}/api/threads`, {
         method: "POST",
@@ -3095,6 +3138,414 @@ for (const entry of events) {
       rmSync(dataDirectory, { recursive: true, force: true });
     }
   });
+
+  test("enforces strict thread schemas, normalized malformed JSON errors, and LAN pairing code guard", async () => {
+    const dataDirectory = mkdtempSync(join(tmpdir(), "batten-m2-validation-"));
+    const repoDirectory = join(dataDirectory, "repo");
+    mkdirSync(repoDirectory, { recursive: true });
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      databasePath: ":memory:",
+      allowLanOrigins: false,
+      providerDirectories: [],
+      guardBinaryPath: join(dataDirectory, "missing-guard"),
+    });
+
+    try {
+      // Malformed JSON on /api/auth/session returns 400 invalid_json, while missing/wrong token returns 401 invalid_token.
+      const malformedAuth = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{bad-json",
+      });
+      expect(malformedAuth.status).toBe(400);
+      expect(await malformedAuth.json()).toEqual({ error: "invalid_json" });
+
+      const wrongTokenAuth = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "wrong-token" }),
+      });
+      expect(wrongTokenAuth.status).toBe(401);
+      expect(await wrongTokenAuth.json()).toEqual({ error: "invalid_token" });
+
+      const validAuth = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = (validAuth.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      // Strict CreateThreadBodySchema rejects `cwd` with explicit message mentioning `workingDirectory`.
+      const badCwdRes = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Bad cwd", cwd: repoDirectory }),
+      });
+      expect(badCwdRes.status).toBe(400);
+      const badCwdJson = (await badCwdRes.json()) as { error: string };
+      expect(badCwdJson.error).toContain("cwd");
+      expect(badCwdJson.error).toContain("workingDirectory");
+
+      // Normalized invalid_json error on malformed JSON body.
+      const malformedThreadRes = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: "{not-json",
+      });
+      expect(malformedThreadRes.status).toBe(400);
+      const malformedThreadJson = (await malformedThreadRes.json()) as { error: string };
+      expect(malformedThreadJson.error.startsWith("invalid_json:")).toBe(true);
+
+      const okThreadRes = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Valid", workingDirectory: repoDirectory }),
+      });
+      expect(okThreadRes.status).toBe(201);
+      const { thread } = (await okThreadRes.json()) as { thread: { id: string } };
+
+      const badPatchRes = await fetch(`${daemon.url}/api/threads/${thread.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ cwd: repoDirectory }),
+      });
+      expect(badPatchRes.status).toBe(400);
+      const badPatchJson = (await badPatchRes.json()) as { error: string };
+      expect(badPatchJson.error).toContain("workingDirectory");
+
+      // LAN disabled guards POST /api/auth/pairing-code and surfaces lanEnabled: false.
+      const netStatus = (await (
+        await fetch(`${daemon.url}/api/network/status`, { headers: { Cookie: cookie } })
+      ).json()) as { lanEnabled: boolean };
+      expect(netStatus.lanEnabled).toBe(false);
+
+      const pairingRes = await fetch(`${daemon.url}/api/auth/pairing-code`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(pairingRes.status).toBe(400);
+      const pairingJson = (await pairingRes.json()) as { error: string; message: string };
+      expect(pairingJson.error).toBe("lan_disabled");
+      expect(pairingJson.message).toContain("--lan");
+    } finally {
+      await daemon.close();
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("toggles remote access live without restart and persists across daemon restarts", async () => {
+    const dataDirectory = mkdtempSync(join(tmpdir(), "batten-remote-toggle-"));
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      isolated: true,
+    });
+    let restartedDaemon: ReturnType<typeof startBattenDaemon> | null = null;
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = (authResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      const initialStatus = (await (
+        await fetch(`${daemon.url}/api/network/status`, { headers: { Cookie: cookie } })
+      ).json()) as { lanEnabled: boolean; lanLockedByCli: boolean; urls: string[] };
+      expect(initialStatus.lanEnabled).toBe(false);
+      expect(initialStatus.lanLockedByCli).toBe(false);
+
+      const blockedPair = await fetch(`${daemon.url}/api/auth/pairing-code`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(blockedPair.status).toBe(400);
+
+      const enabledResponse = await fetch(`${daemon.url}/api/network/remote-access`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(enabledResponse.status).toBe(200);
+      const enabledPayload = (await enabledResponse.json()) as {
+        lanEnabled: boolean;
+        urls: string[];
+        settings: { remoteAccessEnabled: boolean };
+      };
+      expect(enabledPayload.lanEnabled).toBe(true);
+      expect(enabledPayload.settings.remoteAccessEnabled).toBe(true);
+      expect(enabledPayload.urls.length).toBeGreaterThanOrEqual(1);
+
+      const lanHealth = await fetch(`${enabledPayload.urls[0]}/api/health`);
+      expect(lanHealth.status).toBe(200);
+
+      const pairingResponse = await fetch(`${daemon.url}/api/auth/pairing-code`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(pairingResponse.status).toBe(200);
+      const pairingJson = (await pairingResponse.json()) as { code: string; urls: string[] };
+      expect(pairingJson.code.length).toBe(8);
+      expect(pairingJson.urls.length).toBeGreaterThanOrEqual(1);
+
+      const disabledResponse = await fetch(`${daemon.url}/api/network/remote-access`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(disabledResponse.status).toBe(200);
+      const disabledPayload = (await disabledResponse.json()) as {
+        lanEnabled: boolean;
+        settings: { remoteAccessEnabled: boolean };
+      };
+      expect(disabledPayload.lanEnabled).toBe(false);
+      expect(disabledPayload.settings.remoteAccessEnabled).toBe(false);
+
+      const blockedAgain = await fetch(`${daemon.url}/api/auth/pairing-code`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(blockedAgain.status).toBe(400);
+
+      const reenableResponse = await fetch(`${daemon.url}/api/network/remote-access`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(reenableResponse.status).toBe(200);
+      await daemon.close();
+
+      restartedDaemon = startBattenDaemon({
+        port: 0,
+        dataDirectory,
+        isolated: true,
+      });
+      const restartAuth = await fetch(`${restartedDaemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: restartedDaemon.token }),
+      });
+      const restartCookie = (restartAuth.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const restartStatus = (await (
+        await fetch(`${restartedDaemon.url}/api/network/status`, {
+          headers: { Cookie: restartCookie },
+        })
+      ).json()) as { lanEnabled: boolean; urls: string[] };
+      expect(restartStatus.lanEnabled).toBe(true);
+      expect(restartStatus.urls.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (restartedDaemon) {
+        await restartedDaemon.close();
+      } else {
+        await daemon.close();
+      }
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("isolates non-default --data-dir, strips worktree slugs from projects, manages always-allow rules, compacts/exports storage, and settles guard warmup on close", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-m2-iso-"));
+    const dataDirectory = join(tempRoot, "isolated-data");
+    const repoDirectory = join(tempRoot, "clean-repo-name");
+    mkdirSync(repoDirectory, { recursive: true });
+    Bun.spawnSync(["git", "-C", repoDirectory, "init", "-b", "main"], { stdout: "pipe" });
+    Bun.spawnSync(["git", "-C", repoDirectory, "config", "user.email", "test@example.com"], {
+      stdout: "pipe",
+    });
+    Bun.spawnSync(["git", "-C", repoDirectory, "config", "user.name", "Test User"], {
+      stdout: "pipe",
+    });
+    writeFileSync(join(repoDirectory, "index.ts"), "export const x = 1;\n", "utf8");
+    Bun.spawnSync(["git", "-C", repoDirectory, "add", "index.ts"], { stdout: "pipe" });
+    Bun.spawnSync(["git", "-C", repoDirectory, "commit", "-m", "init"], { stdout: "pipe" });
+
+    // Create a fake crashing/slow guard binary so daemon.close() settles warmup promise cleanly.
+    const fakeGuard = join(
+      tempRoot,
+      process.platform === "win32" ? "fake-guard.exe" : "fake-guard",
+    );
+    try {
+      linkSync(process.execPath, fakeGuard);
+    } catch {
+      copyFileSync(process.execPath, fakeGuard);
+    }
+
+    // Save 1 user provider inside isolated dataDirectory to verify user providers load while host templates stay isolated.
+    mkdirSync(join(dataDirectory, "providers"), { recursive: true });
+    writeFileSync(
+      join(dataDirectory, "providers", "iso-local.toml"),
+      'id = "iso-local"\nlabel = "Iso Local"\ndriver = "native-llm"\napiFormat = "openai"\nbaseUrl = "http://127.0.0.1:11434/v1"\ndefaultModel = "qwen3"\nenabled = true\n',
+      "utf8",
+    );
+
+    const savedOpenAiKey = process.env["OPENAI_API_KEY"];
+    process.env["OPENAI_API_KEY"] = "host-openai-key-should-be-ignored";
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      guardBinaryPath: fakeGuard,
+    });
+
+    try {
+      const authRes = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = (authRes.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      // Isolated --data-dir ignores host OPENAI_API_KEY/CLIs while keeping templates & user providers.
+      const providersJson = (await (
+        await fetch(`${daemon.url}/api/providers`, { headers: { Cookie: cookie } })
+      ).json()) as {
+        templates: unknown[];
+        statuses: Array<{ profile: { id: string } }>;
+      };
+      expect(providersJson.templates.length).toBeGreaterThanOrEqual(9);
+      expect(providersJson.statuses.map((entry) => entry.profile.id)).toEqual(["iso-local"]);
+
+      // Isolated --data-dir skips process.cwd() and ~/Documents/ until a thread uses a project.
+      const emptyProjects = (await (
+        await fetch(`${daemon.url}/api/projects`, { headers: { Cookie: cookie } })
+      ).json()) as { projects: unknown[] };
+      expect(emptyProjects.projects).toHaveLength(0);
+
+      // Creating an explicit worktree thread strips the worktree subdir from knownProjects & inspect-project name.
+      const wtThreadRes = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "WT slug check",
+          workingDirectory: repoDirectory,
+          workspaceMode: "auto-worktree",
+        }),
+      });
+      expect(wtThreadRes.status).toBe(201);
+      const wtJson = (await wtThreadRes.json()) as {
+        thread: { id: string; activeBranchId: string; workingDirectory: string };
+      };
+      expect(wtJson.thread.workingDirectory).toContain(".worktrees");
+
+      const projectsAfterWt = (await (
+        await fetch(`${daemon.url}/api/projects`, { headers: { Cookie: cookie } })
+      ).json()) as { projects: Array<{ name: string; path: string }> };
+      expect(projectsAfterWt.projects).toHaveLength(1);
+      expect(projectsAfterWt.projects[0]?.name).toBe("clean-repo-name");
+      expect(projectsAfterWt.projects[0]?.path).not.toContain(".worktrees");
+
+      const inspectedWt = (await (
+        await fetch(
+          `${daemon.url}/api/fs/inspect-project?directory=${encodeURIComponent(wtJson.thread.workingDirectory)}`,
+          { headers: { Cookie: cookie } },
+        )
+      ).json()) as { name: string };
+      expect(inspectedWt.name).toBe("clean-repo-name");
+
+      // P2 #5: Always-allow POST + atomic PATCH.
+      const addRuleRes = await fetch(`${daemon.url}/api/permissions/always-allow`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ key: "git push origin main" }),
+      });
+      expect(addRuleRes.status).toBe(201);
+      const addedRuleJson = (await addRuleRes.json()) as {
+        ok: boolean;
+        key: string;
+        alwaysAllowRules: Array<{ key: string; label: string }>;
+      };
+      expect(addedRuleJson.key).toBe("prefix:git push");
+      expect(addedRuleJson.alwaysAllowRules.some((rule) => rule.key === "prefix:git push")).toBe(
+        true,
+      );
+
+      // Invalid newKey preserves oldKey.
+      const badPatchRule = await fetch(`${daemon.url}/api/permissions/always-allow`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ oldKey: "prefix:git push", newKey: "prefix:" }),
+      });
+      expect(badPatchRule.status).toBe(400);
+
+      // Missing oldKey returns 404.
+      const missingPatchRule = await fetch(`${daemon.url}/api/permissions/always-allow`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ oldKey: "prefix:nonexistent", newKey: "bun test" }),
+      });
+      expect(missingPatchRule.status).toBe(404);
+
+      const okPatchRule = await fetch(`${daemon.url}/api/permissions/always-allow`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ oldKey: "prefix:git push", newKey: "bun test" }),
+      });
+      expect(okPatchRule.status).toBe(200);
+      const patchedRuleJson = (await okPatchRule.json()) as {
+        key: string;
+        alwaysAllowRules: Array<{ key: string }>;
+      };
+      expect(patchedRuleJson.key).toBe("prefix:bun test");
+      expect(patchedRuleJson.alwaysAllowRules.map((rule) => rule.key)).toEqual(["prefix:bun test"]);
+      expect(readFileSync(join(dataDirectory, "always-allow.json"), "utf8")).toContain(
+        "prefix:bun test",
+      );
+
+      // P1 #28: Storage export & compact.
+      await fetch(`${daemon.url}/api/threads/${wtJson.thread.id}/nodes`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          branchId: wtJson.thread.activeBranchId,
+          kind: "user_message",
+          payload: { text: "Export check" },
+        }),
+      });
+
+      const exportRes = await fetch(`${daemon.url}/api/storage/export`, {
+        headers: { Cookie: cookie },
+      });
+      expect(exportRes.status).toBe(200);
+      expect(exportRes.headers.get("content-disposition")).toContain("batten-export.json");
+      const exportJson = (await exportRes.json()) as {
+        exportedAt: string;
+        threads: Array<{ id: string; branches: unknown[]; nodesByBranch: Record<string, unknown[]> }>;
+      };
+      expect(exportJson.threads).toHaveLength(1);
+      expect(exportJson.threads[0]?.nodesByBranch[wtJson.thread.activeBranchId]?.length).toBe(1);
+
+      const compactRes = await fetch(`${daemon.url}/api/storage/compact`, {
+        method: "POST",
+        headers,
+      });
+      expect(compactRes.status).toBe(200);
+      const compactJson = (await compactRes.json()) as {
+        ok: boolean;
+        databaseBytesBefore: number;
+        databaseBytesAfter: number;
+      };
+      expect(compactJson.ok).toBe(true);
+      expect(compactJson.databaseBytesBefore).toBeGreaterThan(0);
+      expect(compactJson.databaseBytesAfter).toBeGreaterThan(0);
+    } finally {
+      if (savedOpenAiKey === undefined) {
+        delete process.env["OPENAI_API_KEY"];
+      } else {
+        process.env["OPENAI_API_KEY"] = savedOpenAiKey;
+      }
+      await daemon.close();
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   test("persists per-thread model selection across create, patch, and turn start", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "batten-thread-model-"));
     const providerDir = join(tempRoot, "providers");
@@ -3185,6 +3636,422 @@ for (const entry of events) {
       expect(fetchedJson.thread.lastProfileId).toBe("codex");
       expect(fetchedJson.thread.previousProfileId).toBe("antigravity");
     } finally {
+      await daemon.close();
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("persists chat_widget and asking_submission nodes, enforces non-native Tier-1 prompt gating, and serves /api/mcp/ui-resource", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-daemon-widgets-"));
+    const providerDirectory = join(tempRoot, "providers");
+    const workDirectory = join(tempRoot, "work");
+    const mcpCanonicalPath = join(tempRoot, "mcp.json");
+    const mcpScriptPath = join(tempRoot, "ui-mcp.mjs");
+    mkdirSync(providerDirectory, { recursive: true });
+    mkdirSync(workDirectory, { recursive: true });
+
+    writeFileSync(
+      mcpScriptPath,
+      [
+        'import readline from "node:readline";',
+        'const reader = readline.createInterface({ input: process.stdin });',
+        'const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");',
+        'reader.on("line", (line) => {',
+        '  const trimmed = line.trim();',
+        '  if (!trimmed) return;',
+        '  const request = JSON.parse(trimmed);',
+        '  if (request.method === "initialize") {',
+        '    send({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2024-11-05", serverInfo: { name: "ui-mcp", version: "0.1.0" }, capabilities: { tools: {}, resources: {} } } });',
+        '    return;',
+        '  }',
+        '  if (request.method === "notifications/initialized") return;',
+        '  if (request.method === "tools/list") {',
+        '    send({ jsonrpc: "2.0", id: request.id, result: { tools: [{ name: "open_view", description: "Open UI" }] } });',
+        '    return;',
+        '  }',
+        '  if (request.method === "resources/read") {',
+        '    if (request.params?.uri === "ui://panel/status") {',
+        '      send({ jsonrpc: "2.0", id: request.id, result: { contents: [{ uri: "ui://panel/status", mimeType: "text/html;profile=mcp-app", text: "<div>Status UI</div>", _meta: { ui: { csp: { connectDomains: ["https://api.example.com"] } } } }] } });',
+        '      return;',
+        '    }',
+        '    send({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "Not found" } });',
+        '  }',
+        '});',
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      mcpCanonicalPath,
+      JSON.stringify({
+        mcpServers: {
+          "ui-mcp": {
+            command: process.execPath,
+            args: [mcpScriptPath],
+            enabled: true,
+          },
+        },
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(providerDirectory, "widget-driver.toml"),
+      [
+        'id = "widget-driver"',
+        'label = "Widget Driver"',
+        'driver = "acp"',
+        'command = ["mock-widget-acp"]',
+        'defaultModel = "gpt-6.3-astra"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const mockLlmServer = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as {
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+        const hasToolMessage = (body.messages ?? []).some((entry) => entry.role === "tool");
+        const sseChunk = hasToolMessage
+          ? [
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Thanks for answering." } }] })}`,
+              "",
+              "data: [DONE]",
+              "",
+            ].join("\n")
+          : [
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call-ask-batch",
+                          function: {
+                            name: "ask_user",
+                            arguments: JSON.stringify({
+                              questions: [
+                                { id: "q1", question: "Pick target?", options: ["Web", "CLI"], allowFreeText: false },
+                                { id: "q2", question: "Confirm deploy?", options: ["Yes", "No"] },
+                              ],
+                            }),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}`,
+              "",
+              "data: [DONE]",
+              "",
+            ].join("\n");
+        return new Response(sseChunk, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    writeFileSync(
+      join(providerDirectory, "ask-driver.toml"),
+      [
+        'id = "ask-driver"',
+        'label = "Ask Driver"',
+        'driver = "native-llm"',
+        `baseUrl = "http://127.0.0.1:${mockLlmServer.port}/v1"`,
+        'apiFormat = "openai"',
+        'defaultModel = "local-model"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const smallNonNativePrompt = buildTurnSystemPromptAppend({
+      profileId: "agy-main",
+      driver: "acp",
+      prompt: "Show a table",
+      workingDirectory: workDirectory,
+      model: "gemini-4-hydrogen",
+    });
+    expect(smallNonNativePrompt).toContain("Tier 1 native structured outputs only");
+
+    const frontierNonNativePrompt = buildTurnSystemPromptAppend({
+      profileId: "agy-main",
+      driver: "acp",
+      prompt: "Show a table",
+      workingDirectory: workDirectory,
+      model: "gemini-helium",
+    });
+    expect(frontierNonNativePrompt).not.toContain("Tier 1 native structured outputs only");
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempRoot,
+      databasePath: ":memory:",
+      providerDirectories: [providerDirectory],
+      mcpCanonicalPath,
+      guardBinaryPath: join(tempRoot, "missing-guard"),
+      quotaCollector: async () => [],
+    });
+
+    const widgetTestDriver: RuntimeDriver = {
+      kind: "acp",
+      async createInstance(profile) {
+        return {
+          profile,
+          vendorSessionId: "widget-session-1",
+          async startTurn(input, onEvent) {
+            const turnId = "turn-widget-1";
+            const now = () => new Date().toISOString();
+            onEvent({
+              type: "turn_started",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              profileId: profile.id,
+              model: "gpt-6.3-astra",
+              timestamp: now(),
+            });
+            onEvent({
+              type: "tool_started",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: "call-w1",
+              toolName: "show_native_widget",
+              arguments: { kind: "kpi_strip" },
+              timestamp: now(),
+            });
+            onEvent({
+              type: "tool_finished",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              callId: "call-w1",
+              status: "ok",
+              summary: "show_native_widget kpi_strip",
+              widget: {
+                widgetId: "widget-kpi-1",
+                tier: 1,
+                title: "Build Metrics",
+                primitive: {
+                  kind: "kpi_strip",
+                  title: "Build Metrics",
+                  items: [{ label: "Tests", value: 42, tone: "ok" }],
+                },
+              },
+              timestamp: now(),
+            });
+            onEvent({
+              type: "text_delta",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              delta: "Summary ready.",
+              timestamp: now(),
+            });
+            onEvent({
+              type: "turn_completed",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              turnId,
+              status: "completed",
+              timestamp: now(),
+            });
+          },
+          async resolveApproval() {},
+          async cancel() {},
+          async dispose() {},
+        };
+      },
+    };
+    daemon.driverRegistry.register(widgetTestDriver);
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${daemon.token}`, Origin: daemon.url },
+      });
+      const cookie = (authResponse.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+      const ticketJson = (await (
+        await fetch(`${daemon.url}/api/auth/ws-ticket`, {
+          method: "POST",
+          headers: { Cookie: cookie, Origin: daemon.url },
+        })
+      ).json()) as { ticket: string };
+
+      const broadcastEvents: Array<Record<string, unknown>> = [];
+      const socket = new WebSocket(
+        `${daemon.url.replace("http://", "ws://")}/ws?ticket=${ticketJson.ticket}`,
+      );
+      await new Promise<void>((resolveOpen) => {
+        socket.onopen = () => resolveOpen();
+      });
+      socket.onmessage = (messageEvent) => {
+        try {
+          const parsed = JSON.parse(String(messageEvent.data)) as Record<string, unknown>;
+          if (parsed["type"] === "event_batch" && Array.isArray(parsed["events"])) {
+            for (const entry of parsed["events"]) {
+              broadcastEvents.push(entry as Record<string, unknown>);
+            }
+          } else {
+            broadcastEvents.push(parsed);
+          }
+        } catch {
+          // Ignore non-JSON frames.
+        }
+      };
+
+      const threadResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Widget persistence", workingDirectory: workDirectory }),
+      });
+      expect(threadResponse.status).toBe(201);
+      const { thread } = (await threadResponse.json()) as {
+        thread: { id: string; activeBranchId: string };
+      };
+
+      const turnResponse = await fetch(`${daemon.url}/api/threads/${thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profileId: "widget-driver", prompt: "Show metrics" }),
+      });
+      expect(turnResponse.status).toBe(200);
+
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
+
+      const nodesJson = (await (
+        await fetch(`${daemon.url}/api/threads/${thread.id}/nodes`, { headers: { Cookie: cookie } })
+      ).json()) as {
+        nodes: Array<{ kind: string; payload: Record<string, unknown> }>;
+      };
+      const widgetNode = nodesJson.nodes.find(
+        (node) => node.kind === "system_note" && node.payload["subtype"] === "chat_widget",
+      );
+      expect(widgetNode).toBeDefined();
+      expect((widgetNode?.payload["widget"] as { widgetId?: string })?.widgetId).toBe(
+        "widget-kpi-1",
+      );
+      expect(
+        broadcastEvents.some(
+          (event) =>
+            event["type"] === "node_appended" &&
+            ((event["node"] as { payload?: { subtype?: string } })?.payload?.subtype ===
+              "chat_widget"),
+        ),
+      ).toBe(true);
+
+      // Verify /api/mcp/ui-resource validation and happy path.
+      const invalidSchemeResponse = await fetch(
+        `${daemon.url}/api/mcp/ui-resource?server=ui-mcp&uri=${encodeURIComponent("https://bad")}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(invalidSchemeResponse.status).toBe(400);
+
+      const missingServerResponse = await fetch(
+        `${daemon.url}/api/mcp/ui-resource?server=missing&uri=${encodeURIComponent("ui://panel/status")}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(missingServerResponse.status).toBe(404);
+
+      const validResourceResponse = await fetch(
+        `${daemon.url}/api/mcp/ui-resource?server=ui-mcp&uri=${encodeURIComponent("ui://panel/status")}`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(validResourceResponse.status).toBe(200);
+      const resourceJson = (await validResourceResponse.json()) as {
+        uri: string;
+        mimeType: string;
+        html: string;
+        cspMeta?: { connectDomains?: string[] };
+      };
+      expect(resourceJson.uri).toBe("ui://panel/status");
+      expect(resourceJson.html).toBe("<div>Status UI</div>");
+      expect(resourceJson.cspMeta?.connectDomains).toEqual(["https://api.example.com"]);
+
+      // Verify multi-question ask_user -> POST /questions/:questionId/answer persists asking_submission + node_appended.
+      const askTurnPromise = fetch(`${daemon.url}/api/threads/${thread.id}/turns?wait=true`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profileId: "ask-driver", prompt: "Ask me two questions" }),
+      });
+
+      const questionRequested = await new Promise<{
+        questionId: string;
+        questions: Array<{ id: string; allowFreeText: boolean }>;
+      }>((resolveQuestion, rejectQuestion) => {
+        const deadline = setTimeout(
+          () => rejectQuestion(new Error("Timed out waiting for user_question_requested")),
+          5_000,
+        );
+        const checkInterval = setInterval(() => {
+          const found = broadcastEvents.find(
+            (event) => event["type"] === "user_question_requested",
+          );
+          if (found && found["request"] && typeof found["request"] === "object") {
+            clearTimeout(deadline);
+            clearInterval(checkInterval);
+            resolveQuestion(
+              found["request"] as {
+                questionId: string;
+                questions: Array<{ id: string; allowFreeText: boolean }>;
+              },
+            );
+          }
+        }, 20);
+      });
+
+      expect(questionRequested.questions).toHaveLength(2);
+      expect(questionRequested.questions[0]?.allowFreeText).toBe(true);
+      expect(questionRequested.questions[1]?.allowFreeText).toBe(true);
+
+      const answerResponse = await fetch(
+        `${daemon.url}/api/threads/${thread.id}/questions/${encodeURIComponent(questionRequested.questionId)}/answer`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ answer: "1) Web\n2) Yes" }),
+        },
+      );
+      expect(answerResponse.status).toBe(200);
+
+      const askTurnResponse = await askTurnPromise;
+      expect(askTurnResponse.status).toBe(200);
+      const askTurnJson = (await askTurnResponse.json()) as { assistantText: string };
+      expect(askTurnJson.assistantText).toBe("Thanks for answering.");
+
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
+
+      const afterAskNodes = (await (
+        await fetch(`${daemon.url}/api/threads/${thread.id}/nodes`, { headers: { Cookie: cookie } })
+      ).json()) as {
+        nodes: Array<{ kind: string; payload: Record<string, unknown> }>;
+      };
+      const submissionNode = afterAskNodes.nodes.find(
+        (node) => node.kind === "system_note" && node.payload["subtype"] === "asking_submission",
+      );
+      expect(submissionNode).toBeDefined();
+      expect(submissionNode?.payload["questionId"]).toBe(questionRequested.questionId);
+      expect(submissionNode?.payload["status"]).toBe("submitted");
+      expect(submissionNode?.payload["answer"]).toBe("1) Web\n2) Yes");
+      expect(
+        broadcastEvents.some(
+          (event) =>
+            event["type"] === "node_appended" &&
+            ((event["node"] as { payload?: { subtype?: string } })?.payload?.subtype ===
+              "asking_submission"),
+        ),
+      ).toBe(true);
+
+      socket.close();
+    } finally {
+      mockLlmServer.stop(true);
       await daemon.close();
       rmSync(tempRoot, { recursive: true, force: true });
     }

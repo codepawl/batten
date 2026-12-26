@@ -1,3 +1,5 @@
+import { WIDGET_MAX_QUESTIONS } from "@batten/protocol";
+
 export interface ParsedQuestionOption {
   index: number;
   label: string;
@@ -9,6 +11,8 @@ export interface ParsedQuestionPrompt {
   question: string;
   options: ParsedQuestionOption[];
   multiSelect: boolean;
+  allowFreeText?: true;
+  questions?: ParsedQuestionPrompt[];
 }
 
 export interface QuestionAnswerSelection {
@@ -19,11 +23,20 @@ export interface QuestionAnswerSelection {
 }
 
 const OPTION_LINE_PATTERN = /^\s*(?:(\d{1,2})[.)]|([A-Fa-f])[.)])\s+(.+)$/;
-const RECOMMENDED_PATTERN = /^(?:\(\s*(?:recommended|khuyên dùng)\s*\)|(?:recommended|khuyên dùng)\s*:)\s*/i;
+const RECOMMENDED_PATTERN =
+  /^(?:\(\s*(?:recommended|khuyên dùng)\s*\)|(?:recommended|khuyên dùng)\s*:)\s*/i;
 const CHOICE_CUE_PATTERN =
   /(?:\?\s*$|which\s+(?:option|direction|approach|path|way)|choose\s+(?:one|an?\s+option|between)|prefer(?:red)?|pick\s+one|select\s+(?:one|all|any)|chọn\s+(?:hướng|cách|một|phương án|nhiều)|muốn\s+(?:làm|chọn|đi|cấu trúc)\s+theo)/i;
 const MULTI_SELECT_CUE_PATTERN =
   /(?:select\s+all|multiple\s+(?:options|choices)|pick\s+any|chọn\s+nhiều|có thể chọn nhiều|multi[-\s]?select)/i;
+const QUESTION_PREFIX_PATTERN = /^(?:Q\d+\s*[:.)]|Question\s+\d+\s*[:.)]|\d+[.)])\s+/i;
+
+const EMPTY_SELECTION: QuestionAnswerSelection = {
+  selectedIndices: [],
+  notesByIndex: {},
+  otherSelected: false,
+  otherText: "",
+};
 
 function stripCodeFences(markdown: string): string {
   return markdown.replace(/```[\s\S]*?```/g, "\n");
@@ -71,29 +84,170 @@ function cleanOptionText(rawText: string): { label: string; recommended: boolean
   };
 }
 
-export function parseAssistantQuestion(
+function cleanQuestionHeader(rawLine: string, stripLeadingQuestionNumber: boolean): string {
+  let cleaned = rawLine
+    .trim()
+    .replace(/^#+\s*/, "")
+    .replace(/^\*\*(.+)\*\*$/, "$1")
+    .trim();
+  if (stripLeadingQuestionNumber) {
+    cleaned = cleaned.replace(QUESTION_PREFIX_PATTERN, "").trim();
+    cleaned = cleaned.replace(/^\*\*(.+)\*\*$/, "$1").trim();
+  }
+  return cleaned;
+}
+
+function isNextNonEmptyStartOfOptionList(lines: readonly string[], startIndex: number): boolean {
+  for (let index = startIndex; index < lines.length; index += 1) {
+    const trimmed = (lines[index] ?? "").trim();
+    if (!trimmed) {
+      continue;
+    }
+    const marker = normalizeOptionMarker(lines[index] ?? "");
+    return marker !== null && marker.ordinal === 1;
+  }
+  return false;
+}
+
+interface ParsedOptionBlock {
+  firstOptionLineIndex: number;
+  lastOptionLineIndex: number;
+  questionLineIndex: number;
+  question: string;
+  options: ParsedQuestionOption[];
+  multiSelect: boolean;
+}
+
+export function parseAssistantQuestionBatch(
   nodeId: string,
   markdown: string,
-): ParsedQuestionPrompt | null {
+): ParsedQuestionPrompt[] {
   if (!markdown || !markdown.trim()) {
-    return null;
+    return [];
   }
   const cleaned = stripCodeFences(markdown);
   const lines = cleaned.split(/\r?\n/);
 
-  let lastOptionLine = -1;
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    if (normalizeOptionMarker(lines[index] ?? "")) {
-      lastOptionLine = index;
+  const blocks: ParsedOptionBlock[] = [];
+  let cursor = 0;
+
+  while (cursor < lines.length) {
+    const rawLine = lines[cursor] ?? "";
+    const marker = normalizeOptionMarker(rawLine);
+    if (!marker || marker.ordinal !== 1) {
+      cursor += 1;
+      continue;
+    }
+
+    // If a numbered line (like "1. Which database?") is immediately followed by another
+    // ordinal-1 list (like "A) SQLite" or "1. SQLite"), treat this line as a question header.
+    const candidateHeader = cleanQuestionHeader(rawLine, true);
+    if (
+      CHOICE_CUE_PATTERN.test(candidateHeader) &&
+      isNextNonEmptyStartOfOptionList(lines, cursor + 1)
+    ) {
+      cursor += 1;
+      continue;
+    }
+
+    const optionKind = marker.kind;
+    const optionsRaw: Array<{ lineIndex: number; text: string }> = [
+      { lineIndex: cursor, text: marker.text },
+    ];
+    let scanIndex = cursor + 1;
+    let lastOptionLineIndex = cursor;
+
+    while (scanIndex < lines.length) {
+      const scanLine = lines[scanIndex] ?? "";
+      const trimmedScan = scanLine.trim();
+      if (!trimmedScan) {
+        scanIndex += 1;
+        continue;
+      }
+      const nextMarker = normalizeOptionMarker(scanLine);
+      if (nextMarker) {
+        if (
+          nextMarker.kind === optionKind &&
+          nextMarker.ordinal === optionsRaw.length + 1
+        ) {
+          const candidateNextHeader = cleanQuestionHeader(scanLine, true);
+          if (
+            CHOICE_CUE_PATTERN.test(candidateNextHeader) &&
+            isNextNonEmptyStartOfOptionList(lines, scanIndex + 1)
+          ) {
+            break;
+          }
+          optionsRaw.push({ lineIndex: scanIndex, text: nextMarker.text });
+          lastOptionLineIndex = scanIndex;
+          scanIndex += 1;
+          continue;
+        }
+        break;
+      }
+
+      const isContinuation = /^\s{2,}/.test(scanLine);
+      if (isContinuation && optionsRaw.length > 0) {
+        const lastCollected = optionsRaw[optionsRaw.length - 1]!;
+        lastCollected.text = `${lastCollected.text} ${trimmedScan}`.trim();
+        lastOptionLineIndex = scanIndex;
+        scanIndex += 1;
+        continue;
+      }
       break;
     }
-  }
-  if (lastOptionLine < 0) {
-    return null;
+
+    if (optionsRaw.length < 2 || optionsRaw.length > 6) {
+      cursor = lastOptionLineIndex + 1;
+      continue;
+    }
+
+    const minSearchIndex =
+      blocks.length > 0 ? blocks[blocks.length - 1]!.lastOptionLineIndex + 1 : 0;
+    let questionLineIndex = -1;
+    let questionLine = "";
+    for (let index = cursor - 1; index >= minSearchIndex; index -= 1) {
+      const trimmed = (lines[index] ?? "").trim();
+      if (!trimmed) {
+        continue;
+      }
+      questionLineIndex = index;
+      questionLine = cleanQuestionHeader(lines[index] ?? "", true);
+      break;
+    }
+
+    if (!questionLine || !CHOICE_CUE_PATTERN.test(questionLine)) {
+      cursor = lastOptionLineIndex + 1;
+      continue;
+    }
+
+    const options: ParsedQuestionOption[] = optionsRaw.map((item, optionPosition) => {
+      const { label, recommended } = cleanOptionText(item.text);
+      return {
+        index: optionPosition + 1,
+        label,
+        recommended,
+      };
+    });
+
+    blocks.push({
+      firstOptionLineIndex: cursor,
+      lastOptionLineIndex,
+      questionLineIndex,
+      question: questionLine,
+      options,
+      multiSelect: MULTI_SELECT_CUE_PATTERN.test(questionLine),
+    });
+
+    cursor = lastOptionLineIndex + 1;
   }
 
+  if (blocks.length === 0) {
+    return [];
+  }
+
+  const lastBlock = blocks[blocks.length - 1]!;
   let trailingProseLines = 0;
-  for (let index = lastOptionLine + 1; index < lines.length; index += 1) {
+  for (let index = lastBlock.lastOptionLineIndex + 1; index < lines.length; index += 1) {
     const trimmed = (lines[index] ?? "").trim();
     if (!trimmed) {
       continue;
@@ -104,102 +258,34 @@ export function parseAssistantQuestion(
     }
   }
   if (trailingProseLines > 2) {
+    return [];
+  }
+
+  const cappedBlocks = blocks.slice(0, WIDGET_MAX_QUESTIONS);
+  return cappedBlocks.map((block, index) => ({
+    id: cappedBlocks.length === 1 ? nodeId : `${nodeId}#q${index + 1}`,
+    question: block.question,
+    options: block.options,
+    multiSelect: block.multiSelect,
+    allowFreeText: true,
+  }));
+}
+
+export function parseAssistantQuestion(
+  nodeId: string,
+  markdown: string,
+): ParsedQuestionPrompt | null {
+  const batch = parseAssistantQuestionBatch(nodeId, markdown);
+  if (batch.length === 0) {
     return null;
   }
-
-  const collectedReversed: Array<{
-    lineIndex: number;
-    kind: "number" | "letter";
-    ordinal: number;
-    text: string;
-  }> = [];
-
-  let cursor = lastOptionLine;
-  let currentContinuations: string[] = [];
-  for (let index = lines.length - 1; index > lastOptionLine; index -= 1) {
-    const trimmed = (lines[index] ?? "").trim();
-    if (trimmed && /^\s{2,}/.test(lines[index] ?? "")) {
-      currentContinuations.unshift(trimmed);
-    }
+  if (batch.length === 1) {
+    return batch[0]!;
   }
-
-  while (cursor >= 0) {
-    const rawLine = lines[cursor] ?? "";
-    const trimmed = rawLine.trim();
-    if (!trimmed) {
-      cursor -= 1;
-      continue;
-    }
-    const marker = normalizeOptionMarker(rawLine);
-    if (marker) {
-      const mergedText = [marker.text, ...currentContinuations].join(" ").trim();
-      currentContinuations = [];
-      collectedReversed.push({
-        lineIndex: cursor,
-        kind: marker.kind,
-        ordinal: marker.ordinal,
-        text: mergedText,
-      });
-      if (marker.ordinal === 1) {
-        break;
-      }
-      cursor -= 1;
-      continue;
-    }
-    if (collectedReversed.length === 0) {
-      break;
-    }
-    const previousLine = lines[cursor - 1] ?? "";
-    if (/^\s{2,}/.test(rawLine) || previousLine.trim().length > 0) {
-      currentContinuations.unshift(trimmed);
-      cursor -= 1;
-      continue;
-    }
-    break;
-  }
-
-  const optionsRaw = collectedReversed.reverse();
-  if (optionsRaw.length < 2 || optionsRaw.length > 6) {
-    return null;
-  }
-  const firstKind = optionsRaw[0]!.kind;
-  for (let index = 0; index < optionsRaw.length; index += 1) {
-    const item = optionsRaw[index]!;
-    if (item.kind !== firstKind || item.ordinal !== index + 1) {
-      return null;
-    }
-  }
-
-  const firstOptionLineIndex = optionsRaw[0]!.lineIndex;
-  let questionLine = "";
-  for (let index = firstOptionLineIndex - 1; index >= 0; index -= 1) {
-    const trimmed = (lines[index] ?? "").trim();
-    if (!trimmed) {
-      continue;
-    }
-    questionLine = trimmed.replace(/^#+\s*/, "").replace(/^\*\*(.+)\*\*$/, "$1").trim();
-    break;
-  }
-  if (!questionLine || !CHOICE_CUE_PATTERN.test(questionLine)) {
-    return null;
-  }
-
-  const options: ParsedQuestionOption[] = optionsRaw.map((item, optionPosition) => {
-    const { label, recommended } = cleanOptionText(item.text);
-    return {
-      index: optionPosition + 1,
-      label,
-      recommended,
-    };
-  });
-
-  const multiSelect = MULTI_SELECT_CUE_PATTERN.test(questionLine);
-
   return {
+    ...batch[0]!,
     id: nodeId,
-    question: questionLine,
-    options,
-    multiSelect,
+    questions: batch,
   };
 }
 
@@ -239,4 +325,32 @@ export function formatQuestionAnswer(
   }
 
   return `Selected:\n${parts.join("\n")}`;
+}
+
+export function formatQuestionBatchAnswer(
+  prompts: readonly ParsedQuestionPrompt[],
+  selectionsById: Readonly<Record<string, QuestionAnswerSelection>>,
+): string {
+  if (prompts.length === 0) {
+    return "";
+  }
+  if (prompts.length === 1) {
+    const singlePrompt = prompts[0]!;
+    return formatQuestionAnswer(
+      singlePrompt,
+      selectionsById[singlePrompt.id] ?? EMPTY_SELECTION,
+    );
+  }
+  const sections: string[] = [];
+  for (let index = 0; index < prompts.length; index += 1) {
+    const prompt = prompts[index]!;
+    const selection = selectionsById[prompt.id] ?? EMPTY_SELECTION;
+    const formatted = formatQuestionAnswer(prompt, selection);
+    if (!formatted) {
+      continue;
+    }
+    const separator = formatted.includes("\n") ? "\n" : " ";
+    sections.push(`Q${index + 1} (${prompt.question}):${separator}${formatted}`);
+  }
+  return sections.join("\n\n");
 }

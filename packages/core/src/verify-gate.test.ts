@@ -128,4 +128,25 @@ required = true
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("fails cleanly when workingDirectory is missing or not a directory", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-verify-missing-dir-"));
+    const traceBus = new TraceBus();
+    try {
+      const missingDir = join(tempDir, "does-not-exist");
+      const missingReport = await runVerifyGate({ workingDirectory: missingDir, traceBus });
+      expect(missingReport.passed).toBe(false);
+      expect(missingReport.configFound).toBe(false);
+      expect(missingReport.error).toContain("Directory not found");
+
+      const filePath = join(tempDir, "not-a-dir.txt");
+      writeFileSync(filePath, "hello", "utf8");
+      const fileReport = await runVerifyGate({ workingDirectory: filePath, traceBus });
+      expect(fileReport.passed).toBe(false);
+      expect(fileReport.error).toContain("Directory not found");
+      expect(traceBus.query({ kind: "verify_gate" }).every((entry) => entry.outcome === "error")).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

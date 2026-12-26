@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { TraceBus } from "./trace-bus";
 
@@ -540,6 +541,48 @@ export function deleteCanonicalMcpServer(
   delete nextServers[trimmedName];
   writeCanonicalServers(canonicalPath, canonicalLoaded.root, nextServers);
   return { canonicalPath, serverName: trimmedName, removed: true };
+}
+
+export function detectDefaultMcpTargets(
+  canonicalPath: string,
+  homeDirectory: string = homedir(),
+): McpTargetSpec[] {
+  const resolvedCanonical = resolve(canonicalPath);
+  const candidates: McpTargetSpec[] = [
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      filePath: join(homeDirectory, ".gemini", "config", "mcp_config.json"),
+    },
+    {
+      id: "antigravity-legacy",
+      label: "Antigravity (Legacy)",
+      filePath: join(homeDirectory, ".gemini", "antigravity", "mcp_config.json"),
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      filePath: join(homeDirectory, ".codex", "config.toml"),
+      readOnly: true,
+    },
+    {
+      id: "claude-code",
+      label: "Claude Code",
+      filePath: join(homeDirectory, ".claude.json"),
+    },
+  ];
+  const detected: McpTargetSpec[] = [];
+  const seen = new Set<string>([resolvedCanonical.toLowerCase()]);
+  for (const candidate of candidates) {
+    const resolvedTarget = resolve(candidate.filePath);
+    const key = resolvedTarget.toLowerCase();
+    if (seen.has(key) || !existsSync(resolvedTarget)) {
+      continue;
+    }
+    seen.add(key);
+    detected.push({ ...candidate, filePath: resolvedTarget });
+  }
+  return detected;
 }
 
 export function setCanonicalMcpServerEnabled(

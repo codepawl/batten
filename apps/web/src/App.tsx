@@ -14,9 +14,14 @@ import {
   ConfirmModal,
   ContextMenus,
   MoveFolderModal,
+  QuickStartModal,
   RenameThreadModal,
 } from "./components/Overlays";
-import { resolveResponsivePanelVisibility } from "./lib/panel-resize";
+import {
+  MOBILE_BREAKPOINT,
+  resolveResponsivePanelTransition,
+  resolveResponsivePanelVisibility,
+} from "./lib/panel-resize";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
@@ -73,7 +78,10 @@ export function App() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (battenStore.state.recordingShortcut) {
+      if (
+        battenStore.state.recordingShortcut ||
+        document.querySelector("[data-shortcut-recording='true']")
+      ) {
         return;
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -178,28 +186,46 @@ export function App() {
         battenStore.openNewThread();
         return;
       }
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        const hadOpenOverlay =
+          battenStore.state.modelPopoverOpen ||
+          battenStore.state.quickAddOpen ||
+          battenStore.state.moreMenuOpen ||
+          battenStore.state.appMenuOpen ||
+          Boolean(battenStore.state.contextMenu) ||
+          document.documentElement.dataset.overlayOpen === "true";
+        const hasOpenDialog = Boolean(document.querySelector("dialog[open]"));
         battenStore.setState("modelPopoverOpen", false);
         battenStore.setState("quickAddOpen", false);
         battenStore.setState("moreMenuOpen", false);
         battenStore.setState("contextMenu", null);
+        if (
+          !hadOpenOverlay &&
+          !hasOpenDialog &&
+          battenStore.state.view === "settings"
+        ) {
+          event.preventDefault();
+          battenStore.closeSettings();
+        }
       }
     };
 
     let previousSidebarOpen = battenStore.state.sidebarOpen;
     let previousInspectorOpen = battenStore.state.inspectorOpen;
+    let previousViewportWidth = window.innerWidth;
     const applyResponsivePanels = (crossedIntoMobile = false) => {
       const inspectorVisible =
         battenStore.state.inspectorOpen &&
         battenStore.state.view === "thread" &&
         Boolean(battenStore.state.activeThreadId);
-      const next = resolveResponsivePanelVisibility({
+      const next = resolveResponsivePanelTransition({
         viewportWidth: window.innerWidth,
         sidebarOpen: battenStore.state.sidebarOpen,
         inspectorOpen: battenStore.state.inspectorOpen,
         inspectorVisible,
         previousSidebarOpen,
         previousInspectorOpen,
+        sidebarAutoCollapsed: battenStore.state.sidebarAutoCollapsed,
         crossedIntoMobile,
       });
       if (next.sidebarOpen !== battenStore.state.sidebarOpen) {
@@ -208,15 +234,31 @@ export function App() {
       if (next.inspectorOpen !== battenStore.state.inspectorOpen) {
         battenStore.setState("inspectorOpen", next.inspectorOpen);
       }
+      if (next.sidebarAutoCollapsed !== battenStore.state.sidebarAutoCollapsed) {
+        battenStore.setState("sidebarAutoCollapsed", next.sidebarAutoCollapsed);
+      }
       previousSidebarOpen = next.sidebarOpen;
       previousInspectorOpen = next.inspectorOpen;
       battenStore.reconcilePanelWidthsForViewport(window.innerWidth);
     };
 
     const handleWindowResize = () => {
-      applyResponsivePanels(false);
+      const crossedIntoMobile =
+        previousViewportWidth >= MOBILE_BREAKPOINT && window.innerWidth < MOBILE_BREAKPOINT;
+      previousViewportWidth = window.innerWidth;
+      applyResponsivePanels(crossedIntoMobile);
+    };
+    const handleHashChange = () => {
+      if (window.location.hash.includes("token=")) {
+        void battenStore.bootstrap();
+      }
+    };
+    const handlePopState = () => {
+      battenStore.handlePopState();
     };
     window.addEventListener("resize", handleWindowResize);
+    window.addEventListener("hashchange", handleHashChange);
+    window.addEventListener("popstate", handlePopState);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("mouseup", handleMouseUp);
@@ -266,6 +308,8 @@ export function App() {
 
     onCleanup(() => {
       window.removeEventListener("resize", handleWindowResize);
+      window.removeEventListener("hashchange", handleHashChange);
+      window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("mouseup", handleMouseUp);
@@ -302,6 +346,9 @@ export function App() {
       });
       if (next.sidebarOpen !== sidebarOpen) {
         battenStore.setState("sidebarOpen", next.sidebarOpen);
+        if (!next.sidebarOpen) {
+          battenStore.setState("sidebarAutoCollapsed", true);
+        }
       }
       if (next.inspectorOpen !== inspectorOpen) {
         battenStore.setState("inspectorOpen", next.inspectorOpen);
@@ -335,9 +382,10 @@ export function App() {
             <div
               data-center-pane="true"
               class={`relative flex-1 flex min-w-0 min-h-0 ${
-                battenStore.state.inspectorOpen &&
-                battenStore.state.view === "thread" &&
-                Boolean(battenStore.state.activeThreadId)
+                battenStore.state.sidebarOpen ||
+                (battenStore.state.inspectorOpen &&
+                  battenStore.state.view === "thread" &&
+                  Boolean(battenStore.state.activeThreadId))
                   ? "hidden md:flex"
                   : ""
               }`}
@@ -366,6 +414,7 @@ export function App() {
           <CommandPalette />
           <ImageAnnotatorModal />
           <BrowserConnectorModal />
+          <QuickStartModal />
           <RenameThreadModal />
           <MoveFolderModal />
           <ConfirmModal />

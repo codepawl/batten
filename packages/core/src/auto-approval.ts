@@ -63,6 +63,13 @@ const READ_ONLY_TOOLS = new Set([
   "web_search",
   "web_fetch",
   "tool_search",
+  "read_widget_guide",
+]);
+
+const UI_SAFE_TOOLS = new Set([
+  "ask_user",
+  "show_native_widget",
+  "show_widget",
 ]);
 
 const READ_ONLY_TOOL_KINDS = new Set([
@@ -706,6 +713,87 @@ export function formatAlwaysAllowRuleLabel(key: string): string {
   return key;
 }
 
+export class AlwaysAllowRuleValidationError extends Error {
+  readonly code = "invalid_rule_key";
+}
+
+export class AlwaysAllowRuleNotFoundError extends Error {
+  readonly code = "rule_not_found";
+}
+
+export function normalizeAlwaysAllowRuleKey(rawKey: string): string {
+  if (typeof rawKey !== "string") {
+    throw new AlwaysAllowRuleValidationError("Always-allow rule must be a string.");
+  }
+  const trimmed = rawKey.trim();
+  if (trimmed.length === 0 || trimmed.length > 300 || /[\r\n]/.test(trimmed)) {
+    throw new AlwaysAllowRuleValidationError(
+      "Always-allow rule must be 1-300 characters on a single line.",
+    );
+  }
+  const loweredHead = trimmed.toLowerCase();
+  if (loweredHead.startsWith("prefix:")) {
+    const suffix = trimmed.slice("prefix:".length).trim().toLowerCase().replace(/\s+/g, " ");
+    if (!suffix) {
+      throw new AlwaysAllowRuleValidationError("Always-allow rule prefix cannot be empty.");
+    }
+    return `prefix:${suffix}`;
+  }
+  if (loweredHead.startsWith("cmd:")) {
+    const suffix = trimmed.slice("cmd:".length).trim().toLowerCase();
+    if (!suffix) {
+      throw new AlwaysAllowRuleValidationError("Always-allow rule command cannot be empty.");
+    }
+    return `cmd:${suffix}`;
+  }
+  if (loweredHead.startsWith("tool:")) {
+    const suffix = trimmed.slice("tool:".length).trim().toLowerCase();
+    if (!suffix) {
+      throw new AlwaysAllowRuleValidationError("Always-allow tool rule cannot be empty.");
+    }
+    if (suffix.includes(":paths:")) {
+      const pathsMatch = /^([^:]+):paths:(.+)$/.exec(suffix);
+      const toolPart = pathsMatch?.[1]?.trim() ?? "";
+      const pathsPart = pathsMatch?.[2]?.trim() ?? "";
+      if (!toolPart || !pathsPart) {
+        throw new AlwaysAllowRuleValidationError("Invalid tool paths rule format.");
+      }
+      return `tool:${toolPart}:paths:${pathsPart}`;
+    }
+    if (suffix.includes(":")) {
+      throw new AlwaysAllowRuleValidationError("Invalid tool rule format.");
+    }
+    return `tool:${suffix}`;
+  }
+  if (loweredHead.startsWith("rule:")) {
+    const ruleMatch = /^rule:([^:]+):(prefix|cmd|paths|tool):(.*)$/i.exec(trimmed);
+    if (!ruleMatch) {
+      throw new AlwaysAllowRuleValidationError(
+        "Invalid rule format. Expected rule:<name>:<prefix|cmd|paths|tool>:<value>.",
+      );
+    }
+    const ruleName = (ruleMatch[1] ?? "").trim().toLowerCase();
+    const kind = (ruleMatch[2] ?? "").toLowerCase();
+    const rawValue = ruleMatch[3] ?? "";
+    const value =
+      kind === "prefix"
+        ? rawValue.trim().toLowerCase().replace(/\s+/g, " ")
+        : rawValue.trim().toLowerCase();
+    if (!ruleName || !value) {
+      throw new AlwaysAllowRuleValidationError("Rule name and value cannot be empty.");
+    }
+    return `rule:${ruleName}:${kind}:${value}`;
+  }
+  if (/^[a-z0-9_-]+:\s*$/i.test(trimmed)) {
+    throw new AlwaysAllowRuleValidationError("Always-allow rule value cannot be empty.");
+  }
+  const extractedPrefix = extractAllowCommandPrefix(trimmed);
+  if (extractedPrefix) {
+    return `prefix:${extractedPrefix.toLowerCase()}`;
+  }
+  return `cmd:${trimmed.toLowerCase()}`;
+}
+
 export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null): string {
   const normalizedCommand = input.command?.trim().toLowerCase() ?? "";
   const commandPrefix = normalizedCommand.length > 0 ? extractAllowCommandPrefix(normalizedCommand) : null;
@@ -782,6 +870,7 @@ export class AutoApprovalEngine {
   private readonly classifierTimeoutMs: number;
   private readonly onDecision: ((record: ApprovalDecisionTrace) => void) | null;
   private readonly onAlwaysAllowAdded: ((key: string) => void) | null;
+  private readonly onAlwaysAllowChanged: ((keys: string[]) => void) | null;
   private readonly consecutiveDenials = new Map<string, number>();
   private readonly allowedTaskKeys = new Map<string, Set<string>>();
   private readonly alwaysAllowedKeys = new Set<string>();
@@ -795,6 +884,7 @@ export class AutoApprovalEngine {
     onDecision?: ((record: ApprovalDecisionTrace) => void) | null;
     initialAlwaysAllowedKeys?: string[];
     onAlwaysAllowAdded?: ((key: string) => void) | null;
+    onAlwaysAllowChanged?: ((keys: string[]) => void) | null;
   }) {
     this.guardEvaluator = options?.guardEvaluator ?? null;
     this.maxConsecutiveDenials = options?.maxConsecutiveDenials ?? 3;
@@ -806,6 +896,7 @@ export class AutoApprovalEngine {
     );
     this.onDecision = options?.onDecision ?? null;
     this.onAlwaysAllowAdded = options?.onAlwaysAllowAdded ?? null;
+    this.onAlwaysAllowChanged = options?.onAlwaysAllowChanged ?? null;
     for (const key of options?.initialAlwaysAllowedKeys ?? []) {
       if (typeof key === "string" && key.length > 0) {
         this.alwaysAllowedKeys.add(key);
@@ -862,18 +953,52 @@ export class AutoApprovalEngine {
     keys.add(key);
   }
 
+  private notifyAlwaysAllowChanged(changedKey: string): void {
+    if (this.onAlwaysAllowAdded) {
+      try {
+        this.onAlwaysAllowAdded(changedKey);
+      } catch {
+        // Persistence errors must never break security decisions.
+      }
+    }
+    if (this.onAlwaysAllowChanged) {
+      try {
+        this.onAlwaysAllowChanged(this.listAlwaysAllowRules());
+      } catch {
+        // Persistence errors must never break security decisions.
+      }
+    }
+  }
+
   allowAlwaysRule(key: string): void {
     if (!key || this.alwaysAllowedKeys.has(key)) {
       return;
     }
     this.alwaysAllowedKeys.add(key);
-    if (this.onAlwaysAllowAdded) {
-      try {
-        this.onAlwaysAllowAdded(key);
-      } catch {
-        // Persistence errors must never break security decisions.
-      }
+    this.notifyAlwaysAllowChanged(key);
+  }
+
+  addAlwaysAllowRule(rawKey: string): string {
+    const normalized = normalizeAlwaysAllowRuleKey(rawKey);
+    if (!this.alwaysAllowedKeys.has(normalized)) {
+      this.alwaysAllowedKeys.add(normalized);
+      this.notifyAlwaysAllowChanged(normalized);
     }
+    return normalized;
+  }
+
+  updateAlwaysAllowRule(oldKey: string, rawNewKey: string): string {
+    const normalizedNew = normalizeAlwaysAllowRuleKey(rawNewKey);
+    if (!this.alwaysAllowedKeys.has(oldKey)) {
+      throw new AlwaysAllowRuleNotFoundError(`Always-allow rule not found: ${oldKey}`);
+    }
+    if (oldKey === normalizedNew) {
+      return normalizedNew;
+    }
+    this.alwaysAllowedKeys.delete(oldKey);
+    this.alwaysAllowedKeys.add(normalizedNew);
+    this.notifyAlwaysAllowChanged(normalizedNew);
+    return normalizedNew;
   }
 
   getAlwaysAllowedKeys(): string[] {
@@ -886,12 +1011,8 @@ export class AutoApprovalEngine {
 
   revokeAlwaysAllowRule(key: string): boolean {
     const removed = this.alwaysAllowedKeys.delete(key);
-    if (removed && this.onAlwaysAllowAdded) {
-      try {
-        this.onAlwaysAllowAdded(key);
-      } catch {
-        // Persistence errors must never break security decisions.
-      }
+    if (removed) {
+      this.notifyAlwaysAllowChanged(key);
     }
     return removed;
   }
@@ -902,13 +1023,7 @@ export class AutoApprovalEngine {
       return 0;
     }
     this.alwaysAllowedKeys.clear();
-    if (this.onAlwaysAllowAdded) {
-      try {
-        this.onAlwaysAllowAdded("*");
-      } catch {
-        // Persistence errors must never break security decisions.
-      }
-    }
+    this.notifyAlwaysAllowChanged("*");
     return count;
   }
 
@@ -1222,13 +1337,20 @@ export class AutoApprovalEngine {
       normalizedToolKind.length > 0 &&
       READ_ONLY_TOOL_KINDS.has(normalizedToolKind);
 
-    if (READ_ONLY_TOOLS.has(normalizedTool) || isReadOnlyMcpCall || isReadOnlyKind) {
+    if (
+      READ_ONLY_TOOLS.has(normalizedTool) ||
+      UI_SAFE_TOOLS.has(normalizedTool) ||
+      isReadOnlyMcpCall ||
+      isReadOnlyKind
+    ) {
       return {
         layer: 1,
         outcome: "allow",
         risk: "reversible",
         rule: null,
-        reason: "Read-only tool allowed silently.",
+        reason: UI_SAFE_TOOLS.has(normalizedTool)
+          ? "UI widget render tool allowed silently."
+          : "Read-only tool allowed silently.",
         decidedBy: "guard",
       };
     }

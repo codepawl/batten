@@ -78,37 +78,6 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
   const [workspaceFiles, setWorkspaceFiles] = createSignal<WorkspaceEntry[]>([]);
   const [filesLoading, setFilesLoading] = createSignal(false);
 
-  createEffect(() => {
-    const threadId = battenStore.state.activeThreadId;
-    const currentQuery = query().trim();
-    if (!threadId) {
-      setWorkspaceFiles([]);
-      return;
-    }
-    let cancelled = false;
-    setFilesLoading(true);
-    void fetchWorkspaceEntries(threadId, currentQuery)
-      .then((response) => {
-        if (!cancelled) {
-          setWorkspaceFiles(response.entries.filter((entry) => entry.kind === "file").slice(0, 12));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setWorkspaceFiles([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setFilesLoading(false);
-        }
-      });
-    void battenStore.refreshBackgroundTasks();
-    return () => {
-      cancelled = true;
-    };
-  });
-
   const activeThread = createMemo(() => {
     const threadId = battenStore.state.activeThreadId;
     if (!threadId) {
@@ -133,6 +102,43 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       thread.workingDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() ===
       scratchDirectory.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
     );
+  });
+
+  createEffect(() => {
+    const thread = activeThread();
+    const currentQuery = query().trim();
+    if (!thread) {
+      setWorkspaceFiles([]);
+      setFilesLoading(false);
+      return;
+    }
+    void battenStore.refreshBackgroundTasks();
+    if (isGeneralThread() || !thread.workingDirectory.trim()) {
+      setWorkspaceFiles([]);
+      setFilesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setFilesLoading(true);
+    void fetchWorkspaceEntries(thread.workingDirectory, currentQuery)
+      .then((response) => {
+        if (!cancelled) {
+          setWorkspaceFiles(response.entries.filter((entry) => entry.kind === "file").slice(0, 12));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWorkspaceFiles([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFilesLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   const normalizedQuery = () => query().trim().toLowerCase();

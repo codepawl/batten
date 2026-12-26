@@ -3,10 +3,11 @@ import { exportThread } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
 import { formatBindingForDisplay, resolveShortcut } from "../lib/shortcuts";
 import { computeCenteredSearchLayout, type CenteredSearchLayout } from "../lib/topbar-search-layout";
-import type { ThemePreference } from "../lib/types";
+import { resolveProjectDisplayDirectory, type ThemePreference } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -28,6 +29,7 @@ interface AppMenuAction {
   label: string;
   shortcut?: string;
   disabled?: boolean;
+  disabledReason?: string;
   checked?: boolean;
   onSelect: () => void;
 }
@@ -184,9 +186,9 @@ export function Topbar() {
       thread &&
       !battenStore.isScratchDirectory(thread.workingDirectory)
     ) {
-      return `Search in ${basenameOfPath(thread.workingDirectory)} or commands...`;
+      return `Search in ${basenameOfPath(resolveProjectDisplayDirectory(thread.workingDirectory))} or commands...`;
     }
-    return "Search threads, files, or commands...";
+    return "Search threads, projects, or commands...";
   });
 
   const handleExport = async (format: "md" | "jsonl") => {
@@ -270,12 +272,17 @@ export function Topbar() {
               onSelect: () => {
                 closeAppMenu();
                 battenStore.openNewThread();
-                void battenStore.pickWorkspaceFolder();
+                void battenStore.pickWorkspaceFolder().then((outcome) => {
+                  if (outcome === "remote_fallback") {
+                    battenStore.openManualFolderModal("new-thread");
+                  }
+                });
               },
             },
             {
               label: "Fork thread",
               disabled: !hasThread || !hasNodes,
+              disabledReason: !hasThread ? "Open a thread first" : "Send a message first",
               onSelect: openForkDialog,
             },
           ],
@@ -283,11 +290,13 @@ export function Topbar() {
             {
               label: "Export Markdown",
               disabled: !hasThread,
+              disabledReason: "Open a thread first",
               onSelect: () => void handleExport("md"),
             },
             {
               label: "Export JSONL",
               disabled: !hasThread,
+              disabledReason: "Open a thread first",
               onSelect: () => void handleExport("jsonl"),
             },
           ],
@@ -320,11 +329,13 @@ export function Topbar() {
             {
               label: "Copy transcript",
               disabled: !hasThread || !hasNodes,
+              disabledReason: !hasThread ? "Open a thread first" : "No messages to copy",
               onSelect: () => void handleCopyTranscript(),
             },
             {
               label: "Undo last change",
               disabled: !hasThread || !hasDiff,
+              disabledReason: !hasThread ? "Open a thread first" : "No file edits to undo",
               onSelect: () => {
                 closeAppMenu();
                 const currentThreadId = battenStore.state.activeThreadId;
@@ -353,6 +364,7 @@ export function Topbar() {
               label: "Inspector",
               checked: canUseThreadTools() && battenStore.state.inspectorOpen,
               disabled: !canUseThreadTools(),
+              disabledReason: "Open a thread first",
               onSelect: () => {
                 closeAppMenu();
                 if (!canUseThreadTools()) {
@@ -370,6 +382,7 @@ export function Topbar() {
               label: "Terminal",
               checked: canUseThreadTools() && battenStore.state.terminalOpen,
               disabled: !canUseThreadTools(),
+              disabledReason: "Open a thread first",
               onSelect: () => {
                 closeAppMenu();
                 if (!canUseThreadTools()) {
@@ -404,6 +417,13 @@ export function Topbar() {
         label: "Help",
         groups: [
           [
+            {
+              label: "Quick start guide",
+              onSelect: () => {
+                closeAppMenu();
+                battenStore.setState("quickStartModalOpen", true);
+              },
+            },
             {
               label: "Usage",
               onSelect: () => {
@@ -445,8 +465,9 @@ export function Topbar() {
       type="button"
       role="menuitem"
       disabled={action.disabled}
+      title={action.disabled && action.disabledReason ? action.disabledReason : undefined}
       onClick={() => action.onSelect()}
-      class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center justify-between gap-3 text-left text-fg transition-colors whitespace-nowrap"
+      class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-45 flex items-center justify-between gap-3 text-left text-fg transition-colors whitespace-nowrap"
     >
       <span class="flex items-center gap-2 min-w-0">
         <span class="w-3.5 h-3.5 flex items-center justify-center shrink-0">
@@ -454,7 +475,12 @@ export function Topbar() {
             <CheckIcon class="w-3.5 h-3.5 text-fg" />
           </Show>
         </span>
-        <span class="truncate">{action.label}</span>
+        <span class="flex flex-col min-w-0">
+          <span class="truncate">{action.label}</span>
+          <Show when={action.disabled && action.disabledReason}>
+            <span class="text-[10.5px] text-subtle truncate">{action.disabledReason}</span>
+          </Show>
+        </span>
       </span>
       <Show when={action.shortcut}>
         <span class="hidden sm:inline font-mono text-[11px] text-subtle shrink-0">{action.shortcut}</span>
@@ -480,7 +506,7 @@ export function Topbar() {
           ref={appMenuButtonRef}
           type="button"
           aria-label="App menu"
-          title="batten"
+          title="Menu (File, Edit, View, Help)"
           aria-haspopup="menu"
           aria-expanded={battenStore.state.appMenuOpen}
           onClick={() => {
@@ -491,9 +517,10 @@ export function Topbar() {
               setActiveSubmenu(null);
             }
           }}
-          class="w-7 h-7 rounded-control flex items-center justify-center transition-colors text-fg hover:bg-surface-hover"
+          class="w-7 h-7 rounded-control flex items-center justify-center gap-0.5 transition-colors text-fg hover:bg-surface-hover"
         >
-          <BattenMarkIcon class="w-4 h-4 shrink-0" />
+          <BattenMarkIcon class="w-3.5 h-3.5 shrink-0" />
+          <ChevronDownIcon class="w-2.5 h-2.5 text-muted shrink-0 -ml-0.5" />
         </button>
 
         <Show when={battenStore.state.appMenuOpen}>
@@ -577,34 +604,36 @@ export function Topbar() {
           </div>
         </Show>
 
-        <button
-          type="button"
-          aria-label="Toggle sidebar"
-          onClick={() => battenStore.handleToggleSidebar()}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-            battenStore.state.sidebarOpen
-              ? "bg-surface-hover text-fg"
-              : "text-muted hover:text-fg hover:bg-surface-hover"
-          }`}
-        >
-          <SidebarIcon class="w-4 h-4" />
-        </button>
-        <div class="hidden sm:flex items-center gap-0.5 text-muted">
+        <div class="flex items-center gap-0.5 text-muted">
           <button
             type="button"
             aria-label="Back"
-            disabled={!canGoBack()}
-            onClick={() => battenStore.navigateHistory(-1)}
-            class="w-7 h-7 rounded-control hover:bg-surface-hover disabled:opacity-40 flex items-center justify-center transition-colors"
+            title={
+              battenStore.state.view === "settings" && !canGoBack()
+                ? "Close Settings"
+                : "Back (Alt+Left)"
+            }
+            disabled={!canGoBack() && battenStore.state.view !== "settings"}
+            onClick={() => {
+              if (canGoBack()) {
+                battenStore.navigateHistory(-1);
+              } else {
+                battenStore.closeSettings();
+              }
+            }}
+            class={`w-7 h-7 rounded-control hover:bg-surface-hover disabled:opacity-40 items-center justify-center transition-colors ${
+              canGoBack() || battenStore.state.view === "settings" ? "flex" : "hidden sm:flex"
+            }`}
           >
             <ChevronLeftIcon class="w-4 h-4" />
           </button>
           <button
             type="button"
             aria-label="Forward"
+            title="Forward (Alt+Right)"
             disabled={!canGoForward()}
             onClick={() => battenStore.navigateHistory(1)}
-            class="w-7 h-7 rounded-control hover:bg-surface-hover disabled:opacity-40 flex items-center justify-center transition-colors"
+            class="hidden sm:flex w-7 h-7 rounded-control hover:bg-surface-hover disabled:opacity-40 items-center justify-center transition-colors"
           >
             <ChevronRightIcon class="w-4 h-4" />
           </button>
@@ -613,7 +642,7 @@ export function Topbar() {
 
       <button
         type="button"
-        aria-label="Search threads, files, or commands"
+        aria-label="Search threads, projects, or commands"
         title={searchPlaceholder()}
         onClick={() => battenStore.setState("cmdkOpen", true)}
         style={
@@ -621,7 +650,7 @@ export function Topbar() {
             ? { left: `${searchLayout()!.left}px`, width: `${searchLayout()!.width}px` }
             : undefined
         }
-        class={`batten-window-no-drag h-8 min-w-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between shadow-viewport hover:bg-surface-2 transition-colors ${
+        class={`batten-window-no-drag h-8 min-w-0 rounded-pill bg-surface border border-line px-3 flex items-center justify-between gap-2 shadow-viewport hover:bg-surface-2 transition-colors ${
           searchLayout()
             ? "md:absolute md:top-1/2 md:-translate-y-1/2 md:mx-0"
             : "flex-1 w-full max-w-[470px] mx-1 sm:mx-4"
@@ -629,10 +658,10 @@ export function Topbar() {
       >
         <div class="flex items-center gap-2 text-[12.5px] text-muted truncate min-w-0">
           <SearchIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-          <span class="sm:hidden truncate">Search...</span>
-          <span class="hidden sm:inline truncate">{searchPlaceholder()}</span>
+          <span class="lg:hidden truncate">Search...</span>
+          <span class="hidden lg:inline truncate">{searchPlaceholder()}</span>
         </div>
-        <span class="hidden sm:inline font-mono text-[11px] text-muted shrink-0 pl-2">
+        <span class="hidden lg:inline font-mono text-[11px] text-muted shrink-0">
           {formatBindingForDisplay(resolveShortcut("commandPalette", battenStore.state.settings.keybindings))}
         </span>
       </button>
@@ -656,7 +685,9 @@ export function Topbar() {
           title={canUseThreadTools() ? "Terminal" : "Open a thread to use terminal"}
           disabled={!canUseThreadTools()}
           onClick={() => battenStore.setState("terminalOpen", (previous) => !previous)}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+          class={`w-7 h-7 rounded-control items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+            canUseThreadTools() ? "flex" : "hidden sm:flex"
+          } ${
             canUseThreadTools() && battenStore.state.terminalOpen
               ? "bg-surface-hover text-fg"
               : "text-muted hover:text-fg hover:bg-surface-hover"
@@ -684,6 +715,7 @@ export function Topbar() {
                   }
                   const rect = event.currentTarget.getBoundingClientRect();
                   const isGeneral = battenStore.isScratchDirectory(thread().workingDirectory);
+                  const displayDir = resolveProjectDisplayDirectory(thread().workingDirectory);
                   battenStore.closeAllPopovers();
                   battenStore.setState("contextMenu", {
                     kind: "thread",
@@ -691,7 +723,7 @@ export function Topbar() {
                     y: rect.bottom + 6,
                     threadId: thread().id,
                     projectDirectory: thread().workingDirectory,
-                    projectLabel: isGeneral ? "General" : basenameOfPath(thread().workingDirectory),
+                    projectLabel: isGeneral ? "General" : basenameOfPath(displayDir),
                     isGeneral,
                   });
                 }}
@@ -703,6 +735,20 @@ export function Topbar() {
           }}
         </Show>
         <div class="hidden sm:block w-px h-4 bg-line mx-1" />
+        <button
+          type="button"
+          aria-label="Toggle sidebar"
+          title="Sidebar"
+          aria-pressed={battenStore.state.sidebarOpen}
+          onClick={() => battenStore.handleToggleSidebar()}
+          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
+            battenStore.state.sidebarOpen
+              ? "bg-surface-hover text-fg"
+              : "text-muted hover:text-fg hover:bg-surface-hover"
+          }`}
+        >
+          <SidebarIcon class="w-4 h-4" />
+        </button>
         <button
           type="button"
           aria-label="Toggle inspector"
@@ -719,7 +765,9 @@ export function Topbar() {
               void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
             }
           }}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+          class={`w-7 h-7 rounded-control items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+            canUseThreadTools() ? "flex" : "hidden sm:flex"
+          } ${
             canUseThreadTools() && battenStore.state.inspectorOpen
               ? "bg-surface-hover text-fg"
               : "text-muted hover:text-fg hover:bg-surface-hover"

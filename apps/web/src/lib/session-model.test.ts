@@ -1,10 +1,46 @@
-import { describe, expect, test } from "bun:test";
+import { EFFORT_ORDER } from "@batten/protocol";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { RuntimeProfile, SessionNode, ThreadRecord } from "./types";
 import {
+  loadLastGlobalModel,
+  loadRecentModels,
   pushRecentModel,
   resolveThreadModelSelection,
   resolveThreadPreviousModel,
+  saveLastGlobalModel,
+  saveRecentModels,
 } from "./session-model";
+
+const originalLocalStorage = globalThis.localStorage;
+
+function installMockLocalStorage() {
+  const map = new Map<string, string>();
+  (globalThis as Record<string, unknown>)["localStorage"] = {
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    clear() {
+      map.clear();
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    get length() {
+      return map.size;
+    },
+  };
+  return map;
+}
+
+afterEach(() => {
+  (globalThis as Record<string, unknown>)["localStorage"] = originalLocalStorage;
+});
 
 const PROFILES: RuntimeProfile[] = [
   {
@@ -179,5 +215,43 @@ describe("session-model helpers", () => {
     entries = pushRecentModel(entries, { profileId: "codex", model: "d" }, 3);
     expect(entries).toHaveLength(3);
     expect(entries[0]?.model).toBe("d");
+  });
+
+  test("round-trips every EFFORT_ORDER value including max, ultra, persistent, and xhigh", () => {
+    installMockLocalStorage();
+
+    for (const effort of EFFORT_ORDER) {
+      saveLastGlobalModel({
+        profileId: "openai",
+        model: "gpt-5.4",
+        effort,
+      });
+      expect(loadLastGlobalModel()).toEqual({
+        profileId: "openai",
+        model: "gpt-5.4",
+        effort,
+      });
+    }
+
+    const recent = EFFORT_ORDER.slice(0, 6).map((effort, index) => ({
+      profileId: "openai",
+      model: `model-${index}`,
+      effort,
+      usedAt: "2026-12-26T00:00:00.000Z",
+    }));
+    saveRecentModels(recent);
+    expect(loadRecentModels().map((entry) => entry.effort)).toEqual(
+      EFFORT_ORDER.slice(0, 6),
+    );
+
+    saveRecentModels([
+      {
+        profileId: "anthropic",
+        model: "claude-opus",
+        effort: "persistent",
+        usedAt: "2026-12-26T00:00:00.000Z",
+      },
+    ]);
+    expect(loadRecentModels()[0]?.effort).toBe("persistent");
   });
 });

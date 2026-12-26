@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { issueWsTicket } from "../lib/api";
+import { resolveProjectDisplayDirectory } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import { CloseIcon, ExternalIcon, TerminalIcon } from "./Icons";
 
@@ -26,7 +27,7 @@ export function TerminalDrawer() {
     if (!thread) {
       return interactiveMode() ? "Interactive shell" : "Terminal";
     }
-    const base = basenameOfPath(thread.workingDirectory);
+    const base = basenameOfPath(resolveProjectDisplayDirectory(thread.workingDirectory));
     return interactiveMode() ? `Shell (${base})` : `Terminal (${base})`;
   });
 
@@ -167,9 +168,15 @@ export function TerminalDrawer() {
           role="separator"
           aria-orientation="horizontal"
           aria-label="Resize terminal height"
+          title="Drag to resize terminal height"
           onPointerDown={handleResizeStart}
-          class="absolute inset-x-4 -top-1 h-2 cursor-ns-resize"
-        />
+          class="group absolute inset-x-4 -top-1.5 h-3 cursor-row-resize flex items-center justify-center touch-none"
+        >
+          <span
+            aria-hidden="true"
+            class="w-10 h-1 rounded-pill bg-dark-line group-hover:bg-dark-muted transition-colors"
+          />
+        </div>
         <div class="flex items-center justify-between pb-1.5 gap-2">
           <span class="flex items-center gap-2 font-mono text-[12px] font-medium text-dark-fg min-w-0 truncate">
             <TerminalIcon class="w-3.5 h-3.5 text-dark-muted shrink-0" />
@@ -240,7 +247,7 @@ export function TerminalDrawer() {
         <div
           ref={scrollRef}
           style={{ "max-height": `${drawerHeight()}px`, "min-height": "84px" }}
-          class="font-mono text-[11.5px] leading-relaxed overflow-y-auto flex flex-col whitespace-pre-wrap break-all"
+          class="font-mono text-[11.5px] leading-[1.45] py-1.5 px-1 overflow-y-auto flex flex-col whitespace-pre-wrap break-all select-text"
         >
           <Show
             when={!interactiveMode()}

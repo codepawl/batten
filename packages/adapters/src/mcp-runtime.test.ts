@@ -42,6 +42,23 @@ function createFixtureServerScript(directory: string): string {
     '    }',
     '    send({ jsonrpc: "2.0", id: request.id, result: { isError: true, content: [{ type: "text", text: "Unknown tool" }] } });',
     '  }',
+    '  if (request.method === "resources/read") {',
+    '    const uri = request.params?.uri;',
+    '    if (uri === "ui://demo/text-app") {',
+    '      send({ jsonrpc: "2.0", id: request.id, result: { contents: [{ uri, mimeType: "text/html;profile=mcp-app", text: "<div>Hello MCP App</div>", _meta: { ui: { csp: { connectDomains: ["https://api.example.com"], resourceDomains: ["https://cdn.example.com"] } } } }] } });',
+    '      return;',
+    '    }',
+    '    if (uri === "ui://demo/blob-svg") {',
+    '      const encoded = Buffer.from("<svg viewBox=\\"0 0 10 10\\"></svg>", "utf8").toString("base64");',
+    '      send({ jsonrpc: "2.0", id: request.id, result: { contents: [{ uri, mimeType: "image/svg+xml", blob: encoded }] } });',
+    '      return;',
+    '    }',
+    '    if (uri === "ui://demo/binary") {',
+    '      send({ jsonrpc: "2.0", id: request.id, result: { contents: [{ uri, mimeType: "application/octet-stream", blob: "AAEC" }] } });',
+    '      return;',
+    '    }',
+    '    send({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "Resource not found" } });',
+    '  }',
     '});',
   ].join("\n");
   writeFileSync(scriptPath, source, "utf8");
@@ -92,6 +109,52 @@ describe("McpRuntimeManager", () => {
       const afterWake = await manager.callTool<Record<string, unknown>>(spec, "demo_status", {});
       expect(afterWake.data["ok"]).toBe(true);
       expect(manager.getServerRuntimeState("demo-mcp").running).toBe(true);
+    } finally {
+      await manager.shutdownAll();
+    }
+  });
+
+  test("reads ui:// text and base64 blob resources with CSP metadata and rejects unsafe schemes or binary MIMEs", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-mcp-ui-resource-"));
+    createdDirs.push(tempDirectory);
+    const scriptPath = createFixtureServerScript(tempDirectory);
+
+    const manager = new McpRuntimeManager({ idleTimeoutMs: 5_000 });
+    try {
+      const spec = {
+        name: "demo-mcp",
+        command: [process.execPath, scriptPath],
+        source: "mcp_json" as const,
+      };
+
+      const textResource = await manager.readResource(spec, "ui://demo/text-app");
+      expect(textResource.uri).toBe("ui://demo/text-app");
+      expect(textResource.mimeType).toBe("text/html;profile=mcp-app");
+      expect(textResource.html).toBe("<div>Hello MCP App</div>");
+      expect(textResource.cspMeta).toEqual({
+        connectDomains: ["https://api.example.com"],
+        resourceDomains: ["https://cdn.example.com"],
+      });
+
+      const blobResource = await manager.readResource(spec, "ui://demo/blob-svg");
+      expect(blobResource.mimeType).toBe("image/svg+xml");
+      expect(blobResource.html).toBe('<svg viewBox="0 0 10 10"></svg>');
+
+      let badSchemeError = "";
+      try {
+        await manager.readResource(spec, "https://example.com/app");
+      } catch (error) {
+        badSchemeError = error instanceof Error ? error.message : String(error);
+      }
+      expect(badSchemeError).toContain("ui://");
+
+      let binaryMimeError = "";
+      try {
+        await manager.readResource(spec, "ui://demo/binary");
+      } catch (error) {
+        binaryMimeError = error instanceof Error ? error.message : String(error);
+      }
+      expect(binaryMimeError).toContain("Unsupported MCP UI resource MIME type");
     } finally {
       await manager.shutdownAll();
     }

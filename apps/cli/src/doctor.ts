@@ -1,9 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { JsonRpcStdioClient } from "@batten/adapters";
 import { loadProviderProfiles, resolveExecutablePath } from "@batten/core";
 import { GuardClient } from "@batten/daemon";
+
+export interface RunDoctorOptions {
+  dataDirectory?: string;
+  databasePath?: string;
+}
 
 export interface ProbeStatus {
   name: string;
@@ -16,6 +21,8 @@ export interface ProbeStatus {
 export interface DoctorReport {
   platform: string;
   checkedAt: string;
+  dataDirectory: string;
+  databasePath: string;
   probes: ProbeStatus[];
 }
 
@@ -214,13 +221,32 @@ async function probeBattenExec(): Promise<ProbeStatus> {
   }
 }
 
-export async function runDoctor(): Promise<DoctorReport> {
+export async function runDoctor(
+  options: RunDoctorOptions = {},
+): Promise<DoctorReport> {
+  const dataDirectory = resolve(
+    options.dataDirectory ?? join(homedir(), ".batten"),
+  );
+  const explicitDatabase = Boolean(options.databasePath);
+  const databasePath = resolve(
+    options.databasePath ?? join(dataDirectory, "sessions.sqlite"),
+  );
   const gitOutput = await runWithTimeout(["git", "--version"], 4000);
   const providerDirectories = [
     join(import.meta.dir, "../../../templates/providers"),
-    join(homedir(), ".batten", "providers"),
+    join(dataDirectory, "providers"),
   ];
   const providerResult = loadProviderProfiles(providerDirectories);
+  const dataDirExists = existsSync(dataDirectory);
+  const dbExists = existsSync(databasePath);
+  let dbBytes = 0;
+  if (dbExists) {
+    try {
+      dbBytes = statSync(databasePath).size;
+    } catch {
+      dbBytes = 0;
+    }
+  }
 
   const [agyStatus, codexStatus, claudeStatus, battenExecStatus] =
     await Promise.all([
@@ -239,6 +265,31 @@ export async function runDoctor(): Promise<DoctorReport> {
     },
     battenExecStatus,
     {
+      name: "data-dir",
+      ok: dataDirExists,
+      optional: true,
+      detail: dataDirExists
+        ? dataDirectory
+        : `${dataDirectory} (not created yet)`,
+      metrics: {
+        path: dataDirectory,
+        exists: dataDirExists,
+      },
+    },
+    {
+      name: "database",
+      ok: explicitDatabase ? dbExists : true,
+      optional: !explicitDatabase,
+      detail: dbExists
+        ? `${databasePath} (${dbBytes} bytes)`
+        : `${databasePath} (${explicitDatabase ? "missing" : "not initialized yet"})`,
+      metrics: {
+        path: databasePath,
+        exists: dbExists,
+        bytes: dbBytes,
+      },
+    },
+    {
       name: "providers",
       ok: providerResult.errors.length === 0 && providerResult.profiles.length > 0,
       detail: `${providerResult.profiles.length} loaded, ${providerResult.errors.length} error(s)`,
@@ -255,6 +306,8 @@ export async function runDoctor(): Promise<DoctorReport> {
   return {
     platform: `${process.platform}-${process.arch}`,
     checkedAt: new Date().toISOString(),
+    dataDirectory,
+    databasePath,
     probes,
   };
 }

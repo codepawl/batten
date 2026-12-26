@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -66,6 +66,15 @@ describe("shell-env", () => {
       const broken = resolveToolPath("custom", { custom: join(tempDir, "missing.exe") });
       expect(broken.available).toBe(false);
       expect(broken.overridePath).toContain("missing.exe");
+
+      if (process.platform === "win32") {
+        const winAppsDir = join(tempDir, "Microsoft", "WindowsApps");
+        mkdirSync(winAppsDir, { recursive: true });
+        const stubPath = join(winAppsDir, "python.exe");
+        writeFileSync(stubPath, "", "utf8");
+        const stubTool = resolveToolPath("python", { python: stubPath });
+        expect(stubTool.available).toBe(false);
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

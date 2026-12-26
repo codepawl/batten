@@ -222,7 +222,7 @@ export function PanelResizeHandle(props: PanelResizeHandleProps) {
       onPointerCancel={handlePointerCancel}
       onDblClick={() => resetWidth()}
       onKeyDown={handleKeyDown}
-      class={`group relative -mx-[11px] w-3 shrink-0 cursor-col-resize items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-fg/40 rounded-control z-10 touch-none ${
+      class={`group relative -mx-[11px] w-3 shrink-0 cursor-col-resize items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-fg/40 focus-visible:outline-offset-[-1px] rounded-control z-10 touch-none ${
         props.class ?? "flex"
       }`}
     >

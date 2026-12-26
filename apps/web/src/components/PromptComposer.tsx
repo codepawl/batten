@@ -28,7 +28,7 @@ import {
   tokenizePastedText,
 } from "../lib/prompt-tokens";
 import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
-import type { WorkspaceEntry } from "../lib/types";
+import { resolveProjectDisplayDirectory, type WorkspaceEntry } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
   ArrowUpIcon,
@@ -549,7 +549,7 @@ export function PromptComposer(props: {
     for (const thread of matchingThreads) {
       const folderLabel = battenStore.isScratchDirectory(thread.workingDirectory)
         ? "General"
-        : basenameOfPath(thread.workingDirectory);
+        : basenameOfPath(resolveProjectDisplayDirectory(thread.workingDirectory));
       items.push({
         key: `thread:${thread.id}`,
         group: "Conversations",
@@ -907,7 +907,9 @@ export function PromptComposer(props: {
   };
 
   const applyMentionItem = (item: MentionMenuItem) => {
-    replaceTriggerWithToken(item.kind, item.value, item.label);
+    const tokenLabel =
+      item.kind === "file" || item.kind === "folder" ? item.value : item.label;
+    replaceTriggerWithToken(item.kind, item.value, tokenLabel);
   };
 
   const handlePaste = (event: ClipboardEvent) => {
@@ -1086,7 +1088,7 @@ export function PromptComposer(props: {
           void battenStore.addComposerFiles(files);
         }
       }}
-      class={`w-full rounded-composer border bg-surface flex flex-col relative transition-[border-color,box-shadow] ${
+      class={`w-full rounded-composer border bg-surface flex flex-col relative transition-[border-color,box-shadow] focus-within:border-fg/25 ${
         props.placement === "bottom" ? "border-line/70" : "border-line shadow-viewport"
       } ${isDraggingFiles() ? "ring-2 ring-info border-info" : ""}`}
     >
@@ -1118,6 +1120,7 @@ export function PromptComposer(props: {
                 <button
                   type="button"
                   aria-label={`Remove diff comment on ${commentItem.filePath}:${commentItem.lineNumber}`}
+                  title="Remove diff comment"
                   onClick={() => battenStore.removeDiffComment(commentItem.id)}
                   class="text-muted hover:text-fg shrink-0"
                 >
@@ -1176,6 +1179,7 @@ export function PromptComposer(props: {
                     <button
                       type="button"
                       aria-label={`Remove ${attachment.name}`}
+                      title={`Remove ${attachment.name}`}
                       onClick={() => battenStore.removeComposerAttachment(attachment.id)}
                       class="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-pill bg-fg text-bg flex items-center justify-center hover:opacity-85 transition-opacity"
                     >
@@ -1193,6 +1197,7 @@ export function PromptComposer(props: {
                   <button
                     type="button"
                     aria-label={`Annotate ${attachment.name}`}
+                    title={`Annotate ${attachment.name}`}
                     onClick={() =>
                       battenStore.openImageAnnotator({
                         sourceKey: attachment.id,
@@ -1217,6 +1222,7 @@ export function PromptComposer(props: {
                   <button
                     type="button"
                     aria-label={`Remove ${attachment.name}`}
+                    title={`Remove ${attachment.name}`}
                     onClick={(event) => {
                       event.stopPropagation();
                       battenStore.removeComposerAttachment(attachment.id);
@@ -1234,6 +1240,7 @@ export function PromptComposer(props: {
               <button
                 type="button"
                 aria-expanded={commentsPopoverOpen()}
+                title="View queued image comments"
                 onClick={() => setCommentsPopoverOpen((previous) => !previous)}
                 class="inline-flex items-center gap-1.5 rounded-control px-2 py-1 text-[12.5px] font-medium text-info hover:bg-surface-2 transition-colors tabular-nums"
               >
@@ -1253,6 +1260,7 @@ export function PromptComposer(props: {
                     <span class="font-medium">Queued comments</span>
                     <button
                       type="button"
+                      title="Clear all queued image comments"
                       onClick={() => {
                         battenStore.clearImageAnnotations();
                         setCommentsPopoverOpen(false);
@@ -1275,6 +1283,7 @@ export function PromptComposer(props: {
                           </Show>
                           <button
                             type="button"
+                            title={`Edit comment on ${annotation.imageName}`}
                             onClick={() => {
                               setCommentsPopoverOpen(false);
                               battenStore.openImageAnnotator({
@@ -1296,6 +1305,7 @@ export function PromptComposer(props: {
                           <button
                             type="button"
                             aria-label={`Remove comment on ${annotation.imageName}`}
+                            title={`Remove comment on ${annotation.imageName}`}
                             onClick={() => {
                               battenStore.removeImageAnnotation(annotation.id);
                               if (battenStore.state.composerAnnotations.length === 0) {
@@ -1368,7 +1378,7 @@ export function PromptComposer(props: {
           onClick={() => detectActiveTrigger()}
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
-          class="batten-prompt-editor w-full bg-transparent text-[13.5px] leading-relaxed text-fg focus:outline-none"
+          class="batten-prompt-editor w-full bg-transparent text-[13.5px] leading-relaxed text-fg focus:outline-none focus-visible:outline-none"
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1377,6 +1387,7 @@ export function PromptComposer(props: {
               ref={quickAddButtonRef}
               type="button"
               aria-label="Add context"
+              title="Add context (files, folders, mentions, actions)"
               aria-expanded={battenStore.state.quickAddOpen}
               onClick={() => {
                 const next = !battenStore.state.quickAddOpen;
@@ -1399,6 +1410,7 @@ export function PromptComposer(props: {
                 <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Add Context</div>
                 <button
                   type="button"
+                  title="Attach files or images"
                   onClick={() => {
                     battenStore.setState("quickAddOpen", false);
                     fileInputRef?.click();
@@ -1410,6 +1422,7 @@ export function PromptComposer(props: {
                 </button>
                 <button
                   type="button"
+                  title="Reference a folder path"
                   onClick={() => void handlePickFolderContext()}
                   class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
                 >
@@ -1418,6 +1431,7 @@ export function PromptComposer(props: {
                 </button>
                 <button
                   type="button"
+                  title="Mention workspace files, threads, or MCP servers (@)"
                   onClick={() => insertTriggerChar("@")}
                   class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
                 >
@@ -1426,6 +1440,7 @@ export function PromptComposer(props: {
                 </button>
                 <button
                   type="button"
+                  title="Insert a slash action or skill (/)"
                   onClick={() => insertTriggerChar("/")}
                   class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
                 >
@@ -1436,6 +1451,7 @@ export function PromptComposer(props: {
                 <div class="pt-1 mt-0.5">
                   <button
                     type="button"
+                    title="Manage MCP servers and tools in Settings"
                     onClick={() => {
                       battenStore.setState("quickAddOpen", false);
                       battenStore.openSettings("mcp");
@@ -1462,6 +1478,7 @@ export function PromptComposer(props: {
               ref={modelButtonRef}
               type="button"
               aria-label="Model and effort"
+              title="Choose AI model, reasoning effort, permissions, and usage"
               aria-expanded={battenStore.state.modelPopoverOpen}
               data-revealed={battenStore.state.modelPopoverOpen ? "true" : "false"}
               onClick={() => {

@@ -568,12 +568,9 @@ export function ActivityPlot(props: { series: UsageTimeBucket[]; window: UsageWi
                 width={bucketStep()}
                 height={plotHeight}
                 fill="transparent"
-                tabIndex={0}
                 aria-label={`${formatFullDate(bucket.bucketStartIso, props.window)}: ${formatCompactNumber(bucket.totalTokens)} tokens, ${bucket.turns} turns`}
                 onMouseEnter={() => setHoveredIndex(index())}
                 onMouseLeave={() => setHoveredIndex(null)}
-                onFocus={() => setHoveredIndex(index())}
-                onBlur={() => setHoveredIndex(null)}
               />
             )}
           </For>
@@ -899,12 +896,8 @@ export function StackedBreakdownPlot(props: {
                       width={bucketStep()}
                       height={plotHeight}
                       fill="transparent"
-                      tabIndex={0}
                       onMouseEnter={() => setHoveredIndex(index())}
                       onMouseLeave={() => setHoveredIndex(null)}
-                      onClick={() =>
-                        setSelectedIndex((previous) => (previous === index() ? null : index()))
-                      }
                     />
                   </g>
                 );
@@ -940,13 +933,9 @@ export function StackedBreakdownPlot(props: {
               const isIsolated = () => isolatedSeries() === item.key;
               const isDimmed = () => isolatedSeries() !== null && !isIsolated();
               return (
-                <button
-                  type="button"
+                <div
                   onMouseEnter={() => setIsolatedSeries(item.key)}
                   onMouseLeave={() => setIsolatedSeries(null)}
-                  onClick={() =>
-                    setIsolatedSeries((previous) => (previous === item.key ? null : item.key))
-                  }
                   class={`flex items-center gap-2.5 text-left transition-opacity ${
                     isDimmed() ? "opacity-35" : "opacity-100"
                   }`}
@@ -961,7 +950,7 @@ export function StackedBreakdownPlot(props: {
                       {item.percentText}
                     </span>
                   </span>
-                </button>
+                </div>
               );
             }}
           </For>
@@ -1296,13 +1285,9 @@ export function MultiSeriesLinePlot(props: {
               const isIsolated = () => isolatedKey() === entry.key;
               const isDimmed = () => isolatedKey() !== null && !isIsolated();
               return (
-                <button
-                  type="button"
+                <div
                   onMouseEnter={() => setIsolatedKey(entry.key)}
                   onMouseLeave={() => setIsolatedKey(null)}
-                  onClick={() =>
-                    setIsolatedKey((previous) => (previous === entry.key ? null : entry.key))
-                  }
                   class={`flex items-center gap-1.5 text-[12px] text-muted hover:text-fg transition-opacity ${
                     isDimmed() ? "opacity-30" : "opacity-100"
                   }`}
@@ -1312,7 +1297,7 @@ export function MultiSeriesLinePlot(props: {
                     style={{ background: entry.color }}
                   />
                   <span>{entry.label}</span>
-                </button>
+                </div>
               );
             }}
           </For>

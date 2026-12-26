@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { ReasoningEffortSchema, type CommandOutcome } from "@batten/protocol";
@@ -52,6 +52,7 @@ export interface VerifyGateReport {
   results: VerifyCheckResult[];
   commandOutcomes: CommandOutcome[];
   totalDurationMs: number;
+  error?: string;
 }
 
 export interface RunVerifyGateInput {
@@ -249,7 +250,38 @@ async function runSingleCheck(
 
 export async function runVerifyGate(input: RunVerifyGateInput): Promise<VerifyGateReport> {
   const totalStartedAt = performance.now();
-  const loaded = loadVerifyConfig(input.workingDirectory, input.configPath);
+  const resolvedDir = resolve(input.workingDirectory);
+  let directoryExists = false;
+  try {
+    directoryExists = existsSync(resolvedDir) && statSync(resolvedDir).isDirectory();
+  } catch {
+    directoryExists = false;
+  }
+  if (!directoryExists) {
+    const errorMessage = `Directory not found: ${resolvedDir}`;
+    const configPath = input.configPath ?? join(resolvedDir, ".batten", "verify.toml");
+    input.traceBus?.emit({
+      kind: "verify_gate",
+      threadId: input.threadId,
+      branchId: input.branchId,
+      durationMs: 0,
+      outcome: "error",
+      detail: errorMessage,
+      error: errorMessage,
+    });
+    return {
+      passed: false,
+      configFound: false,
+      configPath,
+      source: "none",
+      results: [],
+      commandOutcomes: [],
+      totalDurationMs: 0,
+      error: errorMessage,
+    };
+  }
+
+  const loaded = loadVerifyConfig(resolvedDir, input.configPath);
   if (!loaded.found) {
     const detected = detectDefaultVerifyChecks(input.workingDirectory);
     if (!input.autoDetect || detected.length === 0) {

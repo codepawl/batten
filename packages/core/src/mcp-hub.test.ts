@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   checkMcpDrift,
   deleteCanonicalMcpServer,
+  detectDefaultMcpTargets,
   setCanonicalMcpServerEnabled,
   syncMcpTargets,
   upsertCanonicalMcpServer,
@@ -207,6 +208,28 @@ describe("McpHub", () => {
       expect(reportAfterDelete.canonicalCount).toBe(1);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("detectDefaultMcpTargets discovers existing client configs while excluding canonicalPath", () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "batten-mcp-home-"));
+    try {
+      const agyConfig = join(fakeHome, ".gemini", "config", "mcp_config.json");
+      const codexConfig = join(fakeHome, ".codex", "config.toml");
+      mkdirSync(join(fakeHome, ".gemini", "config"), { recursive: true });
+      mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+      writeFileSync(agyConfig, JSON.stringify({ mcpServers: {} }), "utf8");
+      writeFileSync(codexConfig, "", "utf8");
+
+      const targets = detectDefaultMcpTargets(join(fakeHome, ".batten", "mcp.json"), fakeHome);
+      expect(targets.map((entry) => entry.id)).toEqual(["antigravity", "codex"]);
+      expect(targets.find((entry) => entry.id === "codex")?.readOnly).toBe(true);
+
+      // Canonical path itself is excluded if passed directly.
+      const deduped = detectDefaultMcpTargets(agyConfig, fakeHome);
+      expect(deduped.map((entry) => entry.id)).toEqual(["codex"]);
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
     }
   });
 });

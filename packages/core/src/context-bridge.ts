@@ -81,12 +81,12 @@ export function captureGitDiffSnapshot(
     .map((line) => line.slice(3).trim())
     .filter((entry) => entry.length > 0);
 
-  let diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "HEAD"], {
+  let diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "--diff-algorithm=histogram", "HEAD"], {
     stdout: "pipe",
     stderr: "pipe",
   });
   if (diffResult.exitCode !== 0) {
-    diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff"], {
+    diffResult = Bun.spawnSync(["git", "-C", repoRoot, "diff", "--diff-algorithm=histogram"], {
       stdout: "pipe",
       stderr: "pipe",
     });

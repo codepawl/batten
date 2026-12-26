@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, dirname } from "node:path";
 import type { DefaultShell } from "@batten/protocol";
-import { resolveExecutablePath } from "./provider-loader";
+import { isWindowsStoreAliasStub, resolveExecutablePath } from "./provider-loader";
 
 export interface ShellOptionDescriptor {
   id: DefaultShell;
@@ -157,7 +157,7 @@ export function resolveToolPath(
       path: rawOverride,
       detectedPath,
       overridePath: rawOverride,
-      available: existsSync(rawOverride),
+      available: existsSync(rawOverride) && !isWindowsStoreAliasStub(rawOverride),
     };
   }
   return {
