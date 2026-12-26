@@ -448,8 +448,18 @@ export interface BackgroundTaskRecord {
 
 export interface WorkspaceFileView {
   path: string;
+  fullPath?: string;
+  name?: string;
   content: string;
   truncated: boolean;
+  sizeBytes?: number;
+  isBinary?: boolean;
+  isImage?: boolean;
+  isMarkdown?: boolean;
+  mimeType?: string;
+  line?: number | null;
+  lineEnd?: number | null;
+  error?: string | null;
 }
 
 export interface ArtifactView {
@@ -546,7 +556,7 @@ export interface PermissionRulesReport {
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
 
 export interface ContextMenuState {
-  kind: "thread" | "project" | "message";
+  kind: "thread" | "project" | "message" | "file";
   x: number;
   y: number;
   anchorRect?: { top: number; bottom: number; left: number; right: number };
@@ -558,6 +568,10 @@ export interface ContextMenuState {
   messageNodeId?: string;
   messageText?: string;
   turnUserNodeId?: string;
+  filePath?: string;
+  fileLine?: number | null;
+  fileLineEnd?: number | null;
+  fileLabel?: string;
 }
 
 export interface ProjectListEntry {

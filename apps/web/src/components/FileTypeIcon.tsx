@@ -76,6 +76,12 @@ export function FileTypeIcon(props: FileTypeIconProps) {
               <rect x="5" y="11" width="14" height="10" rx="2" />
               <path d="M8 11V7a4 4 0 0 1 8 0v4" />
             </Match>
+            <Match when={meta().kind === "text"}>
+              <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="8" y1="13" x2="16" y2="13" />
+              <line x1="8" y1="17" x2="13" y2="17" />
+            </Match>
             <Match when={meta().kind === "code"}>
               <path d="m8 7-5 5 5 5m8-10 5 5-5 5" />
             </Match>

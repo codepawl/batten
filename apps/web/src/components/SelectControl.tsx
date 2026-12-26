@@ -101,7 +101,6 @@ export function SelectControl(props: {
       "max-width": `${Math.round(maxWidth)}px`,
       "max-height": `${Math.round(availableHeight)}px`,
       "overflow-y": "auto",
-      "scrollbar-width": "thin",
     };
 
     if (openUpward) {

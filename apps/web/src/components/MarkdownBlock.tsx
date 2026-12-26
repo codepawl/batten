@@ -102,6 +102,23 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
         ref={containerRef}
         onClick={(event) => {
           const target = event.target as HTMLElement | null;
+          const fileAnchor = target?.closest<HTMLElement>("a.batten-file-link[data-file-path]");
+          if (fileAnchor) {
+            event.preventDefault();
+            event.stopPropagation();
+            const filePath = fileAnchor.getAttribute("data-file-path")?.trim();
+            if (filePath) {
+              const rawLine = fileAnchor.getAttribute("data-file-line");
+              const rawLineEnd = fileAnchor.getAttribute("data-file-line-end");
+              const line = rawLine ? Number.parseInt(rawLine, 10) : null;
+              const lineEnd = rawLineEnd ? Number.parseInt(rawLineEnd, 10) : null;
+              void battenStore.openFileLink(filePath, {
+                line: line && Number.isFinite(line) ? line : null,
+                lineEnd: lineEnd && Number.isFinite(lineEnd) ? lineEnd : null,
+              });
+            }
+            return;
+          }
           if (target && target.tagName === "IMG") {
             const imageElement = target as HTMLImageElement;
             const imageSource = imageElement.currentSrc || imageElement.src;
@@ -113,6 +130,31 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
               });
             }
           }
+        }}
+        onContextMenu={(event) => {
+          const target = event.target as HTMLElement | null;
+          const fileAnchor = target?.closest<HTMLElement>("a.batten-file-link[data-file-path]");
+          if (!fileAnchor) {
+            return;
+          }
+          const filePath = fileAnchor.getAttribute("data-file-path")?.trim();
+          if (!filePath) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          const rawLine = fileAnchor.getAttribute("data-file-line");
+          const rawLineEnd = fileAnchor.getAttribute("data-file-line-end");
+          const line = rawLine ? Number.parseInt(rawLine, 10) : null;
+          const lineEnd = rawLineEnd ? Number.parseInt(rawLineEnd, 10) : null;
+          battenStore.openFileContextMenu({
+            x: event.clientX,
+            y: event.clientY,
+            filePath,
+            fileLine: line && Number.isFinite(line) ? line : null,
+            fileLineEnd: lineEnd && Number.isFinite(lineEnd) ? lineEnd : null,
+            fileLabel: fileAnchor.textContent?.trim() || filePath,
+          });
         }}
         class={`batten-prose ${props.class ?? ""} ${isLoading() ? "hidden" : animateReveal() ? "batten-fade-in" : ""}`}
       />

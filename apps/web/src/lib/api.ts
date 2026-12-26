@@ -951,6 +951,43 @@ export function fetchWorkspaceFile(
   );
 }
 
+export function readLocalFile(
+  filePath: string,
+  threadId?: string | null,
+): Promise<WorkspaceFileView> {
+  const params = new URLSearchParams({ path: filePath });
+  if (threadId && threadId.trim()) {
+    params.set("threadId", threadId.trim());
+  }
+  return requestJson(`/api/fs/read-file?${params.toString()}`);
+}
+
+export function revealOrOpenFile(
+  filePath: string,
+  action: "reveal" | "open",
+  threadId?: string | null,
+): Promise<{ ok: boolean; path: string; action: "reveal" | "open" }> {
+  return requestJson("/api/fs/reveal-file", {
+    method: "POST",
+    body: JSON.stringify({
+      path: filePath,
+      action,
+      ...(threadId && threadId.trim() ? { threadId: threadId.trim() } : {}),
+    }),
+  });
+}
+
+export function buildRawFileUrl(
+  filePath: string,
+  threadId?: string | null,
+): string {
+  const params = new URLSearchParams({ path: filePath });
+  if (threadId && threadId.trim()) {
+    params.set("threadId", threadId.trim());
+  }
+  return `/api/fs/raw-file?${params.toString()}`;
+}
+
 export async function exportThread(
   threadId: string,
   format: "md" | "jsonl",

@@ -24,7 +24,10 @@ describe("file-icons resolver with official brand marks", () => {
     expect(resolveFileIconKind("scripts/run.mjs")).toBe("javascript");
     expect(resolveFileIconKind("src/Widget.jsx")).toBe("react_js");
     expect(resolveFileIconKind("README.md")).toBe("markdown");
-    expect(resolveFileIconKind("docs/notes.txt")).toBe("generic");
+    expect(resolveFileIconKind("docs/notes.txt")).toBe("text");
+    expect(resolveFileIconKind("logs/app.log")).toBe("text");
+    expect(resolveFileIconKind("docs/report.pdf")).toBe("text");
+    expect(resolveFileIconKind("data/export.csv")).toBe("database");
     expect(resolveFileIconKind("native/guards.rs")).toBe("rust");
     expect(resolveFileIconKind("scripts/check.py")).toBe("python");
     expect(resolveFileIconKind("src/styles/app.css")).toBe("css");

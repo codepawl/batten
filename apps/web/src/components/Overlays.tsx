@@ -49,6 +49,7 @@ import {
   CornerDownRightIcon,
   EditIcon,
   ExportIcon,
+  ExternalIcon,
   EyeIcon,
   FileIcon,
   FolderIcon,
@@ -2687,6 +2688,22 @@ export function ContextMenus() {
     const releaseDragLock = acquireOverlayDragLock();
     const handleKeyDown = (event: KeyboardEvent) => {
       const lowered = event.key.toLowerCase();
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const items = Array.from(
+          menuContainerElement?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+        );
+        if (items.length === 0) {
+          return;
+        }
+        event.preventDefault();
+        const activeIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const nextIndex = activeIndex < 0
+          ? (delta > 0 ? 0 : items.length - 1)
+          : (activeIndex + delta + items.length) % items.length;
+        items[nextIndex]?.focus();
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -3415,6 +3432,97 @@ export function ContextMenus() {
                         <ActivityIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span>View trace</span>
                       </button>
+                    </>
+                  );
+                })()}
+              </Show>
+
+              <Show when={current().kind === "file" && current().filePath}>
+                {(() => {
+                  const filePath = current().filePath!;
+                  const fileLine = current().fileLine ?? null;
+                  const fileLineEnd = current().fileLineEnd ?? null;
+                  const activeThread = battenStore.state.threads.find(
+                    (thread) => thread.id === (current().threadId ?? battenStore.state.activeThreadId),
+                  );
+                  const workingDir = activeThread?.workingDirectory?.replaceAll("\\", "/").replace(/\/+$/, "") ?? "";
+                  const normalizedFile = filePath.replaceAll("\\", "/");
+                  const isInsideWorkspace = Boolean(
+                    workingDir && normalizedFile.toLowerCase().startsWith(`${workingDir.toLowerCase()}/`),
+                  );
+                  const relativePath = isInsideWorkspace ? normalizedFile.slice(workingDir.length + 1) : null;
+                  const isMac =
+                    typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+                  const isWin =
+                    typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent);
+                  const revealLabel = isMac ? "Reveal in Finder" : isWin ? "Reveal in Explorer" : "Show in Files";
+
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeMenu();
+                          void battenStore.openFileLink(filePath, {
+                            line: fileLine,
+                            lineEnd: fileLineEnd,
+                            threadId: current().threadId,
+                          });
+                        }}
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
+                      >
+                        <EyeIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span>Open in Side Panel</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeMenu();
+                          void battenStore.triggerRevealFile(filePath, "reveal");
+                        }}
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
+                      >
+                        <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span>{revealLabel}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          closeMenu();
+                          void battenStore.triggerRevealFile(filePath, "open");
+                        }}
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
+                      >
+                        <ExternalIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span>Open in Default App</span>
+                      </button>
+                      <div class="bg-surface-2/45 rounded-control p-0.5 flex flex-col gap-0.5 mt-0.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => copyText(filePath, "Copied path")}
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
+                        >
+                          <CopyIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                          <span>Copy Path</span>
+                        </button>
+                        <Show when={relativePath}>
+                          {(rel) => (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => copyText(rel(), "Copied relative path")}
+                              class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
+                            >
+                              <CopyIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                              <span>Copy Relative Path</span>
+                            </button>
+                          )}
+                        </Show>
+                      </div>
                     </>
                   );
                 })()}

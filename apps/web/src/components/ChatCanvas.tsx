@@ -995,6 +995,20 @@ export function ChatCanvas() {
                 toggleDetail();
               }
             }}
+            onContextMenu={(event) => {
+              const targetFilePath = isEdit && tool.diff ? tool.diff.filePath : isRead ? displayTarget : "";
+              if (!targetFilePath) {
+                return;
+              }
+              event.preventDefault();
+              event.stopPropagation();
+              battenStore.openFileContextMenu({
+                x: event.clientX,
+                y: event.clientY,
+                filePath: targetFilePath,
+                fileLabel: shortTarget || targetFilePath,
+              });
+            }}
             data-revealed={isExpanded() ? "true" : "false"}
             class={`batten-reveal-host w-fit max-w-full px-1 py-0.5 flex items-center gap-2 text-left text-[12.5px] transition-colors rounded-control ${
               hasBody ? "hover:text-fg text-muted cursor-pointer" : "text-muted cursor-default"

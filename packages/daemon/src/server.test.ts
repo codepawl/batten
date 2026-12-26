@@ -2447,6 +2447,90 @@ for (const entry of events) {
         { headers },
       );
       expect(fileBlockedRes.status).toBe(403);
+
+      // Local file endpoints: read-file (relative, absolute outside workspace, markdown, binary, 404, 401)
+      const outsideNotePath = join(tempDirectory, "outside.md");
+      writeFileSync(outsideNotePath, "# Outside note\n", "utf8");
+      const binaryPath = join(workDirectory, "sample.bin");
+      writeFileSync(binaryPath, Buffer.from([0x01, 0x00, 0x02, 0x03]));
+      const imagePath = join(workDirectory, "pixel.png");
+      const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      writeFileSync(imagePath, pngHeader);
+
+      const unauthReadRes = await fetch(
+        `${daemon.url}/api/fs/read-file?path=${encodeURIComponent("README.md")}`,
+      );
+      expect(unauthReadRes.status).toBe(401);
+
+      const relReadRes = await fetch(
+        `${daemon.url}/api/fs/read-file?path=${encodeURIComponent("README.md")}&threadId=${encodeURIComponent(thread.id)}`,
+        { headers },
+      );
+      expect(relReadRes.status).toBe(200);
+      const relReadJson = (await relReadRes.json()) as {
+        path: string;
+        content: string;
+        isMarkdown: boolean;
+        isBinary: boolean;
+        isImage: boolean;
+      };
+      expect(relReadJson.path).toBe("README.md");
+      expect(relReadJson.content).toBe("# Hello batten");
+      expect(relReadJson.isMarkdown).toBe(true);
+      expect(relReadJson.isBinary).toBe(false);
+      expect(relReadJson.isImage).toBe(false);
+
+      const absReadRes = await fetch(
+        `${daemon.url}/api/fs/read-file?path=${encodeURIComponent(outsideNotePath)}&threadId=${encodeURIComponent(thread.id)}`,
+        { headers },
+      );
+      expect(absReadRes.status).toBe(200);
+      const absReadJson = (await absReadRes.json()) as { content: string; isMarkdown: boolean };
+      expect(absReadJson.content).toBe("# Outside note\n");
+      expect(absReadJson.isMarkdown).toBe(true);
+
+      const binReadRes = await fetch(
+        `${daemon.url}/api/fs/read-file?path=${encodeURIComponent("sample.bin")}&threadId=${encodeURIComponent(thread.id)}`,
+        { headers },
+      );
+      expect(binReadRes.status).toBe(200);
+      const binReadJson = (await binReadRes.json()) as { isBinary: boolean; content: string };
+      expect(binReadJson.isBinary).toBe(true);
+      expect(binReadJson.content).toBe("");
+
+      const missingReadRes = await fetch(
+        `${daemon.url}/api/fs/read-file?path=${encodeURIComponent("does-not-exist.md")}&threadId=${encodeURIComponent(thread.id)}`,
+        { headers },
+      );
+      expect(missingReadRes.status).toBe(404);
+
+      const rawImgRes = await fetch(
+        `${daemon.url}/api/fs/raw-file?path=${encodeURIComponent("pixel.png")}&threadId=${encodeURIComponent(thread.id)}`,
+        { headers },
+      );
+      expect(rawImgRes.status).toBe(200);
+      expect(rawImgRes.headers.get("content-type")).toBe("image/png");
+      expect(rawImgRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+      const rawNonImgRes = await fetch(
+        `${daemon.url}/api/fs/raw-file?path=${encodeURIComponent("README.md")}&threadId=${encodeURIComponent(thread.id)}`,
+        { headers },
+      );
+      expect(rawNonImgRes.status).toBe(415);
+
+      const unauthRevealRes = await fetch(`${daemon.url}/api/fs/reveal-file`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "README.md", threadId: thread.id }),
+      });
+      expect(unauthRevealRes.status).toBe(401);
+
+      const missingRevealRes = await fetch(`${daemon.url}/api/fs/reveal-file`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "no-such-file.txt", threadId: thread.id }),
+      });
+      expect(missingRevealRes.status).toBe(404);
     } finally {
       await daemon.close();
       rmSync(tempDirectory, { recursive: true, force: true });

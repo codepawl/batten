@@ -1,6 +1,11 @@
 import { Marked } from "marked";
 import { createCssVariablesTheme, createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import {
+  parseCodeSpanFileTarget,
+  parseFileLinkHref,
+  renderFileLinkHtml,
+} from "../lib/file-links";
 import { preprocessMarkdownMath } from "../lib/markdown-math";
 
 type WorkerRequest =
@@ -115,7 +120,31 @@ function getHighlighter(): Promise<HighlighterCore> {
   return highlighterPromise;
 }
 
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replaceAll("'", "&#39;");
+}
+
 const markedInstance = new Marked({ gfm: true, breaks: false });
+markedInstance.use({
+  renderer: {
+    link(token) {
+      const innerHtml = this.parser.parseInline(token.tokens);
+      const parsedFile = parseFileLinkHref(token.href);
+      if (parsedFile) {
+        return renderFileLinkHtml(parsedFile, innerHtml, token.title ?? undefined);
+      }
+      const titleAttr = token.title ? ` title="${escapeAttr(token.title)}"` : "";
+      return `<a href="${escapeAttr(token.href)}"${titleAttr} target="_blank" rel="noopener noreferrer">${innerHtml}</a>`;
+    },
+    codespan(token) {
+      const parsedFile = parseCodeSpanFileTarget(token.text);
+      if (parsedFile) {
+        return renderFileLinkHtml(parsedFile, escapeHtml(token.text));
+      }
+      return `<code>${escapeHtml(token.text)}</code>`;
+    },
+  },
+});
 
 async function renderBlock(
   blockMarkdown: string,

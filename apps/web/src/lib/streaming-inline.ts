@@ -1,3 +1,5 @@
+import { parseFileLinkHref } from "./file-links";
+
 export type StreamingInlineRun =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
@@ -28,11 +30,14 @@ const COMPLETE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 
 function isSafeLinkHref(rawHref: string): boolean {
   const trimmed = rawHref.trim().toLowerCase();
-  return (
+  if (
     trimmed.startsWith("https://") ||
     trimmed.startsWith("http://") ||
     trimmed.startsWith("mailto:")
-  );
+  ) {
+    return true;
+  }
+  return parseFileLinkHref(rawHref) !== null;
 }
 
 function isEscaped(source: string, index: number): boolean {

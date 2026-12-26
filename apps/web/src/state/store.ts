@@ -92,7 +92,6 @@ import {
   fetchTraces,
   fetchUsage,
   fetchWebSearchStatus,
-  fetchWorkspaceFile,
   type WebSearchStatusResponse,
   forkThread,
   initVerifyConfig,
@@ -105,7 +104,9 @@ import {
   patchSettings,
   patchThread,
   pickFolder,
+  readLocalFile,
   resolveApproval,
+  revealOrOpenFile,
   runCritic,
   runVerify,
   saveProvider,
@@ -1315,19 +1316,90 @@ function createBattenStore() {
     }
   };
 
-  const openFileViewer = async (threadId: string, relativePath: string): Promise<void> => {
+  const openFileLink = async (
+    filePath: string,
+    options?: { line?: number | null; lineEnd?: number | null; threadId?: string | null },
+  ): Promise<void> => {
+    const cleanedPath = filePath.trim();
+    if (!cleanedPath) {
+      return;
+    }
+    const threadId = options?.threadId ?? state.activeThreadId;
+    const line = options?.line ?? null;
+    const lineEnd = options?.lineEnd ?? null;
     setState("inspectorOpen", true);
     setState("inspectorTab", "file");
     setState("fileViewLoading", true);
     setState("activeFileView", null);
     try {
-      const result = await fetchWorkspaceFile(threadId, relativePath);
-      setState("activeFileView", result);
+      const result = await readLocalFile(cleanedPath, threadId);
+      setState("activeFileView", {
+        ...result,
+        line,
+        lineEnd,
+      });
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "Could not read file");
+      const message = error instanceof Error ? error.message : "Could not read file";
+      setState("activeFileView", {
+        path: cleanedPath,
+        fullPath: cleanedPath,
+        name: basenameOfPath(cleanedPath),
+        content: "",
+        truncated: false,
+        line,
+        lineEnd,
+        error: message === "file_not_found" ? "File not found" : message,
+      });
     } finally {
       setState("fileViewLoading", false);
     }
+  };
+
+  const openFileViewer = async (threadId: string, relativePath: string): Promise<void> => {
+    await openFileLink(relativePath, { threadId });
+  };
+
+  const closeFileView = (): void => {
+    setState("activeFileView", null);
+    if (state.inspectorTab === "file") {
+      setState("inspectorTab", "diff");
+    }
+  };
+
+  const triggerRevealFile = async (
+    filePath: string,
+    action: "reveal" | "open" = "reveal",
+  ): Promise<void> => {
+    const cleaned = filePath.trim();
+    if (!cleaned) {
+      return;
+    }
+    try {
+      await revealOrOpenFile(cleaned, action, state.activeThreadId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not open file";
+      showToast(message === "file_not_found" ? "File not found" : message);
+    }
+  };
+
+  const openFileContextMenu = (input: {
+    x: number;
+    y: number;
+    filePath: string;
+    fileLine?: number | null;
+    fileLineEnd?: number | null;
+    fileLabel?: string;
+  }): void => {
+    setState("contextMenu", {
+      kind: "file",
+      x: input.x,
+      y: input.y,
+      threadId: state.activeThreadId ?? undefined,
+      filePath: input.filePath,
+      fileLine: input.fileLine ?? null,
+      fileLineEnd: input.fileLineEnd ?? null,
+      fileLabel: input.fileLabel,
+    });
   };
 
   const openArtifactViewer = (artifact: ArtifactView): void => {
@@ -4602,6 +4674,10 @@ function createBattenStore() {
     stopGoal,
     submitNativeQuestionAnswer,
     openFileViewer,
+    openFileLink,
+    closeFileView,
+    triggerRevealFile,
+    openFileContextMenu,
     openArtifactViewer,
     openProjectSettings,
     saveDetectedVerifyConfig,

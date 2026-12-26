@@ -9,6 +9,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { parseCodeSpanFileTarget, parseFileLinkHref } from "../lib/file-links";
 import { renderMathExpression } from "../lib/markdown-math";
 import { safeSetHTML } from "../lib/sanitize";
 import {
@@ -21,6 +22,8 @@ import {
   parseStreamingTailStructure,
   type StreamingInlineRun,
 } from "../lib/streaming-inline";
+import { battenStore } from "../state/store";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { MarkdownBlock } from "./MarkdownBlock";
 
 interface StreamingMarkdownProps {
@@ -103,12 +106,84 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
       return isTrailingTip ? <TailChunkFlow body={run.text} /> : <>{run.text}</>;
     }
     if (run.kind === "code") {
+      const parsedFile = parseCodeSpanFileTarget(run.text);
+      if (parsedFile) {
+        return (
+          <a
+            href="#file"
+            class="batten-file-link"
+            data-file-path={parsedFile.filePath}
+            data-file-line={parsedFile.line !== null ? String(parsedFile.line) : undefined}
+            data-file-line-end={parsedFile.lineEnd !== null ? String(parsedFile.lineEnd) : undefined}
+            title={parsedFile.filePath}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              void battenStore.openFileLink(parsedFile.filePath, {
+                line: parsedFile.line,
+                lineEnd: parsedFile.lineEnd,
+              });
+            }}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              battenStore.openFileContextMenu({
+                x: event.clientX,
+                y: event.clientY,
+                filePath: parsedFile.filePath,
+                fileLine: parsedFile.line,
+                fileLineEnd: parsedFile.lineEnd,
+                fileLabel: run.text,
+              });
+            }}
+          >
+            <FileTypeIcon path={parsedFile.filePath} class="batten-file-link-icon" />
+            <span class="batten-file-link-label">{run.text}</span>
+          </a>
+        );
+      }
       return <code>{run.text}</code>;
     }
     if (run.kind === "math") {
       return <StreamingInlineMath expression={run.expression} />;
     }
     if (run.kind === "link") {
+      const parsedFile = parseFileLinkHref(run.href);
+      if (parsedFile) {
+        return (
+          <a
+            href="#file"
+            class="batten-file-link"
+            data-file-path={parsedFile.filePath}
+            data-file-line={parsedFile.line !== null ? String(parsedFile.line) : undefined}
+            data-file-line-end={parsedFile.lineEnd !== null ? String(parsedFile.lineEnd) : undefined}
+            title={parsedFile.filePath}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              void battenStore.openFileLink(parsedFile.filePath, {
+                line: parsedFile.line,
+                lineEnd: parsedFile.lineEnd,
+              });
+            }}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              battenStore.openFileContextMenu({
+                x: event.clientX,
+                y: event.clientY,
+                filePath: parsedFile.filePath,
+                fileLine: parsedFile.line,
+                fileLineEnd: parsedFile.lineEnd,
+                fileLabel: run.label,
+              });
+            }}
+          >
+            <FileTypeIcon path={parsedFile.filePath} class="batten-file-link-icon" />
+            <span class="batten-file-link-label">{run.label}</span>
+          </a>
+        );
+      }
       return (
         <a href={run.href} target="_blank" rel="noreferrer">
           {run.label}

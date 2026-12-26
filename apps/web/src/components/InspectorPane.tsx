@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatModelDisplayName } from "@batten/protocol";
-import { inferCodeFenceLang, formatWorkedDuration } from "../lib/timeline-groups";
+import { formatWorkedDuration } from "../lib/timeline-groups";
 import type { SubagentRunRecord } from "../lib/types";
 import { buildWidgetScopeKey } from "../lib/widget-state";
-import { battenStore } from "../state/store";
+import { basenameOfPath, battenStore } from "../state/store";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -26,6 +26,7 @@ import {
 } from "./Icons";
 import { ChatWidgetHost } from "./ChatWidgetHost";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { FileViewerPanel } from "./FileViewerPanel";
 import { DiffViewer } from "./DiffViewer";
 import { GoalAndTasksPanel } from "./GoalAndTasksPanel";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -465,7 +466,7 @@ export function InspectorPane() {
                 type="button"
                 role="tab"
                 aria-selected={battenStore.state.inspectorTab === "file"}
-                title="View open workspace file"
+                title={battenStore.state.activeFileView?.fullPath || battenStore.state.activeFileView?.path || "View open workspace file"}
                 onClick={() => battenStore.setState("inspectorTab", "file")}
                 class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                   battenStore.state.inspectorTab === "file"
@@ -473,8 +474,19 @@ export function InspectorPane() {
                     : "border-transparent text-muted hover:text-fg"
                 }`}
               >
-                <FileIcon class="w-3.5 h-3.5 shrink-0" />
-                <span>File</span>
+                <Show
+                  when={battenStore.state.activeFileView}
+                  fallback={<FileIcon class="w-3.5 h-3.5 shrink-0" />}
+                >
+                  {(openFile) => (
+                    <FileTypeIcon path={openFile().path} class="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </Show>
+                <span class="max-w-[120px] truncate">
+                  {battenStore.state.activeFileView
+                    ? (battenStore.state.activeFileView.name || basenameOfPath(battenStore.state.activeFileView.path))
+                    : "File"}
+                </span>
               </button>
             </Show>
             <Show when={battenStore.state.inspectorTab === "artifact" || battenStore.state.activeArtifactView}>
@@ -887,46 +899,7 @@ export function InspectorPane() {
           <WorkbenchNewTabHub subagents={subagentRuns()} />
         </Show>
         <Show when={battenStore.state.inspectorTab === "file"}>
-          <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0 batten-fade-in select-text">
-            <Show
-              when={!battenStore.state.fileViewLoading}
-              fallback={
-                <div class="flex flex-col gap-2" aria-busy="true" aria-label="Loading file">
-                  <div class="h-3 w-40 rounded-[4px] batten-skeleton-bar" />
-                  <div class="h-3 w-full rounded-[4px] batten-skeleton-bar" />
-                  <div class="h-3 w-3/4 rounded-[4px] batten-skeleton-bar" />
-                </div>
-              }
-            >
-              <Show
-                when={battenStore.state.activeFileView}
-                fallback={
-                  <div class="rounded-card border border-dashed border-line p-4 text-[12.5px] text-subtle text-center">
-                    Pick a file from the + New Tab hub to inspect it here.
-                  </div>
-                }
-              >
-                {(fileView) => (
-                  <>
-                    <div class="flex items-center justify-between gap-2 text-[12px]">
-                      <div class="flex items-center gap-2 min-w-0">
-                        <FileTypeIcon path={fileView().path} class="w-3.5 h-3.5 shrink-0" />
-                        <span class="font-mono text-[12px] text-fg truncate" title={fileView().path}>
-                          {fileView().path}
-                        </span>
-                      </div>
-                      <Show when={fileView().truncated}>
-                        <span class="text-[11px] text-subtle shrink-0">First 64 KB</span>
-                      </Show>
-                    </div>
-                    <MarkdownBlock
-                      markdown={`\`\`\`${inferCodeFenceLang(fileView().path)}\n${fileView().content}\n\`\`\``}
-                    />
-                  </>
-                )}
-              </Show>
-            </Show>
-          </div>
+          <FileViewerPanel />
         </Show>
         <Show when={battenStore.state.inspectorTab === "artifact"}>
           <div class="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3 batten-scroll-contain min-h-0 batten-fade-in select-text">
