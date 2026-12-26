@@ -101,8 +101,7 @@ type TimelineItem =
       verifyReport?: VerifyGateReport | null;
       interruptedNote?: SessionNode | null;
       capabilitySuggestions?: CapabilityCardId[];
-    }
-  | { id: string; kind: "streaming"; streaming: StreamingTurnState };
+    };
 
 function formatTimeShort(iso: string): string {
   try {
@@ -127,10 +126,7 @@ function summarizeToolTarget(args: Record<string, unknown>): string {
   return "";
 }
 
-function groupNodesIntoTimeline(
-  nodes: SessionNode[],
-  streaming: StreamingTurnState | null,
-): TimelineItem[] {
+function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   let pendingTools: TimelineToolEntry[] = [];
   let pendingDiffs: SessionNode[] = [];
@@ -277,9 +273,6 @@ function groupNodesIntoTimeline(
   }
 
   flushPendingGroup(null);
-  if (streaming) {
-    items.push({ id: `stream-${streaming.turnId}`, kind: "streaming", streaming });
-  }
   return items;
 }
 
@@ -339,8 +332,17 @@ export function ChatCanvas() {
   );
 
   const timelineItems = createMemo(() =>
-    groupNodesIntoTimeline(battenStore.state.nodes, battenStore.state.streamingTurn),
+    groupNodesIntoTimeline(battenStore.state.nodes),
   );
+
+  const persistedTrailingCallIds = createMemo(() => {
+    const items = timelineItems();
+    const lastItem = items[items.length - 1];
+    if (!lastItem || lastItem.kind !== "assistant_group" || lastItem.assistantNode !== null) {
+      return new Set<string>();
+    }
+    return new Set(lastItem.toolCalls.map((tool) => tool.callId));
+  });
 
   createEffect(() => {
     const thread = activeThread();
@@ -2285,7 +2287,7 @@ export function ChatCanvas() {
         class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-14 batten-scroll-contain min-h-0"
       >
         <div ref={contentWrapperRef} class="w-full max-w-[780px] mx-auto select-text">
-          <Show when={battenStore.state.threadLoading && timelineItems().length === 0}>
+          <Show when={battenStore.state.threadLoading && timelineItems().length === 0 && !isStreaming()}>
             <div class="py-6 flex flex-col gap-5" aria-busy="true" aria-label="Loading conversation">
               <div class="self-end w-[220px] max-w-[70%] h-9 rounded-plate batten-skeleton-bar" />
               <div class="flex flex-col gap-2 max-w-[560px]">
@@ -2295,7 +2297,7 @@ export function ChatCanvas() {
               </div>
             </div>
           </Show>
-          <Show when={!battenStore.state.threadLoading && timelineItems().length === 0 && activeThread()}>
+          <Show when={!battenStore.state.threadLoading && timelineItems().length === 0 && !isStreaming() && activeThread()}>
             {(thread) => {
               const isGeneral = () => battenStore.isScratchDirectory(thread().workingDirectory);
               const displayDir = () => resolveProjectDisplayDirectory(thread().workingDirectory);
@@ -2380,17 +2382,25 @@ export function ChatCanvas() {
           >
           <For each={virtualizer.getVirtualItems()}>
             {(virtualRow) => {
+              let rowElement: HTMLDivElement | undefined;
               const item = createMemo(() => timelineItems()[virtualRow.index]);
               const rowKey = createMemo(() => {
                 const current = item();
                 return current ? `${current.kind}:${current.id}` : "";
               });
+              createEffect(() => {
+                void rowKey();
+                void virtualRow.index;
+                if (rowElement) {
+                  virtualizer.measureElement(rowElement);
+                }
+              });
               return (
                 <div
                   data-index={virtualRow.index}
                   ref={(element) => {
+                    rowElement = element;
                     virtualizer.measureElement(element);
-                    onCleanup(() => virtualizer.measureElement(null));
                   }}
                   style={{
                     position: "absolute",
@@ -2411,43 +2421,62 @@ export function ChatCanvas() {
                       if (!entry) return null;
                       if (entry.kind === "handoff") return renderHandoff(entry.node);
                       if (entry.kind === "user") return renderUser(entry.node);
-                      if (entry.kind === "assistant_group") return renderAssistantGroup(entry);
-                      const live = () => battenStore.state.streamingTurn;
-                      const activeTool = () =>
-                        live()?.tools.find((tool) => tool.status === "running") ?? null;
-                      const hasReasoning = () => (live()?.reasoning.trim().length ?? 0) > 0;
-                      const hasText = () => (live()?.text.length ?? 0) > 0;
-                      const isThinkingExpanded = () => {
-                        const override = streamingReasoningOverride();
-                        if (override !== null) {
-                          return override;
-                        }
-                        return hasReasoning() && !hasText();
-                      };
-                      const isActivelyWorking = () => !hasText() || Boolean(activeTool());
-                      const streamingProfileId = () =>
-                        live()?.profileId ?? battenStore.state.selectedProfileId;
-                      const streamingModel = () =>
-                        live()?.model ?? battenStore.state.selectedModel;
-                      const streamingBrand = () => {
-                        const profileId = streamingProfileId();
-                        const matched = (battenStore.state.providers?.profiles ?? []).find(
-                          (entry) => entry.id === profileId,
-                        );
-                        return resolveModelBrand(streamingModel(), matched, profileId);
-                      };
-                      const statusLabel = () => {
-                        const tool = activeTool();
-                        if (tool) {
-                          return `Running ${tool.toolName}`;
-                        }
-                        if (hasText()) {
-                          return "Thought process";
-                        }
-                        return "Thinking";
-                      };
-                      return (
-                        <div class="flex flex-col gap-2 w-full">
+                      return renderAssistantGroup(entry);
+                    }}
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+          </div>
+
+          <Show when={battenStore.state.streamingTurn}>
+            {(live) => {
+              const visibleTools = () => {
+                const persisted = persistedTrailingCallIds();
+                const tools = live().tools;
+                if (persisted.size === 0) {
+                  return tools;
+                }
+                return tools.filter(
+                  (tool) => tool.status === "running" || !persisted.has(tool.callId),
+                );
+              };
+              const activeTool = () =>
+                visibleTools().find((tool) => tool.status === "running") ?? null;
+              const hasReasoning = () => live().reasoning.trim().length > 0;
+              const hasText = () => live().text.length > 0;
+              const isThinkingExpanded = () => {
+                const override = streamingReasoningOverride();
+                if (override !== null) {
+                  return override;
+                }
+                return hasReasoning() && !hasText();
+              };
+              const isActivelyWorking = () => !hasText() || Boolean(activeTool());
+              const streamingProfileId = () =>
+                live().profileId ?? battenStore.state.selectedProfileId;
+              const streamingModel = () =>
+                live().model ?? battenStore.state.selectedModel;
+              const streamingBrand = () => {
+                const profileId = streamingProfileId();
+                const matched = (battenStore.state.providers?.profiles ?? []).find(
+                  (entry) => entry.id === profileId,
+                );
+                return resolveModelBrand(streamingModel(), matched, profileId);
+              };
+              const statusLabel = () => {
+                const tool = activeTool();
+                if (tool) {
+                  return `Running ${tool.toolName}`;
+                }
+                if (hasText()) {
+                  return "Thought process";
+                }
+                return "Thinking";
+              };
+              return (
+                <div class="pb-3.5 flex flex-col gap-2 w-full" data-streaming-turn="true">
                           <Show when={!hasText() || hasReasoning() || activeTool()}>
                             <Show
                               when={hasReasoning()}
@@ -2523,9 +2552,9 @@ export function ChatCanvas() {
                               </For>
                             </div>
                           </Show>
-                          <Show when={live()?.tools.length}>
+                          <Show when={visibleTools().length > 0}>
                             <div class="pl-4 flex flex-col gap-1">
-                              <For each={live()?.tools ?? []}>
+                              <For each={visibleTools()}>
                                 {(tool) => {
                                   const category = () => classifyToolCategory(tool.toolName);
                                   const isRunning = () => tool.status === "running";
@@ -2551,7 +2580,7 @@ export function ChatCanvas() {
                                     if (exactMatch) {
                                       return true;
                                     }
-                                    const runningTools = (live()?.tools ?? []).filter(
+                                    const runningTools = visibleTools().filter(
                                       (entry) => entry.status === "running",
                                     );
                                     const lastRunning = runningTools[runningTools.length - 1];
@@ -2752,7 +2781,7 @@ export function ChatCanvas() {
                           <Show when={live()?.text}>
                             {(streamingText) => <StreamingMarkdown markdown={streamingText()} active={Boolean(live())} />}
                           </Show>
-                          <Show when={Boolean(live()) && !activeTool() && (hasText() || (live()?.tools.length ?? 0) > 0)}>
+                          <Show when={Boolean(live()) && !activeTool() && (hasText() || visibleTools().length > 0)}>
                             <div class="flex items-center gap-2 text-[12.5px] pt-0.5" data-live-thinking="true">
                               <ProviderLogo
                                 brand={streamingBrand()}
@@ -2762,14 +2791,9 @@ export function ChatCanvas() {
                             </div>
                           </Show>
                         </div>
-                      );
-                    }}
-                  </Show>
-                </div>
               );
             }}
-          </For>
-          </div>
+          </Show>
 
           <For each={activeApprovals()}>
             {(approval) => (
