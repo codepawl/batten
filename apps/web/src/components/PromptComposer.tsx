@@ -1489,8 +1489,8 @@ export function PromptComposer(props: {
           class="batten-prompt-editor w-full bg-transparent text-[13.5px] leading-relaxed text-fg focus:outline-none focus-visible:outline-none"
         />
 
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 relative">
+        <div class="flex items-center justify-between gap-2 min-w-0">
+          <div class="flex items-center gap-1.5 relative shrink-0">
             <button
               ref={quickAddButtonRef}
               type="button"
@@ -1581,7 +1581,7 @@ export function PromptComposer(props: {
             </Show>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               ref={modelButtonRef}
               type="button"
@@ -1595,14 +1595,14 @@ export function PromptComposer(props: {
                 battenStore.closeAllPopovers(next ? "model" : undefined);
                 battenStore.setState("modelPopoverOpen", next);
               }}
-              class="h-7 rounded-pill px-2.5 text-[12px] leading-none text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors"
+              class="h-7 rounded-pill px-2 sm:px-2.5 text-[12px] leading-none text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors min-w-0"
             >
               <Show when={activeProfile()}>
                 {(profile) => (
                   <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
                 )}
               </Show>
-              <span class="font-medium text-fg">{activeModelLabel()}</span>
+              <span class="font-medium text-fg truncate max-w-[140px] sm:max-w-none">{activeModelLabel()}</span>
               <Show
                 when={(() => {
                   const profile = activeProfile();
@@ -1623,7 +1623,7 @@ export function PromptComposer(props: {
                   return resolved ? formatEffortDisplayLabel(resolved) : null;
                 })()}
               >
-                {(label) => <span>{label()}</span>}
+                {(label) => <span class="shrink-0">{label()}</span>}
               </Show>
               <Show
                 when={resolveLowQuotaIndicator(
@@ -1652,7 +1652,7 @@ export function PromptComposer(props: {
               />
             </button>
 
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 shrink-0">
               <Show when={isStreaming() && hasDraftOrAttachments()}>
                 <button
                   type="button"
