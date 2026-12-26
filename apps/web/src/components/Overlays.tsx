@@ -12,11 +12,7 @@ import {
   attachDialogBackdropDismiss,
   attachDismissHandlers,
 } from "../lib/dismiss";
-import {
-  buildEffortWaveCells,
-  generateEffortBurstParticles,
-  type EffortBurstParticle,
-} from "../lib/effort-dither";
+import { buildEffortSparkles } from "../lib/effort-dither";
 import {
   resolveLowQuotaIndicator,
   resolveProviderQuotaSummary,
@@ -424,9 +420,7 @@ export function ModelEffortPopover(props: {
   const effortOptions = activeSupportedEfforts;
   const maxEffortIndex = createMemo(() => Math.max(0, effortOptions().length - 1));
   const hasEffortSlider = createMemo(() => effortOptions().length >= 2);
-  const rearmThreshold = createMemo(() =>
-    maxEffortIndex() > 0 ? Math.max(0.5, 1 - 0.5 / maxEffortIndex() - 0.05) : 0.78,
-  );
+  const effortSparkles = buildEffortSparkles(26);
 
   const activeModelLabel = createMemo(() => {
     const model = battenStore.state.selectedModel;
@@ -452,39 +446,14 @@ export function ModelEffortPopover(props: {
     return resolved ? formatEffortDisplayLabel(resolved) : "";
   });
 
-  const visualEffortLevel = createMemo(() => {
-    const maxIndex = maxEffortIndex();
-    if (maxIndex <= 0) {
-      return 0;
-    }
-    return Math.round((activeEffortIndex() / maxIndex) * 3);
-  });
-
   const activePermissionLabel = createMemo(
     () =>
       PERMISSION_OPTIONS.find((option) => option.mode === battenStore.state.selectedMode)?.label ??
       "Auto",
   );
 
-  const [maxBurstKey, setMaxBurstKey] = createSignal(0);
-  const [burstParticles, setBurstParticles] = createSignal<EffortBurstParticle[]>([]);
   const [dragRatio, setDragRatio] = createSignal<number | null>(null);
-  const [trackWidth, setTrackWidth] = createSignal(296);
   let sliderTrackRef: HTMLDivElement | undefined;
-  let maxBurstArmed = true;
-
-  const syncTrackWidth = () => {
-    const width = sliderTrackRef?.clientWidth ?? 0;
-    if (width >= 60) {
-      setTrackWidth(width);
-    }
-  };
-
-  createEffect(() => {
-    if (panel() === "main" && hasEffortSlider()) {
-      queueMicrotask(syncTrackWidth);
-    }
-  });
 
   const displayRatio = createMemo(() => {
     const dragging = dragRatio();
@@ -494,34 +463,6 @@ export function ModelEffortPopover(props: {
     const maxIndex = maxEffortIndex();
     return maxIndex > 0 ? activeEffortIndex() / maxIndex : 0;
   });
-  const [ditherPhase, setDitherPhase] = createSignal(0);
-  const quantizedProgress = createMemo(() => Math.round(displayRatio() * 36) / 36);
-  const isDitherActive = createMemo(
-    () => panel() === "main" && hasEffortSlider() && displayRatio() > 0.05,
-  );
-  createEffect(() => {
-    if (!isDitherActive()) {
-      return;
-    }
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function" ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      const step = 0.18 + displayRatio() * 0.2;
-      setDitherPhase((previous) => (previous + step) % (Math.PI * 200));
-    }, 90);
-    onCleanup(() => window.clearInterval(timer));
-  });
-  const effortWave = createMemo(() =>
-    buildEffortWaveCells(quantizedProgress(), trackWidth(), ditherPhase()),
-  );
 
   const ratioFromClientX = (clientX: number): number => {
     const rect = sliderTrackRef?.getBoundingClientRect();
@@ -532,13 +473,7 @@ export function ModelEffortPopover(props: {
     return Math.max(0, Math.min(1, raw));
   };
 
-  const triggerMaxBurst = () => {
-    const nextKey = maxBurstKey() + 1;
-    setBurstParticles(generateEffortBurstParticles(Date.now() ^ (nextKey * 2654435761)));
-    setMaxBurstKey(nextKey);
-  };
-
-  const applyEffortIndex = (indexValue: number, allowBurst: boolean) => {
+  const applyEffortIndex = (indexValue: number) => {
     const options = effortOptions();
     const maxIndex = options.length - 1;
     if (maxIndex < 0) {
@@ -549,25 +484,11 @@ export function ModelEffortPopover(props: {
     if (!nextEffort) {
       return;
     }
-    const previousIndex = activeEffortIndex();
-    if (
-      allowBurst &&
-      maxIndex >= 1 &&
-      clampedIndex === maxIndex &&
-      (previousIndex !== maxIndex || maxBurstArmed)
-    ) {
-      triggerMaxBurst();
-      maxBurstArmed = false;
-    }
     battenStore.selectSessionEffort(nextEffort);
   };
 
   const handleEffortIndex = (indexValue: number) => {
-    const maxIndex = maxEffortIndex();
-    if (indexValue < maxIndex) {
-      maxBurstArmed = true;
-    }
-    applyEffortIndex(indexValue, indexValue === maxIndex);
+    applyEffortIndex(indexValue);
   };
 
   const handleSliderPointerDown = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
@@ -575,17 +496,11 @@ export function ModelEffortPopover(props: {
       return;
     }
     event.preventDefault();
-    syncTrackWidth();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const maxIndex = maxEffortIndex();
     const ratio = ratioFromClientX(event.clientX);
-    maxBurstArmed = activeEffortIndex() < maxIndex || ratio < rearmThreshold();
     setDragRatio(ratio);
-    const nearestIndex = Math.round(ratio * maxIndex);
-    if (nearestIndex < maxIndex) {
-      maxBurstArmed = true;
-    }
-    applyEffortIndex(nearestIndex, nearestIndex === maxIndex && maxBurstArmed);
+    applyEffortIndex(Math.round(ratio * maxIndex));
   };
 
   const handleSliderPointerMove = (event: PointerEvent) => {
@@ -595,11 +510,7 @@ export function ModelEffortPopover(props: {
     const maxIndex = maxEffortIndex();
     const ratio = ratioFromClientX(event.clientX);
     setDragRatio(ratio);
-    if (ratio < rearmThreshold()) {
-      maxBurstArmed = true;
-    }
-    const nearestIndex = Math.round(ratio * maxIndex);
-    applyEffortIndex(nearestIndex, nearestIndex === maxIndex && maxBurstArmed);
+    applyEffortIndex(Math.round(ratio * maxIndex));
   };
 
   const handleSliderPointerEnd = () => {
@@ -608,8 +519,7 @@ export function ModelEffortPopover(props: {
       return;
     }
     const maxIndex = maxEffortIndex();
-    const nearestIndex = Math.round(currentRatio * maxIndex);
-    applyEffortIndex(nearestIndex, nearestIndex === maxIndex && maxBurstArmed);
+    applyEffortIndex(Math.round(currentRatio * maxIndex));
     setDragRatio(null);
   };
 
@@ -839,141 +749,83 @@ export function ModelEffortPopover(props: {
           </button>
 
           <Show when={hasEffortSlider()}>
-          <div class="flex flex-col gap-1">
-          <div
-            ref={sliderTrackRef}
-            onPointerDown={handleSliderPointerDown}
-            onPointerMove={handleSliderPointerMove}
-            onPointerUp={handleSliderPointerEnd}
-            onPointerCancel={handleSliderPointerEnd}
-            class="h-7 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible cursor-pointer touch-none"
-          >
-            <div
-              data-effort-level={String(visualEffortLevel())}
-              class={`batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none${
-                dragRatio() !== null ? " batten-effort-dragging" : ""
-              }`}
-              style={{ width: `calc(28px + (100% - 28px) * ${displayRatio()})` }}
-            >
-              <Show when={effortWave().cells.length > 0}>
-                <svg
-                  class="batten-effort-wave"
-                  width={effortWave().width}
-                  height={effortWave().height}
-                  viewBox={`0 0 ${effortWave().width} ${effortWave().height}`}
-                  preserveAspectRatio="xMinYMid slice"
-                  style={{ width: `${effortWave().width}px`, height: `${effortWave().height}px` }}
-                  aria-hidden="true"
-                >
-                  <For each={effortWave().cells}>
-                    {(cell) => (
-                      <rect
-                        x={cell.x}
-                        y={cell.y}
-                        width={cell.size}
-                        height={cell.size}
-                        rx="0.45"
-                        opacity={cell.opacity}
-                        class={
-                          cell.tone === "warm"
-                            ? "batten-effort-wave-cell--warm"
-                            : "batten-effort-wave-cell--fg"
-                        }
-                      />
-                    )}
-                  </For>
-                </svg>
-              </Show>
-            </div>
-            <Show when={maxBurstKey() > 0 && activeEffortIndex() === maxEffortIndex()}>
-              <For each={[maxBurstKey()]}>
-                {() => (
-                  <span class="batten-effort-burst" aria-hidden="true">
-                    <For each={burstParticles()}>
-                      {(particle) => (
+            <div class="batten-effort-track-wrap py-1">
+              <div
+                ref={sliderTrackRef}
+                title={activeEffortLabel()}
+                onPointerDown={handleSliderPointerDown}
+                onPointerMove={handleSliderPointerMove}
+                onPointerUp={handleSliderPointerEnd}
+                onPointerCancel={handleSliderPointerEnd}
+                class={`batten-effort-track h-6 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible touch-none ${
+                  dragRatio() !== null ? "cursor-grabbing" : "cursor-grab"
+                }`}
+              >
+                <Show when={displayRatio() > 0.001}>
+                  <div
+                    class={`batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none${
+                      dragRatio() !== null ? " batten-effort-dragging" : ""
+                    }`}
+                    style={{ width: `calc(20px + (100% - 24px) * ${displayRatio()})` }}
+                  >
+                    <div class="batten-effort-sparkles" aria-hidden="true">
+                      <For each={effortSparkles}>
+                        {(sparkle) => (
+                          <span
+                            class="batten-effort-sparkle"
+                            style={{
+                              left: `${sparkle.xPct}%`,
+                              top: `${sparkle.yPct}%`,
+                              width: `${sparkle.sizePx}px`,
+                              height: `${sparkle.sizePx}px`,
+                              "--s-opacity": String(sparkle.opacity),
+                              "--s-dur": `${sparkle.durationSec}s`,
+                              "--s-delay": `${sparkle.delaySec}s`,
+                              "--s-dx": `${sparkle.driftXPx}px`,
+                              "--s-dy": `${sparkle.driftYPx}px`,
+                            }}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+                <For each={effortOptions()}>
+                  {(_option, dotIndex) => {
+                    const dotRatio = () =>
+                      maxEffortIndex() > 0 ? dotIndex() / maxEffortIndex() : 0;
+                    const showDot = () => dotRatio() > displayRatio() + 0.03;
+                    return (
+                      <Show when={showDot()}>
                         <span
-                          class={`batten-effort-particle batten-effort-particle--${particle.kind} batten-effort-particle--${particle.tone}`}
                           style={{
-                            "--p-angle": `${particle.angleDeg}deg`,
-                            "--p-start": `${particle.startPx}px`,
-                            "--p-dist": `${particle.distPx}px`,
-                            "--p-drift": `${particle.driftPx}px`,
-                            "--p-size": `${particle.sizePx}px`,
-                            "--p-len": `${particle.lengthPx}px`,
-                            "--p-delay": `${particle.delayMs}ms`,
-                            "--p-dur": `${particle.durationMs}ms`,
-                            "--p-spin": `${particle.spinDeg}deg`,
+                            left: `calc(14px + (100% - 28px) * ${dotRatio()})`,
                           }}
+                          class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-1 rounded-pill bg-muted/55 pointer-events-none"
                         />
-                      )}
-                    </For>
-                  </span>
-                )}
-              </For>
-            </Show>
-            <For each={effortOptions()}>
-              {(_option, dotIndex) => (
-                <span
-                  style={{
-                    left: `calc(14px + (100% - 28px) * ${
-                      maxEffortIndex() > 0 ? dotIndex() / maxEffortIndex() : 0
-                    })`,
+                      </Show>
+                    );
                   }}
-                  class={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-pill pointer-events-none transition-opacity ${
-                    dotIndex() === activeEffortIndex()
-                      ? "opacity-0"
-                      : dotIndex() < activeEffortIndex()
-                        ? "bg-action-fg/20"
-                        : "bg-muted/45"
+                </For>
+                <span
+                  style={{ left: `calc(14px + (100% - 28px) * ${displayRatio()})` }}
+                  class={`batten-effort-thumb absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-pill pointer-events-none${
+                    dragRatio() === null ? " transition-[left] duration-150 ease-out" : ""
                   }`}
                 />
-              )}
-            </For>
-            <span
-              style={{ left: `calc(14px + (100% - 28px) * ${displayRatio()})` }}
-              class={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-[22px] h-[22px] rounded-pill bg-surface shadow-viewport pointer-events-none${
-                dragRatio() === null ? " transition-[left] duration-150" : ""
-              }`}
-            />
-            <input
-              type="range"
-              min="0"
-              max={String(maxEffortIndex())}
-              step="1"
-              value={activeEffortIndex()}
-              aria-label="Reasoning effort"
-              aria-valuetext={activeEffortLabel()}
-              onInput={(event) => handleEffortIndex(Number(event.currentTarget.value))}
-              class="absolute inset-0 w-full h-full opacity-0 pointer-events-none m-0"
-            />
-          </div>
-          <div class="flex items-center justify-between px-1.5 text-[10.5px]">
-            <For each={effortOptions()}>
-              {(option, stepIndex) => {
-                const shortLabel = () =>
-                  option === "medium"
-                    ? "Med"
-                    : option === "persistent"
-                      ? "Persist"
-                      : formatEffortDisplayLabel(option);
-                const isSelected = () => stepIndex() === activeEffortIndex();
-                return (
-                  <button
-                    type="button"
-                    onClick={() => handleEffortIndex(stepIndex())}
-                    class={`transition-colors ${
-                      isSelected()
-                        ? "text-fg font-medium"
-                        : "text-muted hover:text-fg"
-                    }`}
-                  >
-                    {shortLabel()}
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-          </div>
+                <input
+                  type="range"
+                  min="0"
+                  max={String(maxEffortIndex())}
+                  step="1"
+                  value={activeEffortIndex()}
+                  aria-label="Reasoning effort"
+                  aria-valuetext={activeEffortLabel()}
+                  onInput={(event) => handleEffortIndex(Number(event.currentTarget.value))}
+                  class="absolute inset-0 w-full h-full opacity-0 pointer-events-none m-0"
+                />
+              </div>
+            </div>
           </Show>
 
           <div class="flex items-center justify-between gap-1.5">

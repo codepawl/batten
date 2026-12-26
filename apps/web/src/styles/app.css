@@ -51,6 +51,15 @@
   --scrollbar-thumb: color-mix(in srgb, var(--fg) 18%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--fg) 32%, transparent);
   --scrollbar-track: transparent;
+  --batten-slider-fill-top: color-mix(in srgb, white 10%, var(--info));
+  --batten-slider-fill-bottom: var(--info);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --batten-slider-fill-top: color-mix(in srgb, var(--info) 72%, var(--bg));
+    --batten-slider-fill-bottom: color-mix(in srgb, var(--info) 56%, var(--bg));
+  }
 }
 
 @media (prefers-contrast: more) {
@@ -76,6 +85,8 @@
   --chart-3: oklch(74% 0.14 160);
   --chart-4: oklch(74% 0.15 292);
   --chart-5: oklch(72% 0.16 18);
+  --batten-slider-fill-top: color-mix(in srgb, var(--info) 72%, var(--bg));
+  --batten-slider-fill-bottom: color-mix(in srgb, var(--info) 56%, var(--bg));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -913,187 +924,70 @@ dialog::backdrop {
   animation: batten-token-reveal 120ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
-/* Tactile effort slider filled bar with rising Bayer wave dither (strictly clipped to pill) */
+/* Minimal reasoning-effort pill slider with gentle starlight fill (inspired by ChatGPT desktop) */
+.batten-effort-track-wrap {
+  container-type: inline-size;
+}
+
+.batten-effort-track:has(input:focus-visible) .batten-effort-thumb {
+  border-color: var(--info);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--info) 38%, transparent),
+    0 1px 4px color-mix(in srgb, var(--ink) 20%, transparent);
+}
+
 .batten-effort-fill {
-  background-color: var(--action);
-  transition: width 150ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)), background-color 180ms ease;
+  background: linear-gradient(
+    180deg,
+    var(--batten-slider-fill-top) 0%,
+    var(--batten-slider-fill-bottom) 100%
+  );
+  transition: width 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .batten-effort-fill.batten-effort-dragging {
   transition: none;
 }
 
-.batten-effort-fill::after {
-  content: "";
+.batten-effort-sparkles {
   position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  opacity: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    105deg,
-    transparent 24%,
-    color-mix(in srgb, var(--action-fg) 14%, transparent) 50%,
-    transparent 76%
-  );
-  transition: opacity 180ms ease;
-}
-
-.batten-effort-fill[data-effort-level="2"] {
-  background-image: linear-gradient(
-    90deg,
-    var(--action) 0%,
-    var(--action) 68%,
-    color-mix(in srgb, var(--action-fg) 12%, var(--action)) 100%
-  );
-}
-
-@keyframes batten-effort-sheen {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(130%); }
-}
-
-.batten-effort-fill[data-effort-level="2"]::after {
-  opacity: 0.45;
-  animation: batten-effort-sheen 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-.batten-effort-fill[data-effort-level="3"] {
-  background-image: linear-gradient(
-    90deg,
-    var(--action) 0%,
-    var(--action) 56%,
-    color-mix(in srgb, var(--warn) 32%, var(--action)) 90%,
-    color-mix(in srgb, var(--warn) 48%, var(--action)) 100%
-  );
-  box-shadow: inset -1.5px 0 0 color-mix(in srgb, var(--warn) 66%, var(--action-fg));
-}
-
-.batten-effort-fill[data-effort-level="3"]::after {
-  opacity: 0.7;
-  background: linear-gradient(
-    105deg,
-    transparent 26%,
-    color-mix(in srgb, var(--warn) 22%, var(--action-fg)) 50%,
-    transparent 74%
-  );
-  animation: batten-effort-sheen 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-.batten-effort-wave {
-  position: absolute;
-  left: 0;
   top: 0;
-  pointer-events: none;
-  display: block;
-}
-
-@keyframes batten-effort-wave-pulse {
-  0%, 100% { opacity: 0.92; }
-  50% { opacity: 1; }
-}
-
-.batten-effort-fill[data-effort-level="2"] .batten-effort-wave {
-  animation: batten-effort-wave-pulse 2.8s var(--ease-in-out, cubic-bezier(0.77, 0, 0.175, 1)) infinite;
-}
-
-.batten-effort-fill[data-effort-level="3"] .batten-effort-wave {
-  animation: batten-effort-wave-pulse 1.9s var(--ease-in-out, cubic-bezier(0.77, 0, 0.175, 1)) infinite;
-}
-
-.batten-effort-wave-cell--fg {
-  fill: var(--action-fg);
-}
-
-.batten-effort-wave-cell--warm {
-  fill: color-mix(in srgb, var(--warn) 78%, var(--action-fg));
-}
-
-/* One-shot organic randomized dither-particle burst when snapping to Max right edge */
-.batten-effort-burst {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-  overflow: visible;
-  z-index: 2;
-}
-
-@keyframes batten-effort-particle-pop {
-  0% {
-    opacity: 0;
-    transform:
-      translateY(-50%)
-      rotate(var(--p-angle))
-      translateX(var(--p-start, 6px))
-      translateY(0px)
-      rotate(0deg)
-      scale(0.5);
-  }
-  20% {
-    opacity: 1;
-    transform:
-      translateY(-50%)
-      rotate(var(--p-angle))
-      translateX(calc(var(--p-start, 6px) + 5px))
-      translateY(calc(var(--p-drift, 0px) * 0.35))
-      rotate(calc(var(--p-spin, 0deg) * 0.3))
-      scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform:
-      translateY(-50%)
-      rotate(var(--p-angle))
-      translateX(var(--p-dist, 24px))
-      translateY(var(--p-drift, 0px))
-      rotate(var(--p-spin, 0deg))
-      scale(0.25);
-  }
-}
-
-.batten-effort-particle {
-  position: absolute;
+  bottom: 0;
   left: 0;
-  top: 0;
-  transform-origin: left center;
-  opacity: 0;
-  animation: batten-effort-particle-pop var(--p-dur, 380ms) cubic-bezier(0.22, 1, 0.36, 1) var(--p-delay, 0ms) forwards;
+  width: 100cqw;
+  pointer-events: none;
 }
 
-.batten-effort-particle--line {
-  width: var(--p-len, 7px);
-  height: 1.25px;
+@keyframes batten-effort-twinkle {
+  0%, 100% {
+    opacity: calc(var(--s-opacity, 0.75) * 0.45);
+    transform: translate3d(-50%, -50%, 0) scale(0.8);
+  }
+  50% {
+    opacity: var(--s-opacity, 0.85);
+    transform: translate3d(
+        calc(-50% + var(--s-dx, 0px)),
+        calc(-50% + var(--s-dy, 0px)),
+        0
+      )
+      scale(1.1);
+  }
+}
+
+.batten-effort-sparkle {
+  position: absolute;
   border-radius: 999px;
+  background: white;
+  box-shadow: 0 0 4px color-mix(in srgb, white 72%, transparent);
+  transform: translate3d(-50%, -50%, 0);
+  opacity: var(--s-opacity, 0.75);
+  animation: batten-effort-twinkle var(--s-dur, 3.6s) ease-in-out var(--s-delay, 0s) infinite;
 }
 
-.batten-effort-particle--square {
-  width: var(--p-size, 2.5px);
-  height: var(--p-size, 2.5px);
-  border-radius: 0.5px;
-  transform-origin: center center;
-}
-
-.batten-effort-particle--dot {
-  width: var(--p-size, 2.2px);
-  height: var(--p-size, 2.2px);
-  border-radius: 999px;
-  transform-origin: center center;
-}
-
-.batten-effort-particle--fg {
-  background: var(--fg);
-}
-
-.batten-effort-particle--muted {
-  background: var(--muted);
-}
-
-.batten-effort-particle--warn {
-  background: var(--warn);
+.batten-effort-thumb {
+  background: color-mix(in srgb, white 98%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--ink) 16%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1101,18 +995,15 @@ dialog::backdrop {
   .batten-skeleton-bar::after,
   .batten-fade-in,
   .batten-token-reveal,
-  .batten-effort-fill::after,
-  .batten-effort-wave,
-  .batten-effort-particle,
+  .batten-effort-sparkle,
   .batten-sail-wave path,
   .batten-breath,
   .batten-shimmer-text {
     animation: none;
   }
 
-  .batten-effort-fill::after,
-  .batten-effort-particle {
-    display: none;
+  .batten-effort-fill {
+    transition: none;
   }
 
   .batten-skeleton-bar::after {
