@@ -197,7 +197,25 @@ const MAX_BACKGROUND_OUTPUT_BYTES = 256 * 1024;
 const MASK_MIN_CHARS = 1_200;
 const MASK_TOTAL_TRIGGER_CHARS = 8_000;
 const DEFAULT_MASK_KEEP_RECENT = 4;
-const DEFAULT_MAX_TOOL_STEPS = 40;
+const DEFAULT_MAX_TOOL_STEPS = Number.POSITIVE_INFINITY;
+const DOOM_LOOP_NUDGE_THRESHOLD = 3;
+const DOOM_LOOP_STOP_THRESHOLD = 6;
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const sortedKeys = Object.keys(record).sort();
+  return `{${sortedKeys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(",")}}`;
+}
+
+function buildToolStepSignature(toolCalls: readonly NativeToolCall[]): string {
+  return toolCalls.map((call) => `${call.name}:${stableStringify(call.arguments ?? {})}`).join("|");
+}
 const PARALLEL_SAFE_TOOLS = new Set([
   "bash_output",
   "read",
@@ -1512,7 +1530,12 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.onBeforeFileMutate = options.onBeforeFileMutate;
     this.onBeforeToolHook = options.onBeforeToolHook;
     this.onPostEditHook = options.onPostEditHook;
-    this.maxToolSteps = Math.max(1, options.maxToolSteps ?? DEFAULT_MAX_TOOL_STEPS);
+    this.maxToolSteps =
+      options.maxToolSteps === undefined
+        ? DEFAULT_MAX_TOOL_STEPS
+        : options.maxToolSteps <= 0
+          ? Number.POSITIVE_INFINITY
+          : Math.max(1, options.maxToolSteps);
     this.mcpToolCatalog = options.mcpToolCatalog ?? [];
     this.hasMcpServers = options.hasMcpServers;
     this.getMcpToolCatalog = options.getMcpToolCatalog;
@@ -2527,6 +2550,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     });
 
     const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
+    let lastStepSignature = "";
+    let consecutiveSameSteps = 0;
 
     try {
       for (let step = 0; step < this.maxToolSteps; step += 1) {
@@ -2697,6 +2722,34 @@ export class NativeLlmInstance implements RuntimeInstance {
               isError: toolResult.status !== "ok",
             });
           }
+        }
+
+        const stepSignature = buildToolStepSignature(result.toolCalls);
+        if (stepSignature.length > 0 && stepSignature === lastStepSignature) {
+          consecutiveSameSteps += 1;
+        } else {
+          lastStepSignature = stepSignature;
+          consecutiveSameSteps = 1;
+        }
+
+        if (consecutiveSameSteps === DOOM_LOOP_NUDGE_THRESHOLD) {
+          this.messages.push({
+            role: "user",
+            content:
+              "[System note: You have repeated the exact same tool call 3 times in a row. Stop repeating it, examine why it did not advance the task, and either try a different approach or report the blocker concisely.]",
+          });
+        } else if (consecutiveSameSteps >= DOOM_LOOP_STOP_THRESHOLD) {
+          onEvent({
+            type: "turn_completed",
+            threadId: input.threadId,
+            branchId: input.branchId,
+            turnId,
+            status: "failed",
+            usage: totalUsage,
+            errorMessage: "Stopped stuck tool loop after repeating the exact same tool call 6 times in a row.",
+            timestamp: new Date().toISOString(),
+          });
+          return;
         }
       }
 

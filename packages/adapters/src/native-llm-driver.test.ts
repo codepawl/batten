@@ -630,7 +630,7 @@ describe("NativeLlmDriver", () => {
             return {
               text: "",
               reasoning: "",
-              toolCalls: [{ id: `s-${step}`, name: "read", arguments: { path: "one.txt" } }],
+              toolCalls: [{ id: `s-${step}`, name: "read", arguments: { path: step % 2 === 0 ? "one.txt" : "two.txt" } }],
               usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
             };
           }
@@ -1387,5 +1387,139 @@ describe("NativeLlmDriver", () => {
       }),
     ).rejects.toThrow("Aborted");
     expect(abortedCalls).toBe(1);
+  });
+
+  test("allows more than 40 distinct tool steps by default and stops stuck identical doom loops", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-doom-loop-"));
+    try {
+      const targetFile = join(workDirectory, "note.txt");
+      writeFileSync(targetFile, "hello\n", "utf8");
+
+      let stepCount = 0;
+      const unlimitedDriver = new NativeLlmDriver({
+        transport: {
+          async complete() {
+            stepCount += 1;
+            if (stepCount <= 45) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  {
+                    id: `read-${stepCount}`,
+                    name: "read",
+                    arguments: { path: targetFile, start_line: 1, max_lines: stepCount },
+                  },
+                ],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+              };
+            }
+            return {
+              text: "Finished 45 distinct steps.",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+            };
+          },
+        },
+      });
+      const profile = {
+        id: "test-unlimited",
+        label: "Test Unlimited",
+        driver: "native-llm" as const,
+        apiFormat: "openai" as const,
+        baseUrl: "http://127.0.0.1:9",
+        envKeys: [],
+        defaultModel: "deepseek-test",
+        models: ["deepseek-test"],
+        supportedEfforts: [],
+        defaultMode: "auto" as const,
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: false,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: false,
+          resume: true,
+        },
+      };
+      const unlimitedInstance = await unlimitedDriver.createInstance(profile, {
+        workingDirectory: workDirectory,
+      });
+      const unlimitedEvents: ThreadEvent[] = [];
+      await unlimitedInstance.startTurn(
+        {
+          threadId: "t-unlimited",
+          branchId: "main",
+          prompt: "Run many distinct reads",
+          workingDirectory: workDirectory,
+        },
+        (event) => unlimitedEvents.push(event),
+      );
+      const unlimitedDone = unlimitedEvents.find((event) => event.type === "turn_completed");
+      expect(unlimitedDone?.type).toBe("turn_completed");
+      if (unlimitedDone?.type === "turn_completed") {
+        expect(unlimitedDone.status).toBe("completed");
+      }
+      expect(stepCount).toBe(46);
+      await unlimitedInstance.dispose();
+
+      let sawNudgeMessage = false;
+      let stuckCalls = 0;
+      const stuckDriver = new NativeLlmDriver({
+        transport: {
+          async complete(request) {
+            stuckCalls += 1;
+            if (
+              request.messages.some(
+                (message) =>
+                  message.role === "user" &&
+                  message.content.includes("repeated the exact same tool call 3 times"),
+              )
+            ) {
+              sawNudgeMessage = true;
+            }
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [
+                {
+                  id: `stuck-${stuckCalls}`,
+                  name: "read",
+                  arguments: { path: targetFile },
+                },
+              ],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+            };
+          },
+        },
+      });
+      const stuckInstance = await stuckDriver.createInstance(profile, {
+        workingDirectory: workDirectory,
+      });
+      const stuckEvents: ThreadEvent[] = [];
+      await stuckInstance.startTurn(
+        {
+          threadId: "t-stuck",
+          branchId: "main",
+          prompt: "Loop forever",
+          workingDirectory: workDirectory,
+        },
+        (event) => stuckEvents.push(event),
+      );
+      const stuckDone = stuckEvents.find((event) => event.type === "turn_completed");
+      expect(sawNudgeMessage).toBe(true);
+      expect(stuckCalls).toBe(6);
+      expect(stuckDone?.type).toBe("turn_completed");
+      if (stuckDone?.type === "turn_completed") {
+        expect(stuckDone.status).toBe("failed");
+        expect(stuckDone.errorMessage).toContain("Stopped stuck tool loop");
+      }
+      await stuckInstance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
   });
 });

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildDitherCosmos } from "./effort-dither";
+import {
+  buildDitherCosmos,
+  getEffortDitherProfile,
+  resolveEffortDitherLevel,
+} from "./effort-dither";
 
 describe("effort-dither flying trails", () => {
   test("produces deterministic streak and orbiter layouts for the same seed", () => {
@@ -43,12 +47,16 @@ describe("effort-dither flying trails", () => {
     expect(cosmos.orbiters).toHaveLength(5);
 
     const delays = new Set<number>();
+    const ranks = new Set<number>();
     for (const orbiter of cosmos.orbiters) {
       expect(orbiter.orbitPeriodSec).toBe(1.667);
       expect(orbiter.delaySec).toBeGreaterThanOrEqual(-1.667);
       expect(orbiter.delaySec).toBeLessThanOrEqual(0);
+      expect(orbiter.phaseFraction).toBeGreaterThanOrEqual(-1);
+      expect(orbiter.phaseFraction).toBeLessThanOrEqual(0);
       expect(orbiter.size).toBeLessThanOrEqual(2);
       delays.add(orbiter.delaySec);
+      ranks.add(orbiter.rank);
 
       const minY = orbiter.cy - orbiter.orbitRadius - orbiter.size / 2;
       const maxY = orbiter.cy + orbiter.orbitRadius + orbiter.size / 2;
@@ -57,7 +65,53 @@ describe("effort-dither flying trails", () => {
     }
 
     expect(delays.size).toBe(5);
+    expect(ranks.size).toBe(5);
     expect(cosmos.orbiters.some((orbiter) => orbiter.tone === "warm")).toBe(true);
     expect(cosmos.orbiters.some((orbiter) => orbiter.tone === "fg")).toBe(true);
+  });
+
+  test("scales particle counts and speeds progressively from low to ultra", () => {
+    expect(resolveEffortDitherLevel(0)).toBe("low");
+    expect(resolveEffortDitherLevel(0.27)).toBe("low");
+    expect(resolveEffortDitherLevel(0.28)).toBe("medium");
+    expect(resolveEffortDitherLevel(0.62)).toBe("high");
+    expect(resolveEffortDitherLevel(0.88)).toBe("ultra");
+    expect(resolveEffortDitherLevel(1)).toBe("ultra");
+
+    const low = getEffortDitherProfile("low");
+    const medium = getEffortDitherProfile("medium");
+    const high = getEffortDitherProfile("high");
+    const ultra = getEffortDitherProfile("ultra");
+
+    expect(low.fastCount).toBeLessThan(medium.fastCount);
+    expect(medium.fastCount).toBeLessThan(high.fastCount);
+    expect(high.fastCount).toBeLessThan(ultra.fastCount);
+
+    expect(low.deepCount).toBeLessThan(medium.deepCount);
+    expect(medium.deepCount).toBeLessThan(high.deepCount);
+    expect(high.deepCount).toBeLessThan(ultra.deepCount);
+
+    expect(low.orbiterCount).toBeLessThan(medium.orbiterCount);
+    expect(medium.orbiterCount).toBeLessThan(high.orbiterCount);
+    expect(high.orbiterCount).toBeLessThan(ultra.orbiterCount);
+
+    expect(low.fastDurationSec).toBeGreaterThan(medium.fastDurationSec);
+    expect(medium.fastDurationSec).toBeGreaterThan(high.fastDurationSec);
+    expect(high.fastDurationSec).toBeGreaterThan(ultra.fastDurationSec);
+
+    expect(low.deepDurationSec).toBeGreaterThan(medium.deepDurationSec);
+    expect(medium.deepDurationSec).toBeGreaterThan(high.deepDurationSec);
+    expect(high.deepDurationSec).toBeGreaterThan(ultra.deepDurationSec);
+
+    expect(low.orbitPeriodSec).toBeGreaterThan(medium.orbitPeriodSec);
+    expect(medium.orbitPeriodSec).toBeGreaterThan(high.orbitPeriodSec);
+    expect(high.orbitPeriodSec).toBeGreaterThan(ultra.orbitPeriodSec);
+
+    // At Low effort, visible streaks must still distribute evenly across both halves of the cosmos.
+    const cosmos = buildDitherCosmos(2026);
+    const lowFastStreaks = cosmos.fastStreaks.filter((streak) => streak.rank < low.fastCount);
+    expect(lowFastStreaks).toHaveLength(low.fastCount);
+    expect(lowFastStreaks.some((streak) => streak.x < cosmos.width / 2)).toBe(true);
+    expect(lowFastStreaks.some((streak) => streak.x >= cosmos.width / 2)).toBe(true);
   });
 });

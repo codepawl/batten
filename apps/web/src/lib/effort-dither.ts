@@ -1,4 +1,15 @@
 export type DitherTone = "fg" | "warm";
+export type EffortDitherLevel = "low" | "medium" | "high" | "ultra";
+
+export interface EffortDitherProfile {
+  level: EffortDitherLevel;
+  fastCount: number;
+  deepCount: number;
+  orbiterCount: number;
+  fastDurationSec: number;
+  deepDurationSec: number;
+  orbitPeriodSec: number;
+}
 
 export interface DitherTrailSegment {
   dx: number;
@@ -10,6 +21,7 @@ export interface DitherTrailSegment {
 
 export interface DitherStreak {
   id: number;
+  rank: number;
   x: number;
   y: number;
   headSize: 1 | 1.5;
@@ -23,10 +35,12 @@ export interface DitherStreak {
 
 export interface DitherSparkOrbiter {
   id: string;
+  rank: number;
   cx: number;
   cy: number;
   orbitRadius: number;
   orbitPeriodSec: number;
+  phaseFraction: number;
   delaySec: number;
   size: 1.5 | 2;
   tone: DitherTone;
@@ -44,6 +58,7 @@ const COSMOS_WIDTH = 304;
 const COSMOS_HEIGHT = 24;
 const ORBIT_PERIOD_SEC = 1.667;
 const GOLDEN_ANGLE_DEG = 137.5;
+const GOLDEN_RATIO_CONJUGATE = 0.61803398875;
 const ORBIT_RADIUS = 6.5;
 const BAYER_4X4 = [
   [0, 8, 2, 10],
@@ -51,6 +66,62 @@ const BAYER_4X4 = [
   [3, 11, 1, 9],
   [15, 7, 13, 5],
 ];
+
+const EFFORT_DITHER_PROFILES: Record<EffortDitherLevel, EffortDitherProfile> = {
+  low: {
+    level: "low",
+    fastCount: 10,
+    deepCount: 8,
+    orbiterCount: 1,
+    fastDurationSec: 7.2,
+    deepDurationSec: 12.0,
+    orbitPeriodSec: 6.4,
+  },
+  medium: {
+    level: "medium",
+    fastCount: 19,
+    deepCount: 13,
+    orbiterCount: 2,
+    fastDurationSec: 4.6,
+    deepDurationSec: 7.8,
+    orbitPeriodSec: 4.0,
+  },
+  high: {
+    level: "high",
+    fastCount: 29,
+    deepCount: 19,
+    orbiterCount: 4,
+    fastDurationSec: 2.9,
+    deepDurationSec: 5.0,
+    orbitPeriodSec: 2.5,
+  },
+  ultra: {
+    level: "ultra",
+    fastCount: 38,
+    deepCount: 24,
+    orbiterCount: 5,
+    fastDurationSec: 1.75,
+    deepDurationSec: 3.2,
+    orbitPeriodSec: 1.6,
+  },
+};
+
+export function resolveEffortDitherLevel(ratio: number): EffortDitherLevel {
+  if (ratio >= 0.88) {
+    return "ultra";
+  }
+  if (ratio >= 0.62) {
+    return "high";
+  }
+  if (ratio >= 0.28) {
+    return "medium";
+  }
+  return "low";
+}
+
+export function getEffortDitherProfile(level: EffortDitherLevel): EffortDitherProfile {
+  return EFFORT_DITHER_PROFILES[level];
+}
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -66,6 +137,24 @@ function bayerThreshold(col: number, row: number): number {
   const rowValues = BAYER_4X4[((row % 4) + 4) % 4];
   const cell = rowValues ? rowValues[((col % 4) + 4) % 4] : undefined;
   return ((cell ?? 0) + 0.5) / 16;
+}
+
+// Low-discrepancy rank assignment spreads visible streaks evenly across the full width at Low/Medium.
+function buildSpreadRanks(count: number): number[] {
+  const indices = Array.from({ length: count }, (_, index) => ({
+    index,
+    key: (index * GOLDEN_RATIO_CONJUGATE) % 1,
+  }));
+  indices.sort((left, right) => left.key - right.key);
+  const ranks = new Array<number>(count).fill(0);
+  indices.forEach((entry, rank) => {
+    ranks[entry.index] = rank;
+  });
+  return ranks;
+}
+
+function buildOrbiterPhaseFraction(index: number): number {
+  return Number((-(((index * GOLDEN_ANGLE_DEG) % 360) / 360)).toFixed(4));
 }
 
 function buildOrbiterDelaySec(index: number): number {
@@ -110,6 +199,7 @@ function buildStreaks(
   seed: number,
 ): DitherStreak[] {
   const random = mulberry32(seed + seedOffset);
+  const spreadRanks = buildSpreadRanks(count);
   const streaks: DitherStreak[] = [];
   const laneWidth = (COSMOS_WIDTH - 6) / count;
 
@@ -151,6 +241,7 @@ function buildStreaks(
 
     streaks.push({
       id: index,
+      rank: spreadRanks[index] ?? index,
       x: clampedX,
       y: clampedY,
       headSize,
@@ -168,19 +259,23 @@ function buildStreaks(
 
 function buildSparkOrbiters(): DitherSparkOrbiter[] {
   const centers = [38, 96, 154, 212, 266];
+  // Balance visible orbiters around the middle as effort ramps up from low to ultra.
+  const ranks = [1, 3, 0, 4, 2];
   return centers.map((cx, index) => ({
     id: `spark-${index}`,
+    rank: ranks[index] ?? index,
     cx,
     cy: COSMOS_HEIGHT / 2,
     orbitRadius: ORBIT_RADIUS,
     orbitPeriodSec: ORBIT_PERIOD_SEC,
+    phaseFraction: buildOrbiterPhaseFraction(index),
     delaySec: buildOrbiterDelaySec(index),
     size: index % 2 === 0 ? 1.5 : 2,
     tone: index >= 3 || index === 1 ? "warm" : "fg",
   }));
 }
 
-// Generates a deterministic 304x24 pure pixel-dither flying cosmos: dense right-to-left
+// Generates a deterministic 304x24 pure pixel-dither flying cosmos: right-to-left
 // parallax streaks with long Bayer-stepped fading wakes plus five tiny orbiting dither specks.
 export function buildDitherCosmos(seed = 2026): DitherCosmos {
   return {

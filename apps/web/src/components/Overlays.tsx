@@ -12,7 +12,11 @@ import {
   attachDialogBackdropDismiss,
   attachDismissHandlers,
 } from "../lib/dismiss";
-import { buildDitherCosmos } from "../lib/effort-dither";
+import {
+  buildDitherCosmos,
+  getEffortDitherProfile,
+  resolveEffortDitherLevel,
+} from "../lib/effort-dither";
 import {
   resolveLowQuotaIndicator,
   resolveProviderQuotaSummary,
@@ -464,16 +468,17 @@ export function ModelEffortPopover(props: {
     return maxIndex > 0 ? activeEffortIndex() / maxIndex : 0;
   });
 
-  const cosmosEnergyLevel = createMemo<"low" | "mid" | "high">(() => {
-    const ratio = displayRatio();
-    if (ratio >= 0.72) {
-      return "high";
-    }
-    if (ratio >= 0.35) {
-      return "mid";
-    }
-    return "low";
-  });
+  const cosmosEnergyLevel = createMemo(() => resolveEffortDitherLevel(displayRatio()));
+  const cosmosProfile = createMemo(() => getEffortDitherProfile(cosmosEnergyLevel()));
+  const visibleFastStreaks = createMemo(() =>
+    ditherCosmos.fastStreaks.filter((streak) => streak.rank < cosmosProfile().fastCount),
+  );
+  const visibleDeepStreaks = createMemo(() =>
+    ditherCosmos.deepStreaks.filter((streak) => streak.rank < cosmosProfile().deepCount),
+  );
+  const visibleOrbiters = createMemo(() =>
+    ditherCosmos.orbiters.filter((orbiter) => orbiter.rank < cosmosProfile().orbiterCount),
+  );
 
   const ratioFromClientX = (clientX: number): number => {
     const rect = sliderTrackRef?.getBoundingClientRect();
@@ -749,7 +754,7 @@ export function ModelEffortPopover(props: {
                 onPointerUp={handleSliderPointerEnd}
                 onPointerCancel={handleSliderPointerEnd}
                 class={`batten-effort-track h-6 rounded-pill bg-surface-2 relative flex items-center select-none overflow-visible touch-none ${
-                  dragRatio() !== null ? "cursor-grabbing" : "cursor-grab"
+                  dragRatio() !== null ? "cursor-grabbing batten-effort-track--dragging" : "cursor-grab"
                 }`}
               >
                 <Show when={displayRatio() > 0.001}>
@@ -758,7 +763,12 @@ export function ModelEffortPopover(props: {
                     class={`batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none${
                       dragRatio() !== null ? " batten-effort-dragging" : ""
                     }`}
-                    style={{ width: `calc(20px + (100% - 24px) * ${displayRatio()})` }}
+                    style={{
+                      width: `calc(20px + (100% - 24px) * ${displayRatio()})`,
+                      "--cosmos-fast-dur": `${cosmosProfile().fastDurationSec}s`,
+                      "--cosmos-deep-dur": `${cosmosProfile().deepDurationSec}s`,
+                      "--cosmos-orbit-dur": `${cosmosProfile().orbitPeriodSec}s`,
+                    }}
                   >
                     <svg
                       class="batten-effort-cosmos"
@@ -778,7 +788,7 @@ export function ModelEffortPopover(props: {
                         class="batten-cosmos-stream batten-cosmos-stream--deep"
                         filter="url(#batten-dither-motion-blur)"
                       >
-                        <For each={ditherCosmos.deepStreaks}>
+                        <For each={visibleDeepStreaks()}>
                           {(streak) => (
                             <>
                               <rect
@@ -835,7 +845,7 @@ export function ModelEffortPopover(props: {
                         class="batten-cosmos-stream batten-cosmos-stream--fast"
                         filter="url(#batten-dither-motion-blur)"
                       >
-                        <For each={ditherCosmos.fastStreaks}>
+                        <For each={visibleFastStreaks()}>
                           {(streak) => (
                             <For each={streak.trail}>
                               {(segment) => (
@@ -866,7 +876,7 @@ export function ModelEffortPopover(props: {
                         class="batten-cosmos-stream batten-cosmos-stream--fast"
                         filter="url(#batten-dither-head-blur)"
                       >
-                        <For each={ditherCosmos.fastStreaks}>
+                        <For each={visibleFastStreaks()}>
                           {(streak) => (
                             <>
                               <rect
@@ -897,7 +907,7 @@ export function ModelEffortPopover(props: {
                           )}
                         </For>
                       </g>
-                      <For each={ditherCosmos.orbiters}>
+                      <For each={visibleOrbiters()}>
                         {(orbiter) => (
                           <g transform={`translate(${orbiter.cx}, ${orbiter.cy})`}>
                             <g
@@ -906,8 +916,7 @@ export function ModelEffortPopover(props: {
                               filter="url(#batten-dither-head-blur)"
                               style={{
                                 "--o-r": `${orbiter.orbitRadius}px`,
-                                "--o-dur": `${orbiter.orbitPeriodSec}s`,
-                                "--o-delay": `${orbiter.delaySec}s`,
+                                "--o-phase": String(orbiter.phaseFraction),
                               }}
                             >
                               <rect
@@ -953,7 +962,7 @@ export function ModelEffortPopover(props: {
                 <span
                   style={{ left: `calc(14px + (100% - 28px) * ${displayRatio()})` }}
                   class={`batten-effort-thumb absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-pill pointer-events-none${
-                    dragRatio() === null ? " transition-[left] duration-200 ease-out" : ""
+                    dragRatio() === null ? " batten-effort-thumb--smooth" : ""
                   }`}
                 />
                 <input
