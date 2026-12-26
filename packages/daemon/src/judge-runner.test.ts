@@ -240,6 +240,12 @@ describe("judge-runner", () => {
         if (parsedBody["model"] === "legacy-proxy" && "max_tokens" in parsedBody) {
           return new Response("Use max_completion_tokens instead of max_tokens", { status: 400 });
         }
+        if (parsedBody["model"] === "opaque-proxy" && "temperature" in parsedBody) {
+          return Response.json(
+            { error: { message: "upstream rejected the request with status 400" } },
+            { status: 400 },
+          );
+        }
         if (parsedBody["model"] === "truncated-model") {
           return Response.json({
             choices: [{ finish_reason: "length", message: { content: "" } }],
@@ -265,7 +271,7 @@ describe("judge-runner", () => {
         env: { COMPAT_KEY: "test-key" },
       });
       expect(gpt5Result.outcome).toBe("allow");
-      expect(capturedBodies[0]?.["max_completion_tokens"]).toBe(256);
+      expect(capturedBodies[0]?.["max_completion_tokens"]).toBe(512);
       expect("temperature" in (capturedBodies[0] ?? {})).toBe(false);
       expect("max_tokens" in (capturedBodies[0] ?? {})).toBe(false);
 
@@ -286,9 +292,19 @@ describe("judge-runner", () => {
         env: { COMPAT_KEY: "test-key" },
       });
       expect(retryResult.outcome).toBe("allow");
-      expect(capturedBodies[3]?.["max_tokens"]).toBe(192);
-      expect(capturedBodies[4]?.["max_completion_tokens"]).toBe(256);
+      expect(capturedBodies[3]?.["max_tokens"]).toBe(512);
+      expect(capturedBodies[4]?.["max_completion_tokens"]).toBe(512);
       expect("max_tokens" in (capturedBodies[4] ?? {})).toBe(false);
+
+      const opaqueResult = await classifyWithApiJudge({
+        target: { profile: baseProfile, model: "opaque-proxy", source: "configured" },
+        input: { toolName: "bash", command: "bun run check", workingDirectory: "/repo" },
+        strictness: "balanced",
+        env: { COMPAT_KEY: "test-key" },
+      });
+      expect(opaqueResult.outcome).toBe("allow");
+      expect("temperature" in (capturedBodies[5] ?? {})).toBe(true);
+      expect("temperature" in (capturedBodies[6] ?? {})).toBe(false);
 
       const truncatedResult = await classifyWithApiJudge({
         target: { profile: baseProfile, model: "truncated-model", source: "configured" },
@@ -298,7 +314,7 @@ describe("judge-runner", () => {
       });
       expect(truncatedResult.outcome).toBe("ask_user");
       expect(truncatedResult.reason.toLowerCase()).toContain("truncated");
-      expect(attemptIndex).toBe(6);
+      expect(attemptIndex).toBe(8);
     } finally {
       compatServer.stop(true);
     }

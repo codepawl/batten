@@ -382,12 +382,26 @@ export async function runCompactionCheckpoint(
   }
 
   try {
-    const response = await fetchImpl(endpoint, {
+    let response = await fetchImpl(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(bodyPayload),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (
+      !response.ok &&
+      response.status === 400 &&
+      !isAnthropic &&
+      "temperature" in bodyPayload
+    ) {
+      delete bodyPayload["temperature"];
+      response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(bodyPayload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
     if (!response.ok) {
       return baseline;
     }

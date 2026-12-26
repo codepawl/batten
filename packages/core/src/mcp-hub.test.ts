@@ -304,4 +304,53 @@ describe("McpHub", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("normalizes Antigravity disabled flag against Codex TOML enabled field", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-mcp-toml-disabled-"));
+    const canonicalPath = join(tempDir, "mcp.json");
+    const codexPath = join(tempDir, "config.toml");
+
+    try {
+      writeFileSync(
+        canonicalPath,
+        JSON.stringify({
+          mcpServers: {
+            "active-tool": {
+              command: "node",
+              args: ["active.mjs"],
+              disabled: false,
+            },
+            "paused-tool": {
+              command: "node",
+              args: ["paused.mjs"],
+              disabled: true,
+            },
+          },
+        }),
+        "utf8",
+      );
+      writeFileSync(codexPath, '[mcp_servers.active-tool]\ncommand = "node"\nargs = ["active.mjs"]\n', "utf8");
+
+      const syncResults = syncMcpTargets({
+        canonicalPath,
+        targets: [{ id: "codex", label: "Codex", filePath: codexPath }],
+        dryRun: false,
+      });
+      expect(syncResults[0]?.added).toEqual(["paused-tool"]);
+      expect(syncResults[0]?.updated).toEqual([]);
+      expect(syncResults[0]?.unchanged).toEqual(["active-tool"]);
+
+      const writtenToml = readFileSync(codexPath, "utf8");
+      expect(writtenToml).toContain("[mcp_servers.paused-tool]");
+      expect(writtenToml).toContain("enabled = false");
+
+      const driftAfter = checkMcpDrift({
+        canonicalPath,
+        targets: [{ id: "codex", label: "Codex", filePath: codexPath }],
+      });
+      expect(driftAfter.allInSync).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -179,11 +179,44 @@ function stableJson(value: unknown): string {
   return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
 }
 
-function diffServerKeys(canonical: McpServerConfig, target: McpServerConfig): string[] {
-  const keys = new Set<string>([...Object.keys(canonical), ...Object.keys(target)]);
+function normalizeServerForTargetDiff(
+  server: McpServerConfig,
+  isTomlTarget: boolean,
+): Record<string, unknown> {
+  if (!isTomlTarget) {
+    return server;
+  }
+  const normalized: Record<string, unknown> = {};
+  if (server.command) {
+    normalized["command"] = server.command;
+  }
+  if (Array.isArray(server.args)) {
+    normalized["args"] = server.args;
+  }
+  if (server.url) {
+    normalized["url"] = server.url;
+  }
+  if (server.env && Object.keys(server.env).length > 0) {
+    normalized["env"] = server.env;
+  }
+  const isDisabled = server.enabled === false || server["disabled"] === true;
+  if (isDisabled) {
+    normalized["enabled"] = false;
+  }
+  return normalized;
+}
+
+function diffServerKeys(
+  canonical: McpServerConfig,
+  target: McpServerConfig,
+  isTomlTarget = false,
+): string[] {
+  const left = normalizeServerForTargetDiff(canonical, isTomlTarget);
+  const right = normalizeServerForTargetDiff(target, isTomlTarget);
+  const keys = new Set<string>([...Object.keys(left), ...Object.keys(right)]);
   const changed: string[] = [];
   for (const key of Array.from(keys).sort()) {
-    if (stableJson(canonical[key]) !== stableJson(target[key])) {
+    if (stableJson(left[key]) !== stableJson(right[key])) {
       changed.push(key);
     }
   }
@@ -259,6 +292,7 @@ export function checkMcpDrift(input: {
     ).sort();
     const servers: McpServerDriftEntry[] = [];
 
+    const isTomlTarget = target.filePath.toLowerCase().endsWith(".toml");
     for (const serverName of allNames) {
       const canonicalServer = canonicalLoaded.servers[serverName];
       const targetServer = targetLoaded.servers[serverName];
@@ -270,7 +304,7 @@ export function checkMcpDrift(input: {
       } else if (!canonicalServer && targetServer) {
         servers.push({ serverName, status: "extra_in_target", changedKeys: ["*"] });
       } else if (canonicalServer && targetServer) {
-        const changedKeys = diffServerKeys(canonicalServer, targetServer);
+        const changedKeys = diffServerKeys(canonicalServer, targetServer, isTomlTarget);
         servers.push({
           serverName,
           status: changedKeys.length === 0 ? "in_sync" : "config_mismatch",
@@ -433,7 +467,7 @@ function serializeTomlMcpServer(name: string, config: McpServerConfig): string {
   if (config.url) {
     lines.push(`url = ${JSON.stringify(config.url)}`);
   }
-  if (config.enabled === false) {
+  if (config.enabled === false || config["disabled"] === true) {
     lines.push("enabled = false");
   }
   if (config.env && Object.keys(config.env).length > 0) {
@@ -537,12 +571,13 @@ export function syncMcpTargets(input: {
     const pruned: string[] = [];
     const unchanged: string[] = [];
 
+    const isTomlTarget = target.filePath.toLowerCase().endsWith(".toml");
     for (const [name, canonicalServer] of Object.entries(canonicalLoaded.servers)) {
       const existing = targetLoaded.servers[name];
       if (!existing) {
         added.push(name);
         nextServers[name] = canonicalServer;
-      } else if (diffServerKeys(canonicalServer, existing).length > 0) {
+      } else if (diffServerKeys(canonicalServer, existing, isTomlTarget).length > 0) {
         updated.push(name);
         nextServers[name] = canonicalServer;
       } else {

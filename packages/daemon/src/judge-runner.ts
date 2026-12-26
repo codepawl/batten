@@ -31,8 +31,8 @@ export interface JudgeCacheEntry {
 }
 
 const DEFAULT_API_JUDGE_TIMEOUT_MS = 6_000;
-const DEFAULT_API_JUDGE_MAX_TOKENS = 192;
-const DEFAULT_REASONING_JUDGE_MAX_TOKENS = 256;
+const DEFAULT_API_JUDGE_MAX_TOKENS = 512;
+const DEFAULT_REASONING_JUDGE_MAX_TOKENS = 512;
 const DEFAULT_CACHE_MAX_ENTRIES = 500;
 const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
 
@@ -312,7 +312,8 @@ export async function classifyWithApiJudge(options: {
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok && response.status === 400 && !isAnthropic) {
-    const errorText = (await response.text().catch(() => "")).toLowerCase();
+    const rawErrorText = await response.text().catch(() => "");
+    const errorText = rawErrorText.toLowerCase();
     let adjusted = false;
     if ("reasoning_effort" in bodyObject && errorText.includes("reasoning_effort")) {
       delete bodyObject["reasoning_effort"];
@@ -334,6 +335,14 @@ export async function classifyWithApiJudge(options: {
       bodyObject["max_tokens"] = DEFAULT_API_JUDGE_MAX_TOKENS;
       adjusted = true;
     }
+    if (
+      !adjusted &&
+      ("temperature" in bodyObject || "reasoning_effort" in bodyObject)
+    ) {
+      delete bodyObject["temperature"];
+      delete bodyObject["reasoning_effort"];
+      adjusted = true;
+    }
     if (adjusted) {
       response = await fetchImpl(endpoint, {
         method: "POST",
@@ -342,11 +351,21 @@ export async function classifyWithApiJudge(options: {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } else {
-      throw new Error(`Safety judge API request failed (${response.status}).`);
+      const compactDetail = rawErrorText.replace(/\s+/g, " ").trim().slice(0, 160);
+      throw new Error(
+        compactDetail
+          ? `Safety judge API request failed (${response.status}): ${compactDetail}`
+          : `Safety judge API request failed (${response.status}).`,
+      );
     }
   }
   if (!response.ok) {
-    throw new Error(`Safety judge API request failed (${response.status}).`);
+    const retryErrorText = (await response.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 160);
+    throw new Error(
+      retryErrorText
+        ? `Safety judge API request failed (${response.status}): ${retryErrorText}`
+        : `Safety judge API request failed (${response.status}).`,
+    );
   }
 
   const payload = await response.json();

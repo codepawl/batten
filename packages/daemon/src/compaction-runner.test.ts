@@ -331,4 +331,47 @@ describe("compaction-runner", () => {
     expect(messages[2]?.content).toContain("[File diff: src/app.ts (+4/-1)]");
     expect(messages[2]?.content).toContain("Check tests");
   });
+
+  test("retries OpenAI-compatible compaction without temperature on opaque HTTP 400", async () => {
+    const profile = createProfile({
+      id: "openmath-os",
+      baseUrl: "https://api.example.test/v1",
+      apiKeyEnv: "TEST_API_KEY",
+      models: ["mistralai/mistral-5-nano"],
+      defaultModel: "mistralai/mistral-5-nano",
+    });
+
+    const bodies: Array<Record<string, unknown>> = [];
+    const result = await runCompactionCheckpoint({
+      olderNodes: SAMPLE_NODES,
+      tokensBefore: 1200,
+      compactionModel: null,
+      activeProfileId: "openmath-os",
+      activeModel: "mistralai/mistral-5-nano",
+      readyProfiles: [profile],
+      env: { TEST_API_KEY: "test-key" },
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        bodies.push(parsed);
+        if ("temperature" in parsed) {
+          return new Response(
+            JSON.stringify({ error: { message: "upstream rejected the request with status 400" } }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "Goal: Recovered compaction" } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as unknown as typeof fetch,
+    });
+
+    expect(bodies).toHaveLength(2);
+    expect("temperature" in (bodies[0] ?? {})).toBe(true);
+    expect("temperature" in (bodies[1] ?? {})).toBe(false);
+    expect(result.modelUsed).toBe("openmath-os:mistralai/mistral-5-nano");
+    expect(result.goal).toBe("Recovered compaction");
+  });
 });
