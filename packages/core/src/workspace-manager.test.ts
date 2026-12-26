@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceBus } from "./trace-bus";
-import { collectLiveDiff, WorkspaceManager } from "./workspace-manager";
+import { collectLiveDiff, WORKTREE_DIR_NAME, WorkspaceManager } from "./workspace-manager";
 
 function initTempGitRepo(): string {
   const repoDir = mkdtempSync(join(tmpdir(), "batten-ws-git-"));
@@ -41,7 +41,8 @@ describe("WorkspaceManager", () => {
       expect(secondDirect.mode).toBe("direct");
       expect(secondDirect.worktreePath).toBeNull();
 
-      // Explicit auto-worktree creates isolated worktree and idempotently adds .worktrees/ to .git/info/exclude.
+      // Explicit auto-worktree creates isolated worktree and idempotently adds the worktree dir to .git/info/exclude.
+      const worktreeExcludeEntry = `${WORKTREE_DIR_NAME}/`;
       const secondLease = manager.acquire({
         threadId: "thread-two",
         workingDirectory: repoDir,
@@ -54,7 +55,7 @@ describe("WorkspaceManager", () => {
       const excludePath = join(repoDir, ".git", "info", "exclude");
       expect(existsSync(excludePath)).toBe(true);
       const excludeContent = readFileSync(excludePath, "utf8");
-      expect(excludeContent).toContain(".worktrees/");
+      expect(excludeContent).toContain(worktreeExcludeEntry);
 
       const porcelainStatus = new TextDecoder().decode(
         Bun.spawnSync(["git", "-C", repoDir, "status", "--porcelain"], { stdout: "pipe" }).stdout,
@@ -70,7 +71,7 @@ describe("WorkspaceManager", () => {
       // Clean up via git worktree remove --force directly.
       Bun.spawnSync(["git", "-C", repoDir, "worktree", "remove", "--force", secondLease.worktreePath!]);
 
-      // Explicit auto-worktree again does not duplicate .worktrees/ in .git/info/exclude.
+      // Explicit auto-worktree again does not duplicate the worktree dir in .git/info/exclude.
       const thirdLease = manager.acquire({
         threadId: "thread-three",
         workingDirectory: repoDir,
@@ -79,7 +80,7 @@ describe("WorkspaceManager", () => {
       expect(thirdLease.mode).toBe("auto-worktree");
       const excludeAfterSecond = readFileSync(excludePath, "utf8")
         .split(/\r?\n/)
-        .filter((line) => line.trim() === ".worktrees/");
+        .filter((line) => line.trim() === worktreeExcludeEntry);
       expect(excludeAfterSecond).toHaveLength(1);
 
       const forcedRelease = manager.release("thread-three", { force: true });

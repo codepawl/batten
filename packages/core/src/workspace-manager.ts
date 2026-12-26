@@ -39,6 +39,17 @@ export interface AcquireWorkspaceInput {
   requestedMode?: WorkspaceMode;
 }
 
+export const WORKTREE_DIR_NAME = ".worktrees";
+const WORKTREE_DIR_ENTRY = `${WORKTREE_DIR_NAME}/`;
+
+function isWorktreeMetadataPath(filePath: string): boolean {
+  return (
+    filePath === WORKTREE_DIR_NAME ||
+    filePath === WORKTREE_DIR_ENTRY ||
+    filePath.startsWith(WORKTREE_DIR_ENTRY)
+  );
+}
+
 export interface SnapshotCaptureResult {
   captured: boolean;
   snapshotPath: string | null;
@@ -215,12 +226,7 @@ export function collectLiveDiff(workingDirectory: string): LiveDiffReport {
     const rawPath = line.slice(3).trim();
     const renamedParts = rawPath.split(" -> ");
     const filePath = (renamedParts[renamedParts.length - 1] ?? rawPath).replaceAll("\\", "/");
-    if (
-      filePath === ".worktrees" ||
-      filePath === ".worktrees/" ||
-      filePath.startsWith(".worktrees/") ||
-      filePath.endsWith("/")
-    ) {
+    if (isWorktreeMetadataPath(filePath) || filePath.endsWith("/")) {
       continue;
     }
     const status = mapPorcelainStatus(statusCode);
@@ -326,15 +332,16 @@ function ensureWorktreeGitExclude(repoRoot: string): void {
   mkdirSync(infoDir, { recursive: true });
   const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
   const lines = existing.split(/\r?\n/).map((line) => line.trim());
+  const rootedWorktreeEntry = `/${WORKTREE_DIR_ENTRY}`;
   if (
-    lines.includes(".worktrees/") ||
-    lines.includes(".worktrees") ||
-    lines.includes("/.worktrees/")
+    lines.includes(WORKTREE_DIR_ENTRY) ||
+    lines.includes(WORKTREE_DIR_NAME) ||
+    lines.includes(rootedWorktreeEntry)
   ) {
     return;
   }
   const separator = existing.length === 0 || existing.endsWith("\n") ? "" : "\n";
-  writeFileSync(excludePath, `${existing}${separator}.worktrees/\n`, "utf8");
+  writeFileSync(excludePath, `${existing}${separator}${WORKTREE_DIR_ENTRY}\n`, "utf8");
 }
 
 function sanitizeThreadSlug(threadId: string): string {
@@ -820,11 +827,7 @@ export function getGitShipStatus(workingDirectory: string): GitShipStatus {
       const rawPath = line.slice(3).trim();
       const renamedParts = rawPath.split(" -> ");
       const filePath = (renamedParts[renamedParts.length - 1] ?? rawPath).replaceAll("\\", "/");
-      return (
-        filePath !== ".worktrees" &&
-        filePath !== ".worktrees/" &&
-        !filePath.startsWith(".worktrees/")
-      );
+      return !isWorktreeMetadataPath(filePath);
     });
 
   let ahead = 0;
