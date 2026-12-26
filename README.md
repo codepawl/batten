@@ -1,6 +1,6 @@
 # batten
 
-Local-first AI agent harness built by CodePawl. Connects existing agent runtimes (`acp`, `codex-rpc`, `stream-cli`, `native-llm`) under one open protocol, SQLite WAL session DAG, persistent Rust guard/job server, authenticated local daemon, SolidJS web UI, and Electron desktop shell.
+Local-first AI agent harness built by [CodePawl](https://codepawl.com). Connects existing agent runtimes (`acp`, `codex-rpc`, `stream-cli`, `native-llm`) under one open protocol, SQLite WAL session DAG, persistent Rust guard/job server, authenticated local daemon, SolidJS web UI, and Electron desktop shell.
 
 ## Key capabilities
 
@@ -63,5 +63,5 @@ CodePawl open-source tools and datasets stay free under permissive licenses. Spo
   </a>
 </p>
 
-Company sponsorships start at \$100/month across all active CodePawl repos and 30 Hugging Face datasets. [View the sponsorship deck (PDF)](https://codepawl.com/sponsorship-deck.pdf) or [sponsor on GitHub](https://github.com/sponsors/codepawl).
+Company sponsorships start at $100/month across all active CodePawl repos and 30 Hugging Face datasets. [View the sponsorship deck (PDF)](https://codepawl.com/sponsorship-deck.pdf) or [sponsor on GitHub](https://github.com/sponsors/codepawl).
 <!-- CODEPAWL-SPONSORS:END -->
