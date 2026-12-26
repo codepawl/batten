@@ -6,7 +6,9 @@ import { AutoApprovalEngine } from "@batten/core";
 import type { ContextBridgePacket, RuntimeProfile, ThreadEvent } from "@batten/protocol";
 import { GuardClient } from "../../daemon/src/guard-client";
 import {
+  formatHttpErrorDetail,
   getSortedCoreTools,
+  HttpSseNativeLlmTransport,
   maskOldToolObservations,
   NativeLlmDriver,
   runIsolatedNativeSubagent,
@@ -1204,5 +1206,111 @@ describe("NativeLlmDriver", () => {
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });
     }
+  });
+
+  test("retries transient HTTP 524 gateway timeouts and succeeds on recovery", async () => {
+    let calls = 0;
+    const transport = new HttpSseNativeLlmTransport(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response("<!DOCTYPE html><html><title>524 timeout</title></html>", {
+            status: 524,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return sseResponse([
+          'data: {"choices":[{"delta":{"content":"Recovered ok"}}]}',
+          "",
+          "data: [DONE]",
+        ]);
+      },
+      { retryDelaysMs: [0, 0] },
+    );
+
+    const result = await transport.complete({
+      profile: {
+        id: "openmath-test",
+        label: "Open Math Test",
+        driver: "native-llm",
+        apiFormat: "openai",
+        baseUrl: "http://127.0.0.1:9/v1",
+        envKeys: [],
+        defaultModel: "deepseek-test",
+        models: ["deepseek-test"],
+        supportedEfforts: [],
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: false,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: false,
+          resume: true,
+        },
+      },
+      model: "deepseek-test",
+      messages: [{ role: "user", content: "Hello" }],
+      tools: [],
+      signal: new AbortController().signal,
+      onTextDelta: () => {},
+      onReasoningDelta: () => {},
+    });
+
+    expect(calls).toBe(2);
+    expect(result.text).toBe("Recovered ok");
+  });
+
+  test("sanitizes Cloudflare 524 HTML after retries are exhausted", async () => {
+    let calls = 0;
+    const cloudflareHtml =
+      '<!DOCTYPE html><!--[if lt IE 7]> <html class="no-js ie6 oldie"> <![endif]--><html><title>Timeout</title></html>';
+    const transport = new HttpSseNativeLlmTransport(
+      async () => {
+        calls += 1;
+        return new Response(cloudflareHtml, {
+          status: 524,
+          headers: { "content-type": "text/html" },
+        });
+      },
+      { retryDelaysMs: [0, 0] },
+    );
+
+    await expect(
+      transport.complete({
+        profile: {
+          id: "openmath-test",
+          label: "Open Math Test",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:9/v1",
+          envKeys: [],
+          defaultModel: "deepseek-test",
+          models: ["deepseek-test"],
+          supportedEfforts: [],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: false,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        model: "deepseek-test",
+        messages: [{ role: "user", content: "Hello" }],
+        tools: [],
+        signal: new AbortController().signal,
+        onTextDelta: () => {},
+        onReasoningDelta: () => {},
+      }),
+    ).rejects.toThrow("Cloudflare 524");
+    expect(calls).toBe(3);
+    expect(formatHttpErrorDetail(524, cloudflareHtml)).not.toContain("<!DOCTYPE");
   });
 });

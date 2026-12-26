@@ -996,11 +996,11 @@ dialog::backdrop {
 }
 
 .batten-cosmos-stream--fast {
-  animation: batten-cosmos-stream 1.9s linear infinite;
+  animation: batten-cosmos-stream 1.85s linear infinite;
 }
 
 .batten-cosmos-stream--deep {
-  animation: batten-cosmos-stream 3.7s linear infinite;
+  animation: batten-cosmos-stream 3.4s linear infinite;
 }
 
 @keyframes batten-orbit-ccw {
@@ -1053,6 +1053,10 @@ dialog::backdrop {
 
   .batten-effort-fill {
     transition: none;
+  }
+
+  .batten-effort-cosmos g[filter] {
+    filter: none;
   }
 
   .batten-skeleton-bar::after {

@@ -56,4 +56,33 @@ describe("turn-errors helpers", () => {
     expect(report).toContain("endpoint: http://127.0.0.1:8080/v1");
     expect(report).toContain("raw_error:");
   });
+
+  test("classifies Cloudflare 524 HTML error pages cleanly without raw HTML", () => {
+    const rawHtml =
+      'OpenAI-compatible request failed (524): <!DOCTYPE html>\n<!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->\n<title>os.openmathmodel.org | 524: A timeout occurred</title>';
+    const classified = classifyTurnError(rawHtml);
+    expect(classified.code).toBe("ERR_HTTP_524");
+    expect(classified.httpStatus).toBe(524);
+    expect(classified.title).toBe("Provider timed out");
+    expect(classified.summary).toBe(
+      "The provider gateway timed out before the model started responding (HTTP 524).",
+    );
+    expect(classified.summary).not.toContain("<!DOCTYPE");
+    expect(classified.summary).not.toContain("<!--[if");
+  });
+
+  test("sanitizes generic 500 HTML error bodies using title or clean fallback", () => {
+    const withTitle = classifyTurnError(
+      "OpenAI-compatible request failed (502): <!DOCTYPE html><html><head><title>Bad Gateway</title></head></html>",
+    );
+    expect(withTitle.code).toBe("ERR_HTTP_502");
+    expect(withTitle.summary).toBe("Bad Gateway");
+    expect(withTitle.summary).not.toContain("<!DOCTYPE");
+
+    const withoutTitle = classifyTurnError(
+      "OpenAI-compatible request failed (503): <!DOCTYPE html><html><body>down</body></html>",
+    );
+    expect(withoutTitle.code).toBe("ERR_HTTP_503");
+    expect(withoutTitle.summary).toBe("The provider returned HTTP 503.");
+  });
 });

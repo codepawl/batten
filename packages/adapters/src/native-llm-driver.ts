@@ -882,11 +882,105 @@ function formatAnthropicMessages(messages: NativeMessage[]): Array<Record<string
   return formatted;
 }
 
+const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 520, 522, 524]);
+const DEFAULT_RETRY_DELAYS_MS = [1500, 3500] as const;
+
+function isHtmlErrorBody(rawText: string): boolean {
+  return /<!doctype\s+html|<html\b|<!--\[if\b/i.test(rawText);
+}
+
+function extractHtmlTitle(rawText: string): string | null {
+  const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawText);
+  const title = match?.[1]?.replace(/\s+/g, " ").trim();
+  return title ? title.slice(0, 140) : null;
+}
+
+export function formatHttpErrorDetail(status: number, rawText: string): string {
+  const trimmed = rawText.trim();
+  if (isHtmlErrorBody(trimmed)) {
+    if (status === 524) {
+      return "Gateway timed out waiting for the provider to start responding (Cloudflare 524)";
+    }
+    if (status === 522) {
+      return "Gateway connection timed out reaching the provider (Cloudflare 522)";
+    }
+    if (status === 504) {
+      return "Gateway timeout waiting for the provider (504)";
+    }
+    if (status === 502 || status === 503 || status === 520) {
+      return `Provider gateway temporarily unavailable (${status})`;
+    }
+    return extractHtmlTitle(trimmed) ?? `Provider returned an HTML error page (${status})`;
+  }
+  return trimmed.slice(0, 300);
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) {
+    return null;
+  }
+  const numericSeconds = Number(headerValue.trim());
+  if (!Number.isFinite(numericSeconds) || numericSeconds < 0) {
+    return null;
+  }
+  return Math.min(15_000, Math.round(numericSeconds * 1000));
+}
+
+function sleepWithAbort(delayMs: number, signal?: AbortSignal | null): Promise<void> {
+  if (delayMs <= 0) {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    }
+    return Promise.resolve();
+  }
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) {
+      rejectPromise(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", handleAbort);
+      resolvePromise();
+    }, delayMs);
+    const handleAbort = () => {
+      clearTimeout(timer);
+      rejectPromise(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", handleAbort, { once: true });
+  });
+}
+
 export class HttpSseNativeLlmTransport implements NativeLlmTransport {
   private readonly fetchImpl: FetchLike;
+  private readonly retryDelaysMs: readonly number[];
 
-  constructor(fetchImpl: FetchLike = fetch) {
+  constructor(
+    fetchImpl: FetchLike = fetch,
+    options?: { retryDelaysMs?: readonly number[] },
+  ) {
     this.fetchImpl = fetchImpl;
+    this.retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  }
+
+  private async fetchWithTransientRetry(endpoint: string, init: RequestInit): Promise<Response> {
+    const maxAttempts = this.retryDelaysMs.length + 1;
+    let lastResponse: Response | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const response = await this.fetchImpl(endpoint, init);
+      if (
+        response.ok ||
+        !TRANSIENT_HTTP_STATUSES.has(response.status) ||
+        attempt >= this.retryDelaysMs.length
+      ) {
+        return response;
+      }
+      lastResponse = response;
+      const retryAfterMs = parseRetryAfterMs(response.headers?.get?.("retry-after") ?? null);
+      const delayMs = retryAfterMs ?? this.retryDelaysMs[attempt] ?? 1500;
+      void response.body?.cancel?.().catch(() => {});
+      await sleepWithAbort(delayMs, init.signal);
+    }
+    return lastResponse as Response;
   }
 
   async complete(request: NativeTransportRequest): Promise<NativeTransportResponse> {
@@ -936,7 +1030,7 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
     }
 
     const endpoint = joinBaseUrl(baseUrl, "/chat/completions");
-    let response = await this.fetchImpl(endpoint, {
+    let response = await this.fetchWithTransientRetry(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -946,19 +1040,23 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       const errorText = await response.text().catch(() => "");
       if (errorText.toLowerCase().includes("reasoning_effort")) {
         delete body["reasoning_effort"];
-        response = await this.fetchImpl(endpoint, {
+        response = await this.fetchWithTransientRetry(endpoint, {
           method: "POST",
           headers,
           body: JSON.stringify(body),
           signal: request.signal,
         });
       } else {
-        throw new Error(`OpenAI-compatible request failed (${response.status}): ${errorText.slice(0, 300)}`);
+        throw new Error(
+          `OpenAI-compatible request failed (${response.status}): ${formatHttpErrorDetail(response.status, errorText)}`,
+        );
       }
     }
     if (!response.ok || !response.body) {
       const errorText = await response.text().catch(() => "");
-      throw new Error(`OpenAI-compatible request failed (${response.status}): ${errorText.slice(0, 300)}`);
+      throw new Error(
+        `OpenAI-compatible request failed (${response.status}): ${formatHttpErrorDetail(response.status, errorText)}`,
+      );
     }
 
     let text = "";
@@ -1091,7 +1189,7 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
     }
 
     const endpoint = joinBaseUrl(baseUrl, "/messages");
-    let response = await this.fetchImpl(endpoint, {
+    let response = await this.fetchWithTransientRetry(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -1102,19 +1200,23 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       if (errorText.toLowerCase().includes("thinking")) {
         delete body["thinking"];
         body["max_tokens"] = 4096;
-        response = await this.fetchImpl(endpoint, {
+        response = await this.fetchWithTransientRetry(endpoint, {
           method: "POST",
           headers,
           body: JSON.stringify(body),
           signal: request.signal,
         });
       } else {
-        throw new Error(`Anthropic request failed (${response.status}): ${errorText.slice(0, 300)}`);
+        throw new Error(
+          `Anthropic request failed (${response.status}): ${formatHttpErrorDetail(response.status, errorText)}`,
+        );
       }
     }
     if (!response.ok || !response.body) {
       const errorText = await response.text().catch(() => "");
-      throw new Error(`Anthropic request failed (${response.status}): ${errorText.slice(0, 300)}`);
+      throw new Error(
+        `Anthropic request failed (${response.status}): ${formatHttpErrorDetail(response.status, errorText)}`,
+      );
     }
 
     let text = "";

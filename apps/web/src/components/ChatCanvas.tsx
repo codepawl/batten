@@ -1623,7 +1623,7 @@ export function ChatCanvas() {
                         battenStore.closeAllPopovers("model");
                         battenStore.setState("modelPopoverOpen", true);
                       }}
-                      class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
+                      class="rounded-pill bg-surface border border-line hover:bg-surface-hover text-fg px-3 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                     >
                       Switch model
                     </button>

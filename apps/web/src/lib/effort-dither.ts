@@ -1,41 +1,43 @@
 export type DitherTone = "fg" | "warm";
 
-export interface DitherStreamStar {
+export interface DitherTrailSegment {
+  dx: number;
+  dy: number;
+  width: number;
+  height: number;
+  opacity: number;
+}
+
+export interface DitherStreak {
   id: number;
   x: number;
   y: number;
-  size: 1 | 1.5;
+  headSize: 1 | 1.5;
   depth: "fast" | "deep";
-  opacity: number;
   tone: DitherTone;
+  opacity: number;
   twinkleDelaySec: number;
   twinkleDurationSec: number;
+  trail: DitherTrailSegment[];
 }
 
-export interface DitherOrbiterPixel {
-  x: number;
-  y: number;
-  size: number;
-  tone: DitherTone;
-  opacity: number;
-}
-
-export interface DitherOrbiter {
+export interface DitherSparkOrbiter {
   id: string;
   cx: number;
   cy: number;
   orbitRadius: number;
   orbitPeriodSec: number;
   delaySec: number;
-  pixels: DitherOrbiterPixel[];
+  size: 1.5 | 2;
+  tone: DitherTone;
 }
 
 export interface DitherCosmos {
   width: number;
   height: number;
-  fastStars: DitherStreamStar[];
-  deepStars: DitherStreamStar[];
-  orbiters: DitherOrbiter[];
+  fastStreaks: DitherStreak[];
+  deepStreaks: DitherStreak[];
+  orbiters: DitherSparkOrbiter[];
 }
 
 const COSMOS_WIDTH = 304;
@@ -66,163 +68,60 @@ function bayerThreshold(col: number, row: number): number {
   return ((cell ?? 0) + 0.5) / 16;
 }
 
-function buildCenteredSpritePixels(
-  rows: ReadonlyArray<string>,
-  pixelSize: number,
-  tones: Record<string, { tone: DitherTone; opacity: number }>,
-): DitherOrbiterPixel[] {
-  const pixels: DitherOrbiterPixel[] = [];
-  const rowCount = rows.length;
-  const colCount = rows[0]?.length ?? 0;
-  const startX = -(colCount * pixelSize) / 2;
-  const startY = -(rowCount * pixelSize) / 2;
-
-  for (let row = 0; row < rowCount; row += 1) {
-    const line = rows[row];
-    if (!line) {
-      continue;
-    }
-    for (let col = 0; col < line.length; col += 1) {
-      const symbol = line[col];
-      if (!symbol) {
-        continue;
-      }
-      const spec = tones[symbol];
-      if (!spec) {
-        continue;
-      }
-      pixels.push({
-        x: Number((startX + col * pixelSize).toFixed(2)),
-        y: Number((startY + row * pixelSize).toFixed(2)),
-        size: pixelSize,
-        tone: spec.tone,
-        opacity: spec.opacity,
-      });
-    }
-  }
-
-  return pixels;
-}
-
 function buildOrbiterDelaySec(index: number): number {
   const phaseFraction = ((index * GOLDEN_ANGLE_DEG) % 360) / 360;
   return Number((-(phaseFraction * ORBIT_PERIOD_SEC)).toFixed(3));
 }
 
-function buildOrbiters(): DitherOrbiter[] {
-  const specs: ReadonlyArray<{
-    id: string;
-    cx: number;
-    pixelSize: number;
-    rows: ReadonlyArray<string>;
-    tones: Record<string, { tone: DitherTone; opacity: number }>;
-  }> = [
-    {
-      id: "moon",
-      cx: 38,
-      pixelSize: 1.5,
-      rows: [
-        ".##",
-        "##o",
-        ".o.",
-      ],
-      tones: {
-        "#": { tone: "fg", opacity: 0.96 },
-        o: { tone: "fg", opacity: 0.56 },
-      },
-    },
-    {
-      id: "sphere",
-      cx: 96,
-      pixelSize: 1.5,
-      rows: [
-        ".##.",
-        "###o",
-        "##oo",
-        ".oo.",
-      ],
-      tones: {
-        "#": { tone: "fg", opacity: 0.96 },
-        o: { tone: "fg", opacity: 0.54 },
-      },
-    },
-    {
-      id: "ringed",
-      cx: 154,
-      pixelSize: 1.5,
-      rows: [
-        "..##w",
-        ".w##.",
-        "w.oo.",
-      ],
-      tones: {
-        "#": { tone: "fg", opacity: 0.96 },
-        o: { tone: "fg", opacity: 0.56 },
-        w: { tone: "warm", opacity: 0.98 },
-      },
-    },
-    {
-      id: "ember",
-      cx: 212,
-      pixelSize: 1.5,
-      rows: [
-        ".#w.",
-        "#wwr",
-        "wwrr",
-        ".rr.",
-      ],
-      tones: {
-        "#": { tone: "fg", opacity: 0.98 },
-        w: { tone: "warm", opacity: 0.96 },
-        r: { tone: "warm", opacity: 0.56 },
-      },
-    },
-    {
-      id: "star",
-      cx: 266,
-      pixelSize: 1.5,
-      rows: [
-        ".w.",
-        "w#w",
-        ".w.",
-      ],
-      tones: {
-        "#": { tone: "fg", opacity: 1 },
-        w: { tone: "warm", opacity: 0.92 },
-      },
-    },
-  ];
+function buildTrailSegments(
+  depth: "fast" | "deep",
+  headSize: 1 | 1.5,
+  length: number,
+  baseOpacity: number,
+): DitherTrailSegment[] {
+  const fastOpacities = [0.62, 0.42, 0.26, 0.15, 0.08, 0.05];
+  const deepOpacities = [0.36, 0.2, 0.1];
+  const ramp = depth === "fast" ? fastOpacities : deepOpacities;
+  const segments: DitherTrailSegment[] = [];
 
-  return specs.map((spec, index) => ({
-    id: spec.id,
-    cx: spec.cx,
-    cy: COSMOS_HEIGHT / 2,
-    orbitRadius: ORBIT_RADIUS,
-    orbitPeriodSec: ORBIT_PERIOD_SEC,
-    delaySec: buildOrbiterDelaySec(index),
-    pixels: buildCenteredSpritePixels(spec.rows, spec.pixelSize, spec.tones),
-  }));
+  for (let step = 0; step < length; step += 1) {
+    const height = step === 0 && headSize === 1.5 ? 1.5 : 1;
+    const width = step >= 3 ? 1.5 : 1.25;
+    const opacityScale = ramp[step] ?? ramp[ramp.length - 1] ?? 0.05;
+    const opacity = Number(Math.max(0.04, Math.min(0.95, baseOpacity * opacityScale)).toFixed(3));
+    const dy = headSize === 1.5 && height === 1 ? 0.25 : 0;
+
+    segments.push({
+      dx: (step + 1) * 2,
+      dy,
+      width,
+      height,
+      opacity,
+    });
+  }
+
+  return segments;
 }
 
-function buildStreamStars(
+function buildStreaks(
   count: number,
   depth: "fast" | "deep",
   seedOffset: number,
   seed: number,
-): DitherStreamStar[] {
+): DitherStreak[] {
   const random = mulberry32(seed + seedOffset);
-  const stars: DitherStreamStar[] = [];
-  const laneWidth = (COSMOS_WIDTH - 8) / count;
+  const streaks: DitherStreak[] = [];
+  const laneWidth = (COSMOS_WIDTH - 6) / count;
 
   for (let index = 0; index < count; index += 1) {
-    let placedX = 4 + index * laneWidth + random() * laneWidth;
+    let placedX = 3 + index * laneWidth + random() * laneWidth;
     let placedY = 3 + random() * (COSMOS_HEIGHT - 6);
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const candidateX = Math.round(4 + index * laneWidth + random() * laneWidth);
+      const candidateX = Math.round(3 + index * laneWidth + random() * laneWidth);
       const candidateY = Math.round(3 + random() * (COSMOS_HEIGHT - 6));
       const threshold = bayerThreshold(candidateX, candidateY);
-      if (attempt < 5 && random() < threshold * 0.45) {
+      if (attempt < 5 && random() < threshold * 0.4) {
         continue;
       }
       placedX = candidateX;
@@ -230,46 +129,65 @@ function buildStreamStars(
       break;
     }
 
-    const clampedX = Math.max(4, Math.min(COSMOS_WIDTH - 4, Math.round(placedX)));
-    const clampedY = Math.max(3, Math.min(COSMOS_HEIGHT - 4, Math.round(placedY)));
+    const clampedX = Math.max(2, Math.min(COSMOS_WIDTH - 2, Math.round(placedX)));
+    const clampedY = Math.max(2.5, Math.min(COSMOS_HEIGHT - 3.5, placedY));
     const tone: DitherTone =
-      depth === "fast" && random() < 0.3
+      depth === "fast" && random() < 0.35
         ? "warm"
-        : depth === "deep" && random() < 0.14
+        : depth === "deep" && random() < 0.2
           ? "warm"
           : "fg";
-    const size: 1 | 1.5 = depth === "fast" && random() < 0.42 ? 1.5 : 1;
+    const headSize: 1 | 1.5 = depth === "fast" && random() < 0.55 ? 1.5 : 1;
     const opacity =
       depth === "fast"
-        ? Number((0.55 + random() * 0.4).toFixed(2))
-        : Number((0.28 + random() * 0.24).toFixed(2));
-    const twinkleDurationSec = Number((2.2 + random() * 2.3).toFixed(2));
-    const twinkleDelaySec = Number((-random() * 4.5).toFixed(2));
+        ? Number((0.68 + random() * 0.3).toFixed(2))
+        : Number((0.36 + random() * 0.24).toFixed(2));
+    const trailLength =
+      depth === "fast"
+        ? 4 + Math.floor(random() * 3)
+        : 2 + Math.floor(random() * 2);
+    const twinkleDurationSec = Number((2.0 + random() * 2.2).toFixed(2));
+    const twinkleDelaySec = Number((-random() * 4.2).toFixed(2));
 
-    stars.push({
+    streaks.push({
       id: index,
       x: clampedX,
       y: clampedY,
-      size,
+      headSize,
       depth,
-      opacity,
       tone,
+      opacity,
       twinkleDelaySec,
       twinkleDurationSec,
+      trail: buildTrailSegments(depth, headSize, trailLength, opacity),
     });
   }
 
-  return stars;
+  return streaks;
 }
 
-// Generates a deterministic 304x24 pixel-dither cosmos combining a fast right-to-left
-// parallax star stream (1.90s loop) with 5 golden-angle CCW orbiting pixel sprites (1.667s).
+function buildSparkOrbiters(): DitherSparkOrbiter[] {
+  const centers = [38, 96, 154, 212, 266];
+  return centers.map((cx, index) => ({
+    id: `spark-${index}`,
+    cx,
+    cy: COSMOS_HEIGHT / 2,
+    orbitRadius: ORBIT_RADIUS,
+    orbitPeriodSec: ORBIT_PERIOD_SEC,
+    delaySec: buildOrbiterDelaySec(index),
+    size: index % 2 === 0 ? 1.5 : 2,
+    tone: index >= 3 || index === 1 ? "warm" : "fg",
+  }));
+}
+
+// Generates a deterministic 304x24 pure pixel-dither flying cosmos: dense right-to-left
+// parallax streaks with long Bayer-stepped fading wakes plus five tiny orbiting dither specks.
 export function buildDitherCosmos(seed = 2026): DitherCosmos {
   return {
     width: COSMOS_WIDTH,
     height: COSMOS_HEIGHT,
-    fastStars: buildStreamStars(26, "fast", 0, seed),
-    deepStars: buildStreamStars(14, "deep", 7919, seed),
-    orbiters: buildOrbiters(),
+    fastStreaks: buildStreaks(38, "fast", 0, seed),
+    deepStreaks: buildStreaks(24, "deep", 7919, seed),
+    orbiters: buildSparkOrbiters(),
   };
 }

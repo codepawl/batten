@@ -83,7 +83,21 @@ function extractEmbeddedJsonMessage(rawText: string): string | null {
   return null;
 }
 
+function isHtmlErrorBody(rawText: string): boolean {
+  return /<!doctype\s+html|<html\b|<!--\[if\b/i.test(rawText);
+}
+
+function extractHtmlTitle(rawText: string): string | null {
+  const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawText);
+  const title = match?.[1]?.replace(/\s+/g, " ").trim();
+  return title ? title.slice(0, 140) : null;
+}
+
 function cleanPlainSummary(rawText: string, fallback: string): string {
+  if (isHtmlErrorBody(rawText)) {
+    const title = extractHtmlTitle(rawText);
+    return title ? redactSecrets(title) : fallback;
+  }
   const jsonMessage = extractEmbeddedJsonMessage(rawText);
   if (jsonMessage) {
     return redactSecrets(jsonMessage);
@@ -146,6 +160,20 @@ export function classifyTurnError(rawMessage: string): ClassifiedTurnError {
         : cleanPlainSummary(trimmed, "The provider rejected the API key or token."),
       hint: "Verify your API key in Provider settings and run Test connection.",
       category: "auth",
+    };
+  }
+
+  if (httpStatus === 504 || httpStatus === 522 || httpStatus === 524) {
+    return {
+      code: `ERR_HTTP_${httpStatus}`,
+      httpStatus,
+      title: "Provider timed out",
+      summary:
+        httpStatus === 524
+          ? "The provider gateway timed out before the model started responding (HTTP 524)."
+          : `The provider gateway timed out (HTTP ${httpStatus}).`,
+      hint: "Retry the turn, lower reasoning effort, or switch to another model.",
+      category: "server",
     };
   }
 

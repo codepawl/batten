@@ -766,64 +766,131 @@ export function ModelEffortPopover(props: {
                       preserveAspectRatio="xMinYMid slice"
                       aria-hidden="true"
                     >
-                      <g class="batten-cosmos-stream batten-cosmos-stream--deep">
-                        <For each={ditherCosmos.deepStars}>
-                          {(star) => (
+                      <defs>
+                        <filter id="batten-dither-motion-blur" x="-10%" y="-20%" width="120%" height="140%">
+                          <feGaussianBlur in="SourceGraphic" stdDeviation="0.85 0.12" />
+                        </filter>
+                        <filter id="batten-dither-head-blur" x="-10%" y="-20%" width="120%" height="140%">
+                          <feGaussianBlur in="SourceGraphic" stdDeviation="0.35 0.05" />
+                        </filter>
+                      </defs>
+                      <g
+                        class="batten-cosmos-stream batten-cosmos-stream--deep"
+                        filter="url(#batten-dither-motion-blur)"
+                      >
+                        <For each={ditherCosmos.deepStreaks}>
+                          {(streak) => (
                             <>
                               <rect
-                                class={`batten-dither-star batten-dither-px--${star.tone}`}
-                                x={star.x}
-                                y={star.y}
-                                width={star.size}
-                                height={star.size}
+                                class={`batten-dither-star batten-dither-px--${streak.tone}`}
+                                x={streak.x}
+                                y={streak.y}
+                                width={streak.headSize}
+                                height={streak.headSize}
                                 style={{
-                                  "--s-opacity": String(star.opacity),
-                                  "--s-dur": `${star.twinkleDurationSec}s`,
-                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                  "--s-opacity": String(streak.opacity),
+                                  "--s-dur": `${streak.twinkleDurationSec}s`,
+                                  "--s-delay": `${streak.twinkleDelaySec}s`,
                                 }}
                               />
                               <rect
-                                class={`batten-dither-star batten-dither-px--${star.tone}`}
-                                x={star.x + ditherCosmos.width}
-                                y={star.y}
-                                width={star.size}
-                                height={star.size}
+                                class={`batten-dither-star batten-dither-px--${streak.tone}`}
+                                x={streak.x + ditherCosmos.width}
+                                y={streak.y}
+                                width={streak.headSize}
+                                height={streak.headSize}
                                 style={{
-                                  "--s-opacity": String(star.opacity),
-                                  "--s-dur": `${star.twinkleDurationSec}s`,
-                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                  "--s-opacity": String(streak.opacity),
+                                  "--s-dur": `${streak.twinkleDurationSec}s`,
+                                  "--s-delay": `${streak.twinkleDelaySec}s`,
                                 }}
                               />
+                              <For each={streak.trail}>
+                                {(segment) => (
+                                  <>
+                                    <rect
+                                      class={`batten-dither-px--${streak.tone}`}
+                                      x={streak.x + segment.dx}
+                                      y={streak.y + segment.dy}
+                                      width={segment.width}
+                                      height={segment.height}
+                                      opacity={segment.opacity}
+                                    />
+                                    <rect
+                                      class={`batten-dither-px--${streak.tone}`}
+                                      x={streak.x + segment.dx + ditherCosmos.width}
+                                      y={streak.y + segment.dy}
+                                      width={segment.width}
+                                      height={segment.height}
+                                      opacity={segment.opacity}
+                                    />
+                                  </>
+                                )}
+                              </For>
                             </>
                           )}
                         </For>
                       </g>
-                      <g class="batten-cosmos-stream batten-cosmos-stream--fast">
-                        <For each={ditherCosmos.fastStars}>
-                          {(star) => (
+                      <g
+                        class="batten-cosmos-stream batten-cosmos-stream--fast"
+                        filter="url(#batten-dither-motion-blur)"
+                      >
+                        <For each={ditherCosmos.fastStreaks}>
+                          {(streak) => (
+                            <For each={streak.trail}>
+                              {(segment) => (
+                                <>
+                                  <rect
+                                    class={`batten-dither-px--${streak.tone}`}
+                                    x={streak.x + segment.dx}
+                                    y={streak.y + segment.dy}
+                                    width={segment.width}
+                                    height={segment.height}
+                                    opacity={segment.opacity}
+                                  />
+                                  <rect
+                                    class={`batten-dither-px--${streak.tone}`}
+                                    x={streak.x + segment.dx + ditherCosmos.width}
+                                    y={streak.y + segment.dy}
+                                    width={segment.width}
+                                    height={segment.height}
+                                    opacity={segment.opacity}
+                                  />
+                                </>
+                              )}
+                            </For>
+                          )}
+                        </For>
+                      </g>
+                      <g
+                        class="batten-cosmos-stream batten-cosmos-stream--fast"
+                        filter="url(#batten-dither-head-blur)"
+                      >
+                        <For each={ditherCosmos.fastStreaks}>
+                          {(streak) => (
                             <>
                               <rect
-                                class={`batten-dither-star batten-dither-px--${star.tone}`}
-                                x={star.x}
-                                y={star.y}
-                                width={star.size}
-                                height={star.size}
+                                class={`batten-dither-star batten-dither-px--${streak.tone}`}
+                                x={streak.x}
+                                y={streak.y}
+                                width={streak.headSize}
+                                height={streak.headSize}
                                 style={{
-                                  "--s-opacity": String(star.opacity),
-                                  "--s-dur": `${star.twinkleDurationSec}s`,
-                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                  "--s-opacity": String(streak.opacity),
+                                  "--s-dur": `${streak.twinkleDurationSec}s`,
+                                  "--s-delay": `${streak.twinkleDelaySec}s`,
                                 }}
                               />
                               <rect
-                                class={`batten-dither-star batten-dither-px--${star.tone}`}
-                                x={star.x + ditherCosmos.width}
-                                y={star.y}
-                                width={star.size}
-                                height={star.size}
+                                class={`batten-dither-star batten-dither-px--${streak.tone}`}
+                                x={streak.x + ditherCosmos.width}
+                                y={streak.y}
+                                width={streak.headSize}
+                                height={streak.headSize}
                                 style={{
-                                  "--s-opacity": String(star.opacity),
-                                  "--s-dur": `${star.twinkleDurationSec}s`,
-                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                  "--s-opacity": String(streak.opacity),
+                                  "--s-dur": `${streak.twinkleDurationSec}s`,
+                                  "--s-delay": `${streak.twinkleDelaySec}s`,
                                 }}
                               />
                             </>
@@ -836,24 +903,29 @@ export function ModelEffortPopover(props: {
                             <g
                               class="batten-cosmos-orbiter"
                               data-orbiter={orbiter.id}
+                              filter="url(#batten-dither-head-blur)"
                               style={{
                                 "--o-r": `${orbiter.orbitRadius}px`,
                                 "--o-dur": `${orbiter.orbitPeriodSec}s`,
                                 "--o-delay": `${orbiter.delaySec}s`,
                               }}
                             >
-                              <For each={orbiter.pixels}>
-                                {(pixel) => (
-                                  <rect
-                                    class={`batten-dither-px--${pixel.tone}`}
-                                    x={pixel.x}
-                                    y={pixel.y}
-                                    width={pixel.size}
-                                    height={pixel.size}
-                                    opacity={pixel.opacity}
-                                  />
-                                )}
-                              </For>
+                              <rect
+                                class={`batten-dither-px--${orbiter.tone}`}
+                                x={orbiter.size / 2 + 1}
+                                y={-0.5}
+                                width={1.5}
+                                height={1}
+                                opacity={0.34}
+                              />
+                              <rect
+                                class={`batten-dither-px--${orbiter.tone}`}
+                                x={-orbiter.size / 2}
+                                y={-orbiter.size / 2}
+                                width={orbiter.size}
+                                height={orbiter.size}
+                                opacity={0.96}
+                              />
                             </g>
                           </g>
                         )}
