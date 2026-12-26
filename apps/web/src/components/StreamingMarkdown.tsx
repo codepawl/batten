@@ -115,10 +115,15 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
             data-file-path={parsedFile.filePath}
             data-file-line={parsedFile.line !== null ? String(parsedFile.line) : undefined}
             data-file-line-end={parsedFile.lineEnd !== null ? String(parsedFile.lineEnd) : undefined}
+            data-file-kind={parsedFile.isDirectory ? "directory" : undefined}
             title={parsedFile.filePath}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
+              if (parsedFile.isDirectory || /[\\/]+$/.test(parsedFile.filePath)) {
+                void battenStore.triggerRevealFile(parsedFile.filePath, "open");
+                return;
+              }
               void battenStore.openFileLink(parsedFile.filePath, {
                 line: parsedFile.line,
                 lineEnd: parsedFile.lineEnd,
@@ -157,10 +162,15 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
             data-file-path={parsedFile.filePath}
             data-file-line={parsedFile.line !== null ? String(parsedFile.line) : undefined}
             data-file-line-end={parsedFile.lineEnd !== null ? String(parsedFile.lineEnd) : undefined}
+            data-file-kind={parsedFile.isDirectory ? "directory" : undefined}
             title={parsedFile.filePath}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
+              if (parsedFile.isDirectory || /[\\/]+$/.test(parsedFile.filePath)) {
+                void battenStore.triggerRevealFile(parsedFile.filePath, "open");
+                return;
+              }
               void battenStore.openFileLink(parsedFile.filePath, {
                 line: parsedFile.line,
                 lineEnd: parsedFile.lineEnd,

@@ -108,6 +108,13 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
             event.stopPropagation();
             const filePath = fileAnchor.getAttribute("data-file-path")?.trim();
             if (filePath) {
+              const isDirectory =
+                fileAnchor.getAttribute("data-file-kind") === "directory" ||
+                /[\\/]+$/.test(filePath);
+              if (isDirectory) {
+                void battenStore.triggerRevealFile(filePath, "open");
+                return;
+              }
               const rawLine = fileAnchor.getAttribute("data-file-line");
               const rawLineEnd = fileAnchor.getAttribute("data-file-line-end");
               const line = rawLine ? Number.parseInt(rawLine, 10) : null;

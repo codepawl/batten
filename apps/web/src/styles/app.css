@@ -3,6 +3,8 @@
 @import "katex/dist/katex.min.css";
 
 @layer base {
+  html,
+  body,
   button,
   [role="separator"] {
     user-select: none;

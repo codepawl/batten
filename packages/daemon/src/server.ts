@@ -394,6 +394,8 @@ const TimeTravelUndoBodySchema = z.object({
 
 const CompactThreadBodySchema = z.object({
   keepRecentTokens: z.number().int().min(1_000).max(100_000).optional(),
+  profileId: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
 });
 
 const PatchProjectConfigBodySchema = z.object({
@@ -4887,7 +4889,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: "file_not_found" }, 404);
         }
         if (!stats.isFile()) {
-          return reply({ error: "not_a_file" }, 400);
+          return reply({ error: "not_a_file", isDirectory: stats.isDirectory() }, 400);
         }
         return reply(buildFileReadPayload(resolved.resolvedPath, resolved.displayPath));
       }
@@ -5985,6 +5987,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             if (
               finalStatus === "completed" &&
               currentSettings.autoCompactEnabled &&
+              instance.profile.driver === "native-llm" &&
               !activeCompactions.has(threadId)
             ) {
               const contextWindow = 128_000;
@@ -6012,13 +6015,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                         readyProfiles,
                         env: resolveEffectiveEnv(),
                         fallbackProfileId: bodyResult.data.profileId,
+                        activeProfileId: bodyResult.data.profileId,
+                        activeModel: bodyResult.data.model ?? instance.profile.defaultModel,
+                        systemPrompt: buildImmutableTier0Prompt(),
                       });
                       const compactedNode = store.appendNode({
                         threadId,
                         branchId,
                         kind: "compaction_checkpoint",
                         profileId: bodyResult.data.profileId,
-                        model: currentSettings.compactionModel ?? bodyResult.data.model ?? null,
+                        model: checkpoint.modelUsed ?? null,
                         searchText: checkpoint.goal,
                         payload: {
                           ...(checkpoint as unknown as Record<string, unknown>),
@@ -6339,6 +6345,83 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         const branchId = thread.activeBranchId;
         const currentNodes = store.getBranchNodes(threadId, branchId);
+        const providerSnapshot = loadProviderSnapshot();
+        const latestNodeWithProfile = [...currentNodes]
+          .reverse()
+          .find((entry) => Boolean(entry.profileId));
+        const activeProfileId =
+          bodyResult.data.profileId ??
+          latestNodeWithProfile?.profileId ??
+          currentSettings.defaultProfileId ??
+          null;
+        const activeProfile = activeProfileId
+          ? providerSnapshot.statuses.find((status) => status.profile.id === activeProfileId)?.profile ?? null
+          : null;
+        const latestNodeWithModel = [...currentNodes]
+          .reverse()
+          .find((entry) => Boolean(entry.model));
+        const activeModel =
+          bodyResult.data.model ??
+          latestNodeWithModel?.model ??
+          activeProfile?.defaultModel ??
+          null;
+
+        if (activeProfile && activeProfile.driver !== "native-llm") {
+          let activeInstance = activeInstances.get(`${threadId}:${activeProfile.id}`);
+          if (!activeInstance) {
+            for (const [instanceKey, candidate] of activeInstances) {
+              if (
+                instanceKey.startsWith(`${threadId}:`) &&
+                candidate.profile.id === activeProfile.id
+              ) {
+                activeInstance = candidate;
+                break;
+              }
+            }
+          }
+          if (activeInstance?.compactThread && activeInstance.vendorSessionId) {
+            const nativeResult = await activeInstance.compactThread();
+            if (nativeResult.compacted) {
+              const summary = nativeResult.summary ?? "Context compacted natively";
+              const node = store.appendNode({
+                threadId,
+                branchId,
+                kind: "compaction_checkpoint",
+                profileId: activeProfile.id,
+                model: activeModel ?? activeProfile.defaultModel ?? null,
+                searchText: summary,
+                payload: {
+                  summary,
+                  delegated: true,
+                  driver: activeProfile.driver,
+                  createdAt: new Date().toISOString(),
+                },
+              });
+              broadcast({
+                type: "context_compacted",
+                threadId,
+                branchId,
+                nodeId: node.id,
+                summary,
+                tokensBefore: 0,
+                tokensAfter: 0,
+              });
+              return reply({
+                ok: true,
+                compacted: true,
+                delegated: true,
+                node,
+              });
+            }
+          }
+          return reply({
+            ok: true,
+            compacted: false,
+            delegated: true,
+            reason: `Compaction is managed natively by ${formatProviderDisplayName(activeProfile)}.`,
+          });
+        }
+
         const plan = planContextCompaction(currentNodes, {
           keepRecentTokens: bodyResult.data.keepRecentTokens,
           minOlderNodes: 2,
@@ -6346,8 +6429,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!plan.shouldCompact) {
           return reply({ ok: true, compacted: false, reason: "Nothing to compact yet." });
         }
-        const readyProfiles = loadProviderSnapshot()
-          .statuses.filter((status) => status.ready)
+        const readyProfiles = providerSnapshot.statuses
+          .filter((status) => status.ready)
           .map((status) => status.profile);
         const checkpoint = await runCompactionCheckpoint({
           olderNodes: plan.olderNodes,
@@ -6355,14 +6438,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           compactionModel: currentSettings.compactionModel,
           readyProfiles,
           env: resolveEffectiveEnv(),
-          fallbackProfileId: currentSettings.defaultProfileId,
+          fallbackProfileId: activeProfile?.id ?? currentSettings.defaultProfileId,
+          activeProfileId,
+          activeModel,
+          systemPrompt: buildImmutableTier0Prompt(),
         });
         const node = store.appendNode({
           threadId,
           branchId,
           kind: "compaction_checkpoint",
-          profileId: currentSettings.defaultProfileId,
-          model: currentSettings.compactionModel,
+          profileId: activeProfile?.id ?? currentSettings.defaultProfileId,
+          model: checkpoint.modelUsed ?? null,
           searchText: checkpoint.goal,
           payload: checkpoint as unknown as Record<string, unknown>,
         });

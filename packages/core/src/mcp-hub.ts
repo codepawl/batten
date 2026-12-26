@@ -253,7 +253,7 @@ export function checkMcpDrift(input: {
   for (const target of input.targets) {
     const targetLoaded = loadMcpConfigFile(target.filePath);
     const sourceLabel = target.label ?? target.id;
-    const isReadOnly = Boolean(target.readOnly) || target.filePath.toLowerCase().endsWith(".toml");
+    const isReadOnly = Boolean(target.readOnly);
     const allNames = Array.from(
       new Set([...canonicalNames, ...Object.keys(targetLoaded.servers)]),
     ).sort();
@@ -344,6 +344,165 @@ export function checkMcpDrift(input: {
   };
 }
 
+function formatTomlKey(key: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
+}
+
+function unquoteTomlKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (typeof parsed === "string") {
+        return parsed;
+      }
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function extractAffectedMcpServerFromTomlHeader(header: string): string | null {
+  const trimmed = header.trim();
+  if (!trimmed.startsWith("mcp_servers.")) {
+    return null;
+  }
+  const remainder = trimmed.slice("mcp_servers.".length);
+  if (!remainder) {
+    return null;
+  }
+  if (remainder.startsWith('"')) {
+    let escaped = false;
+    for (let index = 1; index < remainder.length; index += 1) {
+      const character = remainder[index]!;
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (character === '"') {
+        const keyToken = remainder.slice(0, index + 1);
+        const tail = remainder.slice(index + 1).trim();
+        if (tail === "" || tail === ".env") {
+          return unquoteTomlKey(keyToken);
+        }
+        return null;
+      }
+    }
+    return null;
+  }
+  if (remainder.startsWith("'")) {
+    const closeIndex = remainder.indexOf("'", 1);
+    if (closeIndex < 0) {
+      return null;
+    }
+    const keyToken = remainder.slice(0, closeIndex + 1);
+    const tail = remainder.slice(closeIndex + 1).trim();
+    if (tail === "" || tail === ".env") {
+      return unquoteTomlKey(keyToken);
+    }
+    return null;
+  }
+  const dotIndex = remainder.indexOf(".");
+  if (dotIndex < 0) {
+    return unquoteTomlKey(remainder);
+  }
+  const tail = remainder.slice(dotIndex).trim();
+  if (tail === ".env") {
+    return unquoteTomlKey(remainder.slice(0, dotIndex));
+  }
+  return null;
+}
+
+function serializeTomlMcpServer(name: string, config: McpServerConfig): string {
+  const key = formatTomlKey(name);
+  const lines: string[] = [`[mcp_servers.${key}]`];
+  if (config.command) {
+    lines.push(`command = ${JSON.stringify(config.command)}`);
+  }
+  if (Array.isArray(config.args)) {
+    lines.push(`args = [${config.args.map((arg) => JSON.stringify(arg)).join(", ")}]`);
+  }
+  if (config.url) {
+    lines.push(`url = ${JSON.stringify(config.url)}`);
+  }
+  if (config.enabled === false) {
+    lines.push("enabled = false");
+  }
+  if (config.env && Object.keys(config.env).length > 0) {
+    lines.push("");
+    lines.push(`[mcp_servers.${key}.env]`);
+    for (const envKey of Object.keys(config.env).sort()) {
+      const envValue = config.env[envKey];
+      if (typeof envValue === "string") {
+        lines.push(`${formatTomlKey(envKey)} = ${JSON.stringify(envValue)}`);
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
+function writeTomlMcpServers(
+  filePath: string,
+  nextServers: Record<string, McpServerConfig>,
+  affectedServerNames: Set<string>,
+): void {
+  const existingText = existsSync(filePath) ? readFileSync(filePath, "utf8") : "";
+  const newline = existingText.includes("\r\n") ? "\r\n" : "\n";
+  const rawLines = existingText.length > 0 ? existingText.split(/\r?\n/) : [];
+  const keptLines: string[] = [];
+  let skippingAffectedTable = false;
+
+  for (const line of rawLines) {
+    const headerMatch = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/.exec(line);
+    if (headerMatch?.[1]) {
+      const serverName = extractAffectedMcpServerFromTomlHeader(headerMatch[1]);
+      skippingAffectedTable = Boolean(serverName && affectedServerNames.has(serverName));
+      if (skippingAffectedTable) {
+        continue;
+      }
+    }
+    if (!skippingAffectedTable) {
+      keptLines.push(line);
+    }
+  }
+
+  while (keptLines.length > 0 && keptLines[keptLines.length - 1] === "") {
+    keptLines.pop();
+  }
+
+  const blocksToAppend: string[] = [];
+  for (const serverName of Array.from(affectedServerNames).sort()) {
+    const config = nextServers[serverName];
+    if (config) {
+      blocksToAppend.push(serializeTomlMcpServer(serverName, config));
+    }
+  }
+
+  const baseText = keptLines.join(newline);
+  const appendedText = blocksToAppend.join(`${newline}${newline}`).replace(/\n/g, newline);
+  const nextContent =
+    baseText && appendedText
+      ? `${baseText}${newline}${newline}${appendedText}${newline}`
+      : baseText
+        ? `${baseText}${newline}`
+        : appendedText
+          ? `${appendedText}${newline}`
+          : "";
+
+  // Validate TOML before writing so an unexpected format never corrupts config.toml.
+  Bun.TOML.parse(nextContent);
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, nextContent, "utf8");
+}
+
 export function syncMcpTargets(input: {
   canonicalPath: string;
   targets: McpTargetSpec[];
@@ -358,7 +517,7 @@ export function syncMcpTargets(input: {
   const results: McpTargetSyncResult[] = [];
 
   for (const target of input.targets) {
-    const isReadOnly = Boolean(target.readOnly) || target.filePath.toLowerCase().endsWith(".toml");
+    const isReadOnly = Boolean(target.readOnly);
     if (isReadOnly) {
       results.push({
         id: target.id,
@@ -403,12 +562,20 @@ export function syncMcpTargets(input: {
     const hasChanges = added.length > 0 || updated.length > 0 || pruned.length > 0;
     const applied = hasChanges && !dryRun;
     if (applied) {
-      mkdirSync(dirname(target.filePath), { recursive: true });
-      const mergedRoot: Record<string, unknown> = {
-        ...targetLoaded.root,
-        mcpServers: nextServers,
-      };
-      writeFileSync(target.filePath, `${JSON.stringify(mergedRoot, null, 2)}\n`, "utf8");
+      if (target.filePath.toLowerCase().endsWith(".toml")) {
+        writeTomlMcpServers(
+          target.filePath,
+          nextServers,
+          new Set([...added, ...updated, ...pruned]),
+        );
+      } else {
+        mkdirSync(dirname(target.filePath), { recursive: true });
+        const mergedRoot: Record<string, unknown> = {
+          ...targetLoaded.root,
+          mcpServers: nextServers,
+        };
+        writeFileSync(target.filePath, `${JSON.stringify(mergedRoot, null, 2)}\n`, "utf8");
+      }
     }
 
     results.push({
@@ -563,7 +730,6 @@ export function detectDefaultMcpTargets(
       id: "codex",
       label: "Codex",
       filePath: join(homeDirectory, ".codex", "config.toml"),
-      readOnly: true,
     },
     {
       id: "claude-code",

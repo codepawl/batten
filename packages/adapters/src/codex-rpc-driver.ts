@@ -830,6 +830,21 @@ export class CodexRpcInstance implements RuntimeInstance {
     }
   }
 
+  async compactThread(): Promise<{ compacted: boolean; summary?: string }> {
+    if (!this.vendorSessionId) {
+      return { compacted: false };
+    }
+    await this.client.request(
+      "thread/compact/start",
+      { threadId: this.vendorSessionId },
+      30_000,
+    );
+    return {
+      compacted: true,
+      summary: "Context compacted natively by Codex",
+    };
+  }
+
   async dispose(): Promise<void> {
     for (const [approvalId, waiter] of this.pendingApprovals) {
       waiter.resolve({

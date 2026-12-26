@@ -999,4 +999,43 @@ describe("AutoApprovalEngine", () => {
       ).outcome,
     ).toBe("allow");
   });
+
+  test("allows read-only PowerShell constant assignment and array inspection scripts while rejecting unsafe ones", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({
+        action: "allow",
+        rule: null,
+        reason: null,
+      })),
+    });
+
+    const inspectScript =
+      '$base = "C:\\Program Files\\Blackmagic Design\\DaVinci Resolve"; Get-ChildItem $base -Force | Select-Object Mode,Length,Name | Format-Table -AutoSize; echo "=== exe versions ==="; @("Resolve.exe","Fusion.exe","BlackmagicFusionServer.exe","ResolveDebug.exe") | ForEach-Object { $f = Join-Path $base $_; if(Test-Path $f){ $v=(Get-Item $f).VersionInfo; "{0} | FileVersion={1} | Product={2} | Size={3:N0}" -f $_,$v.FileVersion,$v.ProductVersion,(Get-Item $f).Length } }';
+    const inspectOutcome = await engine.evaluate({
+      threadId: "t-ps",
+      branchId: "main",
+      toolName: "bash",
+      command: inspectScript,
+      workingDirectory: tmpdir(),
+      mode: "auto",
+    });
+    expect(inspectOutcome.layer).toBe(1);
+    expect(inspectOutcome.outcome).toBe("allow");
+
+    for (const unsafeCommand of [
+      "$x = $(whoami)",
+      '$x = "$(rm -rf /)"',
+      '@("a","b") | ForEach-Object { Remove-Item $_ }',
+    ]) {
+      const unsafeOutcome = await engine.evaluate({
+        threadId: "t-ps",
+        branchId: "main",
+        toolName: "bash",
+        command: unsafeCommand,
+        workingDirectory: tmpdir(),
+        mode: "auto",
+      });
+      expect(unsafeOutcome.outcome).not.toBe("allow");
+    }
+  });
 });

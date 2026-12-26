@@ -456,6 +456,7 @@ export interface WorkspaceFileView {
   isBinary?: boolean;
   isImage?: boolean;
   isMarkdown?: boolean;
+  isDirectory?: boolean;
   mimeType?: string;
   line?: number | null;
   lineEnd?: number | null;

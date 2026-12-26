@@ -223,13 +223,85 @@ describe("McpHub", () => {
 
       const targets = detectDefaultMcpTargets(join(fakeHome, ".batten", "mcp.json"), fakeHome);
       expect(targets.map((entry) => entry.id)).toEqual(["antigravity", "codex"]);
-      expect(targets.find((entry) => entry.id === "codex")?.readOnly).toBe(true);
+      expect(targets.find((entry) => entry.id === "codex")?.readOnly).toBeUndefined();
 
       // Canonical path itself is excluded if passed directly.
       const deduped = detectDefaultMcpTargets(agyConfig, fakeHome);
       expect(deduped.map((entry) => entry.id)).toEqual(["codex"]);
     } finally {
       rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+
+  test("surgically syncs Codex TOML mcp_servers while preserving comments and unrelated tables", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-mcp-toml-sync-"));
+    const canonicalPath = join(tempDir, "mcp.json");
+    const codexPath = join(tempDir, "config.toml");
+
+    try {
+      writeFileSync(
+        canonicalPath,
+        JSON.stringify({
+          mcpServers: {
+            "ws-fast": {
+              command: "node",
+              args: ["ws-new.mjs"],
+              env: { API_MODE: "fast" },
+            },
+            "new.dotted": {
+              url: "https://example.com/mcp",
+            },
+          },
+        }),
+        "utf8",
+      );
+      const originalToml = [
+        "# keep me",
+        'model = "gpt-5"',
+        "",
+        "[profiles.dev]",
+        'reasoning_effort = "high"',
+        "",
+        "[mcp_servers.ws-fast]",
+        'command = "node"',
+        'args = ["ws-old.mjs"]',
+        "",
+        "[mcp_servers.ws-fast.env]",
+        'OLD_KEY = "old"',
+        "",
+        "[mcp_servers.obsolete]",
+        'command = "node"',
+        'args = ["old.mjs"]',
+        "",
+      ].join("\n");
+      writeFileSync(codexPath, originalToml, "utf8");
+
+      const syncResults = syncMcpTargets({
+        canonicalPath,
+        targets: [{ id: "codex", label: "Codex", filePath: codexPath }],
+        dryRun: false,
+        pruneExtra: true,
+      });
+      expect(syncResults[0]?.applied).toBe(true);
+      expect(syncResults[0]?.added).toEqual(["new.dotted"]);
+      expect(syncResults[0]?.updated).toEqual(["ws-fast"]);
+      expect(syncResults[0]?.pruned).toEqual(["obsolete"]);
+
+      const updatedContent = readFileSync(codexPath, "utf8");
+      expect(updatedContent).toContain("# keep me");
+      expect(updatedContent).toContain('model = "gpt-5"');
+      expect(updatedContent).toContain("[profiles.dev]");
+      expect(updatedContent).toContain('reasoning_effort = "high"');
+      expect(updatedContent).not.toContain("[mcp_servers.obsolete]");
+      expect(updatedContent).toContain('[mcp_servers."new.dotted"]');
+
+      const driftAfter = checkMcpDrift({
+        canonicalPath,
+        targets: [{ id: "codex", label: "Codex", filePath: codexPath }],
+      });
+      expect(driftAfter.allInSync).toBe(true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

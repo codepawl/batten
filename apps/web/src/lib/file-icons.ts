@@ -10,6 +10,7 @@ export type FileStrokeKind =
   | "media"
   | "archive"
   | "lock"
+  | "folder"
   | "text"
   | "code"
   | "generic";
@@ -203,6 +204,7 @@ const ICON_LABELS: Record<FileIconKind, string> = {
   media: "Media",
   archive: "Archive",
   lock: "Lockfile",
+  folder: "Folder",
   text: "Text",
   code: "Code",
   generic: "File",
@@ -227,6 +229,8 @@ export const STROKE_ICON_SVG_INNER: Record<FileStrokeKind, string> = {
     '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M12 4v6M10 14h4"/>',
   lock:
     '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  folder:
+    '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
   text:
     '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
   code:
@@ -252,6 +256,9 @@ export function resolveFileIconKind(filePath: string): FileIconKind {
   const cleaned = cleanFilePath(filePath);
   if (!cleaned) {
     return "generic";
+  }
+  if (cleaned.endsWith("/")) {
+    return "folder";
   }
   const baseName = (cleaned.split("/").pop() ?? cleaned).toLowerCase();
   const special = SPECIAL_BASENAMES[baseName];

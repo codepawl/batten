@@ -32,6 +32,12 @@ describe("file-links parser", () => {
       line: null,
       lineEnd: null,
     });
+    expect(parseFileLinkHref("file:///C:/workspace/desktop-release/")).toEqual({
+      filePath: "C:/workspace/desktop-release/",
+      line: null,
+      lineEnd: null,
+      isDirectory: true,
+    });
   });
 
   test("rejects web URLs, anchors, and non-file protocols", () => {
@@ -93,5 +99,12 @@ describe("file-links parser", () => {
     expect(html).toContain('data-file-icon="typescript"');
     expect(html).toContain("batten-file-link-icon");
     expect(html).toContain("workspace-manager.ts");
+
+    const folderHtml = renderFileLinkHtml(
+      { filePath: "C:/workspace/desktop-release/", line: null, lineEnd: null, isDirectory: true },
+      "desktop-release/",
+    );
+    expect(folderHtml).toContain('data-file-kind="directory"');
+    expect(folderHtml).toContain('data-file-icon="folder"');
   });
 });

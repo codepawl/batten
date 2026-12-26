@@ -8,6 +8,7 @@ const ALLOWED_DATA_ATTRS = new Set([
   "data-file-line",
   "data-file-line-end",
   "data-file-icon",
+  "data-file-kind",
 ]);
 
 function loadDomPurify(): Promise<DomPurifyModule> {
@@ -107,6 +108,7 @@ const ALLOWED_ATTRIBUTES = [
   "data-file-line",
   "data-file-line-end",
   "data-file-icon",
+  "data-file-kind",
 ];
 
 interface NativeSanitizerElement extends Element {

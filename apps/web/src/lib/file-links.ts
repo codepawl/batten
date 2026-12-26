@@ -4,6 +4,7 @@ export interface ParsedFileLinkTarget {
   filePath: string;
   line: number | null;
   lineEnd: number | null;
+  isDirectory?: boolean;
 }
 
 const DISALLOWED_PROTOCOL_RE = /^(?:https?:|mailto:|tel:|javascript:|data:|blob:|conversation:|ftp:)/i;
@@ -269,7 +270,10 @@ export function parseFileLinkHref(rawHref: string): ParsedFileLinkTarget | null 
     if (!working) {
       return null;
     }
-    return { filePath: working, line, lineEnd };
+    const isDirectory = /[\\/]+$/.test(working);
+    return isDirectory
+      ? { filePath: working, line, lineEnd, isDirectory: true }
+      : { filePath: working, line, lineEnd };
   }
 
   const hashIndex = working.indexOf("#");
@@ -381,6 +385,7 @@ export function renderFileLinkHtml(
     target.lineEnd !== null && target.lineEnd !== target.line
       ? ` data-file-line-end="${target.lineEnd}"`
       : "";
+  const dataFileKindAttr = target.isDirectory ? ' data-file-kind="directory"' : "";
 
-  return `<a class="batten-file-link" href="#file" data-file-path="${escapeHtmlAttr(target.filePath)}"${dataLineAttr}${dataLineEndAttr} title="${escapeHtmlAttr(titleText)}"><svg class="batten-file-link-icon ${meta.toneClass}" data-file-icon="${meta.kind}" ${svgAttrs} aria-hidden="true">${spec.inner}</svg><span class="batten-file-link-label">${labelHtml}</span></a>`;
+  return `<a class="batten-file-link" href="#file" data-file-path="${escapeHtmlAttr(target.filePath)}"${dataLineAttr}${dataLineEndAttr}${dataFileKindAttr} title="${escapeHtmlAttr(titleText)}"><svg class="batten-file-link-icon ${meta.toneClass}" data-file-icon="${meta.kind}" ${svgAttrs} aria-hidden="true">${spec.inner}</svg><span class="batten-file-link-label">${labelHtml}</span></a>`;
 }

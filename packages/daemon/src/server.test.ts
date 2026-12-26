@@ -2754,7 +2754,7 @@ for (const entry of events) {
         enabled: boolean;
         models: Array<{ id: string }>;
       };
-      expect(judgeJson.enabled).toBe(false);
+      expect(judgeJson.enabled).toBe(true);
       expect(judgeJson.models.length).toBe(4);
 
       const badDownload = await fetch(`${daemon.url}/api/permissions/judge/download`, {
@@ -3328,6 +3328,151 @@ for (const entry of events) {
       expect(compactResponse.node?.kind).toBe("compaction_checkpoint");
     } finally {
       await daemon.close();
+      rmSync(tempDirectory, { recursive: true, force: true });
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("delegates manual /compact to external harness drivers and forwards active native-llm model", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-compact-delegate-"));
+    const dataDirectory = mkdtempSync(join(tmpdir(), "batten-compact-delegate-data-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+    let capturedCompactModel = "";
+    const compactServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        const payload = (await request.json()) as { model?: string };
+        capturedCompactModel = payload.model ?? "";
+        return Response.json({
+          choices: [{ message: { content: "Goal: Active model summary" } }],
+        });
+      },
+    });
+    writeFileSync(
+      join(providersDirectory, "local-llm.toml"),
+      [
+        'id = "local-llm"',
+        'label = "Local LLM"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${compactServer.port}/v1"`,
+        'defaultModel = "default-model"',
+        'models = ["default-model", "active-model"]',
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(providersDirectory, "external-codex.toml"),
+      [
+        'id = "external-codex"',
+        'label = "External Codex"',
+        'driver = "codex-rpc"',
+        `command = ["${process.execPath.replaceAll("\\", "\\\\")}", "-e", "process.exit(0)"]`,
+        'defaultModel = "codex-model"',
+        'models = ["codex-model"]',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+    const headers = {
+      authorization: `Bearer ${daemon.token}`,
+      origin: daemon.url,
+      "content-type": "application/json",
+    };
+
+    try {
+      const externalThread = daemon.store.createThread({
+        title: "External Thread",
+        workingDirectory: tempDirectory,
+      });
+      daemon.store.appendNode({
+        threadId: externalThread.id,
+        branchId: externalThread.activeBranchId,
+        kind: "user_message",
+        profileId: "external-codex",
+        model: "codex-model",
+        payload: { text: "Hello codex" },
+      });
+      const delegatedResponse = (await (
+        await fetch(`${daemon.url}/api/threads/${encodeURIComponent(externalThread.id)}/compact`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ profileId: "external-codex", model: "codex-model" }),
+        })
+      ).json()) as { ok: boolean; compacted: boolean; delegated?: boolean; reason?: string };
+      expect(delegatedResponse.ok).toBe(true);
+      expect(delegatedResponse.compacted).toBe(false);
+      expect(delegatedResponse.delegated).toBe(true);
+      expect(delegatedResponse.reason).toContain("External Codex");
+
+      const nativeThread = daemon.store.createThread({
+        title: "Native Thread",
+        workingDirectory: tempDirectory,
+      });
+      daemon.store.appendNode({
+        threadId: nativeThread.id,
+        branchId: nativeThread.activeBranchId,
+        kind: "user_message",
+        profileId: "local-llm",
+        model: "active-model",
+        payload: { text: "A".repeat(6000) },
+      });
+      daemon.store.appendNode({
+        threadId: nativeThread.id,
+        branchId: nativeThread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "local-llm",
+        model: "active-model",
+        payload: { text: "B".repeat(6000) },
+      });
+      daemon.store.appendNode({
+        threadId: nativeThread.id,
+        branchId: nativeThread.activeBranchId,
+        kind: "user_message",
+        profileId: "local-llm",
+        model: "active-model",
+        payload: { text: "C".repeat(6000) },
+      });
+      daemon.store.appendNode({
+        threadId: nativeThread.id,
+        branchId: nativeThread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "local-llm",
+        model: "active-model",
+        payload: { text: "D".repeat(6000) },
+      });
+      const nativeCompactResponse = (await (
+        await fetch(`${daemon.url}/api/threads/${encodeURIComponent(nativeThread.id)}/compact`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            keepRecentTokens: 1000,
+            profileId: "local-llm",
+            model: "active-model",
+          }),
+        })
+      ).json()) as {
+        ok: boolean;
+        compacted: boolean;
+        checkpoint?: { modelUsed?: string | null; goal?: string };
+      };
+      expect(nativeCompactResponse.ok).toBe(true);
+      expect(nativeCompactResponse.compacted).toBe(true);
+      expect(capturedCompactModel).toBe("active-model");
+      expect(nativeCompactResponse.checkpoint?.modelUsed).toBe("local-llm:active-model");
+      expect(nativeCompactResponse.checkpoint?.goal).toBe("Active model summary");
+    } finally {
+      await daemon.close();
+      compactServer.stop(true);
       rmSync(tempDirectory, { recursive: true, force: true });
       rmSync(dataDirectory, { recursive: true, force: true });
     }

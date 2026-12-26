@@ -617,6 +617,8 @@ export const WebSearchProviderSchema = z.enum([
 ]);
 export type WebSearchProvider = z.infer<typeof WebSearchProviderSchema>;
 
+export const DETERMINISTIC_COMPACTION_MODEL = "deterministic" as const;
+
 export const AppSettingsSchema = z.object({
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
@@ -633,7 +635,7 @@ export const AppSettingsSchema = z.object({
   agentSound: z.boolean().default(false),
   agentSoundPreset: AgentSoundPresetSchema.default("chime"),
   agentSoundCustomDataUrl: z.string().max(400_000).nullable().default(null),
-  autoJudgeEnabled: z.boolean().default(false),
+  autoJudgeEnabled: z.boolean().default(true),
   autoJudgeModelId: z.string().min(1).nullable().default(null),
   autoJudgeBackend: AutoJudgeBackendSchema.default("auto"),
   autoJudgeApiModel: z.string().min(1).nullable().default(null),
@@ -778,6 +780,7 @@ export interface RuntimeInstance {
   ): Promise<void>;
   cancel(): Promise<void>;
   resolveApproval(decision: ApprovalDecision): Promise<void>;
+  compactThread?(): Promise<{ compacted: boolean; summary?: string }>;
   dispose(): Promise<void>;
 }
 

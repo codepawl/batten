@@ -1,4 +1,5 @@
 import {
+  DETERMINISTIC_COMPACTION_MODEL,
   formatModelDisplayName,
   formatProviderDisplayName,
   isFastJudgeModelName,
@@ -1058,8 +1059,40 @@ export function SettingsView() {
   const handleSyncMcp = async () => {
     setSyncingMcp(true);
     try {
-      await syncMcp(false);
-      battenStore.showToast("MCP targets synced");
+      const response = await syncMcp(false);
+      const results = (response.results ?? []) as Array<{
+        id?: string;
+        applied?: boolean;
+        added?: string[];
+        updated?: string[];
+        pruned?: string[];
+      }>;
+      const addedCount = results.reduce((sum, entry) => sum + (entry.added?.length ?? 0), 0);
+      const updatedCount = results.reduce((sum, entry) => sum + (entry.updated?.length ?? 0), 0);
+      const appliedCount = results.filter((entry) => entry.applied).length;
+      if (appliedCount > 0) {
+        const details: string[] = [];
+        if (addedCount > 0) {
+          details.push(`${addedCount} added`);
+        }
+        if (updatedCount > 0) {
+          details.push(`${updatedCount} updated`);
+        }
+        battenStore.showToast(
+          details.length > 0
+            ? `Synced ${appliedCount} client${appliedCount === 1 ? "" : "s"} (${details.join(", ")})`
+            : `Synced ${appliedCount} client${appliedCount === 1 ? "" : "s"}`,
+        );
+      } else {
+        const hasExtras = (battenStore.state.mcpDrift?.targets ?? []).some((target) =>
+          (target.servers ?? []).some((entry) => entry.status === "extra_in_target"),
+        );
+        battenStore.showToast(
+          hasExtras
+            ? "No missing servers to push. Use Import extras to pull client-only servers."
+            : "All connected clients are already in sync",
+        );
+      }
       await battenStore.refreshMcp();
     } catch (error) {
       battenStore.showToast(error instanceof Error ? error.message : "MCP sync failed");
@@ -1584,9 +1617,10 @@ export function SettingsView() {
 
   const compactionModelOptions = createMemo(() => {
     const options: Array<{ value: string; label: string }> = [
-      { value: "", label: "Fast deterministic (no LLM)" },
+      { value: "", label: "Active session model (Auto)" },
+      { value: DETERMINISTIC_COMPACTION_MODEL, label: "Fast deterministic (no LLM)" },
     ];
-    const seen = new Set<string>([""]);
+    const seen = new Set<string>(["", DETERMINISTIC_COMPACTION_MODEL]);
     const statuses = battenStore.state.providers?.statuses ?? [];
     for (const status of statuses) {
       if (!status.ready || status.profile.driver !== "native-llm") {
@@ -3318,23 +3352,39 @@ export function SettingsView() {
 
                 <SettingsSection
                   title="Connected clients"
-                  subtitle="Writable JSON clients can sync from the canonical config."
+                  subtitle="Sync canonical MCP servers to JSON and TOML clients (Antigravity, Codex, Claude Code)."
                   action={
-                    <Show
-                      when={
-                        report().canonicalCount > 0 &&
-                        report().targets.some((target) => !target.readOnly)
-                      }
-                    >
-                      <button
-                        type="button"
-                        disabled={syncingMcp()}
-                        onClick={() => void handleSyncMcp()}
-                        class="h-7 rounded-pill bg-action text-action-fg disabled:opacity-50 px-3 text-[12px] font-medium whitespace-nowrap hover:opacity-90 transition-opacity"
+                    <div class="flex items-center gap-1.5">
+                      <Show
+                        when={report().targets.some((target) =>
+                          target.servers.some((entry) => entry.status === "extra_in_target"),
+                        )}
                       >
-                        {syncingMcp() ? "Syncing..." : "Sync all"}
-                      </button>
-                    </Show>
+                        <button
+                          type="button"
+                          disabled={importingMcp()}
+                          onClick={() => void handleImportMcp()}
+                          class="h-7 rounded-pill border border-line bg-surface hover:bg-surface-2 disabled:opacity-50 px-3 text-[12px] font-medium text-fg whitespace-nowrap transition-colors"
+                        >
+                          {importingMcp() ? "Importing..." : "Import extras"}
+                        </button>
+                      </Show>
+                      <Show
+                        when={
+                          report().canonicalCount > 0 &&
+                          report().targets.some((target) => !target.readOnly)
+                        }
+                      >
+                        <button
+                          type="button"
+                          disabled={syncingMcp()}
+                          onClick={() => void handleSyncMcp()}
+                          class="h-7 rounded-pill bg-action text-action-fg disabled:opacity-50 px-3 text-[12px] font-medium whitespace-nowrap hover:opacity-90 transition-opacity"
+                        >
+                          {syncingMcp() ? "Syncing..." : "Sync all"}
+                        </button>
+                      </Show>
+                    </div>
                   }
                 >
                   <Show
@@ -3347,31 +3397,58 @@ export function SettingsView() {
                   >
                     <div class="rounded-card border border-line bg-surface p-2 flex flex-col gap-0.5">
                       <For each={report().targets}>
-                        {(target) => (
-                          <div class="px-3 py-2.5 rounded-control flex items-center justify-between gap-3 text-[13px]">
-                            <div class="flex items-center gap-2.5 min-w-0">
-                              <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
-                                {renderMcpClientLogo(target.label ?? target.id, "w-4 h-4")}
+                        {(target) => {
+                          const driftTooltip = () => {
+                            const extraNames = target.servers
+                              .filter((entry) => entry.status === "extra_in_target")
+                              .map((entry) => entry.serverName);
+                            const missingNames = target.servers
+                              .filter((entry) => entry.status === "missing_in_target")
+                              .map((entry) => entry.serverName);
+                            const modifiedNames = target.servers
+                              .filter((entry) => entry.status === "config_mismatch")
+                              .map((entry) => entry.serverName);
+                            const parts: string[] = [];
+                            if (extraNames.length > 0) {
+                              parts.push(`Extra: ${extraNames.join(", ")}`);
+                            }
+                            if (missingNames.length > 0) {
+                              parts.push(`Missing: ${missingNames.join(", ")}`);
+                            }
+                            if (modifiedNames.length > 0) {
+                              parts.push(`Modified: ${modifiedNames.join(", ")}`);
+                            }
+                            return parts.length > 0 ? parts.join(" | ") : target.filePath;
+                          };
+                          return (
+                            <div
+                              class="px-3 py-2.5 rounded-control flex items-center justify-between gap-3 text-[13px]"
+                              title={driftTooltip()}
+                            >
+                              <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-7 h-7 rounded-control bg-surface-2 flex items-center justify-center shrink-0">
+                                  {renderMcpClientLogo(target.label ?? target.id, "w-4 h-4")}
+                                </div>
+                                <span class="font-medium text-fg truncate">
+                                  {target.label ?? target.id}
+                                </span>
                               </div>
-                              <span class="font-medium text-fg truncate">
-                                {target.label ?? target.id}
+                              <span
+                                class={`inline-flex items-center gap-1 shrink-0 text-[12.5px] ${
+                                  target.inSync ? "text-ok" : "text-warn"
+                                }`}
+                              >
+                                <Show
+                                  when={target.inSync}
+                                  fallback={<AlertTriangleIcon class="w-3.5 h-3.5 shrink-0" />}
+                                >
+                                  <CheckCircleIcon class="w-3.5 h-3.5 shrink-0" />
+                                </Show>
+                                <span>{summarizeTargetDrift(target)}</span>
                               </span>
                             </div>
-                            <span
-                              class={`inline-flex items-center gap-1 shrink-0 text-[12.5px] ${
-                                target.inSync ? "text-ok" : "text-warn"
-                              }`}
-                            >
-                              <Show
-                                when={target.inSync}
-                                fallback={<AlertTriangleIcon class="w-3.5 h-3.5 shrink-0" />}
-                              >
-                                <CheckCircleIcon class="w-3.5 h-3.5 shrink-0" />
-                              </Show>
-                              <span>{summarizeTargetDrift(target)}</span>
-                            </span>
-                          </div>
-                        )}
+                          );
+                        }}
                       </For>
                     </div>
                   </Show>
@@ -3563,7 +3640,7 @@ export function SettingsView() {
             <Show when={battenStore.state.settings.autoCompactEnabled}>
               <SettingsRow
                 title="Compaction model"
-                description="Uses a ready API, custom, or local model to summarize older turns, or fast deterministic summary when unset."
+                description="Defaults to the active chat model for direct API/local chats, delegates to Codex/Claude/ACP harnesses automatically, or lets you pin a model or deterministic mode."
               >
                 <div class="flex items-center gap-2">
                   <Show when={compactionModelSaved()}>

@@ -255,6 +255,103 @@ export function canMoveTab(
   return moveTabInOrder(orderedIds, targetId, pinnedIds, delta).moved;
 }
 
+export interface ReconcileCanonicalFileTabResult<T> {
+  openIds: string[];
+  pinnedIds: string[];
+  activeId: string | null;
+  openFileViews: Record<string, T>;
+  resolvedTabId: string;
+  renamedFromTabId: string | null;
+  deduped: boolean;
+}
+
+export function reconcileCanonicalFileTab<T extends { fullPath?: string; path?: string }>(input: {
+  openIds: string[];
+  pinnedIds: string[];
+  activeId: string | null;
+  openFileViews: Record<string, T>;
+  provisionalTabId: string;
+  canonicalFullPath: string;
+  record: T;
+}): ReconcileCanonicalFileTabResult<T> {
+  const canonicalTabId = buildFileTabId(input.canonicalFullPath);
+  const existingCanonicalId = input.openIds.find((tabId) => {
+    if (!isFileTabId(tabId) || tabId === input.provisionalTabId) {
+      return false;
+    }
+    if (tabId === canonicalTabId) {
+      return true;
+    }
+    const existingView = input.openFileViews[tabId];
+    if (existingView?.fullPath && buildFileTabId(existingView.fullPath) === canonicalTabId) {
+      return true;
+    }
+    return false;
+  });
+
+  if (existingCanonicalId) {
+    const nextOpenIds = input.openIds.filter((tabId) => tabId !== input.provisionalTabId);
+    const provisionalWasPinned = input.pinnedIds.includes(input.provisionalTabId);
+    const nextPinnedIds = input.pinnedIds
+      .filter((tabId) => tabId !== input.provisionalTabId)
+      .concat(
+        provisionalWasPinned && !input.pinnedIds.includes(existingCanonicalId)
+          ? [existingCanonicalId]
+          : [],
+      );
+    const nextViews: Record<string, T> = { ...input.openFileViews };
+    delete nextViews[input.provisionalTabId];
+    nextViews[existingCanonicalId] = input.record;
+    const nextActiveId =
+      input.activeId === input.provisionalTabId ? existingCanonicalId : input.activeId;
+    return {
+      openIds: nextOpenIds,
+      pinnedIds: nextPinnedIds,
+      activeId: nextActiveId,
+      openFileViews: nextViews,
+      resolvedTabId: existingCanonicalId,
+      renamedFromTabId: input.provisionalTabId,
+      deduped: true,
+    };
+  }
+
+  if (canonicalTabId !== input.provisionalTabId) {
+    const nextOpenIds = input.openIds.map((tabId) =>
+      tabId === input.provisionalTabId ? canonicalTabId : tabId,
+    );
+    const nextPinnedIds = input.pinnedIds.map((tabId) =>
+      tabId === input.provisionalTabId ? canonicalTabId : tabId,
+    );
+    const nextViews: Record<string, T> = { ...input.openFileViews };
+    delete nextViews[input.provisionalTabId];
+    nextViews[canonicalTabId] = input.record;
+    const nextActiveId =
+      input.activeId === input.provisionalTabId ? canonicalTabId : input.activeId;
+    return {
+      openIds: nextOpenIds,
+      pinnedIds: nextPinnedIds,
+      activeId: nextActiveId,
+      openFileViews: nextViews,
+      resolvedTabId: canonicalTabId,
+      renamedFromTabId: input.provisionalTabId,
+      deduped: false,
+    };
+  }
+
+  return {
+    openIds: [...input.openIds],
+    pinnedIds: [...input.pinnedIds],
+    activeId: input.activeId,
+    openFileViews: {
+      ...input.openFileViews,
+      [input.provisionalTabId]: input.record,
+    },
+    resolvedTabId: input.provisionalTabId,
+    renamedFromTabId: null,
+    deduped: false,
+  };
+}
+
 export function pushClosedTabHistory(
   history: ClosedInspectorTab[],
   entries: ClosedInspectorTab[],

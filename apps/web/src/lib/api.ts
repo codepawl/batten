@@ -246,17 +246,32 @@ export function timeTravelRedo(threadId: string): Promise<{
 
 export function compactThread(
   threadId: string,
-  keepRecentTokens?: number,
+  options?:
+    | number
+    | {
+        keepRecentTokens?: number;
+        profileId?: string | null;
+        model?: string | null;
+      },
 ): Promise<{
   ok: boolean;
   compacted: boolean;
+  delegated?: boolean;
   reason?: string;
   node?: SessionNode;
   checkpoint?: Record<string, unknown>;
 }> {
+  const payload =
+    typeof options === "number"
+      ? { keepRecentTokens: options }
+      : {
+          ...(options?.keepRecentTokens ? { keepRecentTokens: options.keepRecentTokens } : {}),
+          ...(options?.profileId ? { profileId: options.profileId } : {}),
+          ...(options?.model ? { model: options.model } : {}),
+        };
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/compact`, {
     method: "POST",
-    body: JSON.stringify(keepRecentTokens ? { keepRecentTokens } : {}),
+    body: JSON.stringify(payload),
   });
 }
 

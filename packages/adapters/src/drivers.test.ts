@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutoApprovalEngine, type GuardEvaluator } from "@batten/core";
 import { GuardClient } from "../../daemon/src/guard-client";
 import type { ThreadEvent } from "@batten/protocol";
-import { AcpDriver, CodexRpcDriver, DriverRegistry, JsonRpcStdioClient } from "./index";
+import { AcpDriver, CodexRpcDriver, CodexRpcInstance, DriverRegistry, JsonRpcStdioClient } from "./index";
 
 function guardBinaryPath(): string {
   const executableName =
@@ -898,6 +898,100 @@ for await (const chunk of process.stdin) {
           cachedTokens: 120,
         });
       }
+    } finally {
+      await instance.dispose();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("CodexRpcInstance.compactThread sends thread/compact/start when initialized and no-ops when unset", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-codex-compact-"));
+    const requestLogPath = join(tempDirectory, "requests.log");
+    const mockScriptPath = join(tempDirectory, "mock-codex-compact.ts");
+    writeFileSync(
+      mockScriptPath,
+      `
+import { appendFileSync } from "node:fs";
+const logFile = ${JSON.stringify(requestLogPath)};
+const decoder = new TextDecoder();
+let buffer = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buffer += decoder.decode(chunk, { stream: true });
+  while (buffer.includes("\\n")) {
+    const newlineIndex = buffer.indexOf("\\n");
+    const line = buffer.slice(0, newlineIndex).trim();
+    buffer = buffer.slice(newlineIndex + 1);
+    if (!line) continue;
+    const requestPayload = JSON.parse(line);
+    appendFileSync(logFile, JSON.stringify({ method: requestPayload.method, params: requestPayload.params }) + "\\n");
+    if (requestPayload.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestPayload.id, result: { serverInfo: { name: "mock" } } }) + "\\n");
+    } else if (requestPayload.method === "model/list") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestPayload.id, result: { data: [] } }) + "\\n");
+    } else if (requestPayload.method === "thread/start") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestPayload.id, result: { thread: { id: "codex-thread-compact" } } }) + "\\n");
+    } else if (requestPayload.method === "thread/compact/start") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestPayload.id, result: {} }) + "\\n");
+    }
+  }
+}
+`,
+      "utf8",
+    );
+
+    const driver = new CodexRpcDriver();
+    const instance = await driver.createInstance(
+      {
+        id: "codex-compact-test",
+        label: "Codex Compact Test",
+        driver: "codex-rpc",
+        command: [process.execPath, "run", mockScriptPath],
+        envKeys: [],
+        defaultModel: "gpt-5-codex",
+        models: ["gpt-5-codex"],
+        supportedEfforts: ["medium"],
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: false,
+          hooks: false,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: true,
+          resume: false,
+        },
+      },
+      { workingDirectory: tempDirectory },
+    );
+
+    try {
+      const compactResult = await instance.compactThread?.();
+      expect(compactResult).toEqual({
+        compacted: true,
+        summary: "Context compacted natively by Codex",
+      });
+      const logged = readFileSync(requestLogPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> });
+      const compactCall = logged.find((entry) => entry.method === "thread/compact/start");
+      expect(compactCall?.params).toEqual({ threadId: "codex-thread-compact" });
+
+      const uninitialized = new CodexRpcInstance(
+        instance.profile,
+        {
+          request: async () => {
+            throw new Error("should not call request");
+          },
+          notify: () => {},
+          onNotification: () => () => {},
+          onServerRequest: () => {},
+          dispose: () => {},
+        } as never,
+        null,
+      );
+      expect(await uninitialized.compactThread()).toEqual({ compacted: false });
     } finally {
       await instance.dispose();
       rmSync(tempDirectory, { recursive: true, force: true });

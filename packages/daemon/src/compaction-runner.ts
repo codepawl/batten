@@ -1,10 +1,13 @@
 import {
-  buildCompactionSummaryPrompt,
   buildDeterministicCompactionCheckpoint,
   estimateTokenCount,
   type CompactionCheckpointPayload,
 } from "@batten/core";
-import type { RuntimeProfile, SessionNode } from "@batten/protocol";
+import {
+  DETERMINISTIC_COMPACTION_MODEL,
+  type RuntimeProfile,
+  type SessionNode,
+} from "@batten/protocol";
 
 export interface ResolvedCompactionTarget {
   profile: RuntimeProfile;
@@ -18,11 +21,26 @@ export interface RunCompactionCheckpointOptions {
   readyProfiles: readonly RuntimeProfile[];
   env: Record<string, string | undefined>;
   fallbackProfileId?: string | null;
+  activeProfileId?: string | null;
+  activeModel?: string | null;
+  systemPrompt?: string | null;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }
 
+interface CompactionTurnMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 const DEFAULT_COMPACTION_TIMEOUT_MS = 20_000;
+const MAX_TRANSCRIPT_CHARS = 24_000;
+const REASONING_MODEL_PATTERN = /(?:^|\/)(?:gpt-5|o[1345])(?:$|[-_/:.])/i;
+const COMPACTION_INSTRUCTION = [
+  "Summarize the conversation history above into a compact checkpoint for resuming work accurately.",
+  "Include exact sections: Goal, Key Decisions, Edited Files, Verification State, Open Issues.",
+  "Keep it factual and concise (under 250 words). Do not invent facts.",
+].join("\n");
 
 function joinBaseUrl(baseUrl: string, suffix: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${suffix}`;
@@ -32,6 +50,21 @@ function extractGoalLine(summary: string): string | null {
   const match = /(?:^|\n)\s*(?:#+\s*)?\*{0,2}Goal\*{0,2}\s*:\s*(.+)/i.exec(summary);
   const candidate = match?.[1]?.replace(/\s+/g, " ").trim();
   return candidate ? candidate.slice(0, 220) : null;
+}
+
+function hasUsableCompactionCredentials(
+  profile: RuntimeProfile,
+  env: Record<string, string | undefined>,
+): boolean {
+  if (!profile.baseUrl?.trim()) {
+    return false;
+  }
+  const keyName = profile.apiKeyEnv?.trim();
+  if (!keyName) {
+    return true;
+  }
+  const value = env[keyName];
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 export function extractOpenAiMessageText(payload: unknown): string {
@@ -94,7 +127,7 @@ export function parseCompactionModelSpec(
   fallbackProfileId?: string | null,
 ): ResolvedCompactionTarget | null {
   const trimmed = spec?.trim() ?? "";
-  if (!trimmed) {
+  if (!trimmed || trimmed === DETERMINISTIC_COMPACTION_MODEL) {
     return null;
   }
 
@@ -135,6 +168,116 @@ export function parseCompactionModelSpec(
   return null;
 }
 
+export function resolveCompactionTarget(
+  options: Pick<
+    RunCompactionCheckpointOptions,
+    "compactionModel" | "readyProfiles" | "env" | "fallbackProfileId" | "activeProfileId" | "activeModel"
+  >,
+): ResolvedCompactionTarget | null {
+  const configured = options.compactionModel?.trim() ?? "";
+  if (configured === DETERMINISTIC_COMPACTION_MODEL) {
+    return null;
+  }
+
+  if (configured.length > 0) {
+    const explicit = parseCompactionModelSpec(
+      configured,
+      options.readyProfiles,
+      options.fallbackProfileId,
+    );
+    if (!explicit || !hasUsableCompactionCredentials(explicit.profile, options.env)) {
+      return null;
+    }
+    return explicit;
+  }
+
+  // Auto mode (null / ""): use the active session's native-llm profile and model
+  // so summarization preserves quality and hits the same-model prompt cache prefix.
+  const targetProfileId = options.activeProfileId ?? options.fallbackProfileId ?? null;
+  if (!targetProfileId) {
+    return null;
+  }
+  const activeProfile = options.readyProfiles.find(
+    (profile) => profile.id === targetProfileId && profile.driver === "native-llm",
+  );
+  if (!activeProfile || !hasUsableCompactionCredentials(activeProfile, options.env)) {
+    return null;
+  }
+  const chosenModel =
+    options.activeModel?.trim() ||
+    activeProfile.defaultModel?.trim() ||
+    activeProfile.models[0]?.trim() ||
+    "";
+  if (!chosenModel) {
+    return null;
+  }
+  return { profile: activeProfile, model: chosenModel };
+}
+
+export function buildCompactionMessages(
+  olderNodes: readonly SessionNode[],
+): CompactionTurnMessage[] {
+  const rawTurns: CompactionTurnMessage[] = [];
+  let totalChars = 0;
+
+  for (const node of olderNodes) {
+    let role: "user" | "assistant" | null = null;
+    let content = "";
+
+    if (node.kind === "user_message") {
+      const text = String(node.payload["text"] ?? "").trim().slice(0, 600);
+      if (text) {
+        role = "user";
+        content = text;
+      }
+    } else if (node.kind === "assistant_message") {
+      const text = String(node.payload["text"] ?? "").trim().slice(0, 800);
+      if (text) {
+        role = "assistant";
+        content = text;
+      }
+    } else if (node.kind === "file_diff") {
+      const filePath = String(node.payload["filePath"] ?? "").trim();
+      if (filePath) {
+        role = "user";
+        content = `[File diff: ${filePath} (+${node.payload["additions"] ?? 0}/-${node.payload["deletions"] ?? 0})]`;
+      }
+    } else if (node.kind === "system_note" && node.payload["subtype"] === "verify_report") {
+      const report = node.payload["report"] as { passed?: boolean; results?: unknown[] } | undefined;
+      role = "user";
+      content = `[Verify: ${report?.passed ? "PASS" : "FAIL"} (${report?.results?.length ?? 0} checks)]`;
+    }
+
+    if (!role || !content) {
+      continue;
+    }
+
+    const remaining = MAX_TRANSCRIPT_CHARS - totalChars;
+    if (remaining <= 0) {
+      break;
+    }
+    const clipped = content.length > remaining ? content.slice(0, remaining) : content;
+    totalChars += clipped.length;
+
+    const previous = rawTurns[rawTurns.length - 1];
+    if (previous && previous.role === role) {
+      previous.content = `${previous.content}\n\n${clipped}`;
+    } else {
+      rawTurns.push({ role, content: clipped });
+    }
+  }
+
+  // Ensure Anthropic/OpenAI multi-turn history starts with a user turn.
+  if (rawTurns.length > 0 && rawTurns[0]?.role === "assistant") {
+    rawTurns.unshift({
+      role: "user",
+      content: "[Conversation context continued below]",
+    });
+  }
+
+  return rawTurns;
+}
+
 export async function runCompactionCheckpoint(
   options: RunCompactionCheckpointOptions,
 ): Promise<CompactionCheckpointPayload> {
@@ -143,18 +286,15 @@ export async function runCompactionCheckpoint(
     modelUsed: null,
   });
 
-  const target = parseCompactionModelSpec(
-    options.compactionModel,
-    options.readyProfiles,
-    options.fallbackProfileId,
-  );
+  const target = resolveCompactionTarget(options);
   if (!target || !target.profile.baseUrl) {
     return baseline;
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_COMPACTION_TIMEOUT_MS;
-  const prompt = buildCompactionSummaryPrompt(options.olderNodes);
+  const historyMessages = buildCompactionMessages(options.olderNodes);
+  const systemPrompt = options.systemPrompt?.trim() || "";
   const apiKey = target.profile.apiKeyEnv ? options.env[target.profile.apiKeyEnv]?.trim() : undefined;
   const isAnthropic = target.profile.apiFormat === "anthropic";
   const endpoint = joinBaseUrl(
@@ -174,24 +314,78 @@ export async function runCompactionCheckpoint(
     headers["Authorization"] = `Bearer ${apiKey}`;
   }
 
-  const body = isAnthropic
-    ? JSON.stringify({
-        model: target.model,
-        max_tokens: 700,
-        messages: [{ role: "user", content: prompt }],
-      })
-    : JSON.stringify({
-        model: target.model,
-        messages: [{ role: "user", content: prompt }],
-        max_tokens: 700,
-        temperature: 0.2,
+  let bodyPayload: Record<string, unknown>;
+  if (isAnthropic) {
+    const anthropicMessages: Array<{
+      role: "user" | "assistant";
+      content: string | Array<{ type: "text"; text: string; cache_control?: { type: "ephemeral" } }>;
+    }> = historyMessages.map((turn, index) => {
+      const isLastHistoryTurn = index === historyMessages.length - 1;
+      if (isLastHistoryTurn) {
+        return {
+          role: turn.role,
+          content: [
+            {
+              type: "text",
+              text: turn.content,
+              cache_control: { type: "ephemeral" },
+            },
+          ],
+        };
+      }
+      return { role: turn.role, content: turn.content };
+    });
+
+    const lastTurn = anthropicMessages[anthropicMessages.length - 1];
+    if (lastTurn && lastTurn.role === "user") {
+      anthropicMessages.push({
+        role: "assistant",
+        content: "Understood. I will summarize the conversation accurately.",
       });
+    }
+    anthropicMessages.push({ role: "user", content: COMPACTION_INSTRUCTION });
+
+    bodyPayload = {
+      model: target.model,
+      max_tokens: 700,
+      messages: anthropicMessages,
+    };
+    if (systemPrompt) {
+      bodyPayload["system"] = [
+        {
+          type: "text",
+          text: systemPrompt,
+          cache_control: { type: "ephemeral" },
+        },
+      ];
+    }
+  } else {
+    const openAiMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [];
+    if (systemPrompt) {
+      openAiMessages.push({ role: "system", content: systemPrompt });
+    }
+    for (const turn of historyMessages) {
+      openAiMessages.push({ role: turn.role, content: turn.content });
+    }
+    openAiMessages.push({ role: "user", content: COMPACTION_INSTRUCTION });
+
+    bodyPayload = {
+      model: target.model,
+      messages: openAiMessages,
+    };
+    if (REASONING_MODEL_PATTERN.test(target.model.trim())) {
+      bodyPayload["max_completion_tokens"] = 700;
+    } else {
+      bodyPayload["max_tokens"] = 700;
+      bodyPayload["temperature"] = 0.2;
+    }
+  }
 
   try {
     const response = await fetchImpl(endpoint, {
       method: "POST",
       headers,
-      body,
+      body: JSON.stringify(bodyPayload),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {

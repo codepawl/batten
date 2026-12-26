@@ -266,6 +266,15 @@ export function FileViewerPanel() {
                         <div class="font-medium text-fg">{view().error}</div>
                         <div class="font-mono text-[11.5px] text-muted break-all">{targetPath()}</div>
                         <div class="pt-1 flex items-center gap-2">
+                          <Show when={view().isDirectory}>
+                            <button
+                              type="button"
+                              onClick={() => void battenStore.triggerRevealFile(targetPath(), "open")}
+                              class="rounded-pill bg-action text-action-fg px-3 py-1 text-[11.5px] font-medium hover:opacity-90 transition-opacity"
+                            >
+                              Open folder
+                            </button>
+                          </Show>
                           <button
                             type="button"
                             onClick={() => {

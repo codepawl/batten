@@ -13,6 +13,7 @@ import {
   openOrReplaceNewTab,
   orderInspectorTabs,
   pushClosedTabHistory,
+  reconcileCanonicalFileTab,
   tabKindFromId,
 } from "./inspector-tabs";
 
@@ -128,5 +129,51 @@ describe("inspector-tabs helpers", () => {
     const history = pushClosedTabHistory([], items);
     expect(history.length).toBe(MAX_CLOSED_TAB_HISTORY);
     expect(history[0]?.id).toBe("file:h0.md");
+  });
+
+  test("reconciles provisional relative and canonical absolute file tabs without duplicates", () => {
+    const relativeId = buildFileTabId("batten-plan.md");
+    const canonicalPath = "C:/repo/notes/batten-plan.md";
+    const canonicalId = buildFileTabId(canonicalPath);
+
+    // Rename provisional relative tab to canonical absolute ID.
+    const renamed = reconcileCanonicalFileTab({
+      openIds: ["diff", relativeId],
+      pinnedIds: [relativeId],
+      activeId: relativeId,
+      openFileViews: {
+        [relativeId]: { path: "batten-plan.md", fullPath: "batten-plan.md" },
+      },
+      provisionalTabId: relativeId,
+      canonicalFullPath: canonicalPath,
+      record: { path: "batten-plan.md", fullPath: canonicalPath },
+    });
+    expect(renamed.deduped).toBe(false);
+    expect(renamed.resolvedTabId).toBe(canonicalId);
+    expect(renamed.openIds).toEqual(["diff", canonicalId]);
+    expect(renamed.pinnedIds).toEqual([canonicalId]);
+    expect(renamed.activeId).toBe(canonicalId);
+    expect(renamed.openFileViews[relativeId]).toBeUndefined();
+    expect(renamed.openFileViews[canonicalId]?.fullPath).toBe(canonicalPath);
+
+    // Deduplicate when canonical tab is already open alongside a new provisional tab.
+    const secondRelativeId = buildFileTabId("notes/batten-plan.md");
+    const deduped = reconcileCanonicalFileTab({
+      openIds: ["diff", canonicalId, secondRelativeId],
+      pinnedIds: [],
+      activeId: secondRelativeId,
+      openFileViews: {
+        [canonicalId]: { path: canonicalPath, fullPath: canonicalPath },
+        [secondRelativeId]: { path: "notes/batten-plan.md" },
+      },
+      provisionalTabId: secondRelativeId,
+      canonicalFullPath: canonicalPath,
+      record: { path: "notes/batten-plan.md", fullPath: canonicalPath },
+    });
+    expect(deduped.deduped).toBe(true);
+    expect(deduped.resolvedTabId).toBe(canonicalId);
+    expect(deduped.openIds).toEqual(["diff", canonicalId]);
+    expect(deduped.activeId).toBe(canonicalId);
+    expect(deduped.openFileViews[secondRelativeId]).toBeUndefined();
   });
 });

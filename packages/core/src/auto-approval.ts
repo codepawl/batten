@@ -415,6 +415,16 @@ const SAFE_UV_SUBCOMMANDS = new Set(["pytest", "ruff", "mypy", "pyright", "flake
 const MUTATING_SCRIPTBLOCK_PATTERN =
   /\b(?:remove-item|del|erase|rmdir|rd|rm|set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|invoke-expression|iex|invoke-webrequest|iwr|invoke-restmethod|irm|start-process|stop-process|kill|curl|wget)\b/i;
 
+const SAFE_PS_SCALAR_LITERAL = `(?:"[^"$\`\\r\\n]*"|'[^'\\r\\n]*'|\\d+(?:\\.\\d+)?|\\$true|\\$false|\\$null)`;
+const SAFE_PS_ARRAY_LITERAL_RE = new RegExp(
+  `^@\\(\\s*(?:${SAFE_PS_SCALAR_LITERAL}(?:\\s*,\\s*${SAFE_PS_SCALAR_LITERAL})*)?\\s*\\)$`,
+  "i",
+);
+const SAFE_PS_VAR_ASSIGN_RE = new RegExp(
+  `^\\$[a-z_][a-z0-9_]*\\s*=\\s*(?:${SAFE_PS_SCALAR_LITERAL}|@\\(\\s*(?:${SAFE_PS_SCALAR_LITERAL}(?:\\s*,\\s*${SAFE_PS_SCALAR_LITERAL})*)?\\s*\\))$`,
+  "i",
+);
+
 const PIPE_TO_SHELL_PATTERN =
   /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[\s\S]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b|\b(?:invoke-expression|iex)\b/i;
 
@@ -1008,6 +1018,9 @@ function isSafeShellSegment(
     if (/\s-(?:delete|exec|execdir|ok|okdir)\b/i.test(lowered)) {
       return false;
     }
+    return true;
+  }
+  if (SAFE_PS_VAR_ASSIGN_RE.test(normalizedGit.trim()) || SAFE_PS_ARRAY_LITERAL_RE.test(normalizedGit.trim())) {
     return true;
   }
   if (normalizedGit.includes("{") || normalizedGit.includes("}")) {
