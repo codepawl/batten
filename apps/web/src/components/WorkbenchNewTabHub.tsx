@@ -193,7 +193,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       badge: "",
       icon: () => <DiffIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
-        battenStore.setState("inspectorTab", "diff");
+        battenStore.openInspectorTab("diff");
       },
     },
     {
@@ -205,10 +205,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
           : "",
       icon: () => <ChecklistIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
-        battenStore.setState("inspectorTab", "tasks");
-        if (battenStore.state.activeThreadId) {
-          void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
-        }
+        battenStore.openInspectorTab("tasks");
       },
     },
     {
@@ -217,8 +214,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       badge: "",
       icon: () => <ActivityIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
-        battenStore.setState("inspectorTab", "trace");
-        void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
+        battenStore.openInspectorTab("trace");
       },
     },
     {
@@ -227,7 +223,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       badge: props.subagents.length > 0 ? String(props.subagents.length) : "",
       icon: () => <SubagentIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
-        battenStore.setState("inspectorTab", "subagents");
+        battenStore.openInspectorTab("subagents");
       },
     },
     {
@@ -239,8 +235,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
           : "",
       icon: () => <LayersIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
-        battenStore.setState("inspectorTab", "background");
-        void battenStore.refreshBackgroundTasks();
+        battenStore.openInspectorTab("background");
       },
     },
     {

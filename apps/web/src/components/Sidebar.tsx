@@ -17,7 +17,6 @@ import {
   type ThreadRecord,
 } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
-import { AppNoticeStack } from "./AppNoticeStack";
 import { ProviderLogo, resolveModelBrand, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
 import {
@@ -1188,7 +1187,6 @@ export function Sidebar() {
               </div>
 
               <div class="mt-2 flex flex-col gap-2 shrink-0">
-                <AppNoticeStack />
                 <button
                   type="button"
                   onClick={() => battenStore.openSettings()}
@@ -1211,9 +1209,6 @@ export function Sidebar() {
                   </div>
                 )}
               </For>
-            </div>
-            <div class="mt-2 shrink-0">
-              <AppNoticeStack />
             </div>
           </div>
         </Show>

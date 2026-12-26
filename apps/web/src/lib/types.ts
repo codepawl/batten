@@ -556,7 +556,7 @@ export interface PermissionRulesReport {
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
 
 export interface ContextMenuState {
-  kind: "thread" | "project" | "message" | "file";
+  kind: "thread" | "project" | "message" | "file" | "inspector-tab";
   x: number;
   y: number;
   anchorRect?: { top: number; bottom: number; left: number; right: number };
@@ -572,6 +572,16 @@ export interface ContextMenuState {
   fileLine?: number | null;
   fileLineEnd?: number | null;
   fileLabel?: string;
+  inspectorTabId?: string;
+  inspectorTabKind?: InspectorTab;
+  inspectorTabLabel?: string;
+  inspectorTabPinned?: boolean;
+  inspectorTabFilePath?: string;
+  inspectorTabCanCloseOthers?: boolean;
+  inspectorTabCanCloseRight?: boolean;
+  inspectorTabCanMoveLeft?: boolean;
+  inspectorTabCanMoveRight?: boolean;
+  inspectorTabEmptyStrip?: boolean;
 }
 
 export interface ProjectListEntry {

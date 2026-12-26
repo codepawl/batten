@@ -17,7 +17,7 @@ The application uses three clear scopes from left to right.
 
 | Pane | Scope | Contents |
 | --- | --- | --- |
-| Left Sidebar | Application | Projects, general conversations, search entry points, and app-level notices |
+| Left Sidebar | Application | Projects, general conversations, and search entry points |
 | Center Canvas | Active Task | New thread landing view, active chat stream, and prompt composer |
 | Right Inspector | Active Session | Diffs, traces, files, and escalated interactive widgets |
 
@@ -27,6 +27,10 @@ The application uses three clear scopes from left to right.
 - On narrow viewports, collapse the Left Sidebar before the Right Inspector. Users keep their active session tools visible first.
 - Show one side panel at a time on compact screens.
 - Hide contextual Inspector tabs (`Tasks`, `Widget`, `Subagents`, `File`) when empty. Show them automatically when active or opened from `+`.
+- Right Inspector supports browser-style tabs, including up to 8 open file tabs at once.
+- Clicking `+` or pressing `Ctrl+T` opens a `New Tab` replaced in-place when you pick a destination.
+- Middle-click or the inline `×` closes unpinned tabs. Closing the final tab collapses the Right Inspector.
+- Right-click a tab for `Reload`, `Pin`/`Unpin`, `Move Left`/`Right`, file actions, and close options. Right-click empty strip space for `New Tab`, `Reopen Closed Tab`, and `Reset Default Tabs`.
 
 ## 3. Topbar Contract
 
@@ -116,7 +120,7 @@ All floating menus, submenus, dropdown lists, and quick-add popovers share one c
 - Animate only GPU-friendly properties (`transform` and `opacity`). Avoid layout thrashing transitions.
 - Respect `prefers-reduced-motion` across all animations and dynamic effects.
 - Show subtle loading skeletons or cached data when switching sessions or waiting for usage figures so panels do not jump.
-- Place application-level notices and reload banners in the Left Sidebar. Place thread-level notices and queue banners above the composer.
+- Place application-level notices, toasts, and reload banners in a single top-center slot right below the search bar (centered over the active Center Canvas). Place thread-level notices and queue banners above the composer.
 - Keep queued or interrupted turn banners concise and clear without long instructional paragraphs.
 - Reserve dynamic dither indicators for active streaming states to keep idle UI calm and efficient.
 

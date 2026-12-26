@@ -1197,8 +1197,7 @@ export function ChatCanvas() {
                     <button
                       type="button"
                       onClick={() => {
-                        battenStore.setState("inspectorOpen", true);
-                        battenStore.setState("inspectorTab", "diff");
+                        battenStore.openInspectorTab("diff");
                       }}
                       class="rounded-pill px-2 py-0.5 text-[11px] font-medium text-muted hover:text-fg hover:bg-surface-hover transition-colors"
                     >
@@ -1723,11 +1722,7 @@ export function ChatCanvas() {
                     <button
                       type="button"
                       onClick={() => {
-                        battenStore.setState("inspectorOpen", true);
-                        battenStore.setState("inspectorTab", "trace");
-                        void battenStore.refreshTraces(
-                          battenStore.state.activeThreadId ?? undefined,
-                        );
+                        battenStore.openInspectorTab("trace");
                       }}
                       class="self-start text-[11.5px] font-sans text-info hover:underline transition-colors pt-0.5"
                     >
@@ -1800,8 +1795,7 @@ export function ChatCanvas() {
                 <button
                   type="button"
                   onClick={() => {
-                    battenStore.setState("inspectorOpen", true);
-                    battenStore.setState("inspectorTab", "diff");
+                    battenStore.openInspectorTab("diff");
                   }}
                   class="rounded-pill bg-surface hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
                 >
@@ -2253,8 +2247,7 @@ export function ChatCanvas() {
           onCopyPrompt={copyText}
           onOpenDiff={(timelineIndex, nodeId) => {
             handleJumpToTurn(timelineIndex, nodeId);
-            battenStore.setState("inspectorOpen", true);
-            battenStore.setState("inspectorTab", "diff");
+            battenStore.openInspectorTab("diff");
           }}
         />
 

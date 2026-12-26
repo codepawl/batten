@@ -210,7 +210,7 @@ dialog::backdrop {
 }
 
 .batten-prose p {
-  margin: 0.55em 0;
+  margin: 0.65em 0;
 }
 
 .batten-prose p:first-child {
@@ -243,15 +243,42 @@ dialog::backdrop {
 
 .batten-prose ul,
 .batten-prose ol {
-  padding-left: 1.35em;
-  margin: 0.65em 0;
+  padding-left: 1.4em;
+  margin: 0.75em 0;
+}
+
+.batten-prose ul:first-child,
+.batten-prose ol:first-child {
+  margin-top: 0;
+}
+
+.batten-prose ul:last-child,
+.batten-prose ol:last-child {
+  margin-bottom: 0;
 }
 
 .batten-prose ul { list-style: disc; }
 .batten-prose ol { list-style: decimal; }
 
-.batten-prose li {
-  margin: 0.2em 0;
+.batten-prose li + li {
+  margin-top: 0.5em;
+}
+
+.batten-prose li > ul,
+.batten-prose li > ol {
+  margin: 0.4em 0 0.2em;
+}
+
+.batten-prose li > p {
+  margin: 0.4em 0;
+}
+
+.batten-prose li > p:first-child {
+  margin-top: 0;
+}
+
+.batten-prose li > p:last-child {
+  margin-bottom: 0;
 }
 
 .batten-prose code {

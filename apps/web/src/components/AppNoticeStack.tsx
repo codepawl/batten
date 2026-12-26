@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { battenStore } from "../state/store";
-import { AlertTriangleIcon, CheckIcon } from "./Icons";
+import { AlertTriangleIcon, CheckIcon, CloseIcon } from "./Icons";
 
 function isErrorToast(message: string): boolean {
   return /\b(fail|failed|error|cannot|unable|blocked|invalid|denied|not_found|not found|unauthorized|forbidden|timeout|timed out|unavailable|rejected|missing|expired|restart)\b/i.test(message);
@@ -9,13 +9,13 @@ function isErrorToast(message: string): boolean {
 export function AppNoticeStack(props: { floating?: boolean }) {
   return (
     <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
-      <div class="flex flex-col gap-2 w-full">
+      <div class="flex flex-col items-center gap-1.5 w-full">
         <Show when={battenStore.state.toast}>
           <div
             role="status"
             aria-live="polite"
             data-app-toast="true"
-            class={`pointer-events-auto rounded-control bg-surface border border-line text-fg px-2.5 py-2 text-[12px] font-medium leading-snug flex items-center gap-2 break-words ${
+            class={`pointer-events-auto w-fit max-w-full rounded-card bg-surface/95 backdrop-blur-md border border-glass-border ring-1 ring-glass-ring text-fg px-3 py-1.5 text-[12px] font-medium leading-snug flex items-center gap-2 break-words ${
               props.floating ? "shadow-glass" : "shadow-viewport"
             }`}
           >
@@ -32,25 +32,36 @@ export function AppNoticeStack(props: { floating?: boolean }) {
           <div
             role="status"
             data-update-banner="true"
-            class={`pointer-events-auto rounded-card bg-surface border border-line px-3 py-2.5 flex items-center justify-between gap-3 ${
+            class={`pointer-events-auto w-fit max-w-full rounded-card bg-surface/95 backdrop-blur-md border border-glass-border ring-1 ring-glass-ring pl-3 pr-1.5 py-1.5 flex items-center gap-2.5 ${
               props.floating ? "shadow-glass" : "shadow-viewport"
             }`}
           >
-            <div class="flex flex-col gap-0.5 min-w-0 leading-tight">
-              <span class="text-[12.5px] font-medium text-fg truncate">
+            <div class="flex items-center gap-1.5 min-w-0 leading-none">
+              <span class="text-[12px] font-medium text-fg whitespace-nowrap">
                 App updated
               </span>
-              <span class="text-[11px] text-muted truncate">
+              <span class="text-[11.5px] text-muted hidden sm:inline whitespace-nowrap">
                 Reload to apply
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              class="h-7 rounded-pill bg-action text-action-fg px-3 text-[11.5px] font-medium leading-none inline-flex items-center justify-center hover:opacity-90 transition-opacity shrink-0"
-            >
-              Reload
-            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                class="h-6 rounded-pill bg-action text-action-fg px-2.5 text-[11.5px] font-medium leading-none inline-flex items-center justify-center hover:opacity-90 transition-opacity shrink-0"
+              >
+                Reload
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss update notice"
+                title="Dismiss"
+                onClick={() => battenStore.setState("updateAvailable", false)}
+                class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+              >
+                <CloseIcon class="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </Show>
       </div>

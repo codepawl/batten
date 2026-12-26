@@ -372,10 +372,7 @@ export function Topbar() {
                   return;
                 }
                 const next = !battenStore.state.inspectorOpen;
-                battenStore.setState("inspectorOpen", next);
-                if (next) {
-                  void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
-                }
+                battenStore.toggleInspector(next);
               },
             },
             {
@@ -760,10 +757,7 @@ export function Topbar() {
               return;
             }
             const next = !battenStore.state.inspectorOpen;
-            battenStore.setState("inspectorOpen", next);
-            if (next) {
-              void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
-            }
+            battenStore.toggleInspector(next);
           }}
           class={`w-7 h-7 rounded-control items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
             canUseThreadTools() ? "flex" : "hidden sm:flex"

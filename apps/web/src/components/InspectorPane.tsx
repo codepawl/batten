@@ -1,7 +1,14 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatModelDisplayName } from "@batten/protocol";
+import {
+  canMoveTab,
+  isFileTabId,
+  NEW_TAB_ID,
+  orderInspectorTabs,
+  tabKindFromId,
+} from "../lib/inspector-tabs";
 import { formatWorkedDuration } from "../lib/timeline-groups";
-import type { SubagentRunRecord } from "../lib/types";
+import type { InspectorTab, SubagentRunRecord } from "../lib/types";
 import { buildWidgetScopeKey } from "../lib/widget-state";
 import { basenameOfPath, battenStore } from "../state/store";
 import {
@@ -17,6 +24,7 @@ import {
   DiffIcon,
   FileIcon,
   LayersIcon,
+  PinIcon,
   PlusIcon,
   RetryIcon,
   StopCircleIcon,
@@ -60,6 +68,20 @@ function criticVerdictTone(review: { verdict?: string; status?: string }): strin
 
 export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
+  let tabStripRef: HTMLDivElement | undefined;
+  const [stripFadeLeft, setStripFadeLeft] = createSignal(false);
+  const [stripFadeRight, setStripFadeRight] = createSignal(false);
+
+  const updateTabStripFades = () => {
+    const strip = tabStripRef;
+    if (!strip) {
+      setStripFadeLeft(false);
+      setStripFadeRight(false);
+      return;
+    }
+    setStripFadeLeft(strip.scrollLeft > 2);
+    setStripFadeRight(strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2);
+  };
 
   createEffect(() => {
     void battenStore.state.activeThreadId;
@@ -337,6 +359,145 @@ export function InspectorPane() {
     );
   });
 
+  const visibleInspectorTabIds = createMemo(() => {
+    const dismissed = new Set(battenStore.state.dismissedInspectorTabIds);
+    const merged: string[] = [...battenStore.state.openInspectorTabIds];
+    const autoShow: Array<{ id: string; show: boolean }> = [
+      {
+        id: "tasks",
+        show:
+          battenStore.state.threadTasks.length > 0 ||
+          Boolean(battenStore.state.goalLedger) ||
+          battenStore.state.goalRunning,
+      },
+      { id: "widget", show: escalatedWidgets().length > 0 },
+      { id: "subagents", show: subagentRuns().length > 0 },
+      { id: "artifact", show: Boolean(battenStore.state.activeArtifactView) },
+      { id: "background", show: battenStore.state.backgroundTasks.length > 0 },
+    ];
+    for (const candidate of autoShow) {
+      if (candidate.show && !dismissed.has(candidate.id) && !merged.includes(candidate.id)) {
+        merged.push(candidate.id);
+      }
+    }
+    return orderInspectorTabs(
+      merged,
+      battenStore.state.openInspectorTabIds,
+      battenStore.state.pinnedInspectorTabIds,
+    );
+  });
+
+  const describeInspectorTab = (
+    tabId: string,
+  ): {
+    id: string;
+    kind: InspectorTab;
+    label: string;
+    title: string;
+    filePath?: string;
+    pinned: boolean;
+  } => {
+    const kind = tabKindFromId(tabId);
+    const pinned = battenStore.state.pinnedInspectorTabIds.includes(tabId);
+    if (kind === "file") {
+      const view = battenStore.state.openFileViews[tabId];
+      const filePath = view?.fullPath || view?.path || tabId.slice("file:".length);
+      const label = view?.name || basenameOfPath(filePath) || "File";
+      return { id: tabId, kind, label, title: filePath, filePath, pinned };
+    }
+    switch (kind) {
+      case "diff":
+        return {
+          id: tabId,
+          kind,
+          label: isDiffInitialLoading() ? "Diff" : `Diff (${fileCount()})`,
+          title: "View file changes and checks",
+          pinned,
+        };
+      case "trace":
+        return {
+          id: tabId,
+          kind,
+          label: "Trace",
+          title: "View daemon trace and latency events",
+          pinned,
+        };
+      case "tasks":
+        return {
+          id: tabId,
+          kind,
+          label:
+            battenStore.state.threadTasks.length > 0
+              ? `Tasks (${battenStore.state.threadTasks.length})`
+              : "Tasks",
+          title: "View thread tasks and goal ledger",
+          pinned,
+        };
+      case "widget":
+        return {
+          id: tabId,
+          kind,
+          label:
+            escalatedWidgets().length > 1
+              ? `Widget (${escalatedWidgets().length})`
+              : "Widget",
+          title: "View escalated interactive widgets",
+          pinned,
+        };
+      case "subagents":
+        return {
+          id: tabId,
+          kind,
+          label: "Subagents",
+          title: "View subagent runs",
+          pinned,
+        };
+      case "artifact":
+        return {
+          id: tabId,
+          kind,
+          label: "Artifact",
+          title: "View structured artifact",
+          pinned,
+        };
+      case "background":
+        return {
+          id: tabId,
+          kind,
+          label: "Live",
+          title: "View live background turns and terminals",
+          pinned,
+        };
+      case "new-tab":
+      default:
+        return {
+          id: tabId,
+          kind: "new-tab",
+          label: "New Tab",
+          title: "New workbench tab",
+          pinned: false,
+        };
+    }
+  };
+
+  createEffect(() => {
+    const activeId = battenStore.state.activeInspectorTabId;
+    void visibleInspectorTabIds();
+    queueMicrotask(() => {
+      const strip = tabStripRef;
+      if (!strip) {
+        return;
+      }
+      const activeTabElement = strip.querySelector<HTMLElement>(
+        `[data-inspector-tab-id="${CSS.escape(activeId)}"]`,
+      );
+      if (activeTabElement) {
+        activeTabElement.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      updateTabStripFades();
+    });
+  });
+
   return (
     <Show
       when={
@@ -354,188 +515,157 @@ export function InspectorPane() {
         <div
           role="tablist"
           aria-label="Inspector views"
+          onContextMenu={(event) => {
+            if ((event.target as HTMLElement | null)?.closest('[role="tab"]')) {
+              return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            battenStore.openInspectorTabContextMenu({
+              x: event.clientX,
+              y: event.clientY,
+              emptyStrip: true,
+            });
+          }}
           class="px-2 sm:px-2.5 pt-1.5 bg-surface-2/40 flex items-center gap-1 text-[12px] shrink-0"
         >
-          <div class="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto batten-scroll-strip">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={battenStore.state.inspectorTab === "diff"}
-              title="View file changes and checks"
-              onClick={() => battenStore.setState("inspectorTab", "diff")}
-              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                battenStore.state.inspectorTab === "diff"
-                  ? "border-fg font-medium text-fg"
-                  : "border-transparent text-muted hover:text-fg"
-              }`}
-            >
-              <DiffIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>{isDiffInitialLoading() ? "Diff" : `Diff (${fileCount()})`}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={battenStore.state.inspectorTab === "trace"}
-              title="View daemon trace and latency events"
-              onClick={() => {
-                battenStore.setState("inspectorTab", "trace");
-                void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
+          <div
+            ref={tabStripRef}
+            onScroll={updateTabStripFades}
+            data-fade-left={stripFadeLeft() ? "true" : "false"}
+            data-fade-right={stripFadeRight() ? "true" : "false"}
+            class="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto batten-scroll-strip"
+          >
+            <For each={visibleInspectorTabIds()}>
+              {(tabId) => {
+                const meta = createMemo(() => describeInspectorTab(tabId));
+                const isActive = () => battenStore.state.activeInspectorTabId === tabId;
+                const handleContextMenu = (event: MouseEvent) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const ordered = visibleInspectorTabIds();
+                  const pinnedList = battenStore.state.pinnedInspectorTabIds;
+                  const currentIndex = ordered.indexOf(tabId);
+                  const canCloseOthers = ordered.some(
+                    (id) => id !== tabId && !pinnedList.includes(id),
+                  );
+                  const canCloseRight =
+                    currentIndex >= 0 &&
+                    ordered.slice(currentIndex + 1).some((id) => !pinnedList.includes(id));
+                  battenStore.openInspectorTabContextMenu({
+                    x: event.clientX,
+                    y: event.clientY,
+                    tabId,
+                    tabKind: meta().kind,
+                    tabLabel: meta().label,
+                    tabPinned: meta().pinned,
+                    tabFilePath: meta().filePath,
+                    canCloseOthers,
+                    canCloseRight,
+                    canMoveLeft: canMoveTab(ordered, tabId, pinnedList, -1),
+                    canMoveRight: canMoveTab(ordered, tabId, pinnedList, 1),
+                  });
+                };
+
+                return (
+                  <div
+                    role="tab"
+                    tabindex={isActive() ? 0 : -1}
+                    aria-selected={isActive()}
+                    data-inspector-tab-id={tabId}
+                    data-inspector-tab-pinned={meta().pinned ? "true" : "false"}
+                    title={meta().title}
+                    onClick={() => battenStore.selectInspectorTab(tabId)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        battenStore.selectInspectorTab(tabId);
+                      }
+                    }}
+                    onMouseDown={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault();
+                      }
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        battenStore.closeInspectorTab(tabId, visibleInspectorTabIds());
+                      }
+                    }}
+                    onContextMenu={handleContextMenu}
+                    class={`group px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer select-none ${
+                      isActive()
+                        ? "border-fg font-medium text-fg"
+                        : "border-transparent text-muted hover:text-fg"
+                    }`}
+                  >
+                    <Show when={meta().kind === "diff"}>
+                      <DiffIcon class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <Show when={meta().kind === "trace"}>
+                      <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <Show when={meta().kind === "tasks"}>
+                      <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <Show when={meta().kind === "widget"}>
+                      <LayersIcon class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <Show when={meta().kind === "subagents"}>
+                      <SubagentIcon class="w-3.5 h-3.5 shrink-0 text-info" />
+                    </Show>
+                    <Show when={meta().kind === "file"}>
+                      <FileTypeIcon path={meta().filePath || meta().label} class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <Show when={meta().kind === "artifact"}>
+                      <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />
+                    </Show>
+                    <Show when={meta().kind === "background"}>
+                      <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <Show when={meta().kind === "new-tab"}>
+                      <PlusIcon class="w-3.5 h-3.5 shrink-0" />
+                    </Show>
+                    <span class={isFileTabId(tabId) ? "max-w-[100px] truncate" : ""}>
+                      {meta().label}
+                    </span>
+                    <Show
+                      when={!meta().pinned}
+                      fallback={
+                        <PinIcon class="w-3 h-3 text-fg/70 shrink-0 ml-0.5" />
+                      }
+                    >
+                      <button
+                        type="button"
+                        aria-label={`Close ${meta().label}`}
+                        title="Close tab"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          battenStore.closeInspectorTab(tabId, visibleInspectorTabIds());
+                        }}
+                        class={`h-4 rounded-[4px] flex items-center justify-center shrink-0 transition-[width,opacity] duration-150 hover:bg-surface-hover text-muted hover:text-fg overflow-hidden ${
+                          isActive()
+                            ? "w-4 ml-0.5 opacity-80 hover:opacity-100"
+                            : "w-0 opacity-0 group-hover:w-4 group-hover:ml-0.5 group-hover:opacity-80 hover:!opacity-100"
+                        }`}
+                      >
+                        <CloseIcon class="w-3 h-3 shrink-0" />
+                      </button>
+                    </Show>
+                  </div>
+                );
               }}
-              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                battenStore.state.inspectorTab === "trace"
-                  ? "border-fg font-medium text-fg"
-                  : "border-transparent text-muted hover:text-fg"
-              }`}
-            >
-              <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>Trace</span>
-            </button>
-            <Show
-              when={
-                battenStore.state.threadTasks.length > 0 ||
-                Boolean(battenStore.state.goalLedger) ||
-                battenStore.state.goalRunning ||
-                battenStore.state.inspectorTab === "tasks"
-              }
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={battenStore.state.inspectorTab === "tasks"}
-                title="View thread tasks and goal ledger"
-                onClick={() => {
-                  battenStore.setState("inspectorTab", "tasks");
-                  if (battenStore.state.activeThreadId) {
-                    void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
-                  }
-                }}
-                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  battenStore.state.inspectorTab === "tasks"
-                    ? "border-fg font-medium text-fg"
-                    : "border-transparent text-muted hover:text-fg"
-                }`}
-              >
-                <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {battenStore.state.threadTasks.length > 0
-                    ? `Tasks (${battenStore.state.threadTasks.length})`
-                    : "Tasks"}
-                </span>
-              </button>
-            </Show>
-            <Show when={escalatedWidgets().length > 0 || battenStore.state.inspectorTab === "widget"}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={battenStore.state.inspectorTab === "widget"}
-                title="View escalated interactive widgets"
-                onClick={() => battenStore.setState("inspectorTab", "widget")}
-                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  battenStore.state.inspectorTab === "widget"
-                    ? "border-fg font-medium text-fg"
-                    : "border-transparent text-muted hover:text-fg"
-                }`}
-              >
-                <LayersIcon class="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {escalatedWidgets().length > 1
-                    ? `Widget (${escalatedWidgets().length})`
-                    : "Widget"}
-                </span>
-              </button>
-            </Show>
-            <Show when={subagentRuns().length > 0 || battenStore.state.inspectorTab === "subagents"}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={battenStore.state.inspectorTab === "subagents"}
-                title="View subagent runs"
-                onClick={() => battenStore.setState("inspectorTab", "subagents")}
-                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  battenStore.state.inspectorTab === "subagents"
-                    ? "border-fg font-medium text-fg"
-                    : "border-transparent text-muted hover:text-fg"
-                }`}
-              >
-                <SubagentIcon class="w-3.5 h-3.5 shrink-0 text-info" />
-                <span>Subagents</span>
-              </button>
-            </Show>
-            <Show when={battenStore.state.inspectorTab === "file" || battenStore.state.activeFileView}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={battenStore.state.inspectorTab === "file"}
-                title={battenStore.state.activeFileView?.fullPath || battenStore.state.activeFileView?.path || "View open workspace file"}
-                onClick={() => battenStore.setState("inspectorTab", "file")}
-                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  battenStore.state.inspectorTab === "file"
-                    ? "border-fg font-medium text-fg"
-                    : "border-transparent text-muted hover:text-fg"
-                }`}
-              >
-                <Show
-                  when={battenStore.state.activeFileView}
-                  fallback={<FileIcon class="w-3.5 h-3.5 shrink-0" />}
-                >
-                  {(openFile) => (
-                    <FileTypeIcon path={openFile().path} class="w-3.5 h-3.5 shrink-0" />
-                  )}
-                </Show>
-                <span class="max-w-[120px] truncate">
-                  {battenStore.state.activeFileView
-                    ? (battenStore.state.activeFileView.name || basenameOfPath(battenStore.state.activeFileView.path))
-                    : "File"}
-                </span>
-              </button>
-            </Show>
-            <Show when={battenStore.state.inspectorTab === "artifact" || battenStore.state.activeArtifactView}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={battenStore.state.inspectorTab === "artifact"}
-                title="View structured artifact"
-                onClick={() => battenStore.setState("inspectorTab", "artifact")}
-                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  battenStore.state.inspectorTab === "artifact"
-                    ? "border-fg font-medium text-fg"
-                    : "border-transparent text-muted hover:text-fg"
-                }`}
-              >
-                <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />
-                <span>Artifact</span>
-              </button>
-            </Show>
-            <Show when={battenStore.state.inspectorTab === "background" || battenStore.state.backgroundTasks.length > 0}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={battenStore.state.inspectorTab === "background"}
-                title="View live background turns and terminals"
-                onClick={() => {
-                  battenStore.setState("inspectorTab", "background");
-                  void battenStore.refreshBackgroundTasks();
-                }}
-                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  battenStore.state.inspectorTab === "background"
-                    ? "border-fg font-medium text-fg"
-                    : "border-transparent text-muted hover:text-fg"
-                }`}
-              >
-                <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
-                <span>Live</span>
-              </button>
-            </Show>
+            </For>
           </div>
           <button
             type="button"
-            role="tab"
-            aria-selected={battenStore.state.inspectorTab === "new-tab"}
             aria-label="New workbench tab"
             title="New tab (Ctrl+T)"
-            onClick={() => battenStore.setState("inspectorTab", "new-tab")}
+            onClick={() => battenStore.openInspectorNewTab()}
             class={`ml-0.5 w-7 h-7 rounded-pill flex items-center justify-center shrink-0 transition-colors ${
-              battenStore.state.inspectorTab === "new-tab"
+              battenStore.state.activeInspectorTabId === NEW_TAB_ID
                 ? "bg-surface-hover text-fg"
                 : "text-muted hover:text-fg hover:bg-surface-2"
             }`}

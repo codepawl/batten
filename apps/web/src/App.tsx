@@ -113,9 +113,7 @@ export function App() {
       ) {
         if (battenStore.state.view === "thread" && battenStore.state.activeThreadId) {
           event.preventDefault();
-          battenStore.setState("inspectorOpen", true);
-          battenStore.setState("inspectorTab", "new-tab");
-          void battenStore.refreshBackgroundTasks();
+          battenStore.openInspectorNewTab();
           return;
         }
       }
@@ -141,10 +139,7 @@ export function App() {
           return;
         }
         const next = !battenStore.state.inspectorOpen;
-        battenStore.setState("inspectorOpen", next);
-        if (next) {
-          void battenStore.refreshTraces(battenStore.state.activeThreadId ?? undefined);
-        }
+        battenStore.toggleInspector(next);
         return;
       }
       if (matchesKeyboardEvent(event, resolveShortcut("toggleTerminal", bindings))) {
@@ -399,6 +394,14 @@ export function App() {
               <Show when={battenStore.state.view === "settings"}>
                 <SettingsView />
               </Show>
+              <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
+                <div
+                  data-app-notice-anchor="center"
+                  class="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-40 w-[min(360px,calc(100%-24px))] flex justify-center"
+                >
+                  <AppNoticeStack floating />
+                </div>
+              </Show>
             </div>
             <Show
               when={
@@ -421,11 +424,17 @@ export function App() {
           <ContextMenus />
           <Show
             when={
-              !battenStore.state.sidebarOpen &&
+              (battenStore.state.sidebarOpen ||
+                (battenStore.state.inspectorOpen &&
+                  battenStore.state.view === "thread" &&
+                  Boolean(battenStore.state.activeThreadId))) &&
               (battenStore.state.toast || battenStore.state.updateAvailable)
             }
           >
-            <div class="fixed bottom-3 left-3 z-50 w-[240px] max-w-[calc(100vw-24px)] pointer-events-none">
+            <div
+              data-app-notice-anchor="mobile"
+              class="md:hidden fixed top-[52px] left-1/2 -translate-x-1/2 z-50 w-[min(360px,calc(100vw-24px))] pointer-events-none flex justify-center"
+            >
               <AppNoticeStack floating />
             </div>
           </Show>

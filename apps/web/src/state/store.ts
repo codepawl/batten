@@ -133,6 +133,24 @@ import {
 import { evaluateWidgetEscalation } from "../lib/widget-escalation";
 import { sanitizeWidgetHtmlAndCss } from "../lib/widget-sanitizer";
 import {
+  buildFileTabId,
+  closeOtherTabsFromList,
+  closeTabFromList,
+  closeTabsToRightFromList,
+  DEFAULT_INSPECTOR_TAB_IDS,
+  enforceMaxFileTabs,
+  isFileTabId,
+  MAX_OPEN_FILE_TABS,
+  moveTabInOrder,
+  NEW_TAB_ID,
+  openNewTabEntry,
+  openOrReplaceNewTab,
+  orderInspectorTabs,
+  pushClosedTabHistory,
+  tabKindFromId,
+  type ClosedInspectorTab,
+} from "../lib/inspector-tabs";
+import {
   resolveProjectDisplayDirectory,
   type ActiveView,
   type AppSettings,
@@ -208,6 +226,12 @@ export interface BattenState {
   inspectorWidth: number;
   inspectorWillCollapse: boolean;
   inspectorTab: InspectorTab;
+  openInspectorTabIds: string[];
+  activeInspectorTabId: string;
+  pinnedInspectorTabIds: string[];
+  dismissedInspectorTabIds: string[];
+  closedInspectorTabs: ClosedInspectorTab[];
+  openFileViews: Record<string, WorkspaceFileView>;
   terminalOpen: boolean;
   navHistory: NavEntry[];
   navIndex: number;
@@ -448,6 +472,42 @@ export function normalizePathForCompare(rawPath: string): string {
   return normalized;
 }
 
+const PINNED_INSPECTOR_TABS_KEY = "batten.inspectorPinnedTabs";
+
+function readStoredPinnedInspectorTabs(): string[] {
+  if (typeof localStorage === "undefined") {
+    return [];
+  }
+  try {
+    const raw = localStorage.getItem(PINNED_INSPECTOR_TABS_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(
+      (entry): entry is string =>
+        typeof entry === "string" && entry.length > 0 && !isFileTabId(entry) && entry !== NEW_TAB_ID,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredPinnedInspectorTabs(pinnedIds: string[]): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    const coreOnly = pinnedIds.filter((id) => !isFileTabId(id) && id !== NEW_TAB_ID);
+    localStorage.setItem(PINNED_INSPECTOR_TABS_KEY, JSON.stringify(coreOnly));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
 function createBattenStore() {
   const [state, setState] = createStore<BattenState>({
     booting: true,
@@ -474,6 +534,12 @@ function createBattenStore() {
     inspectorWidth: readStoredPanelWidth("right"),
     inspectorWillCollapse: false,
     inspectorTab: "diff",
+    openInspectorTabIds: [...DEFAULT_INSPECTOR_TAB_IDS],
+    activeInspectorTabId: "diff",
+    pinnedInspectorTabIds: readStoredPinnedInspectorTabs(),
+    dismissedInspectorTabIds: [],
+    closedInspectorTabs: [],
+    openFileViews: {},
     terminalOpen: false,
     navHistory: [{ view: "new-thread", threadId: null, settingsTab: "providers" }],
     navIndex: 0,
@@ -1224,8 +1290,7 @@ function createBattenStore() {
 
   const openSubagentInspector = (subagentId: string): void => {
     setState("activeSubagentId", subagentId);
-    setState("inspectorOpen", true);
-    setState("inspectorTab", "subagents");
+    openInspectorTab("subagents");
   };
 
   const refreshThreadTasks = async (threadId: string): Promise<void> => {
@@ -1316,9 +1381,302 @@ function createBattenStore() {
     }
   };
 
+  const getOrderedInspectorIds = (visibleOrder?: string[]): string[] =>
+    orderInspectorTabs(
+      visibleOrder && visibleOrder.length > 0 ? visibleOrder : state.openInspectorTabIds,
+      visibleOrder && visibleOrder.length > 0 ? visibleOrder : state.openInspectorTabIds,
+      state.pinnedInspectorTabIds,
+    );
+
+  const syncActiveTabState = (tabId: string): void => {
+    const kind = tabKindFromId(tabId);
+    setState("activeInspectorTabId", tabId);
+    setState("inspectorTab", kind);
+    if (kind === "file") {
+      setState("activeFileView", state.openFileViews[tabId] ?? null);
+    }
+  };
+
+  const refreshDataForTabKind = (kind: InspectorTab): void => {
+    const threadId = state.activeThreadId;
+    if (kind === "trace") {
+      void refreshTraces(threadId ?? undefined);
+    } else if (kind === "tasks" && threadId) {
+      void refreshThreadTasks(threadId);
+    } else if (kind === "background") {
+      void refreshBackgroundTasks();
+    }
+  };
+
+  const openInspectorTab = (tabKind: Exclude<InspectorTab, "file" | "new-tab">): void => {
+    if (state.dismissedInspectorTabIds.includes(tabKind)) {
+      setState(
+        "dismissedInspectorTabIds",
+        state.dismissedInspectorTabIds.filter((id) => id !== tabKind),
+      );
+    }
+    const next = openOrReplaceNewTab(
+      state.openInspectorTabIds,
+      state.activeInspectorTabId,
+      tabKind,
+    );
+    setState("openInspectorTabIds", next.openIds);
+    setState("inspectorOpen", true);
+    syncActiveTabState(next.activeId);
+    refreshDataForTabKind(tabKind);
+  };
+
+  const openInspectorNewTab = (): void => {
+    const next = openNewTabEntry(state.openInspectorTabIds);
+    setState("openInspectorTabIds", next.openIds);
+    setState("inspectorOpen", true);
+    syncActiveTabState(next.activeId);
+    void refreshBackgroundTasks();
+  };
+
+  const selectInspectorTab = (tabId: string): void => {
+    if (!state.openInspectorTabIds.includes(tabId)) {
+      setState("openInspectorTabIds", [...state.openInspectorTabIds, tabId]);
+    }
+    setState("inspectorOpen", true);
+    syncActiveTabState(tabId);
+    refreshDataForTabKind(tabKindFromId(tabId));
+  };
+
+  const toggleInspector = (forceOpen?: boolean): void => {
+    if (!state.activeThreadId || state.view !== "thread") {
+      return;
+    }
+    const next = forceOpen !== undefined ? forceOpen : !state.inspectorOpen;
+    if (next && state.openInspectorTabIds.length === 0) {
+      setState(
+        "dismissedInspectorTabIds",
+        state.dismissedInspectorTabIds.filter((id) => id !== "diff"),
+      );
+      setState("openInspectorTabIds", ["diff"]);
+      syncActiveTabState("diff");
+    }
+    setState("inspectorOpen", next);
+    if (next && state.inspectorTab === "trace") {
+      void refreshTraces(state.activeThreadId ?? undefined);
+    }
+  };
+
+  const recordClosedTabIds = (closedIds: string[]): void => {
+    if (closedIds.length === 0) {
+      return;
+    }
+    const entries: ClosedInspectorTab[] = [];
+    const nextDismissed = new Set(state.dismissedInspectorTabIds);
+    const nextFileViews = { ...state.openFileViews };
+    for (const id of closedIds) {
+      if (id === NEW_TAB_ID) {
+        continue;
+      }
+      if (isFileTabId(id)) {
+        const view = nextFileViews[id];
+        if (view) {
+          entries.push({
+            id,
+            kind: "file",
+            filePath: view.fullPath || view.path,
+            line: view.line ?? null,
+            lineEnd: view.lineEnd ?? null,
+          });
+          delete nextFileViews[id];
+        }
+      } else {
+        const kind = tabKindFromId(id);
+        entries.push({ id, kind });
+        nextDismissed.add(id);
+      }
+    }
+    setState("openFileViews", nextFileViews);
+    setState("dismissedInspectorTabIds", Array.from(nextDismissed));
+    if (entries.length > 0) {
+      setState("closedInspectorTabs", pushClosedTabHistory(state.closedInspectorTabs, entries));
+    }
+  };
+
+  const closeInspectorTab = (tabId: string, visibleOrder?: string[]): void => {
+    const ordered = getOrderedInspectorIds(visibleOrder);
+    const result = closeTabFromList(
+      ordered,
+      state.activeInspectorTabId,
+      tabId,
+      state.pinnedInspectorTabIds,
+    );
+    if (result.closedIds.length === 0) {
+      return;
+    }
+    recordClosedTabIds(result.closedIds);
+    setState("openInspectorTabIds", result.openIds);
+    if (result.shouldClosePanel || !result.activeId) {
+      setState("activeFileView", null);
+      setState("inspectorOpen", false);
+      return;
+    }
+    syncActiveTabState(result.activeId);
+  };
+
+  const closeOtherInspectorTabs = (keepId: string, visibleOrder?: string[]): void => {
+    const ordered = getOrderedInspectorIds(visibleOrder);
+    const result = closeOtherTabsFromList(ordered, keepId, state.pinnedInspectorTabIds);
+    if (result.closedIds.length === 0) {
+      return;
+    }
+    recordClosedTabIds(result.closedIds);
+    setState("openInspectorTabIds", result.openIds);
+    syncActiveTabState(result.activeId);
+  };
+
+  const closeInspectorTabsToRight = (targetId: string, visibleOrder?: string[]): void => {
+    const ordered = getOrderedInspectorIds(visibleOrder);
+    const result = closeTabsToRightFromList(
+      ordered,
+      targetId,
+      state.activeInspectorTabId,
+      state.pinnedInspectorTabIds,
+    );
+    if (result.closedIds.length === 0) {
+      return;
+    }
+    recordClosedTabIds(result.closedIds);
+    setState("openInspectorTabIds", result.openIds);
+    if (result.activeId) {
+      syncActiveTabState(result.activeId);
+    }
+  };
+
+  const togglePinInspectorTab = (tabId: string, visibleOrder?: string[]): void => {
+    if (tabId === NEW_TAB_ID) {
+      return;
+    }
+    const isPinned = state.pinnedInspectorTabIds.includes(tabId);
+    const nextPinned = isPinned
+      ? state.pinnedInspectorTabIds.filter((id) => id !== tabId)
+      : [...state.pinnedInspectorTabIds, tabId];
+    setState("pinnedInspectorTabIds", nextPinned);
+    writeStoredPinnedInspectorTabs(nextPinned);
+    const baseList = visibleOrder && visibleOrder.length > 0 ? visibleOrder : state.openInspectorTabIds;
+    const reordered = orderInspectorTabs(baseList, baseList, nextPinned);
+    setState("openInspectorTabIds", reordered);
+  };
+
+  const moveInspectorTab = (
+    tabId: string,
+    delta: -1 | 1,
+    visibleOrder?: string[],
+  ): void => {
+    const ordered = getOrderedInspectorIds(visibleOrder);
+    const moved = moveTabInOrder(ordered, tabId, state.pinnedInspectorTabIds, delta);
+    if (!moved.moved) {
+      return;
+    }
+    setState("openInspectorTabIds", moved.order);
+  };
+
+  const reopenClosedInspectorTab = (): void => {
+    const history = state.closedInspectorTabs;
+    if (history.length === 0) {
+      return;
+    }
+    const [latest, ...rest] = history;
+    setState("closedInspectorTabs", rest);
+    if (!latest) {
+      return;
+    }
+    if (latest.kind === "file" && latest.filePath) {
+      void openFileLink(latest.filePath, {
+        line: latest.line ?? null,
+        lineEnd: latest.lineEnd ?? null,
+      });
+      return;
+    }
+    if (latest.kind !== "file" && latest.kind !== "new-tab") {
+      openInspectorTab(latest.kind);
+    }
+  };
+
+  const resetInspectorTabs = (): void => {
+    setState("dismissedInspectorTabIds", []);
+    setState("closedInspectorTabs", []);
+    const restored = orderInspectorTabs(
+      [...DEFAULT_INSPECTOR_TAB_IDS, ...state.pinnedInspectorTabIds.filter((id) => !isFileTabId(id))],
+      [...DEFAULT_INSPECTOR_TAB_IDS],
+      state.pinnedInspectorTabIds,
+    );
+    setState("openInspectorTabIds", restored);
+    setState("inspectorOpen", true);
+    syncActiveTabState("diff");
+  };
+
+  const reloadInspectorTab = async (tabId: string): Promise<void> => {
+    if (isFileTabId(tabId)) {
+      const existing = state.openFileViews[tabId];
+      if (!existing) {
+        return;
+      }
+      await openFileLink(existing.fullPath || existing.path, {
+        line: existing.line ?? null,
+        lineEnd: existing.lineEnd ?? null,
+        forceReload: true,
+      });
+      return;
+    }
+    const kind = tabKindFromId(tabId);
+    const threadId = state.activeThreadId;
+    if (kind === "diff" && threadId) {
+      await refreshDiff(threadId);
+    } else if (kind === "trace") {
+      await refreshTraces(threadId ?? undefined);
+    } else if (kind === "tasks" && threadId) {
+      await refreshThreadTasks(threadId);
+    } else if (kind === "background") {
+      await refreshBackgroundTasks();
+    }
+  };
+
+  const openInspectorTabContextMenu = (input: {
+    x: number;
+    y: number;
+    tabId?: string;
+    tabKind?: InspectorTab;
+    tabLabel?: string;
+    tabPinned?: boolean;
+    tabFilePath?: string;
+    canCloseOthers?: boolean;
+    canCloseRight?: boolean;
+    canMoveLeft?: boolean;
+    canMoveRight?: boolean;
+    emptyStrip?: boolean;
+  }): void => {
+    setState("contextMenu", {
+      kind: "inspector-tab",
+      x: input.x,
+      y: input.y,
+      threadId: state.activeThreadId ?? undefined,
+      inspectorTabId: input.tabId,
+      inspectorTabKind: input.tabKind,
+      inspectorTabLabel: input.tabLabel,
+      inspectorTabPinned: input.tabPinned,
+      inspectorTabFilePath: input.tabFilePath,
+      inspectorTabCanCloseOthers: input.canCloseOthers,
+      inspectorTabCanCloseRight: input.canCloseRight,
+      inspectorTabCanMoveLeft: input.canMoveLeft,
+      inspectorTabCanMoveRight: input.canMoveRight,
+      inspectorTabEmptyStrip: input.emptyStrip,
+    });
+  };
+
   const openFileLink = async (
     filePath: string,
-    options?: { line?: number | null; lineEnd?: number | null; threadId?: string | null },
+    options?: {
+      line?: number | null;
+      lineEnd?: number | null;
+      threadId?: string | null;
+      forceReload?: boolean;
+    },
   ): Promise<void> => {
     const cleanedPath = filePath.trim();
     if (!cleanedPath) {
@@ -1327,20 +1685,58 @@ function createBattenStore() {
     const threadId = options?.threadId ?? state.activeThreadId;
     const line = options?.line ?? null;
     const lineEnd = options?.lineEnd ?? null;
+    const fileTabId = buildFileTabId(cleanedPath);
+
+    const existingView = state.openFileViews[fileTabId];
+    const nextTabState = openOrReplaceNewTab(
+      state.openInspectorTabIds,
+      state.activeInspectorTabId,
+      fileTabId,
+    );
+    const capped = enforceMaxFileTabs(
+      nextTabState.openIds,
+      state.pinnedInspectorTabIds,
+      MAX_OPEN_FILE_TABS,
+    );
+    if (capped.evictedIds.length > 0) {
+      const nextViews = { ...state.openFileViews };
+      for (const evictedId of capped.evictedIds) {
+        delete nextViews[evictedId];
+      }
+      setState("openFileViews", nextViews);
+    }
+    setState("openInspectorTabIds", capped.openIds);
     setState("inspectorOpen", true);
+    setState("activeInspectorTabId", fileTabId);
     setState("inspectorTab", "file");
+
+    if (existingView && !existingView.error && !options?.forceReload) {
+      const updatedExisting =
+        line !== null || lineEnd !== null
+          ? { ...existingView, line, lineEnd }
+          : existingView;
+      setState("openFileViews", fileTabId, updatedExisting);
+      setState("activeFileView", updatedExisting);
+      setState("fileViewLoading", false);
+      return;
+    }
+
     setState("fileViewLoading", true);
-    setState("activeFileView", null);
+    setState("activeFileView", existingView ?? null);
     try {
       const result = await readLocalFile(cleanedPath, threadId);
-      setState("activeFileView", {
+      const fileRecord: WorkspaceFileView = {
         ...result,
         line,
         lineEnd,
-      });
+      };
+      setState("openFileViews", fileTabId, fileRecord);
+      if (state.activeInspectorTabId === fileTabId) {
+        setState("activeFileView", fileRecord);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not read file";
-      setState("activeFileView", {
+      const errorRecord: WorkspaceFileView = {
         path: cleanedPath,
         fullPath: cleanedPath,
         name: basenameOfPath(cleanedPath),
@@ -1349,9 +1745,15 @@ function createBattenStore() {
         line,
         lineEnd,
         error: message === "file_not_found" ? "File not found" : message,
-      });
+      };
+      setState("openFileViews", fileTabId, errorRecord);
+      if (state.activeInspectorTabId === fileTabId) {
+        setState("activeFileView", errorRecord);
+      }
     } finally {
-      setState("fileViewLoading", false);
+      if (state.activeInspectorTabId === fileTabId) {
+        setState("fileViewLoading", false);
+      }
     }
   };
 
@@ -1360,9 +1762,13 @@ function createBattenStore() {
   };
 
   const closeFileView = (): void => {
+    if (isFileTabId(state.activeInspectorTabId)) {
+      closeInspectorTab(state.activeInspectorTabId);
+      return;
+    }
     setState("activeFileView", null);
     if (state.inspectorTab === "file") {
-      setState("inspectorTab", "diff");
+      openInspectorTab("diff");
     }
   };
 
@@ -1404,8 +1810,7 @@ function createBattenStore() {
 
   const openArtifactViewer = (artifact: ArtifactView): void => {
     setState("activeArtifactView", artifact);
-    setState("inspectorOpen", true);
-    setState("inspectorTab", "artifact");
+    openInspectorTab("artifact");
   };
 
   const openProjectSettings = (directory: string): void => {
@@ -1959,8 +2364,7 @@ function createBattenStore() {
     );
 
     if (isFirstAutoOpen) {
-      setState("inspectorOpen", true);
-      setState("inspectorTab", "widget");
+      openInspectorTab("widget");
     }
   };
 
@@ -1994,8 +2398,7 @@ function createBattenStore() {
       );
     }
     setState("activeWidgetIdByScope", scopeKey, widget.widgetId);
-    setState("inspectorOpen", true);
-    setState("inspectorTab", "widget");
+    openInspectorTab("widget");
   };
 
   const setActiveWidgetId = (widgetId: string | null): void => {
@@ -2302,6 +2705,19 @@ function createBattenStore() {
       setState("activeSubagentId", null);
       setState("activeFileView", null);
       setState("activeArtifactView", null);
+      setState("openFileViews", {});
+      setState("dismissedInspectorTabIds", []);
+      setState("closedInspectorTabs", []);
+      const corePinned = state.pinnedInspectorTabIds.filter((id) => !isFileTabId(id) && id !== NEW_TAB_ID);
+      const resetTabIds = orderInspectorTabs(
+        [...DEFAULT_INSPECTOR_TAB_IDS, ...corePinned],
+        [...DEFAULT_INSPECTOR_TAB_IDS],
+        corePinned,
+      );
+      setState("openInspectorTabIds", resetTabIds);
+      if (!resetTabIds.includes(state.activeInspectorTabId)) {
+        syncActiveTabState(resetTabIds[0] ?? "diff");
+      }
       setState("quotedReply", null);
       if (state.traceScope === "thread") {
         setState("traces", []);
@@ -2378,7 +2794,7 @@ function createBattenStore() {
         state.inspectorTab === "widget" &&
         (state.escalatedWidgetsByScope[buildWidgetScopeKey(threadId, loadedBranchId)]?.length ?? 0) === 0
       ) {
-        setState("inspectorTab", "diff");
+        syncActiveTabState(state.openInspectorTabIds.includes("diff") ? "diff" : (state.openInspectorTabIds[0] ?? "diff"));
       }
       const currentThreadRecord =
         state.threads.find((entry) => entry.id === threadId) ?? targetThread ?? null;
@@ -3473,9 +3889,7 @@ function createBattenStore() {
     if (rawDraftText === "/tasks") {
       setState("composerDraft", "");
       if (state.activeThreadId) {
-        setState("inspectorOpen", true);
-        setState("inspectorTab", "tasks");
-        void refreshThreadTasks(state.activeThreadId);
+        openInspectorTab("tasks");
       }
       return;
     }
@@ -3510,8 +3924,7 @@ function createBattenStore() {
       const cleanedGoal = useFork ? goalBody.slice("--fork ".length).trim() : goalBody;
       setState("composerDraft", "");
       if (state.activeThreadId) {
-        setState("inspectorOpen", true);
-        setState("inspectorTab", "tasks");
+        openInspectorTab("tasks");
         await startGoal(state.activeThreadId, cleanedGoal, { replayFork: useFork });
       } else {
         showToast("Open or create a thread first to run /goal");
@@ -3521,8 +3934,7 @@ function createBattenStore() {
     if (rawDraftText === "/checks") {
       setState("composerDraft", "");
       if (state.activeThreadId) {
-        setState("inspectorOpen", true);
-        setState("inspectorTab", "diff");
+        openInspectorTab("diff");
         await triggerVerify(state.activeThreadId);
       }
       return;
@@ -3530,8 +3942,7 @@ function createBattenStore() {
     if (rawDraftText === "/review") {
       setState("composerDraft", "");
       if (state.activeThreadId) {
-        setState("inspectorOpen", true);
-        setState("inspectorTab", "diff");
+        openInspectorTab("diff");
         await triggerCritic(state.activeThreadId);
       }
       return;
@@ -4678,6 +5089,19 @@ function createBattenStore() {
     closeFileView,
     triggerRevealFile,
     openFileContextMenu,
+    openInspectorTab,
+    openInspectorNewTab,
+    selectInspectorTab,
+    toggleInspector,
+    closeInspectorTab,
+    closeOtherInspectorTabs,
+    closeInspectorTabsToRight,
+    togglePinInspectorTab,
+    moveInspectorTab,
+    reopenClosedInspectorTab,
+    resetInspectorTabs,
+    reloadInspectorTab,
+    openInspectorTabContextMenu,
     openArtifactViewer,
     openProjectSettings,
     saveDetectedVerifyConfig,
