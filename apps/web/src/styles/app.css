@@ -51,14 +51,18 @@
   --scrollbar-thumb: color-mix(in srgb, var(--fg) 18%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--fg) 32%, transparent);
   --scrollbar-track: transparent;
-  --batten-slider-fill-top: color-mix(in srgb, white 10%, var(--info));
-  --batten-slider-fill-bottom: var(--info);
+  --batten-cosmos-bg: var(--action);
+  --batten-cosmos-rim: transparent;
+  --batten-dither-fg: var(--action-fg);
+  --batten-dither-warm: color-mix(in srgb, var(--warn) 76%, var(--action-fg));
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --batten-slider-fill-top: color-mix(in srgb, var(--info) 72%, var(--bg));
-    --batten-slider-fill-bottom: color-mix(in srgb, var(--info) 56%, var(--bg));
+    --batten-cosmos-bg: color-mix(in srgb, var(--bg) 82%, black);
+    --batten-cosmos-rim: color-mix(in srgb, var(--fg) 16%, transparent);
+    --batten-dither-fg: color-mix(in srgb, var(--fg) 92%, white);
+    --batten-dither-warm: color-mix(in srgb, var(--warn) 82%, white);
   }
 }
 
@@ -85,8 +89,10 @@
   --chart-3: oklch(74% 0.14 160);
   --chart-4: oklch(74% 0.15 292);
   --chart-5: oklch(72% 0.16 18);
-  --batten-slider-fill-top: color-mix(in srgb, var(--info) 72%, var(--bg));
-  --batten-slider-fill-bottom: color-mix(in srgb, var(--info) 56%, var(--bg));
+  --batten-cosmos-bg: color-mix(in srgb, var(--bg) 82%, black);
+  --batten-cosmos-rim: color-mix(in srgb, var(--fg) 16%, transparent);
+  --batten-dither-fg: color-mix(in srgb, var(--fg) 92%, white);
+  --batten-dither-warm: color-mix(in srgb, var(--warn) 82%, white);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -924,64 +930,117 @@ dialog::backdrop {
   animation: batten-token-reveal 120ms var(--ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
-/* Minimal reasoning-effort pill slider with gentle starlight fill (inspired by ChatGPT desktop) */
+/* Minimal reasoning-effort pill slider with drifting pixel-dither cosmos fill */
 .batten-effort-track-wrap {
   container-type: inline-size;
 }
 
 .batten-effort-track:has(input:focus-visible) .batten-effort-thumb {
-  border-color: var(--info);
+  border-color: var(--fg);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--info) 38%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--fg) 42%, transparent),
     0 1px 4px color-mix(in srgb, var(--ink) 20%, transparent);
 }
 
 .batten-effort-fill {
-  background: linear-gradient(
-    180deg,
-    var(--batten-slider-fill-top) 0%,
-    var(--batten-slider-fill-bottom) 100%
-  );
+  background: var(--batten-cosmos-bg);
+  box-shadow: inset 0 0 0 1px var(--batten-cosmos-rim);
   transition: width 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.batten-effort-fill[data-effort-energy="high"] {
+  background: linear-gradient(
+    90deg,
+    var(--batten-cosmos-bg) 0%,
+    var(--batten-cosmos-bg) 56%,
+    color-mix(in srgb, var(--warn) 18%, var(--batten-cosmos-bg)) 100%
+  );
 }
 
 .batten-effort-fill.batten-effort-dragging {
   transition: none;
 }
 
-.batten-effort-sparkles {
+.batten-effort-cosmos {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   width: 100cqw;
+  height: 100%;
+  shape-rendering: crispEdges;
   pointer-events: none;
 }
 
-@keyframes batten-effort-twinkle {
-  0%, 100% {
-    opacity: calc(var(--s-opacity, 0.75) * 0.45);
-    transform: translate3d(-50%, -50%, 0) scale(0.8);
+.batten-dither-px--fg {
+  fill: var(--batten-dither-fg);
+}
+
+.batten-dither-px--warm {
+  fill: var(--batten-dither-warm);
+}
+
+@keyframes batten-cosmos-drift {
+  0% {
+    transform: translate3d(calc(var(--layer-dx, 4px) * -1), 0, 0);
   }
-  50% {
-    opacity: var(--s-opacity, 0.85);
-    transform: translate3d(
-        calc(-50% + var(--s-dx, 0px)),
-        calc(-50% + var(--s-dy, 0px)),
-        0
-      )
-      scale(1.1);
+  100% {
+    transform: translate3d(var(--layer-dx, 4px), 0, 0);
   }
 }
 
-.batten-effort-sparkle {
-  position: absolute;
-  border-radius: 999px;
-  background: white;
-  box-shadow: 0 0 4px color-mix(in srgb, white 72%, transparent);
-  transform: translate3d(-50%, -50%, 0);
-  opacity: var(--s-opacity, 0.75);
-  animation: batten-effort-twinkle var(--s-dur, 3.6s) ease-in-out var(--s-delay, 0s) infinite;
+.batten-cosmos-layer {
+  will-change: transform;
+  animation: batten-cosmos-drift var(--layer-dur, 18s) ease-in-out infinite alternate;
+}
+
+.batten-cosmos-layer--0 {
+  --layer-dx: 3.5px;
+  --layer-dur: 20s;
+}
+
+.batten-cosmos-layer--1 {
+  --layer-dx: 6.5px;
+  --layer-dur: 15s;
+}
+
+.batten-cosmos-layer--2 {
+  --layer-dx: 9.5px;
+  --layer-dur: 11.5s;
+}
+
+@keyframes batten-planet-orbit {
+  0%, 100% {
+    transform: translate3d(calc(var(--p-dx, 2px) * -1), calc(var(--p-dy, 1px) * -0.5), 0);
+  }
+  25% {
+    transform: translate3d(0, var(--p-dy, 1px), 0);
+  }
+  50% {
+    transform: translate3d(var(--p-dx, 2px), calc(var(--p-dy, 1px) * 0.4), 0);
+  }
+  75% {
+    transform: translate3d(0, calc(var(--p-dy, 1px) * -1), 0);
+  }
+}
+
+.batten-cosmos-planet {
+  will-change: transform;
+  animation: batten-planet-orbit var(--p-dur, 10s) ease-in-out var(--p-delay, 0s) infinite;
+}
+
+@keyframes batten-dither-twinkle {
+  0%, 100% {
+    opacity: calc(var(--s-opacity, 0.72) * 0.35);
+  }
+  50% {
+    opacity: var(--s-opacity, 0.85);
+  }
+}
+
+.batten-dither-star {
+  opacity: var(--s-opacity, 0.72);
+  animation: batten-dither-twinkle var(--s-dur, 3.4s) steps(2, end) var(--s-delay, 0s) infinite;
 }
 
 .batten-effort-thumb {
@@ -995,7 +1054,9 @@ dialog::backdrop {
   .batten-skeleton-bar::after,
   .batten-fade-in,
   .batten-token-reveal,
-  .batten-effort-sparkle,
+  .batten-cosmos-layer,
+  .batten-cosmos-planet,
+  .batten-dither-star,
   .batten-sail-wave path,
   .batten-breath,
   .batten-shimmer-text {

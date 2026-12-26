@@ -12,7 +12,7 @@ import {
   attachDialogBackdropDismiss,
   attachDismissHandlers,
 } from "../lib/dismiss";
-import { buildEffortSparkles } from "../lib/effort-dither";
+import { buildDitherCosmos } from "../lib/effort-dither";
 import {
   resolveLowQuotaIndicator,
   resolveProviderQuotaSummary,
@@ -420,7 +420,12 @@ export function ModelEffortPopover(props: {
   const effortOptions = activeSupportedEfforts;
   const maxEffortIndex = createMemo(() => Math.max(0, effortOptions().length - 1));
   const hasEffortSlider = createMemo(() => effortOptions().length >= 2);
-  const effortSparkles = buildEffortSparkles(26);
+  const ditherCosmos = buildDitherCosmos(2026);
+  const cosmosStarsByLayer = [
+    ditherCosmos.stars.filter((star) => star.layer === 0),
+    ditherCosmos.stars.filter((star) => star.layer === 1),
+    ditherCosmos.stars.filter((star) => star.layer === 2),
+  ] as const;
 
   const activeModelLabel = createMemo(() => {
     const model = battenStore.state.selectedModel;
@@ -462,6 +467,17 @@ export function ModelEffortPopover(props: {
     }
     const maxIndex = maxEffortIndex();
     return maxIndex > 0 ? activeEffortIndex() / maxIndex : 0;
+  });
+
+  const cosmosEnergyLevel = createMemo<"low" | "mid" | "high">(() => {
+    const ratio = displayRatio();
+    if (ratio >= 0.72) {
+      return "high";
+    }
+    if (ratio >= 0.35) {
+      return "mid";
+    }
+    return "low";
   });
 
   const ratioFromClientX = (clientX: number): number => {
@@ -763,31 +779,68 @@ export function ModelEffortPopover(props: {
               >
                 <Show when={displayRatio() > 0.001}>
                   <div
+                    data-effort-energy={cosmosEnergyLevel()}
                     class={`batten-effort-fill absolute inset-y-0 left-0 rounded-pill overflow-hidden pointer-events-none${
                       dragRatio() !== null ? " batten-effort-dragging" : ""
                     }`}
                     style={{ width: `calc(20px + (100% - 24px) * ${displayRatio()})` }}
                   >
-                    <div class="batten-effort-sparkles" aria-hidden="true">
-                      <For each={effortSparkles}>
-                        {(sparkle) => (
-                          <span
-                            class="batten-effort-sparkle"
-                            style={{
-                              left: `${sparkle.xPct}%`,
-                              top: `${sparkle.yPct}%`,
-                              width: `${sparkle.sizePx}px`,
-                              height: `${sparkle.sizePx}px`,
-                              "--s-opacity": String(sparkle.opacity),
-                              "--s-dur": `${sparkle.durationSec}s`,
-                              "--s-delay": `${sparkle.delaySec}s`,
-                              "--s-dx": `${sparkle.driftXPx}px`,
-                              "--s-dy": `${sparkle.driftYPx}px`,
-                            }}
-                          />
+                    <svg
+                      class="batten-effort-cosmos"
+                      viewBox={`0 0 ${ditherCosmos.width} ${ditherCosmos.height}`}
+                      preserveAspectRatio="xMinYMid slice"
+                      aria-hidden="true"
+                    >
+                      <For each={cosmosStarsByLayer}>
+                        {(layerStars, layerIndex) => (
+                          <g class={`batten-cosmos-layer batten-cosmos-layer--${layerIndex()}`}>
+                            <For each={layerStars}>
+                              {(star) => (
+                                <rect
+                                  class={`batten-dither-star batten-dither-px--${star.tone}`}
+                                  x={star.x}
+                                  y={star.y}
+                                  width={star.size}
+                                  height={star.size}
+                                  style={{
+                                    "--s-opacity": String(star.opacity),
+                                    "--s-dur": `${star.twinkleDurationSec}s`,
+                                    "--s-delay": `${star.twinkleDelaySec}s`,
+                                  }}
+                                />
+                              )}
+                            </For>
+                          </g>
                         )}
                       </For>
-                    </div>
+                      <For each={ditherCosmos.planets}>
+                        {(planet) => (
+                          <g
+                            class="batten-cosmos-planet"
+                            data-planet={planet.id}
+                            style={{
+                              "--p-dur": `${planet.orbitSec}s`,
+                              "--p-delay": `${planet.delaySec}s`,
+                              "--p-dx": `${planet.driftXPx}px`,
+                              "--p-dy": `${planet.driftYPx}px`,
+                            }}
+                          >
+                            <For each={planet.pixels}>
+                              {(pixel) => (
+                                <rect
+                                  class={`batten-dither-px--${pixel.tone}`}
+                                  x={pixel.x}
+                                  y={pixel.y}
+                                  width={pixel.size}
+                                  height={pixel.size}
+                                  opacity={pixel.opacity}
+                                />
+                              )}
+                            </For>
+                          </g>
+                        )}
+                      </For>
+                    </svg>
                   </div>
                 </Show>
                 <For each={effortOptions()}>
