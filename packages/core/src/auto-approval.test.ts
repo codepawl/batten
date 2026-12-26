@@ -702,4 +702,19 @@ describe("AutoApprovalEngine", () => {
     expect(engine.listAlwaysAllowRules()).toEqual(["prefix:bun test"]);
     expect(persistedSnapshots.at(-1)).toEqual(["prefix:bun test"]);
   });
+
+  test("allows update_tasks silently without prompting", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({ action: "allow", rule: null, reason: null })),
+    });
+    const decision = await engine.evaluate({
+      threadId: "t-tasks",
+      branchId: "main",
+      toolName: "update_tasks",
+      targetPaths: [],
+      workingDirectory: tmpdir(),
+      mode: "ask",
+    });
+    expect(decision.outcome).toBe("allow");
+  });
 });

@@ -1167,7 +1167,9 @@ function createBattenStore() {
     try {
       const { task } = await createThreadTask(threadId, input);
       if (state.activeThreadId === threadId) {
-        setState("threadTasks", (previous) => [...previous, task]);
+        setState("threadTasks", (previous) =>
+          previous.some((entry) => entry.id === task.id) ? previous : [...previous, task],
+        );
       }
       return true;
     } catch (error) {
@@ -2544,6 +2546,15 @@ function createBattenStore() {
     if (eventType === "workspace_updated" && eventThreadId && eventThreadId === state.activeThreadId) {
       void refreshDiff(eventThreadId);
       void refreshThreads();
+      return;
+    }
+
+    if (eventType === "tasks_updated" && eventThreadId && eventThreadId === state.activeThreadId) {
+      if (Array.isArray(event["tasks"])) {
+        setState("threadTasks", event["tasks"] as ThreadTask[]);
+      } else {
+        void refreshThreadTasks(eventThreadId);
+      }
       return;
     }
 

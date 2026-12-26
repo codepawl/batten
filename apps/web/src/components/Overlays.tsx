@@ -2786,7 +2786,7 @@ export function ContextMenus() {
           left: `${Math.round(menuLeft())}px`,
           top: `${Math.round(menuTop())}px`,
         });
-        const submenuFlipLeft = () => menuLeft() + menuSize().width + 196 > viewportWidthCss() - 8;
+        const submenuFlipLeft = () => menuLeft() + menuSize().width + 176 > viewportWidthCss() - 8;
         const copyText = (value: string, toastLabel: string) => {
           closeMenu();
           void navigator.clipboard?.writeText(value);
@@ -2827,7 +2827,7 @@ export function ContextMenus() {
                     return;
                   }
                   setMenuSize({
-                    width: menuContainerElement.offsetWidth || 220,
+                    width: menuContainerElement.offsetWidth || 186,
                     height: menuContainerElement.offsetHeight || 168,
                   });
                 });
@@ -2836,7 +2836,7 @@ export function ContextMenus() {
               style={positionStyle()}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
-              class="fixed w-[220px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-1 text-[12.5px]"
+              class="fixed w-[186px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 text-[12px] leading-[1.25]"
             >
               <Show when={current().kind === "thread" && current().threadId}>
                 {(() => {
@@ -2877,9 +2877,9 @@ export function ContextMenus() {
                               currentTitle: thread?.title ?? "",
                             });
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <EditIcon class="w-4 h-4 text-muted" />
+                          <EditIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>Rename</span>
                         </button>
                         <button
@@ -2889,9 +2889,9 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.handleThreadPatch(threadId, { pinned: !thread?.pinned });
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <PinIcon class="w-4 h-4 text-muted" />
+                          <PinIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>{thread?.pinned ? "Unpin Conversation" : "Pin Conversation"}</span>
                         </button>
                         <button
@@ -2903,9 +2903,9 @@ export function ContextMenus() {
                               battenStore.togglePinProject(projectKey);
                             }
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <PinIcon class="w-4 h-4 text-muted" />
+                          <PinIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>{isProjectPinned() ? "Unpin Project" : "Pin Entire Project"}</span>
                         </button>
                         <button
@@ -2915,9 +2915,9 @@ export function ContextMenus() {
                             closeMenu();
                             battenStore.toggleThreadUnread(threadId);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <ChatIcon class="w-4 h-4 text-muted" />
+                          <ChatIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>{isMarkedUnread() ? "Mark Read" : "Mark Unread"}</span>
                         </button>
                       </div>
@@ -2942,31 +2942,31 @@ export function ContextMenus() {
                               setForkSubmenuOpen(false);
                               setCopySubmenuOpen(!copySubmenuOpen());
                             }}
-                            class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
+                            class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center justify-between text-left text-fg transition-colors ${
                               copySubmenuOpen() ? "bg-surface-2" : "hover:bg-surface-2"
                             }`}
                           >
-                            <span class="flex items-center gap-2.5">
-                              <CopyIcon class="w-4 h-4 text-muted" />
+                            <span class="flex items-center gap-2">
+                              <CopyIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                               <span>Copy</span>
                             </span>
-                            <ChevronRightIcon class="w-3.5 h-3.5 text-muted" />
+                            <ChevronRightIcon class="w-3 h-3 text-muted shrink-0" />
                           </button>
                           <Show when={copySubmenuOpen()}>
                             <div
                               class={`absolute top-0 z-10 ${
-                                submenuFlipLeft() ? "right-full pr-3" : "left-full pl-3"
+                                submenuFlipLeft() ? "right-full pr-2" : "left-full pl-2"
                               }`}
                             >
                               <div
                                 role="menu"
-                                class="w-[192px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+                                class="w-[164px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 text-[12px] leading-[1.25]"
                               >
                                 <button
                                   type="button"
                                   role="menuitem"
                                   onClick={() => copyText(thread?.title ?? "", "Copied conversation name")}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                  class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg"
                                 >
                                   Conversation Name
                                 </button>
@@ -2974,7 +2974,7 @@ export function ContextMenus() {
                                   type="button"
                                   role="menuitem"
                                   onClick={() => copyText(threadId, "Copied conversation ID")}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                  class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg"
                                 >
                                   Conversation ID
                                 </button>
@@ -2983,7 +2983,7 @@ export function ContextMenus() {
                                     type="button"
                                     role="menuitem"
                                     onClick={() => copyText(projectLabel, "Copied project name")}
-                                    class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                    class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg"
                                   >
                                     Project Name
                                   </button>
@@ -2993,7 +2993,7 @@ export function ContextMenus() {
                                     type="button"
                                     role="menuitem"
                                     onClick={() => copyText(displayProjectDir, "Copied project path")}
-                                    class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                    class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg"
                                   >
                                     Project Path
                                   </button>
@@ -3022,31 +3022,31 @@ export function ContextMenus() {
                               setForkSubmenuOpen(false);
                               setExportSubmenuOpen(!exportSubmenuOpen());
                             }}
-                            class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-left text-fg transition-colors ${
+                            class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center justify-between text-left text-fg transition-colors ${
                               exportSubmenuOpen() ? "bg-surface-2" : "hover:bg-surface-2"
                             }`}
                           >
-                            <span class="flex items-center gap-2.5">
-                              <ExportIcon class="w-4 h-4 text-muted" />
+                            <span class="flex items-center gap-2">
+                              <ExportIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                               <span>Export</span>
                             </span>
-                            <ChevronRightIcon class="w-3.5 h-3.5 text-muted" />
+                            <ChevronRightIcon class="w-3 h-3 text-muted shrink-0" />
                           </button>
                           <Show when={exportSubmenuOpen()}>
                             <div
                               class={`absolute top-0 z-10 ${
-                                submenuFlipLeft() ? "right-full pr-3" : "left-full pl-3"
+                                submenuFlipLeft() ? "right-full pr-2" : "left-full pl-2"
                               }`}
                             >
                               <div
                                 role="menu"
-                                class="w-[192px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+                                class="w-[164px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 text-[12px] leading-[1.25]"
                               >
                                 <button
                                   type="button"
                                   role="menuitem"
                                   onClick={() => void downloadExport(threadId, "md")}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                  class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg"
                                 >
                                   Export Markdown
                                 </button>
@@ -3054,7 +3054,7 @@ export function ContextMenus() {
                                   type="button"
                                   role="menuitem"
                                   onClick={() => void downloadExport(threadId, "jsonl")}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg"
+                                  class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg"
                                 >
                                   Export JSONL
                                 </button>
@@ -3082,23 +3082,23 @@ export function ContextMenus() {
                               setExportSubmenuOpen(false);
                               setForkSubmenuOpen(!forkSubmenuOpen());
                             }}
-                            class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg transition-colors"
+                            class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center justify-between text-left text-fg transition-colors"
                           >
-                            <span class="flex items-center gap-2.5">
-                              <ForkIcon class="w-4 h-4 text-muted" />
+                            <span class="flex items-center gap-2">
+                              <ForkIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                               <span>Fork</span>
                             </span>
-                            <ChevronRightIcon class="w-3.5 h-3.5 text-muted" />
+                            <ChevronRightIcon class="w-3 h-3 text-muted shrink-0" />
                           </button>
                           <Show when={forkSubmenuOpen()}>
                             <div
                               class={`absolute top-0 z-10 ${
-                                submenuFlipLeft() ? "right-full pr-3" : "left-full pl-3"
+                                submenuFlipLeft() ? "right-full pr-2" : "left-full pl-2"
                               }`}
                             >
                               <div
                                 role="menu"
-                                class="w-[212px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px] whitespace-nowrap"
+                                class="w-[184px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 text-[12px] leading-[1.25] whitespace-nowrap"
                               >
                                 <button
                                   type="button"
@@ -3110,7 +3110,7 @@ export function ContextMenus() {
                                       workspaceMode: "current",
                                     });
                                   }}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+                                  class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
                                 >
                                   Fork in Current Folder
                                 </button>
@@ -3130,7 +3130,7 @@ export function ContextMenus() {
                                       workspaceMode: "auto-worktree",
                                     });
                                   }}
-                                  class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-left text-fg transition-colors"
+                                  class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-left text-fg transition-colors"
                                 >
                                   Fork in New Git Worktree
                                 </button>
@@ -3145,9 +3145,9 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.moveThreadToPickedFolder(threadId);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <MoveFolderIcon class="w-4 h-4 text-muted" />
+                          <MoveFolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>Move to Project</span>
                         </button>
                       </div>
@@ -3161,9 +3161,9 @@ export function ContextMenus() {
                               closeMenu();
                               void battenStore.stopThreadTurn(threadId);
                             }}
-                            class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-left text-fg"
+                            class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-hover flex items-center gap-2 text-left text-fg"
                           >
-                            <StopCircleIcon class="w-4 h-4 text-muted" />
+                            <StopCircleIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                             <span>Stop</span>
                           </button>
                         </Show>
@@ -3174,9 +3174,9 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.handleThreadPatch(threadId, { archived: true });
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-hover flex items-center gap-2 text-left text-fg"
                         >
-                          <ArchiveIcon class="w-4 h-4 text-muted" />
+                          <ArchiveIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>Archive</span>
                         </button>
                         <button
@@ -3186,9 +3186,9 @@ export function ContextMenus() {
                             closeMenu();
                             battenStore.confirmDeleteThread(threadId);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-bad/10 flex items-center gap-2.5 text-left text-bad font-medium"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-bad/10 flex items-center gap-2 text-left text-bad font-medium"
                         >
-                          <TrashIcon class="w-4 h-4" />
+                          <TrashIcon class="w-3.5 h-3.5 shrink-0" />
                           <span>Delete</span>
                         </button>
                       </div>
@@ -3241,18 +3241,18 @@ export function ContextMenus() {
                             battenStore.togglePinProject(projectKey);
                           }
                         }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                       >
-                        <PinIcon class="w-4 h-4 text-muted" />
+                        <PinIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span>{isPinned() ? "Unpin Project" : "Pin Project"}</span>
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         onClick={() => copyText(projectLabel, "Copied project name")}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                       >
-                        <CopyIcon class="w-4 h-4 text-muted" />
+                        <CopyIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span>Copy Project Name</span>
                       </button>
                       <Show when={!current().isGeneral && current().projectDirectory}>
@@ -3263,9 +3263,9 @@ export function ContextMenus() {
                             closeMenu();
                             battenStore.openProjectSettings(current().projectDirectory!);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <SettingsIcon class="w-4 h-4 text-muted" />
+                          <SettingsIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>Project settings</span>
                         </button>
                         <button
@@ -3275,9 +3275,9 @@ export function ContextMenus() {
                             closeMenu();
                             void battenStore.triggerOpenFolderPath(current().projectDirectory!);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <FolderIcon class="w-4 h-4 text-muted" />
+                          <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>Show in File Explorer</span>
                         </button>
                         <Show when={latestProjectThread()}>
@@ -3291,9 +3291,9 @@ export function ContextMenus() {
                                   battenStore.setState("terminalOpen", true);
                                 });
                               }}
-                              class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                              class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                             >
-                              <TerminalIcon class="w-4 h-4 text-muted" />
+                              <TerminalIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                               <span>Open Terminal</span>
                             </button>
                           )}
@@ -3309,9 +3309,9 @@ export function ContextMenus() {
                               battenStore.confirmArchiveProject(projectKey, projectLabel);
                             }
                           }}
-                          class="w-full px-2.5 py-1.5 rounded-control hover:bg-bad/10 flex items-center gap-2.5 text-left text-bad font-medium"
+                          class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-bad/10 flex items-center gap-2 text-left text-bad font-medium"
                         >
-                          <TrashIcon class="w-4 h-4" />
+                          <TrashIcon class="w-3.5 h-3.5 shrink-0" />
                           <span>Archive Project</span>
                         </button>
                       </div>
@@ -3373,9 +3373,9 @@ export function ContextMenus() {
                         role="menuitem"
                         disabled={!messageText.trim()}
                         onClick={quoteInReply}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2.5 text-left text-fg"
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 disabled:opacity-40 flex items-center gap-2 text-left text-fg"
                       >
-                        <CornerDownRightIcon class="w-4 h-4 text-muted" />
+                        <CornerDownRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span>Quote in reply</span>
                       </button>
                       <Show when={threadId && turnUserNodeId}>
@@ -3386,9 +3386,9 @@ export function ContextMenus() {
                             closeMenu();
                             battenStore.toggleTurnBookmark(threadId, turnUserNodeId!);
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                         >
-                          <BookmarkIcon filled={isBookmarked()} class="w-4 h-4 text-muted" />
+                          <BookmarkIcon filled={isBookmarked()} class="w-3.5 h-3.5 text-muted shrink-0" />
                           <span>{isBookmarked() ? "Remove bookmark" : "Bookmark turn"}</span>
                         </button>
                       </Show>
@@ -3396,9 +3396,9 @@ export function ContextMenus() {
                         type="button"
                         role="menuitem"
                         onClick={() => copyText(messageNodeId, "Copied message ID")}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                       >
-                        <CopyIcon class="w-4 h-4 text-muted" />
+                        <CopyIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span>Copy message ID</span>
                       </button>
                       <button
@@ -3410,9 +3410,9 @@ export function ContextMenus() {
                           battenStore.setState("inspectorTab", "trace");
                           void battenStore.refreshTraces(threadId || undefined);
                         }}
-                        class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-left text-fg"
+                        class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"
                       >
-                        <ActivityIcon class="w-4 h-4 text-muted" />
+                        <ActivityIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                         <span>View trace</span>
                       </button>
                     </>

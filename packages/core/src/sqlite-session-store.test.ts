@@ -496,6 +496,29 @@ describe("loadProviderProfiles and catalog", () => {
       expect(passed?.status).toBe("passed");
       expect(store.deleteThreadTask(created.id, task.id)).toBe(true);
       expect(store.listThreadTasks(created.id)).toHaveLength(0);
+
+      // replaceThreadTasks preserves order, defaults evidence on passed, and replaces prior rows
+      const firstBatch = store.replaceThreadTasks(created.id, [
+        { title: "Step 1", status: "passed" },
+        { title: "Step 2", status: "in_progress", evidence: "Running checks" },
+        { title: "Step 3", status: "pending" },
+        { title: "   ", status: "pending" },
+      ]);
+      expect(firstBatch).toHaveLength(3);
+      expect(firstBatch.map((entry) => entry.title)).toEqual(["Step 1", "Step 2", "Step 3"]);
+      expect(firstBatch[0]?.lastEvidence).toBe("Completed");
+      expect(firstBatch[1]?.lastEvidence).toBe("Running checks");
+      expect(store.listThreadTasks(created.id).map((entry) => entry.title)).toEqual([
+        "Step 1",
+        "Step 2",
+        "Step 3",
+      ]);
+
+      const secondBatch = store.replaceThreadTasks(created.id, [
+        { title: "Fresh step", status: "pending" },
+      ]);
+      expect(secondBatch).toHaveLength(1);
+      expect(store.listThreadTasks(created.id).map((entry) => entry.title)).toEqual(["Fresh step"]);
     } finally {
       store.close();
       rmSync(tempDirectory, { recursive: true, force: true });

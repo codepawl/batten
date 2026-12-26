@@ -559,6 +559,21 @@ export const ThreadTaskSchema = z.object({
 
 export type ThreadTask = z.infer<typeof ThreadTaskSchema>;
 
+export const UpdateTasksInputSchema = z.object({
+  tasks: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(300),
+        status: ThreadTaskStatusSchema,
+        note: z.string().max(500).nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(12),
+});
+
+export type UpdateTasksInput = z.infer<typeof UpdateTasksInputSchema>;
+
 export const FollowUpBehaviorSchema = z.enum(["queue", "interrupt"]);
 export type FollowUpBehavior = z.infer<typeof FollowUpBehaviorSchema>;
 

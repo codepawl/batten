@@ -64,7 +64,7 @@ const BUILTIN_ACTIONS: BuiltinActionItem[] = [
   { command: "/undo", name: "undo", description: "Undo last turn and restore files + prompt", source: "Action", immediate: true },
   { command: "/redo", name: "redo", description: "Redo last undone turn and files", source: "Action", immediate: true },
   { command: "/compact", name: "compact", description: "Compact older context into a checkpoint", source: "Action", immediate: true },
-  { command: "/tasks", name: "tasks", description: "Open persistent default-FAIL task checklist", source: "Action", immediate: true },
+  { command: "/tasks", name: "tasks", description: "Open thread task checklist", source: "Action", immediate: true },
   { command: "/checks", name: "checks", description: "Run workspace verification checks", source: "Action", immediate: true },
   { command: "/review", name: "review", description: "Run cross-vendor code review on diff", source: "Action", immediate: true },
   { command: "/fork", name: "fork", description: "Branch conversation from latest turn", source: "Action", immediate: true },
@@ -1088,9 +1088,17 @@ export function PromptComposer(props: {
           void battenStore.addComposerFiles(files);
         }
       }}
-      class={`w-full rounded-composer border bg-surface flex flex-col relative transition-[border-color,box-shadow] focus-within:border-fg/25 ${
-        props.placement === "bottom" ? "border-line/70" : "border-line shadow-viewport"
-      } ${isDraggingFiles() ? "ring-2 ring-info border-info" : ""}`}
+      class={`w-full rounded-composer bg-surface flex flex-col relative transition-[border-color,box-shadow] ${
+        props.placement === "bottom"
+          ? ""
+          : "border border-line shadow-viewport focus-within:border-fg/25"
+      } ${
+        isDraggingFiles()
+          ? props.placement === "bottom"
+            ? "ring-2 ring-info"
+            : "ring-2 ring-info border-info"
+          : ""
+      }`}
     >
       <input
         ref={fileInputRef}
@@ -1403,11 +1411,11 @@ export function PromptComposer(props: {
             <Show when={battenStore.state.quickAddOpen}>
               <div
                 ref={quickAddMenuRef}
-                class={`absolute left-0 z-40 w-[236px] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 overflow-y-auto ${
+                class={`absolute left-0 z-40 w-[196px] rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 overflow-y-auto ${
                   props.placement === "bottom" ? "max-h-[240px]" : "max-h-[min(360px,calc(60dvh-56px))]"
                 } ${popoverPlacementClass()}`}
               >
-                <div class="px-2.5 py-1 text-[11px] font-medium text-subtle">Add Context</div>
+                <div class="px-2 py-1 text-[11px] font-medium text-subtle">Add Context</div>
                 <button
                   type="button"
                   title="Attach files or images"
@@ -1415,7 +1423,7 @@ export function PromptComposer(props: {
                     battenStore.setState("quickAddOpen", false);
                     fileInputRef?.click();
                   }}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                  class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-[12px] leading-[1.25] text-fg transition-colors text-left"
                 >
                   <PaperclipIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                   <span>Files</span>
@@ -1424,7 +1432,7 @@ export function PromptComposer(props: {
                   type="button"
                   title="Reference a folder path"
                   onClick={() => void handlePickFolderContext()}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                  class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-[12px] leading-[1.25] text-fg transition-colors text-left"
                 >
                   <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                   <span>Folder</span>
@@ -1433,7 +1441,7 @@ export function PromptComposer(props: {
                   type="button"
                   title="Mention workspace files, threads, or MCP servers (@)"
                   onClick={() => insertTriggerChar("@")}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                  class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-[12px] leading-[1.25] text-fg transition-colors text-left"
                 >
                   <AtSignIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                   <span>Mentions</span>
@@ -1442,13 +1450,13 @@ export function PromptComposer(props: {
                   type="button"
                   title="Insert a slash action or skill (/)"
                   onClick={() => insertTriggerChar("/")}
-                  class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center gap-2.5 text-[12.5px] text-fg transition-colors text-left"
+                  class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-[12px] leading-[1.25] text-fg transition-colors text-left"
                 >
                   <SlashSquareIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                   <span>Actions</span>
                 </button>
 
-                <div class="pt-1 mt-0.5">
+                <div class="pt-0.5 mt-0.5">
                   <button
                     type="button"
                     title="Manage MCP servers and tools in Settings"
@@ -1456,9 +1464,9 @@ export function PromptComposer(props: {
                       battenStore.setState("quickAddOpen", false);
                       battenStore.openSettings("mcp");
                     }}
-                    class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 flex items-center justify-between gap-2 text-[12.5px] text-fg transition-colors text-left"
+                    class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center justify-between gap-2 text-[12px] leading-[1.25] text-fg transition-colors text-left"
                   >
-                    <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex items-center gap-2 min-w-0">
                       <PlugIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                       <span>MCP &amp; Tools</span>
                     </span>

@@ -301,7 +301,7 @@ export function SelectControl(props: {
                     data-select-option-index={index()}
                     onMouseEnter={() => setHighlightedIndex(index())}
                     onClick={() => chooseOption(option)}
-                    class={`w-full px-2.5 py-[7px] rounded-control text-[12.5px] leading-[1.3] text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                    class={`w-full px-2 py-1 min-h-[26px] rounded-control text-[12px] leading-[1.25] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
                       isSelected()
                         ? "bg-surface-hover font-medium text-fg"
                         : isHighlighted()

@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js";
+import { createStore } from "solid-js/store";
 import { highlightCodeLinesInWorker, type SyntaxToken } from "../lib/markdown-client";
 import {
   analyzeDiffFiles,
@@ -21,6 +22,7 @@ import {
   CornerDownRightIcon,
   SplitColumnsIcon,
   UndoIcon,
+  UnifiedDiffIcon,
   WrapTextIcon,
 } from "./Icons";
 
@@ -76,6 +78,10 @@ function readInitialWrap(): boolean {
   } catch {
     return false;
   }
+}
+
+function isSymbolUpdateSummary(summary: string): boolean {
+  return summary.startsWith("Updated ");
 }
 
 function fileBasename(filePath: string): string {
@@ -158,13 +164,17 @@ export function DiffViewer(props: DiffViewerProps) {
   const [pureMovedOnly, setPureMovedOnly] = createSignal<Record<string, boolean>>({});
   const [expandedNoiseHunks, setExpandedNoiseHunks] = createSignal<Record<string, boolean>>({});
   const [flashedAnchorId, setFlashedAnchorId] = createSignal<string | null>(null);
-  const [syntaxTokensByLine, setSyntaxTokensByLine] = createSignal<Record<string, SyntaxToken[]>>({});
+  const [syntaxTokensByLine, setSyntaxTokensByLine] = createStore<Record<string, SyntaxToken[] | undefined>>({});
   const [commentTarget, setCommentTarget] = createSignal<{
     filePath: string;
     lineKey: string;
     lineNumber: number;
     codeLine: string;
   } | null>(null);
+  const isCommentLineSelected = createSelector<string, string>(() => {
+    const target = commentTarget();
+    return target ? `${target.filePath}\0${target.lineKey}` : "";
+  });
   const [commentDraft, setCommentDraft] = createSignal("");
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let scrollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -260,16 +270,14 @@ export function DiffViewer(props: DiffViewerProps) {
         if (tokensMatrix.length !== lineKeys.length) {
           return;
         }
-        setSyntaxTokensByLine((previous) => {
-          const next = { ...previous };
+        batch(() => {
           for (let lineIndex = 0; lineIndex < lineKeys.length; lineIndex += 1) {
             const key = lineKeys[lineIndex]!;
             const rowTokens = tokensMatrix[lineIndex];
             if (rowTokens) {
-              next[key] = rowTokens;
+              setSyntaxTokensByLine(key, rowTokens);
             }
           }
-          return next;
         });
       });
     }
@@ -314,40 +322,67 @@ export function DiffViewer(props: DiffViewerProps) {
     setCommentDraft("");
   };
 
-  const lineCommentsFor = (filePath: string, line: DiffLineEntry): DiffCommentItem[] => {
+  const commentsByKey = createMemo(() => {
+    const map = new Map<string, DiffCommentItem[]>();
     const all = props.diffComments;
     if (!all || all.length === 0) {
-      return [];
+      return map;
+    }
+    for (const item of all) {
+      const bucket = item.codeLine.startsWith("+")
+        ? "add"
+        : item.codeLine.startsWith("-")
+          ? "del"
+          : "ctx";
+      const lookupKey = `${item.filePath}|${item.lineNumber}|${bucket}`;
+      const existing = map.get(lookupKey);
+      if (existing) {
+        existing.push(item);
+      } else {
+        map.set(lookupKey, [item]);
+      }
+    }
+    return map;
+  });
+
+  const EMPTY_COMMENTS: DiffCommentItem[] = [];
+
+  const getLineComments = (filePath: string, line: DiffLineEntry): DiffCommentItem[] => {
+    const map = commentsByKey();
+    if (map.size === 0) {
+      return EMPTY_COMMENTS;
     }
     const targetNumber =
       line.kind === "del"
         ? line.oldLineNumber
         : (line.newLineNumber ?? line.oldLineNumber);
     if (targetNumber === null) {
-      return [];
+      return EMPTY_COMMENTS;
     }
-    return all.filter((item) => {
-      if (item.filePath !== filePath || item.lineNumber !== targetNumber) {
-        return false;
+    const contextHits = map.get(`${filePath}|${targetNumber}|ctx`);
+    if (line.kind === "del") {
+      const deleteHits = map.get(`${filePath}|${targetNumber}|del`);
+      if (deleteHits && contextHits) {
+        return [...deleteHits, ...contextHits];
       }
-      if (line.kind === "del") {
-        return !item.codeLine.startsWith("+");
+      return deleteHits ?? contextHits ?? EMPTY_COMMENTS;
+    }
+    if (line.kind === "add") {
+      const addHits = map.get(`${filePath}|${targetNumber}|add`);
+      if (addHits && contextHits) {
+        return [...addHits, ...contextHits];
       }
-      if (line.kind === "add") {
-        return !item.codeLine.startsWith("-");
-      }
-      return !item.codeLine.startsWith("+") && !item.codeLine.startsWith("-");
-    });
+      return addHits ?? contextHits ?? EMPTY_COMMENTS;
+    }
+    return contextHits ?? EMPTY_COMMENTS;
   };
 
   const renderCodeContent = (
     filePath: string,
     line: DiffLineEntry,
     splitMode = false,
-    lineComments: () => DiffCommentItem[] = () => [],
+    lineComments: () => DiffCommentItem[] = () => EMPTY_COMMENTS,
   ) => {
-    const syntaxTokens = syntaxTokensByLine()[line.key];
-    const mergedTokens = mergeSyntaxAndInlineDiff(line.text, syntaxTokens, line.inlineSpans);
     const wrapClass = effectiveWrapLines()
       ? "whitespace-pre-wrap break-words"
       : splitMode
@@ -370,8 +405,8 @@ export function DiffViewer(props: DiffViewerProps) {
           </span>
         </Show>
         <Show when={line.text.length > 0} fallback={<span>{" "}</span>}>
-          <For each={mergedTokens}>
-            {(token) => (
+          {mergeSyntaxAndInlineDiff(line.text, syntaxTokensByLine[line.key], line.inlineSpans).map(
+            (token) => (
               <span
                 style={
                   token.color || token.fontStyle
@@ -392,21 +427,15 @@ export function DiffViewer(props: DiffViewerProps) {
               >
                 {token.text}
               </span>
-            )}
-          </For>
+            ),
+          )}
         </Show>
       </span>
     );
   };
 
   const renderInlineCommentForm = (filePath: string, line: DiffLineEntry | null) => (
-    <Show
-      when={
-        line &&
-        commentTarget()?.filePath === filePath &&
-        commentTarget()?.lineKey === line.key
-      }
-    >
+    <Show when={line && isCommentLineSelected(`${filePath}\0${line.key}`)}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -456,7 +485,7 @@ export function DiffViewer(props: DiffViewerProps) {
 
   const renderUnifiedLine = (filePath: string, line: DiffLineEntry) => {
     const sign = lineSign(line);
-    const lineComments = createMemo(() => lineCommentsFor(filePath, line));
+    const lineComments = () => getLineComments(filePath, line);
     const hasComments = () => lineComments().length > 0;
     const signColor =
       line.role === "moved-unchanged"
@@ -508,7 +537,7 @@ export function DiffViewer(props: DiffViewerProps) {
     if (!line) {
       return <div class="min-w-0 bg-surface-2/25 select-none" />;
     }
-    const lineComments = createMemo(() => lineCommentsFor(filePath, line));
+    const lineComments = () => getLineComments(filePath, line);
     const hasComments = () => lineComments().length > 0;
     const lineNumber = side === "left" ? line.oldLineNumber : line.newLineNumber;
     const sign = line.role === "moved-unchanged" ? " " : lineSign(line);
@@ -661,12 +690,17 @@ export function DiffViewer(props: DiffViewerProps) {
         ? `Imports reordered (${hunk.changedLineCount} lines)`
         : `Formatting only (${hunk.changedLineCount} lines)`;
 
+    const hunkHeadingText = () =>
+      hunk.symbolName && isSymbolUpdateSummary(file.summary)
+        ? `Updated ${hunk.displayHeading}`
+        : hunk.displayHeading;
+
     return (
       <div class="flex flex-col">
         <Show when={hunk.rawHeader.startsWith("@@")}>
           <div class="px-3 py-1 flex items-center justify-between gap-2 bg-surface-2/40 select-none">
             <span class="text-[11px] font-sans text-muted truncate" title={hunk.rawHeader}>
-              {hunk.displayHeading}
+              {hunkHeadingText()}
             </span>
             <button
               type="button"
@@ -792,13 +826,14 @@ export function DiffViewer(props: DiffViewerProps) {
             aria-pressed={viewMode() === "unified"}
             title="Show unified single-column diff"
             onClick={() => toggleViewMode("unified")}
-            class={`px-2 py-0.5 rounded-pill font-medium transition-colors ${
+            class={`px-2 py-0.5 rounded-pill font-medium inline-flex items-center gap-1 transition-colors ${
               viewMode() === "unified"
                 ? "bg-surface text-fg shadow-viewport"
                 : "text-muted hover:text-fg"
             }`}
           >
-            Unified
+            <UnifiedDiffIcon class="w-3 h-3 shrink-0" />
+            <span>Unified</span>
           </button>
           <button
             type="button"
@@ -856,7 +891,10 @@ export function DiffViewer(props: DiffViewerProps) {
         {(file) => {
           const isCollapsed = () => Boolean(props.collapsedFiles[file.filePath]);
           return (
-            <div class="shrink-0 rounded-card border border-line bg-surface overflow-hidden">
+            <div
+              class="shrink-0 rounded-card border border-line bg-surface overflow-hidden"
+              style={{ "content-visibility": "auto", "contain-intrinsic-size": "auto 180px" }}
+            >
               <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2 select-none">
                 <button
                   type="button"
@@ -896,7 +934,7 @@ export function DiffViewer(props: DiffViewerProps) {
                 </div>
               </div>
 
-              <Show when={file.summary}>
+              <Show when={file.summary && (isCollapsed() || !isSymbolUpdateSummary(file.summary))}>
                 <div class="px-3 py-1.5 bg-surface-2/35 text-[11px] text-muted select-none truncate" title={file.summary}>
                   {file.summary}
                 </div>

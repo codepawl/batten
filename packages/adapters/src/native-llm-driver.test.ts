@@ -188,6 +188,7 @@ describe("NativeLlmDriver", () => {
         "grep",
         "read",
         "show_native_widget",
+        "update_tasks",
         "web_fetch",
         "web_search",
         "write",
@@ -1097,6 +1098,109 @@ describe("NativeLlmDriver", () => {
       expect(localFinished.find((event) => event.callId === "l-tier3")?.summary).toBe("tier3_requires_frontier");
       expect(localFinished.find((event) => event.callId === "l-mcp")?.widget).toBeUndefined();
       await localInstance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("exposes update_tasks tool, rejects invalid args, and invokes updateTasks callback", async () => {
+    const coreToolNames = getSortedCoreTools().map((tool) => tool.name);
+    expect(coreToolNames).toContain("update_tasks");
+
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-update-tasks-"));
+    try {
+      const capturedUpdates: Array<Array<{ title: string; status: string; note?: string | null }>> = [];
+      let turnStep = 0;
+      const driver = new NativeLlmDriver({
+        updateTasks: async (request) => {
+          capturedUpdates.push(request.tasks);
+          const now = new Date().toISOString();
+          return request.tasks.map((item, index) => ({
+            id: `task-${index + 1}`,
+            threadId: request.threadId,
+            title: item.title,
+            status: item.status,
+            verifyCommand: null,
+            lastEvidence: item.note ?? (item.status === "passed" ? "Completed" : null),
+            createdAt: now,
+            updatedAt: now,
+          }));
+        },
+        transport: {
+          async complete() {
+            turnStep += 1;
+            if (turnStep === 1) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  { id: "t-bad", name: "update_tasks", arguments: { tasks: [] } },
+                  {
+                    id: "t-ok",
+                    name: "update_tasks",
+                    arguments: {
+                      tasks: [
+                        { title: "Inspect files", status: "passed" },
+                        { title: "Patch UI", status: "in_progress", note: "Editing panel" },
+                      ],
+                    },
+                  },
+                ],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+              };
+            }
+            return {
+              text: "Checklist updated.",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+            };
+          },
+        },
+      });
+      const instance = await driver.createInstance(
+        {
+          id: "test-tasks-profile",
+          label: "Test Tasks",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:9",
+          envKeys: [],
+          defaultModel: "gpt-test",
+          models: ["gpt-test"],
+          supportedEfforts: [],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: false,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        { workingDirectory: workDirectory },
+      );
+      const events: ThreadEvent[] = [];
+      await instance.startTurn(
+        {
+          threadId: "t-update-tasks",
+          branchId: "main",
+          prompt: "Track progress",
+          workingDirectory: workDirectory,
+        },
+        (event: ThreadEvent) => {
+          events.push(event);
+        },
+      );
+      const finished = events.filter((event) => event.type === "tool_finished");
+      expect(finished.find((event) => event.callId === "t-bad")?.summary).toBe("invalid_args");
+      expect(finished.find((event) => event.callId === "t-ok")?.summary).toBe("updated 2 tasks");
+      expect(capturedUpdates).toHaveLength(1);
+      expect(capturedUpdates[0]?.map((item) => item.title)).toEqual(["Inspect files", "Patch UI"]);
+      await instance.dispose();
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });
     }

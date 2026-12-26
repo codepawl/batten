@@ -467,7 +467,7 @@ export function Topbar() {
       disabled={action.disabled}
       title={action.disabled && action.disabledReason ? action.disabledReason : undefined}
       onClick={() => action.onSelect()}
-      class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-45 flex items-center justify-between gap-3 text-left text-fg transition-colors whitespace-nowrap"
+      class="w-full px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 disabled:opacity-45 flex items-center justify-between gap-2.5 text-left text-fg transition-colors whitespace-nowrap"
     >
       <span class="flex items-center gap-2 min-w-0">
         <span class="w-3.5 h-3.5 flex items-center justify-center shrink-0">
@@ -528,7 +528,7 @@ export function Topbar() {
             ref={appMenuRef}
             role="menu"
             aria-label="Application menu"
-            class="absolute left-0 top-9 z-40 w-60 sm:w-44 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px]"
+            class="absolute left-0 top-9 z-40 w-52 sm:w-40 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 text-[12px] leading-[1.25]"
           >
             <For each={appMenuCategories()}>
               {(category) => {
@@ -556,7 +556,7 @@ export function Topbar() {
                           previous === category.id ? null : category.id,
                         );
                       }}
-                      class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
+                      class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center justify-between gap-2 text-left transition-colors ${
                         isOpen()
                           ? "bg-surface-hover text-fg font-medium"
                           : "text-fg hover:bg-surface-2"
@@ -564,18 +564,18 @@ export function Topbar() {
                     >
                       <span>{category.label}</span>
                       <ChevronRightIcon
-                        class={`w-3.5 h-3.5 text-muted shrink-0 transition-transform ${
+                        class={`w-3 h-3 text-muted shrink-0 transition-transform ${
                           isOpen() ? "rotate-90 sm:rotate-0" : ""
                         }`}
                       />
                     </button>
 
                     <Show when={isOpen()}>
-                      <div class="hidden sm:block absolute left-full top-[-6px] pl-3.5 z-50">
+                      <div class="hidden sm:block absolute left-full top-[-4px] pl-2 z-50">
                         <div
                           role="menu"
                           aria-label={`${category.label} menu`}
-                          class="w-60 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-2 text-[12.5px]"
+                          class="w-52 rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-1.5 text-[12px] leading-[1.25]"
                         >
                           <For each={category.groups}>
                             {(group) => (
@@ -587,7 +587,7 @@ export function Topbar() {
                         </div>
                       </div>
 
-                      <div class="sm:hidden pl-2 py-1 flex flex-col gap-2">
+                      <div class="sm:hidden pl-2 py-1 flex flex-col gap-1.5">
                         <For each={category.groups}>
                           {(group) => (
                             <div class="flex flex-col gap-0.5">
@@ -638,6 +638,21 @@ export function Topbar() {
             <ChevronRightIcon class="w-4 h-4" />
           </button>
         </div>
+
+        <button
+          type="button"
+          aria-label="Toggle sidebar"
+          title="Sidebar"
+          aria-pressed={battenStore.state.sidebarOpen}
+          onClick={() => battenStore.handleToggleSidebar()}
+          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
+            battenStore.state.sidebarOpen
+              ? "bg-surface-hover text-fg"
+              : "text-muted hover:text-fg hover:bg-surface-hover"
+          }`}
+        >
+          <SidebarIcon class="w-4 h-4" />
+        </button>
       </div>
 
       <button
@@ -719,7 +734,7 @@ export function Topbar() {
                   battenStore.closeAllPopovers();
                   battenStore.setState("contextMenu", {
                     kind: "thread",
-                    x: rect.right - 220,
+                    x: rect.right - 186,
                     y: rect.bottom + 6,
                     threadId: thread().id,
                     projectDirectory: thread().workingDirectory,
@@ -734,21 +749,6 @@ export function Topbar() {
             );
           }}
         </Show>
-        <div class="hidden sm:block w-px h-4 bg-line mx-1" />
-        <button
-          type="button"
-          aria-label="Toggle sidebar"
-          title="Sidebar"
-          aria-pressed={battenStore.state.sidebarOpen}
-          onClick={() => battenStore.handleToggleSidebar()}
-          class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
-            battenStore.state.sidebarOpen
-              ? "bg-surface-hover text-fg"
-              : "text-muted hover:text-fg hover:bg-surface-hover"
-          }`}
-        >
-          <SidebarIcon class="w-4 h-4" />
-        </button>
         <button
           type="button"
           aria-label="Toggle inspector"
@@ -776,8 +776,7 @@ export function Topbar() {
           <InspectorIcon class="w-4 h-4" />
         </button>
         <Show when={isDesktop()}>
-          <div class="w-px h-4 bg-line mx-1" />
-          <div class="flex items-center gap-0.5">
+          <div class="flex items-center gap-0.5 ml-1.5">
             <button
               type="button"
               aria-label="Minimize"

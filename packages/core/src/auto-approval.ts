@@ -70,6 +70,7 @@ const UI_SAFE_TOOLS = new Set([
   "ask_user",
   "show_native_widget",
   "show_widget",
+  "update_tasks",
 ]);
 
 const READ_ONLY_TOOL_KINDS = new Set([

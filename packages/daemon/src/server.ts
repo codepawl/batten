@@ -1895,6 +1895,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           });
         });
       },
+      updateTasks: async (request) => {
+        const tasks = store.replaceThreadTasks(
+          request.threadId,
+          request.tasks.map((item) => ({
+            title: item.title,
+            status: item.status,
+            evidence: item.note ?? null,
+          })),
+        );
+        broadcast({ type: "tasks_updated", threadId: request.threadId, tasks });
+        return tasks;
+      },
     }),
   );
 
@@ -3541,6 +3553,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           title: bodyResult.data.title,
           verifyCommand: bodyResult.data.verifyCommand,
         });
+        broadcast({ type: "tasks_updated", threadId, tasks: store.listThreadTasks(threadId) });
         return reply({ task }, 201);
       }
 
@@ -3557,6 +3570,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           if (!updated) {
             return reply({ error: "task_not_found" }, 404);
           }
+          broadcast({ type: "tasks_updated", threadId, tasks: store.listThreadTasks(threadId) });
           return reply({ task: updated });
         } catch (error) {
           return reply(
@@ -3569,6 +3583,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         const threadId = decodeURIComponent(threadTaskItemMatch[1] ?? "");
         const taskId = decodeURIComponent(threadTaskItemMatch[2] ?? "");
         const removed = store.deleteThreadTask(threadId, taskId);
+        if (removed) {
+          broadcast({ type: "tasks_updated", threadId, tasks: store.listThreadTasks(threadId) });
+        }
         return reply({ ok: removed });
       }
 

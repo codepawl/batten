@@ -2100,7 +2100,7 @@ export function ChatCanvas() {
                         }}
                         role="menu"
                         aria-label="Fork options"
-                        class="absolute bottom-full left-0 mb-1.5 z-40 w-[212px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1.5 flex flex-col gap-0.5 text-[12.5px] whitespace-nowrap"
+                        class="absolute bottom-full left-0 mb-1.5 z-40 w-[184px] rounded-card bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 flex flex-col gap-0.5 text-[12px] leading-[1.25] whitespace-nowrap"
                       >
                         <button
                           type="button"
@@ -2117,7 +2117,7 @@ export function ChatCanvas() {
                               });
                             }
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 text-left text-fg transition-colors"
                         >
                           Fork in Current Folder
                         </button>
@@ -2142,7 +2142,7 @@ export function ChatCanvas() {
                               });
                             }
                           }}
-                          class="px-2.5 py-1.5 rounded-control hover:bg-surface-2 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-left text-fg transition-colors"
+                          class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 disabled:opacity-45 disabled:hover:bg-transparent disabled:cursor-not-allowed text-left text-fg transition-colors"
                         >
                           Fork in New Git Worktree
                         </button>

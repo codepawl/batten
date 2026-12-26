@@ -59,16 +59,10 @@ function criticVerdictTone(review: { verdict?: string; status?: string }): strin
 
 export function InspectorPane() {
   const [collapsedFiles, setCollapsedFiles] = createSignal<Record<string, boolean>>({});
-  const [commitPopoverOpen, setCommitPopoverOpen] = createSignal(false);
-  const [commitMessageDraft, setCommitMessageDraft] = createSignal("");
 
   createEffect(() => {
-    const threadId = battenStore.state.activeThreadId;
+    void battenStore.state.activeThreadId;
     setCollapsedFiles({});
-    setCommitPopoverOpen(false);
-    if (threadId && battenStore.state.inspectorOpen && battenStore.state.inspectorTab === "diff") {
-      void battenStore.refreshGitShipStatus(threadId);
-    }
   });
 
   const diff = () => battenStore.state.liveDiff;
@@ -395,30 +389,39 @@ export function InspectorPane() {
               <ActivityIcon class="w-3.5 h-3.5 shrink-0" />
               <span>Trace</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={battenStore.state.inspectorTab === "tasks"}
-              title="View thread tasks and verification goals"
-              onClick={() => {
-                battenStore.setState("inspectorTab", "tasks");
-                if (battenStore.state.activeThreadId) {
-                  void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
-                }
-              }}
-              class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+            <Show
+              when={
+                battenStore.state.threadTasks.length > 0 ||
+                Boolean(battenStore.state.goalLedger) ||
+                battenStore.state.goalRunning ||
                 battenStore.state.inspectorTab === "tasks"
-                  ? "border-fg font-medium text-fg"
-                  : "border-transparent text-muted hover:text-fg"
-              }`}
+              }
             >
-              <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {battenStore.state.threadTasks.length > 0
-                  ? `Tasks (${battenStore.state.threadTasks.length})`
-                  : "Tasks"}
-              </span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={battenStore.state.inspectorTab === "tasks"}
+                title="View thread tasks and goal ledger"
+                onClick={() => {
+                  battenStore.setState("inspectorTab", "tasks");
+                  if (battenStore.state.activeThreadId) {
+                    void battenStore.refreshThreadTasks(battenStore.state.activeThreadId);
+                  }
+                }}
+                class={`px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  battenStore.state.inspectorTab === "tasks"
+                    ? "border-fg font-medium text-fg"
+                    : "border-transparent text-muted hover:text-fg"
+                }`}
+              >
+                <ChecklistIcon class="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {battenStore.state.threadTasks.length > 0
+                    ? `Tasks (${battenStore.state.threadTasks.length})`
+                    : "Tasks"}
+                </span>
+              </button>
+            </Show>
             <Show when={escalatedWidgets().length > 0 || battenStore.state.inspectorTab === "widget"}>
               <button
                 type="button"
@@ -538,7 +541,13 @@ export function InspectorPane() {
           </button>
         </div>
 
-        <Show when={battenStore.state.inspectorTab === "diff"}>
+        <div
+          class={
+            battenStore.state.inspectorTab === "diff"
+              ? "flex-1 min-h-0 flex flex-col"
+              : "hidden"
+          }
+        >
           <div class="px-4 py-2 min-h-[44px] flex items-center justify-between gap-2 text-[12px] shrink-0">
             <Show
               when={!isDiffInitialLoading()}
@@ -632,106 +641,6 @@ export function InspectorPane() {
           </div>
 
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain select-text">
-            <Show when={battenStore.state.gitShipStatus?.isGitRepo && battenStore.state.activeThreadId}>
-              {(() => {
-                const ship = () => battenStore.state.gitShipStatus!;
-                const threadId = () => battenStore.state.activeThreadId!;
-                return (
-                  <div class="shrink-0 rounded-card border border-line bg-surface p-2.5 flex flex-col gap-2">
-                    <div class="flex items-center justify-between gap-2 flex-wrap">
-                      <span class="font-mono text-[11.5px] text-muted truncate">
-                        {ship().branch ?? "HEAD"}
-                        {ship().ahead > 0 ? ` (+${ship().ahead})` : ""}
-                      </span>
-                      <div class="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={ship().changedCount === 0}
-                          title={
-                            ship().changedCount === 0
-                              ? "No uncommitted changes to commit"
-                              : "Stage and commit workspace changes"
-                          }
-                          onClick={() => {
-                            if (!commitPopoverOpen()) {
-                              setCommitMessageDraft(ship().suggestedMessage || "chore: update workspace");
-                            }
-                            setCommitPopoverOpen(!commitPopoverOpen());
-                          }}
-                          class="h-6 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-[11px] font-medium text-fg transition-colors"
-                        >
-                          Commit
-                        </button>
-                        <button
-                          type="button"
-                          disabled={ship().ahead === 0}
-                          title={
-                            ship().ahead === 0
-                              ? "No local commits to push"
-                              : "Push local commits to remote"
-                          }
-                          onClick={() => void battenStore.handleGitPushPr(threadId(), { createPr: false })}
-                          class="h-6 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-40 text-[11px] font-medium text-fg transition-colors"
-                        >
-                          Push
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!ship().ghAvailable}
-                          title={ship().ghAvailable ? "Push and open a GitHub PR" : "Install and authenticate gh CLI to create PRs"}
-                          onClick={() =>
-                            void battenStore.handleGitPushPr(threadId(), {
-                              title: ship().suggestedMessage || ship().branch || "Update",
-                              createPr: true,
-                            })
-                          }
-                          class={`h-6 px-2.5 rounded-pill text-[11px] font-medium transition-opacity ${
-                            ship().ghAvailable
-                              ? "bg-action text-action-fg hover:opacity-90"
-                              : "bg-surface-2 text-muted opacity-55 cursor-not-allowed"
-                          }`}
-                        >
-                          Create PR
-                        </button>
-                      </div>
-                    </div>
-                    <Show when={commitPopoverOpen()}>
-                      <form
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const message = commitMessageDraft().trim();
-                          if (!message) {
-                            return;
-                          }
-                          void battenStore.handleGitCommit(threadId(), message).then((ok) => {
-                            if (ok) {
-                              setCommitPopoverOpen(false);
-                              setCommitMessageDraft("");
-                            }
-                          });
-                        }}
-                        class="flex items-center gap-1.5"
-                      >
-                        <input
-                          type="text"
-                          value={commitMessageDraft()}
-                          onInput={(event) => setCommitMessageDraft(event.currentTarget.value)}
-                          placeholder="Commit message..."
-                          class="flex-1 min-w-0 h-7 rounded-control border border-line bg-surface-2/50 px-2 text-[11.5px] text-fg outline-none focus:border-fg/40"
-                        />
-                        <button
-                          type="submit"
-                          disabled={!commitMessageDraft().trim()}
-                          class="h-7 px-2.5 rounded-pill bg-action text-action-fg disabled:opacity-40 text-[11px] font-medium shrink-0"
-                        >
-                          Save
-                        </button>
-                      </form>
-                    </Show>
-                  </div>
-                );
-              })()}
-            </Show>
             <Show when={shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
             <Show
               when={!isDiffInitialLoading()}
@@ -805,7 +714,7 @@ export function InspectorPane() {
             </Show>
             <Show when={!shouldPinChecksTop()}>{renderChecksAndReviewSection()}</Show>
           </div>
-        </Show>
+        </div>
 
         <Show when={battenStore.state.inspectorTab === "trace"}>
           <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 batten-scroll-contain min-h-0 select-text">

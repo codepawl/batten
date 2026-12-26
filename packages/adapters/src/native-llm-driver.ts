@@ -22,6 +22,7 @@ import {
   ShowNativeWidgetInputSchema,
   ShowWidgetInputSchema,
   Tier1PrimitiveSchema,
+  UpdateTasksInputSchema,
   type ApprovalDecision,
   type ApprovalRequest,
   type ChatWidgetPayload,
@@ -33,6 +34,8 @@ import {
   type RuntimeProfile,
   type StartTurnInput,
   type ThreadEvent,
+  type ThreadTask,
+  type ThreadTaskStatus,
   type Tier1Primitive,
   type TokenUsage,
   type WebSearchProvider,
@@ -52,6 +55,7 @@ export type NativeToolName =
   | "show_native_widget"
   | "show_widget"
   | "tool_search"
+  | "update_tasks"
   | "web_fetch"
   | "web_search"
   | "write";
@@ -159,6 +163,10 @@ export interface NativeLlmDriverOptions {
   getWebFetchImpl?: () => FetchLike | undefined;
   renderSpaHtml?: (url: string) => Promise<string | null>;
   askUser?: (request: AskUserRequest, signal: AbortSignal) => Promise<string>;
+  updateTasks?: (request: {
+    threadId: string;
+    tasks: Array<{ title: string; status: ThreadTaskStatus; note?: string | null }>;
+  }) => Promise<ThreadTask[]>;
   enablePostEditDiagnostics?: boolean;
   spillDirectory?: string;
   maskKeepRecent?: number;
@@ -461,6 +469,33 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         query: { type: "string", description: "Keyword to search in registered MCP tool names and descriptions." },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "update_tasks",
+    description:
+      "Update the live task checklist shown in the user's Tasks panel for multi-step work (3 to 12 steps). Send the full ordered list on each call; mark the active step in_progress and completed steps passed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: 12,
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              status: { type: "string", enum: ["pending", "in_progress", "passed", "failed"] },
+              note: { type: "string" },
+            },
+            required: ["title", "status"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["tasks"],
+      additionalProperties: false,
     },
   },
   {
@@ -1321,6 +1356,10 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly getWebFetchImpl?: () => FetchLike | undefined;
   private readonly renderSpaHtml?: (url: string) => Promise<string | null>;
   private readonly askUser?: (request: AskUserRequest, signal: AbortSignal) => Promise<string>;
+  private readonly updateTasks?: (request: {
+    threadId: string;
+    tasks: Array<{ title: string; status: ThreadTaskStatus; note?: string | null }>;
+  }) => Promise<ThreadTask[]>;
   private readonly enablePostEditDiagnostics: boolean;
   private readonly spillDirectory?: string;
   private readonly fetchImpl?: FetchLike;
@@ -1365,6 +1404,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.getWebFetchImpl = options.getWebFetchImpl;
     this.renderSpaHtml = options.renderSpaHtml;
     this.askUser = options.askUser;
+    this.updateTasks = options.updateTasks;
     this.enablePostEditDiagnostics = options.enablePostEditDiagnostics ?? true;
     this.spillDirectory = options.spillDirectory;
     this.fetchImpl = options.fetchImpl;
@@ -1720,6 +1760,42 @@ export class NativeLlmInstance implements RuntimeInstance {
         }),
         summary: `show_widget ${parsedWidget.data.kind}`,
         widget,
+      };
+    }
+
+    if (call.name === "update_tasks") {
+      const parsedTasks = UpdateTasksInputSchema.safeParse(call.arguments);
+      if (!parsedTasks.success) {
+        const issueMessage = parsedTasks.error.issues
+          .map((issue) =>
+            issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+          )
+          .join("; ");
+        return {
+          status: "error",
+          content: `Invalid update_tasks arguments: ${issueMessage}`,
+          summary: "invalid_args",
+        };
+      }
+      const taskItems = parsedTasks.data.tasks;
+      if (this.updateTasks) {
+        const persisted = await this.updateTasks({
+          threadId: input.threadId,
+          tasks: taskItems,
+        });
+        const passedCount = persisted.filter((item) => item.status === "passed").length;
+        const inProgressCount = persisted.filter((item) => item.status === "in_progress").length;
+        const pendingCount = persisted.filter((item) => item.status === "pending").length;
+        return {
+          status: "ok",
+          content: `Updated ${persisted.length} tasks (${passedCount} passed, ${inProgressCount} in progress, ${pendingCount} pending).`,
+          summary: `updated ${persisted.length} tasks`,
+        };
+      }
+      return {
+        status: "ok",
+        content: `Task checklist updated locally (${taskItems.length} items).`,
+        summary: `updated ${taskItems.length} tasks`,
       };
     }
 

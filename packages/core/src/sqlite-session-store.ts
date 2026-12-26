@@ -1887,6 +1887,52 @@ export class SqliteSessionStore {
     return result.changes > 0;
   }
 
+  replaceThreadTasks(
+    threadId: string,
+    items: Array<{
+      title: string;
+      status: ThreadTaskStatus;
+      evidence?: string | null;
+    }>,
+  ): ThreadTask[] {
+    const cleaned = items
+      .map((item) => ({
+        title: item.title.trim(),
+        status: item.status,
+        evidence: item.evidence && item.evidence.trim().length > 0 ? item.evidence.trim() : null,
+      }))
+      .filter((item) => item.title.length > 0)
+      .slice(0, 12);
+    const baseMs = Date.now();
+    const persisted: ThreadTask[] = [];
+    const transaction = this.database.transaction(() => {
+      this.database.query("DELETE FROM thread_tasks WHERE thread_id = ?").run(threadId);
+      const insertStatement = this.database.query(
+        `INSERT INTO thread_tasks (id, thread_id, title, status, verify_command, last_evidence, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?)`,
+      );
+      cleaned.forEach((item, index) => {
+        const id = `task-${randomUUID()}`;
+        const timestamp = new Date(baseMs + index).toISOString();
+        const storedEvidence =
+          item.status === "passed" && !item.evidence ? "Completed" : item.evidence;
+        insertStatement.run(id, threadId, item.title, item.status, storedEvidence, timestamp, timestamp);
+        persisted.push({
+          id,
+          threadId,
+          title: item.title,
+          status: item.status,
+          verifyCommand: null,
+          lastEvidence: storedEvidence,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        });
+      });
+    });
+    transaction();
+    return persisted;
+  }
+
   createTurnCheckpoint(input: {
     threadId: string;
     branchId: string;

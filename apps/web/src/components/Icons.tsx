@@ -479,6 +479,14 @@ export const ServerIcon = (props: IconProps) => (
   </Svg>
 );
 
+export const UnifiedDiffIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path d="M7 9.5h10" />
+    <path d="M7 14.5h7" />
+  </Svg>
+);
+
 export const SplitColumnsIcon = (props: IconProps) => (
   <Svg class={props.class}>
     <rect x="3" y="4" width="18" height="16" rx="2.5" />
