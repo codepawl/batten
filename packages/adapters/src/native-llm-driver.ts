@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   buildAllowTaskKey,
+  buildAlwaysAllowKeys,
   buildImmutableTier0Prompt,
   executeWebFetch,
   executeWebSearch,
@@ -1371,6 +1372,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     {
       resolve: (decision: ApprovalDecision) => void;
       taskKey: string;
+      alwaysAllowKeys: string[];
       threadId: string;
       branchId: string;
     }
@@ -1443,22 +1445,22 @@ export class NativeLlmInstance implements RuntimeInstance {
       reason,
       requestedAt: new Date().toISOString(),
     };
-    const taskKey = buildAllowTaskKey(
-      {
-        threadId: input.threadId,
-        branchId: input.branchId,
-        toolName,
-        command,
-        targetPaths,
-        workingDirectory: input.workingDirectory,
-      },
-      rule,
-    );
+    const approvalInput = {
+      threadId: input.threadId,
+      branchId: input.branchId,
+      toolName,
+      command,
+      targetPaths,
+      workingDirectory: input.workingDirectory,
+    };
+    const taskKey = buildAllowTaskKey(approvalInput, rule);
+    const alwaysAllowKeys = buildAlwaysAllowKeys(approvalInput, rule);
 
     const decisionPromise = new Promise<ApprovalDecision>((resolveDecision) => {
       this.pendingApprovals.set(approvalId, {
         resolve: resolveDecision,
         taskKey,
+        alwaysAllowKeys,
         threadId: input.threadId,
         branchId: input.branchId,
       });
@@ -2631,7 +2633,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     }
     this.pendingApprovals.delete(decision.approvalId);
     if (decision.action === "always_allow" && this.approvalEngine) {
-      this.approvalEngine.allowAlwaysRule(waiter.taskKey);
+      this.approvalEngine.allowAlwaysRules(waiter.alwaysAllowKeys);
     } else if (decision.action === "allow_task" && this.approvalEngine) {
       this.approvalEngine.allowTaskRule(waiter.threadId, waiter.branchId, waiter.taskKey);
     }

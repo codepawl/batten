@@ -58,7 +58,7 @@ export function SelectControl(props: {
     const base =
       variant() === "field"
         ? "batten-select h-9 w-full rounded-control pl-3 pr-8 text-[12.5px] font-normal cursor-pointer flex items-center justify-between gap-2 text-left"
-        : "batten-select h-8 rounded-pill pl-3 pr-8 text-[12.5px] font-medium whitespace-nowrap cursor-pointer flex items-center gap-2 text-left";
+        : "batten-select h-8 w-full rounded-pill pl-3 pr-8 text-[12.5px] font-medium whitespace-nowrap cursor-pointer flex items-center gap-2 text-left";
     return base;
   };
 
@@ -134,7 +134,10 @@ export function SelectControl(props: {
     activeButton?.scrollIntoView({ block: "nearest" });
   };
 
+  let ignoreOptionPointerHover = false;
+
   const openMenu = () => {
+    ignoreOptionPointerHover = false;
     setHighlightedIndex(selectedIndex());
     updateMenuPosition();
     setOpen(true);
@@ -203,24 +206,28 @@ export function SelectControl(props: {
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      ignoreOptionPointerHover = true;
       setHighlightedIndex((previous) => (previous + 1) % count);
       queueMicrotask(scrollHighlightedIntoView);
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
+      ignoreOptionPointerHover = true;
       setHighlightedIndex((previous) => (previous - 1 + count) % count);
       queueMicrotask(scrollHighlightedIntoView);
       return;
     }
     if (event.key === "Home") {
       event.preventDefault();
+      ignoreOptionPointerHover = true;
       setHighlightedIndex(0);
       queueMicrotask(scrollHighlightedIntoView);
       return;
     }
     if (event.key === "End") {
       event.preventDefault();
+      ignoreOptionPointerHover = true;
       setHighlightedIndex(count - 1);
       queueMicrotask(scrollHighlightedIntoView);
       return;
@@ -286,6 +293,9 @@ export function SelectControl(props: {
             aria-label={props.ariaLabel}
             style={menuStyle()}
             onKeyDown={handleKeyDown}
+            onPointerMove={() => {
+              ignoreOptionPointerHover = false;
+            }}
             class="rounded-card border border-glass-border bg-surface/97 backdrop-blur-[16px] shadow-glass p-1 flex flex-col gap-0.5 text-fg"
           >
             <For each={props.options}>
@@ -298,9 +308,13 @@ export function SelectControl(props: {
                     role="option"
                     aria-selected={isSelected()}
                     data-select-option-index={index()}
-                    onMouseEnter={() => setHighlightedIndex(index())}
+                    onMouseEnter={() => {
+                      if (!ignoreOptionPointerHover) {
+                        setHighlightedIndex(index());
+                      }
+                    }}
                     onClick={() => chooseOption(option)}
-                    class={`w-full px-2 py-1 min-h-[26px] rounded-control text-[12px] leading-[1.25] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                    class={`w-full px-2 py-1 min-h-[26px] rounded-control text-[12px] leading-[1.25] text-left flex items-center justify-between gap-2.5 cursor-pointer ${
                       isSelected()
                         ? "bg-surface-hover font-medium text-fg"
                         : isHighlighted()

@@ -3124,10 +3124,30 @@ function createBattenStore() {
       return;
     }
 
-    if (eventType === "user_question_requested" && eventThreadId === state.activeThreadId && event["request"]) {
+    if (eventType === "user_question_requested" && event["request"]) {
       const request = event["request"] as PendingNativeQuestion;
-      if ((request.branchId || "main") === (state.activeBranchId || "main")) {
+      if (
+        eventThreadId === state.activeThreadId &&
+        (request.branchId || "main") === (state.activeBranchId || "main")
+      ) {
         setState("pendingNativeQuestion", request);
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        const primaryQuestion = normalizePendingNativeQuestion(request)[0];
+        const optionActions = (primaryQuestion?.options ?? [])
+          .slice(0, 3)
+          .map((option, index) => ({ id: `option:${index}`, text: option.label }));
+        void dispatchSystemNotification({
+          id: `question-${request.questionId}`,
+          title: "Input needed",
+          body: (primaryQuestion?.question || "Agent asked a question").slice(0, 140),
+          kind: "question",
+          threadId: request.threadId,
+          questionId: request.questionId,
+          actions: optionActions,
+          hasReply: true,
+          replyPlaceholder: "Type a custom answer...",
+        });
       }
       return;
     }
@@ -3215,14 +3235,23 @@ function createBattenStore() {
           }
         }),
       );
-      if (
-        typeof document !== "undefined" &&
-        document.hidden &&
-        state.settings.notifications &&
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted"
-      ) {
-        new Notification("batten", { body: `Approval needed: ${request.toolName}` });
+      if (typeof document !== "undefined" && document.hidden) {
+        const summary = (request.command || request.toolName).replace(/\s+/g, " ").trim().slice(0, 140);
+        void dispatchSystemNotification({
+          id: `approval-${request.approvalId}`,
+          title: "Approval needed",
+          body: summary,
+          kind: "approval",
+          threadId: request.threadId,
+          approvalId: request.approvalId,
+          actions: [
+            { id: "allow_once", text: "Allow once" },
+            { id: "always_allow", text: "Always allow" },
+            { id: "deny_and_continue", text: "Deny" },
+          ],
+          hasReply: true,
+          replyPlaceholder: "Deny & reply with instructions...",
+        });
       }
       return;
     }
@@ -3433,16 +3462,18 @@ function createBattenStore() {
       if (state.settings.agentSound) {
         playAgentDoneSound(state.settings.agentSoundPreset, state.settings.agentSoundCustomDataUrl);
       }
-      if (
-        typeof document !== "undefined" &&
-        document.hidden &&
-        state.settings.notifications &&
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted"
-      ) {
+      if (typeof document !== "undefined" && document.hidden) {
         const threadTitle =
           state.threads.find((entry) => entry.id === eventThreadId)?.title ?? "Thread";
-        new Notification("batten", { body: `Finished: ${threadTitle}` });
+        void dispatchSystemNotification({
+          id: `done-${eventThreadId}-${Date.now()}`,
+          title: "Finished",
+          body: threadTitle,
+          kind: "turn_completed",
+          threadId: eventThreadId,
+          hasReply: true,
+          replyPlaceholder: "Send a follow-up...",
+        });
       }
       void (async () => {
         const nodeResponse = await fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined);
@@ -4461,9 +4492,126 @@ function createBattenStore() {
     showToast(`Zoom ${formatUiZoomPercent(clampUiZoom(nextZoom))}`);
   };
 
+  const dispatchSystemNotification = async (payload: {
+    id: string;
+    title: string;
+    body: string;
+    kind: "turn_completed" | "approval" | "question" | "test";
+    threadId?: string;
+    approvalId?: string;
+    questionId?: string;
+    actions?: Array<{ id: string; text: string }>;
+    hasReply?: boolean;
+    replyPlaceholder?: string;
+  }): Promise<boolean> => {
+    if (!state.settings.notifications && payload.kind !== "test") {
+      return false;
+    }
+    if (typeof window !== "undefined" && typeof window.battenDesktop?.showNotification === "function") {
+      return window.battenDesktop.showNotification(payload);
+    }
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      const notification = new Notification(payload.title || "batten", { body: payload.body });
+      notification.onclick = () => {
+        window.focus();
+        if (payload.threadId) {
+          void openThread(payload.threadId);
+        }
+        notification.close();
+      };
+      return true;
+    }
+    return false;
+  };
+
+  const sendTestDesktopNotification = async (): Promise<boolean> => {
+    return dispatchSystemNotification({
+      id: `test-${Date.now()}`,
+      title: "batten",
+      body: "Notifications are working. Click to focus app.",
+      kind: "test",
+      threadId: state.activeThreadId ?? undefined,
+      hasReply: false,
+    });
+  };
+
+  const handleDesktopNotificationResponse = async (response: {
+    id: string;
+    type: "click" | "action" | "reply";
+    kind: "turn_completed" | "approval" | "question" | "test";
+    threadId?: string;
+    approvalId?: string;
+    questionId?: string;
+    actionId?: string;
+    actionText?: string;
+    text?: string;
+  }): Promise<void> => {
+    if (response.type === "click") {
+      if (response.threadId) {
+        await openThread(response.threadId);
+      }
+      return;
+    }
+    if (response.type === "action") {
+      if (
+        response.kind === "approval" &&
+        response.approvalId &&
+        (response.actionId === "allow_once" ||
+          response.actionId === "always_allow" ||
+          response.actionId === "deny_and_continue")
+      ) {
+        await decideApproval(response.approvalId, response.actionId);
+        return;
+      }
+      if (
+        response.kind === "question" &&
+        response.questionId &&
+        response.threadId &&
+        response.actionText
+      ) {
+        if (state.pendingNativeQuestion?.questionId === response.questionId) {
+          setState("pendingNativeQuestion", null);
+        }
+        await answerNativeQuestion(response.threadId, response.questionId, response.actionText);
+      }
+      return;
+    }
+    if (response.type === "reply") {
+      const replyText = response.text?.trim() ?? "";
+      if (!replyText) {
+        return;
+      }
+      if (response.kind === "question" && response.questionId && response.threadId) {
+        if (state.pendingNativeQuestion?.questionId === response.questionId) {
+          setState("pendingNativeQuestion", null);
+        }
+        await answerNativeQuestion(response.threadId, response.questionId, replyText);
+        return;
+      }
+      if (response.kind === "approval" && response.approvalId) {
+        await decideApproval(response.approvalId, "deny_and_continue");
+        if (response.threadId) {
+          await openThread(response.threadId);
+          await submitPrompt(replyText);
+        }
+        return;
+      }
+      if (response.kind === "turn_completed" && response.threadId) {
+        await openThread(response.threadId);
+        await submitPrompt(replyText);
+      }
+    }
+  };
+
   const toggleNotifications = async (): Promise<void> => {
     const next = !state.settings.notifications;
-    if (next && typeof Notification !== "undefined" && Notification.permission === "default") {
+    const isDesktop = typeof window !== "undefined" && Boolean(window.battenDesktop?.isDesktop);
+    if (
+      next &&
+      !isDesktop &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    ) {
       try {
         await Notification.requestPermission();
       } catch {
@@ -5134,6 +5282,8 @@ function createBattenStore() {
     reorderThreadsInGroup,
     moveThreadToGroup,
     toggleNotifications,
+    sendTestDesktopNotification,
+    handleDesktopNotificationResponse,
     toggleMcpServer,
     updateKeybinding,
     resetAllKeybindings,

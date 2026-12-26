@@ -477,6 +477,7 @@ export function PromptComposer(props: {
   let lastSyncedDraft = "";
   let fetchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let activeFetchId = 0;
+  let ignoreMenuPointerHover = false;
   const editorHistory = new EditorHistory(100, 450);
 
   const [activeTrigger, setActiveTrigger] = createSignal<ActiveTrigger | null>(null);
@@ -796,6 +797,7 @@ export function PromptComposer(props: {
 
   createEffect(() => {
     const trigger = activeTrigger();
+    ignoreMenuPointerHover = false;
     if (!trigger || trigger.kind !== "@") {
       if (fetchDebounceTimer) {
         clearTimeout(fetchDebounceTimer);
@@ -1091,11 +1093,13 @@ export function PromptComposer(props: {
       if (itemCount > 0) {
         if (event.key === "ArrowDown") {
           event.preventDefault();
+          ignoreMenuPointerHover = true;
           setActiveIndex((previous) => (previous + 1) % itemCount);
           return;
         }
         if (event.key === "ArrowUp") {
           event.preventDefault();
+          ignoreMenuPointerHover = true;
           setActiveIndex((previous) => (previous - 1 + itemCount) % itemCount);
           return;
         }
@@ -1710,6 +1714,9 @@ export function PromptComposer(props: {
           ref={menuContainerRef}
           role="listbox"
           aria-label="Actions and skills"
+          onPointerMove={() => {
+            ignoreMenuPointerHover = false;
+          }}
           class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 max-h-[256px] sm:max-h-[min(400px,56dvh)] overflow-y-auto flex flex-col gap-0.5 ${popoverPlacementClass()}`}
         >
           <For each={slashItems()}>
@@ -1719,13 +1726,17 @@ export function PromptComposer(props: {
                 role="option"
                 aria-selected={index() === activeIndex()}
                 data-menu-index={index()}
-                onMouseEnter={() => setActiveIndex(index())}
+                onMouseEnter={() => {
+                  if (!ignoreMenuPointerHover) {
+                    setActiveIndex(index());
+                  }
+                }}
                 onMouseDown={(event) => {
                   event.preventDefault();
                   applySlashItem(item);
                 }}
-                class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center gap-2 text-left transition-colors ${
-                  index() === activeIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
+                class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center gap-2 text-left ${
+                  index() === activeIndex() ? "bg-surface-hover" : ""
                 }`}
               >
                 {renderSlashItemIcon(item)}
@@ -1751,6 +1762,9 @@ export function PromptComposer(props: {
           ref={menuContainerRef}
           role="listbox"
           aria-label="Mentions"
+          onPointerMove={() => {
+            ignoreMenuPointerHover = false;
+          }}
           class={`absolute left-0 right-0 z-40 rounded-card bg-surface/97 backdrop-blur-[16px] border border-glass-border ring-1 ring-glass-ring shadow-glass p-1 max-h-[256px] sm:max-h-[296px] overflow-y-auto flex flex-col gap-1 ${popoverPlacementClass()}`}
         >
           <Show when={workspaceLoading()}>
@@ -1771,13 +1785,17 @@ export function PromptComposer(props: {
                       role="option"
                       aria-selected={item.flatIndex === activeIndex()}
                       data-menu-index={item.flatIndex}
-                      onMouseEnter={() => setActiveIndex(item.flatIndex)}
+                      onMouseEnter={() => {
+                        if (!ignoreMenuPointerHover) {
+                          setActiveIndex(item.flatIndex);
+                        }
+                      }}
                       onMouseDown={(event) => {
                         event.preventDefault();
                         applyMentionItem(item);
                       }}
-                      class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center gap-2 text-left transition-colors ${
-                        item.flatIndex === activeIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
+                      class={`w-full px-2 py-1 min-h-[26px] rounded-control flex items-center gap-2 text-left ${
+                        item.flatIndex === activeIndex() ? "bg-surface-hover" : ""
                       }`}
                     >
                       <Show when={item.group === "Files & Folders" && item.kind === "folder"}>

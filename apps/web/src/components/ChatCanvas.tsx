@@ -294,7 +294,8 @@ export function ChatCanvas() {
   let previousThreadId: string | null | undefined;
   let previousTurnId: string | null = null;
   let previousUserMessageCount = 0;
-  let previousApprovalCount = 0;
+  let previousApprovalSignature = "";
+  let previousQuestionKey: string | null = null;
   const [expandedHandoffs, setExpandedHandoffs] = createSignal<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [expandedToolDetails, setExpandedToolDetails] = createSignal<Record<string, boolean>>({});
@@ -564,7 +565,7 @@ export function ChatCanvas() {
   };
 
   onMount(() => {
-    if (typeof ResizeObserver === "undefined" || !contentWrapperRef) {
+    if (typeof ResizeObserver === "undefined") {
       return;
     }
     const resizeObserver = new ResizeObserver(() => {
@@ -578,7 +579,12 @@ export function ChatCanvas() {
         scheduleStickToBottom();
       }
     });
-    resizeObserver.observe(contentWrapperRef);
+    if (contentWrapperRef) {
+      resizeObserver.observe(contentWrapperRef);
+    }
+    if (scrollElementRef) {
+      resizeObserver.observe(scrollElementRef);
+    }
     onCleanup(() => {
       resizeObserver.disconnect();
     });
@@ -602,28 +608,44 @@ export function ChatCanvas() {
     }
   });
 
-  // Re-pin only on genuine navigation or new-turn signals, never on token deltas.
+  // Re-pin on navigation, new turns, or newly mounted inline approval/question panels.
   createEffect(() => {
     const activeThreadId = battenStore.state.activeThreadId;
     const streamingTurnId = battenStore.state.streamingTurn?.turnId ?? null;
     const currentUserCount = userMessageCount();
-    const currentApprovalCount = activeApprovals().length;
+    const currentApprovalSignature = activeApprovals()
+      .map((entry) => entry.approvalId)
+      .join(",");
+    const currentQuestionKey = activeQuestionPrompt()?.id ?? null;
 
     const threadChanged = activeThreadId !== previousThreadId;
     const newStreamingTurn =
       streamingTurnId !== null && streamingTurnId !== previousTurnId;
     const newUserMessage = !threadChanged && currentUserCount > previousUserMessageCount;
-    const newApproval = !threadChanged && currentApprovalCount > previousApprovalCount;
+    const newApproval =
+      !threadChanged &&
+      currentApprovalSignature.length > 0 &&
+      currentApprovalSignature !== previousApprovalSignature;
+    const newQuestion =
+      !threadChanged &&
+      currentQuestionKey !== null &&
+      currentQuestionKey !== previousQuestionKey;
 
     previousThreadId = activeThreadId;
     previousTurnId = streamingTurnId;
     previousUserMessageCount = currentUserCount;
-    previousApprovalCount = currentApprovalCount;
+    previousApprovalSignature = currentApprovalSignature;
+    previousQuestionKey = currentQuestionKey;
 
-    if (threadChanged || newStreamingTurn || newUserMessage || newApproval) {
+    if (threadChanged || newStreamingTurn || newUserMessage || newApproval || newQuestion) {
       autoScroll.pinToBottom();
       setShowJumpToBottom(false);
       scheduleStickToBottom();
+      if (newApproval || newQuestion) {
+        queueMicrotask(() => {
+          scheduleStickToBottom();
+        });
+      }
     }
   });
 
@@ -2624,69 +2646,65 @@ export function ChatCanvas() {
                                           }
                                         }}
                                         data-revealed={isExpanded() ? "true" : "false"}
-                                        class={`batten-reveal-host py-0.5 px-1 -mx-1 rounded-control flex items-center justify-between gap-4 text-[12px] text-left min-w-0 w-full transition-colors ${
+                                        class={`batten-reveal-host py-0.5 px-1 -mx-1 rounded-control flex items-center gap-2 text-[12px] text-left w-fit max-w-full min-w-0 transition-colors ${
                                           hasDetail()
                                             ? "hover:bg-surface-hover/60 cursor-pointer"
                                             : "cursor-default"
                                         }`}
                                       >
-                                        <div class="flex items-center gap-2 min-w-0 flex-1">
-                                          <span
-                                            class={
-                                              isRunning() && !isWaitingApproval()
-                                                ? "batten-breath inline-flex shrink-0"
-                                                : "inline-flex shrink-0"
-                                            }
-                                          >
-                                            <Show when={category() === "file_edit" || category() === "file_read"}>
-                                              <FileTypeIcon
-                                                path={targetText()}
-                                                class="w-3.5 h-3.5 shrink-0"
-                                              />
-                                            </Show>
-                                            <Show when={category() === "command"}>
-                                              <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
-                                            </Show>
-                                            <Show when={category() === "web_search"}>
-                                              <GlobeIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
-                                            </Show>
-                                            <Show when={category() === "other" || category() === "mcp"}>
-                                              <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
-                                            </Show>
-                                          </span>
-                                          <span class="inline-flex items-baseline gap-1.5 min-w-0 flex-1 leading-snug">
-                                            <span class={`text-[12px] leading-snug shrink-0 ${verbClass()}`}>
-                                              {verb()}
-                                            </span>
-                                            <span
-                                              class={`font-mono text-[11.5px] leading-snug batten-truncate-baseline min-w-0 ${
-                                                isError() ? "text-bad/90" : "text-fg/85"
-                                              }`}
-                                              title={targetText()}
-                                            >
-                                              {targetText()}
-                                            </span>
-                                          </span>
-                                        </div>
-                                        <div class="flex items-center gap-1.5 shrink-0 pl-2">
-                                          <Show when={!isRunning()}>
-                                            <span
-                                              class={`font-mono text-[11px] shrink-0 ${
-                                                tool.status === "ok" ? "text-ok" : "text-bad"
-                                              }`}
-                                            >
-                                              {rightStatusLabel()}
-                                            </span>
+                                        <span
+                                          class={
+                                            isRunning() && !isWaitingApproval()
+                                              ? "batten-breath inline-flex shrink-0"
+                                              : "inline-flex shrink-0"
+                                          }
+                                        >
+                                          <Show when={category() === "file_edit" || category() === "file_read"}>
+                                            <FileTypeIcon
+                                              path={targetText()}
+                                              class="w-3.5 h-3.5 shrink-0"
+                                            />
                                           </Show>
-                                          <Show when={hasDetail()}>
-                                            <Show
-                                              when={isExpanded()}
-                                              fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />}
-                                            >
+                                          <Show when={category() === "command"}>
+                                            <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
+                                          </Show>
+                                          <Show when={category() === "web_search"}>
+                                            <GlobeIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
+                                          </Show>
+                                          <Show when={category() === "other" || category() === "mcp"}>
+                                            <TerminalIcon class={`w-3.5 h-3.5 shrink-0 ${iconColorClass()}`} />
+                                          </Show>
+                                        </span>
+                                        <Show when={!isRunning()}>
+                                          <span
+                                            class={`font-mono text-[11px] shrink-0 ${
+                                              tool.status === "ok" ? "text-ok" : "text-bad"
+                                            }`}
+                                          >
+                                            {rightStatusLabel()}
+                                          </span>
+                                        </Show>
+                                        <span class="inline-flex items-baseline gap-1.5 min-w-0 flex-1 leading-snug">
+                                          <span class={`text-[12px] leading-snug shrink-0 ${verbClass()}`}>
+                                            {verb()}
+                                          </span>
+                                          <span
+                                            class={`font-mono text-[11.5px] leading-snug batten-truncate-baseline min-w-0 ${
+                                              isError() ? "text-bad/90" : "text-fg/85"
+                                            }`}
+                                            title={targetText()}
+                                          >
+                                            {targetText()}
+                                          </span>
+                                        </span>
+                                        <Show when={hasDetail()}>
+                                          <Show
+                                            when={isExpanded()}
+                                            fallback={<ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />}
+                                          >
                                               <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
                                             </Show>
                                           </Show>
-                                        </div>
                                       </button>
                                       <Show when={errorPreviewLine()}>
                                         <div
@@ -2771,24 +2789,76 @@ export function ChatCanvas() {
                     </button>
                     <button
                       type="button"
+                      title="Always allow matching command prefixes"
                       onClick={() => void battenStore.decideApproval(approval.approvalId, "always_allow")}
-                      class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
+                      class="rounded-pill bg-surface border border-line hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                     >
                       Always allow
                     </button>
                     <button
                       type="button"
                       onClick={() => void battenStore.decideApproval(approval.approvalId, "deny_and_continue")}
-                      class="rounded-pill bg-surface hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
+                      class="rounded-pill bg-surface border border-line hover:bg-surface-hover text-fg px-3.5 py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                     >
                       Deny
                     </button>
                   </>
                 }
               >
-                <div class="font-mono text-[12.5px] leading-relaxed text-fg/90 whitespace-pre-wrap break-words">
-                  {approval.command || approval.reason}
-                </div>
+                <Show
+                  when={approval.command}
+                  fallback={
+                    <div class="rounded-control border border-line bg-surface px-3 py-2 text-[12.5px] leading-relaxed text-fg/90 whitespace-pre-wrap break-words">
+                      {approval.reason}
+                    </div>
+                  }
+                >
+                  {(commandText) => (
+                    <div class="flex flex-col gap-2">
+                      <div class="rounded-control border border-line bg-code-bg overflow-hidden">
+                        <div class="px-2.5 py-1.5 bg-surface-2/60 flex items-center justify-between gap-2 text-[11px] text-muted">
+                          <span class="inline-flex items-center gap-1.5 min-w-0">
+                            <TerminalIcon class="w-3 h-3 shrink-0 text-info" />
+                            <span class="font-medium text-fg/85">Command</span>
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Copy command"
+                            title="Copy command"
+                            onClick={() => copyText(commandText())}
+                            class="w-5 h-5 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors shrink-0"
+                          >
+                            <CopyIcon class="w-3 h-3" />
+                          </button>
+                        </div>
+                        <pre class="m-0 px-3 py-2 font-mono text-[12px] leading-[1.55] overflow-x-auto max-h-[220px] overflow-y-auto whitespace-pre-wrap break-words text-fg/90">
+                          <For each={commandText().split(/\r?\n/)}>
+                            {(line, lineIndex) => {
+                              const tokens = tokenizeShellLine(line);
+                              return (
+                                <>
+                                  <Show when={lineIndex() > 0}>{"\n"}</Show>
+                                  <For each={tokens}>
+                                    {(token) => (
+                                      <span class={`batten-shell-tone-${token.tone}`}>
+                                        {token.text}
+                                      </span>
+                                    )}
+                                  </For>
+                                </>
+                              );
+                            }}
+                          </For>
+                        </pre>
+                      </div>
+                      <Show when={approval.reason && approval.reason.trim() !== commandText().trim()}>
+                        <p class="m-0 text-[12px] text-muted leading-snug">
+                          {approval.reason}
+                        </p>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
               </InlineNoticeBlock>
             )}
           </For>

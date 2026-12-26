@@ -945,7 +945,7 @@ dialog::backdrop {
 .batten-effort-fill {
   background: var(--batten-cosmos-bg);
   box-shadow: inset 0 0 0 1px var(--batten-cosmos-rim);
-  transition: width 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 210ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .batten-effort-fill[data-effort-energy="high"] {
@@ -970,6 +970,8 @@ dialog::backdrop {
   height: 100%;
   shape-rendering: crispEdges;
   pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, black 12px, black calc(100% - 10px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, black 12px, black calc(100% - 10px), transparent 100%);
 }
 
 .batten-dither-px--fg {
@@ -980,53 +982,39 @@ dialog::backdrop {
   fill: var(--batten-dither-warm);
 }
 
-@keyframes batten-cosmos-drift {
-  0% {
-    transform: translate3d(calc(var(--layer-dx, 4px) * -1), 0, 0);
+@keyframes batten-cosmos-stream {
+  from {
+    transform: translate3d(0, 0, 0);
   }
-  100% {
-    transform: translate3d(var(--layer-dx, 4px), 0, 0);
+  to {
+    transform: translate3d(-304px, 0, 0);
   }
 }
 
-.batten-cosmos-layer {
+.batten-cosmos-stream {
   will-change: transform;
-  animation: batten-cosmos-drift var(--layer-dur, 18s) ease-in-out infinite alternate;
 }
 
-.batten-cosmos-layer--0 {
-  --layer-dx: 3.5px;
-  --layer-dur: 20s;
+.batten-cosmos-stream--fast {
+  animation: batten-cosmos-stream 1.9s linear infinite;
 }
 
-.batten-cosmos-layer--1 {
-  --layer-dx: 6.5px;
-  --layer-dur: 15s;
+.batten-cosmos-stream--deep {
+  animation: batten-cosmos-stream 3.7s linear infinite;
 }
 
-.batten-cosmos-layer--2 {
-  --layer-dx: 9.5px;
-  --layer-dur: 11.5s;
-}
-
-@keyframes batten-planet-orbit {
-  0%, 100% {
-    transform: translate3d(calc(var(--p-dx, 2px) * -1), calc(var(--p-dy, 1px) * -0.5), 0);
+@keyframes batten-orbit-ccw {
+  from {
+    transform: rotate(0deg) translate3d(var(--o-r, 6.5px), 0, 0) rotate(0deg);
   }
-  25% {
-    transform: translate3d(0, var(--p-dy, 1px), 0);
-  }
-  50% {
-    transform: translate3d(var(--p-dx, 2px), calc(var(--p-dy, 1px) * 0.4), 0);
-  }
-  75% {
-    transform: translate3d(0, calc(var(--p-dy, 1px) * -1), 0);
+  to {
+    transform: rotate(-360deg) translate3d(var(--o-r, 6.5px), 0, 0) rotate(360deg);
   }
 }
 
-.batten-cosmos-planet {
+.batten-cosmos-orbiter {
   will-change: transform;
-  animation: batten-planet-orbit var(--p-dur, 10s) ease-in-out var(--p-delay, 0s) infinite;
+  animation: batten-orbit-ccw var(--o-dur, 1.667s) linear var(--o-delay, 0s) infinite;
 }
 
 @keyframes batten-dither-twinkle {
@@ -1054,8 +1042,8 @@ dialog::backdrop {
   .batten-skeleton-bar::after,
   .batten-fade-in,
   .batten-token-reveal,
-  .batten-cosmos-layer,
-  .batten-cosmos-planet,
+  .batten-cosmos-stream,
+  .batten-cosmos-orbiter,
   .batten-dither-star,
   .batten-sail-wave path,
   .batten-breath,

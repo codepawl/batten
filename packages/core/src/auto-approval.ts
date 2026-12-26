@@ -795,6 +795,37 @@ export function normalizeAlwaysAllowRuleKey(rawKey: string): string {
   return `cmd:${trimmed.toLowerCase()}`;
 }
 
+export function buildAlwaysAllowKeys(input: AutoApprovalInput, rule: string | null): string[] {
+  const fallbackKey = buildAllowTaskKey(input, rule);
+  if (rule !== null) {
+    return [fallbackKey];
+  }
+  const normalizedCommand = input.command?.trim().toLowerCase() ?? "";
+  if (normalizedCommand.length === 0) {
+    return [fallbackKey];
+  }
+  const segments = splitTopLevelShellSegments(stripBenignRedirections(normalizedCommand));
+  if (segments.length <= 1) {
+    return [fallbackKey];
+  }
+  const nonSafeSegments = segments.filter((segment) => !isSafeShellSegment(segment));
+  if (nonSafeSegments.length === 0) {
+    return [fallbackKey];
+  }
+  const uniquePrefixes = new Set<string>();
+  for (const segment of nonSafeSegments) {
+    const prefix = extractAllowCommandPrefix(segment);
+    if (!prefix) {
+      return [fallbackKey];
+    }
+    uniquePrefixes.add(prefix);
+  }
+  if (uniquePrefixes.size === 0 || uniquePrefixes.size > 6) {
+    return [fallbackKey];
+  }
+  return Array.from(uniquePrefixes).map((prefix) => `prefix:${prefix}`);
+}
+
 export function buildAllowTaskKey(input: AutoApprovalInput, rule: string | null): string {
   const normalizedCommand = input.command?.trim().toLowerCase() ?? "";
   const commandPrefix = normalizedCommand.length > 0 ? extractAllowCommandPrefix(normalizedCommand) : null;
@@ -977,6 +1008,12 @@ export class AutoApprovalEngine {
     }
     this.alwaysAllowedKeys.add(key);
     this.notifyAlwaysAllowChanged(key);
+  }
+
+  allowAlwaysRules(keys: readonly string[]): void {
+    for (const key of keys) {
+      this.allowAlwaysRule(key);
+    }
   }
 
   addAlwaysAllowRule(rawKey: string): string {

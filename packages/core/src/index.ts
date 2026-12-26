@@ -4,6 +4,7 @@ export {
   analyzeShellCommand,
   AutoApprovalEngine,
   buildAllowTaskKey,
+  buildAlwaysAllowKeys,
   extractAllowCommandPrefix,
   formatAlwaysAllowRuleLabel,
   GUARD_RULE_CATALOG,

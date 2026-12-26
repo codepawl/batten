@@ -1,57 +1,57 @@
 import { describe, expect, test } from "bun:test";
 import { buildDitherCosmos } from "./effort-dither";
 
-describe("effort-dither cosmos", () => {
-  test("produces deterministic cosmos geometry for the same seed", () => {
+describe("effort-dither flying cosmos", () => {
+  test("produces deterministic star stream and orbiter layouts for the same seed", () => {
     const first = buildDitherCosmos(2026);
     const second = buildDitherCosmos(2026);
     const other = buildDitherCosmos(999);
 
     expect(first).toEqual(second);
-    expect(first.stars).not.toEqual(other.stars);
+    expect(first.fastStars).not.toEqual(other.fastStars);
+    expect(first.deepStars).not.toEqual(other.deepStars);
     expect(first.width).toBe(304);
     expect(first.height).toBe(24);
   });
 
-  test("generates four distinct non-overlapping pixel planets inside bounds", () => {
+  test("generates balanced fast and deep stream stars within track bounds", () => {
     const cosmos = buildDitherCosmos(2026);
-    expect(cosmos.planets).toHaveLength(4);
+    expect(cosmos.fastStars).toHaveLength(26);
+    expect(cosmos.deepStars).toHaveLength(14);
 
-    for (let index = 0; index < cosmos.planets.length; index += 1) {
-      const planet = cosmos.planets[index];
-      expect(planet.pixels.length).toBeGreaterThanOrEqual(4);
-      expect(planet.cy).toBeGreaterThanOrEqual(8);
-      expect(planet.cy).toBeLessThanOrEqual(16);
+    for (const star of [...cosmos.fastStars, ...cosmos.deepStars]) {
+      expect(star.x).toBeGreaterThanOrEqual(4);
+      expect(star.x + star.size).toBeLessThanOrEqual(cosmos.width);
+      expect(star.y).toBeGreaterThanOrEqual(3);
+      expect(star.y + star.size).toBeLessThanOrEqual(cosmos.height);
+    }
 
-      for (const pixel of planet.pixels) {
-        expect(pixel.x).toBeGreaterThanOrEqual(0);
-        expect(pixel.x + pixel.size).toBeLessThanOrEqual(cosmos.width);
-        expect(pixel.y).toBeGreaterThanOrEqual(0);
-        expect(pixel.y + pixel.size).toBeLessThanOrEqual(cosmos.height);
-      }
+    expect(cosmos.fastStars.some((star) => star.tone === "warm")).toBe(true);
+    expect(cosmos.fastStars.some((star) => star.tone === "fg")).toBe(true);
+  });
 
-      if (index > 0) {
-        const previous = cosmos.planets[index - 1];
-        expect(planet.cx - previous.cx).toBeGreaterThanOrEqual(48);
+  test("keeps five golden-angle CCW orbiters strictly inside vertical track bounds", () => {
+    const cosmos = buildDitherCosmos(2026);
+    expect(cosmos.orbiters).toHaveLength(5);
+
+    const delays = new Set<number>();
+    for (const orbiter of cosmos.orbiters) {
+      expect(orbiter.orbitPeriodSec).toBe(1.667);
+      expect(orbiter.delaySec).toBeGreaterThanOrEqual(-1.667);
+      expect(orbiter.delaySec).toBeLessThanOrEqual(0);
+      delays.add(orbiter.delaySec);
+
+      for (const pixel of orbiter.pixels) {
+        const minY = orbiter.cy - orbiter.orbitRadius + pixel.y;
+        const maxY = orbiter.cy + orbiter.orbitRadius + pixel.y + pixel.size;
+        expect(minY).toBeGreaterThanOrEqual(0);
+        expect(maxY).toBeLessThanOrEqual(cosmos.height);
       }
     }
 
-    const ringed = cosmos.planets.find((planet) => planet.id === "ringed");
+    expect(delays.size).toBe(5);
+    const ringed = cosmos.orbiters.find((orbiter) => orbiter.id === "ringed");
     expect(ringed?.pixels.some((pixel) => pixel.tone === "warm")).toBe(true);
     expect(ringed?.pixels.some((pixel) => pixel.tone === "fg")).toBe(true);
-  });
-
-  test("ramps star density from left to right with fg and warm tones across parallax layers", () => {
-    const cosmos = buildDitherCosmos(2026);
-    const leftCount = cosmos.stars.filter((star) => star.x < 100).length;
-    const middleCount = cosmos.stars.filter((star) => star.x >= 100 && star.x < 196).length;
-    const rightCount = cosmos.stars.filter((star) => star.x >= 196).length;
-
-    expect(leftCount).toBeLessThan(middleCount);
-    expect(middleCount).toBeLessThan(rightCount);
-    expect(cosmos.stars.some((star) => star.tone === "fg")).toBe(true);
-    expect(cosmos.stars.some((star) => star.tone === "warm")).toBe(true);
-    expect(cosmos.stars.every((star) => star.x <= 180 ? star.tone === "fg" : true)).toBe(true);
-    expect(new Set(cosmos.stars.map((star) => star.layer))).toEqual(new Set([0, 1, 2]));
   });
 });

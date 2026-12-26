@@ -7,6 +7,7 @@ import {
   AlwaysAllowRuleValidationError,
   AutoApprovalEngine,
   buildAllowTaskKey,
+  buildAlwaysAllowKeys,
   normalizeAlwaysAllowRuleKey,
   type GuardEvaluator,
 } from "./auto-approval";
@@ -716,5 +717,62 @@ describe("AutoApprovalEngine", () => {
       mode: "ask",
     });
     expect(decision.outcome).toBe("allow");
+  });
+
+  test("extracts narrow prefixes for non-safe segments of compound commands", async () => {
+    const compound = 'Write-Output "=== .agents ==="; mytool --path foo | Select-Object Name';
+    const keys = buildAlwaysAllowKeys(
+      {
+        threadId: "t-compound",
+        branchId: "main",
+        toolName: "bash",
+        command: compound,
+        targetPaths: [],
+        workingDirectory: tmpdir(),
+      },
+      null,
+    );
+    expect(keys).toEqual(["prefix:mytool"]);
+
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({ action: "allow", rule: null, reason: null })),
+    });
+    engine.allowAlwaysRules(keys);
+
+    const repeatedDifferentPath = await engine.evaluate({
+      threadId: "t-compound-2",
+      branchId: "main",
+      toolName: "bash",
+      command: 'Write-Output "=== other ==="; mytool --path bar | Select-Object Name',
+      targetPaths: [],
+      workingDirectory: tmpdir(),
+      mode: "auto",
+    });
+    expect(repeatedDifferentPath.outcome).toBe("allow");
+
+    const chainedUnknown = await engine.evaluate({
+      threadId: "t-compound-2",
+      branchId: "main",
+      toolName: "bash",
+      command: "mytool --path bar; evil-cmd --flag",
+      targetPaths: [],
+      workingDirectory: tmpdir(),
+      mode: "auto",
+    });
+    expect(chainedUnknown.outcome).toBe("ask_user");
+
+    // Shell wrappers must fall back to exact command key rather than widening pwsh/bash.
+    const wrapperKeys = buildAlwaysAllowKeys(
+      {
+        threadId: "t-wrapper",
+        branchId: "main",
+        toolName: "bash",
+        command: 'Write-Output hi; pwsh -c "Get-Date"',
+        targetPaths: [],
+        workingDirectory: tmpdir(),
+      },
+      null,
+    );
+    expect(wrapperKeys).toEqual(['cmd:write-output hi; pwsh -c "get-date"']);
   });
 });

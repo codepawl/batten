@@ -32,7 +32,6 @@ import {
   AlwaysAllowRuleNotFoundError,
   AutoApprovalEngine,
   buildContextBridgePacket,
-  buildDeterministicCompactionCheckpoint,
   buildImmutableTier0Prompt,
   buildToolOverrideEnv,
   buildTurnReminder,
@@ -140,6 +139,7 @@ import {
   isAllowedOrigin,
   loadOrCreateDaemonToken,
 } from "./auth";
+import { runCompactionCheckpoint } from "./compaction-runner";
 import { PtySessionManager } from "./pty-manager";
 import { GuardClient } from "./guard-client";
 
@@ -5764,9 +5764,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   try {
                     const plan = planContextCompaction(currentNodes);
                     if (plan.shouldCompact) {
-                      const checkpoint = buildDeterministicCompactionCheckpoint(plan.olderNodes, {
+                      const readyProfiles = loadProviderSnapshot()
+                        .statuses.filter((status) => status.ready)
+                        .map((status) => status.profile);
+                      const checkpoint = await runCompactionCheckpoint({
+                        olderNodes: plan.olderNodes,
                         tokensBefore: plan.tokensBefore,
-                        modelUsed: currentSettings.compactionModel,
+                        compactionModel: currentSettings.compactionModel,
+                        readyProfiles,
+                        env: resolveEffectiveEnv(),
+                        fallbackProfileId: bodyResult.data.profileId,
                       });
                       const compactedNode = store.appendNode({
                         threadId,
@@ -6101,9 +6108,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!plan.shouldCompact) {
           return reply({ ok: true, compacted: false, reason: "Nothing to compact yet." });
         }
-        const checkpoint = buildDeterministicCompactionCheckpoint(plan.olderNodes, {
+        const readyProfiles = loadProviderSnapshot()
+          .statuses.filter((status) => status.ready)
+          .map((status) => status.profile);
+        const checkpoint = await runCompactionCheckpoint({
+          olderNodes: plan.olderNodes,
           tokensBefore: plan.tokensBefore,
-          modelUsed: currentSettings.compactionModel,
+          compactionModel: currentSettings.compactionModel,
+          readyProfiles,
+          env: resolveEffectiveEnv(),
+          fallbackProfileId: currentSettings.defaultProfileId,
         });
         const node = store.appendNode({
           threadId,

@@ -43,6 +43,32 @@ declare global {
       onAppNavigate?: (callback: (delta: -1 | 1) => void) => () => void;
       setZoomFactor?: (factor: number) => Promise<void>;
       setPreventSleep?: (enabled: boolean) => Promise<boolean>;
+      focusWindow?: () => Promise<void>;
+      showNotification?: (payload: {
+        id: string;
+        title: string;
+        body: string;
+        kind: "turn_completed" | "approval" | "question" | "test";
+        threadId?: string;
+        approvalId?: string;
+        questionId?: string;
+        actions?: Array<{ id: string; text: string }>;
+        hasReply?: boolean;
+        replyPlaceholder?: string;
+      }) => Promise<boolean>;
+      onNotificationResponse?: (
+        callback: (response: {
+          id: string;
+          type: "click" | "action" | "reply";
+          kind: "turn_completed" | "approval" | "question" | "test";
+          threadId?: string;
+          approvalId?: string;
+          questionId?: string;
+          actionId?: string;
+          actionText?: string;
+          text?: string;
+        }) => void,
+      ) => () => void;
     };
   }
 }
@@ -300,6 +326,9 @@ export function App() {
     const disposeAppNavigate = window.battenDesktop?.onAppNavigate?.((delta) => {
       triggerSideNavigation(delta);
     });
+    const disposeNotificationResponse = window.battenDesktop?.onNotificationResponse?.((response) => {
+      void battenStore.handleDesktopNotificationResponse(response);
+    });
 
     onCleanup(() => {
       window.removeEventListener("resize", handleWindowResize);
@@ -315,6 +344,7 @@ export function App() {
       themeObserver.disconnect();
       disposeMemoryRelease?.();
       disposeAppNavigate?.();
+      disposeNotificationResponse?.();
     });
   });
 

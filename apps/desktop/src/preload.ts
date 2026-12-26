@@ -10,6 +10,9 @@ const WINDOW_MAXIMIZED_CHANGED_CHANNEL = "batten:window-maximized-changed";
 const APP_NAVIGATE_CHANNEL = "batten:app-navigate";
 const SET_ZOOM_FACTOR_CHANNEL = "batten:set-zoom-factor";
 const SET_PREVENT_SLEEP_CHANNEL = "batten:set-prevent-sleep";
+const WINDOW_FOCUS_CHANNEL = "batten:window-focus";
+const SHOW_NOTIFICATION_CHANNEL = "batten:show-notification";
+const NOTIFICATION_RESPONSE_CHANNEL = "batten:notification-response";
 
 contextBridge.exposeInMainWorld("battenDesktop", {
   isDesktop: true,
@@ -61,5 +64,45 @@ contextBridge.exposeInMainWorld("battenDesktop", {
   },
   setPreventSleep(enabled: boolean): Promise<boolean> {
     return ipcRenderer.invoke(SET_PREVENT_SLEEP_CHANNEL, enabled) as Promise<boolean>;
+  },
+  focusWindow(): Promise<void> {
+    return ipcRenderer.invoke(WINDOW_FOCUS_CHANNEL) as Promise<void>;
+  },
+  showNotification(payload: {
+    id: string;
+    title: string;
+    body: string;
+    kind: "turn_completed" | "approval" | "question" | "test";
+    threadId?: string;
+    approvalId?: string;
+    questionId?: string;
+    actions?: Array<{ id: string; text: string }>;
+    hasReply?: boolean;
+    replyPlaceholder?: string;
+  }): Promise<boolean> {
+    return ipcRenderer.invoke(SHOW_NOTIFICATION_CHANNEL, payload) as Promise<boolean>;
+  },
+  onNotificationResponse(
+    callback: (response: {
+      id: string;
+      type: "click" | "action" | "reply";
+      kind: "turn_completed" | "approval" | "question" | "test";
+      threadId?: string;
+      approvalId?: string;
+      questionId?: string;
+      actionId?: string;
+      actionText?: string;
+      text?: string;
+    }) => void,
+  ): () => void {
+    const listener = (_event: unknown, payload: unknown): void => {
+      if (payload && typeof payload === "object") {
+        callback(payload as Parameters<typeof callback>[0]);
+      }
+    };
+    ipcRenderer.on(NOTIFICATION_RESPONSE_CHANNEL, listener);
+    return () => {
+      ipcRenderer.removeListener(NOTIFICATION_RESPONSE_CHANNEL, listener);
+    };
   },
 });

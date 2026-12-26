@@ -526,6 +526,9 @@ function groupQuotaBuckets(buckets: QuotaBucket[]): Array<{ label: string | null
 }
 
 function formatNotificationHint(): string {
+  if (typeof window !== "undefined" && window.battenDesktop?.isDesktop) {
+    return "Desktop notifications are ready.";
+  }
   if (typeof Notification === "undefined") {
     return "Browser notifications are unavailable in this environment.";
   }
@@ -1481,6 +1484,43 @@ export function SettingsView() {
     }
   };
 
+  const compactionModelOptions = createMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: "", label: "Fast deterministic (no LLM)" },
+    ];
+    const seen = new Set<string>([""]);
+    const statuses = battenStore.state.providers?.statuses ?? [];
+    for (const status of statuses) {
+      if (!status.ready || status.profile.driver !== "native-llm") {
+        continue;
+      }
+      const profile = status.profile;
+      const providerLabel = formatProviderDisplayName(profile);
+      const candidates = Array.from(
+        new Set([
+          ...(profile.defaultModel ? [profile.defaultModel] : []),
+          ...profile.models,
+        ]),
+      ).filter((model) => model.trim().length > 0);
+      for (const model of candidates) {
+        const value = `${profile.id}:${model}`;
+        if (seen.has(value)) {
+          continue;
+        }
+        seen.add(value);
+        options.push({
+          value,
+          label: `${formatModelDisplayName(model)} (${providerLabel})`,
+        });
+      }
+    }
+    const savedValue = (battenStore.state.settings.compactionModel ?? "").trim();
+    if (savedValue && !seen.has(savedValue)) {
+      options.push({ value: savedValue, label: `Saved: ${savedValue}` });
+    }
+    return options;
+  });
+
   const saveCompactionModel = async (rawValue: string, showToastEvenIfUnchanged = false) => {
     const trimmed = rawValue.trim();
     const current = battenStore.state.settings.compactionModel ?? "";
@@ -1814,12 +1854,24 @@ export function SettingsView() {
   });
 
   const sendTestNotification = () => {
+    if (typeof window !== "undefined" && typeof window.battenDesktop?.showNotification === "function") {
+      void battenStore.sendTestDesktopNotification().then((sent) => {
+        battenStore.showToast(
+          sent ? "Sent test notification" : "Desktop notifications are unavailable",
+        );
+      });
+      return;
+    }
     if (typeof Notification === "undefined") {
       battenStore.showToast("Browser notifications are unavailable");
       return;
     }
     if (Notification.permission === "granted") {
-      new Notification("batten", { body: "Notifications are working." });
+      const notification = new Notification("batten", { body: "Notifications are working." });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+      };
       battenStore.showToast("Sent test notification");
       return;
     }
@@ -1829,7 +1881,11 @@ export function SettingsView() {
     }
     void Notification.requestPermission().then((permission) => {
       if (permission === "granted") {
-        new Notification("batten", { body: "Notifications are working." });
+        const notification = new Notification("batten", { body: "Notifications are working." });
+        notification.onclick = () => {
+          window.focus();
+          notification.close();
+        };
         battenStore.showToast("Notifications enabled");
       } else {
         battenStore.showToast("Notification permission dismissed");
@@ -1962,9 +2018,9 @@ export function SettingsView() {
 
   return (
     <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0 min-h-0">
-      <div class="sticky top-0 z-20 bg-surface/95 backdrop-blur-sm">
+      <div class="sticky top-0 z-20 md:hidden bg-surface/95 backdrop-blur-sm">
         <div class="max-w-[720px] mx-auto px-4 sm:px-10 h-11 flex items-center justify-between gap-3">
-          <div class="md:hidden min-w-0">
+          <div class="min-w-0">
             <SelectControl
               ariaLabel="Settings section"
               align="start"
@@ -1977,9 +2033,6 @@ export function SettingsView() {
               }))}
             />
           </div>
-          <span class="hidden md:inline text-[12.5px] font-medium text-muted">
-            Settings
-          </span>
           <button
             type="button"
             aria-label="Close settings"
@@ -3412,29 +3465,23 @@ export function SettingsView() {
             <Show when={battenStore.state.settings.autoCompactEnabled}>
               <SettingsRow
                 title="Compaction model"
-                description="Optional model ID for summarizing older turns (leave blank for fast deterministic summary)."
+                description="Uses a ready API, custom, or local model to summarize older turns, or fast deterministic summary when unset."
               >
                 <div class="flex items-center gap-2">
                   <Show when={compactionModelSaved()}>
                     <span class="text-[11.5px] font-medium text-ok shrink-0">
-                      Saved compaction model
+                      Saved
                     </span>
                   </Show>
-                  <input
-                    type="text"
-                    aria-label="Compaction model"
+                  <SelectControl
+                    ariaLabel="Compaction model"
+                    align="end"
+                    class="w-[240px]"
                     value={battenStore.state.settings.compactionModel ?? ""}
-                    placeholder="Optional model ID"
-                    onBlur={(event) => {
-                      void saveCompactionModel(event.currentTarget.value);
+                    options={compactionModelOptions()}
+                    onChange={(value) => {
+                      void saveCompactionModel(value, true);
                     }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void saveCompactionModel(event.currentTarget.value, true);
-                      }
-                    }}
-                    class="h-8 w-[180px] rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle outline-none focus:border-fg/40"
                   />
                 </div>
               </SettingsRow>

@@ -421,11 +421,6 @@ export function ModelEffortPopover(props: {
   const maxEffortIndex = createMemo(() => Math.max(0, effortOptions().length - 1));
   const hasEffortSlider = createMemo(() => effortOptions().length >= 2);
   const ditherCosmos = buildDitherCosmos(2026);
-  const cosmosStarsByLayer = [
-    ditherCosmos.stars.filter((star) => star.layer === 0),
-    ditherCosmos.stars.filter((star) => star.layer === 1),
-    ditherCosmos.stars.filter((star) => star.layer === 2),
-  ] as const;
 
   const activeModelLabel = createMemo(() => {
     const model = battenStore.state.selectedModel;
@@ -624,26 +619,6 @@ export function ModelEffortPopover(props: {
     </>
   );
 
-  const isStreamingCurrentThread = () =>
-    Boolean(
-      battenStore.state.activeThreadId &&
-        battenStore.state.streamingTurn?.threadId === battenStore.state.activeThreadId,
-    );
-
-  const selectionDiffersFromRunningTurn = () => {
-    const running = battenStore.state.streamingTurn;
-    if (!running || running.threadId !== battenStore.state.activeThreadId) {
-      return false;
-    }
-    if (running.profileId !== battenStore.state.selectedProfileId) {
-      return true;
-    }
-    if (running.model !== battenStore.state.selectedModel) {
-      return true;
-    }
-    return Boolean(running.effort && running.effort !== battenStore.state.selectedEffort);
-  };
-
   const openUsagePanel = (returnTo: "main" | "models", focusProfileId = "all") => {
     setUsageReturnPanel(returnTo);
     setUsageFocusProfileId(focusProfileId);
@@ -791,52 +766,95 @@ export function ModelEffortPopover(props: {
                       preserveAspectRatio="xMinYMid slice"
                       aria-hidden="true"
                     >
-                      <For each={cosmosStarsByLayer}>
-                        {(layerStars, layerIndex) => (
-                          <g class={`batten-cosmos-layer batten-cosmos-layer--${layerIndex()}`}>
-                            <For each={layerStars}>
-                              {(star) => (
-                                <rect
-                                  class={`batten-dither-star batten-dither-px--${star.tone}`}
-                                  x={star.x}
-                                  y={star.y}
-                                  width={star.size}
-                                  height={star.size}
-                                  style={{
-                                    "--s-opacity": String(star.opacity),
-                                    "--s-dur": `${star.twinkleDurationSec}s`,
-                                    "--s-delay": `${star.twinkleDelaySec}s`,
-                                  }}
-                                />
-                              )}
-                            </For>
-                          </g>
-                        )}
-                      </For>
-                      <For each={ditherCosmos.planets}>
-                        {(planet) => (
-                          <g
-                            class="batten-cosmos-planet"
-                            data-planet={planet.id}
-                            style={{
-                              "--p-dur": `${planet.orbitSec}s`,
-                              "--p-delay": `${planet.delaySec}s`,
-                              "--p-dx": `${planet.driftXPx}px`,
-                              "--p-dy": `${planet.driftYPx}px`,
-                            }}
-                          >
-                            <For each={planet.pixels}>
-                              {(pixel) => (
-                                <rect
-                                  class={`batten-dither-px--${pixel.tone}`}
-                                  x={pixel.x}
-                                  y={pixel.y}
-                                  width={pixel.size}
-                                  height={pixel.size}
-                                  opacity={pixel.opacity}
-                                />
-                              )}
-                            </For>
+                      <g class="batten-cosmos-stream batten-cosmos-stream--deep">
+                        <For each={ditherCosmos.deepStars}>
+                          {(star) => (
+                            <>
+                              <rect
+                                class={`batten-dither-star batten-dither-px--${star.tone}`}
+                                x={star.x}
+                                y={star.y}
+                                width={star.size}
+                                height={star.size}
+                                style={{
+                                  "--s-opacity": String(star.opacity),
+                                  "--s-dur": `${star.twinkleDurationSec}s`,
+                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                }}
+                              />
+                              <rect
+                                class={`batten-dither-star batten-dither-px--${star.tone}`}
+                                x={star.x + ditherCosmos.width}
+                                y={star.y}
+                                width={star.size}
+                                height={star.size}
+                                style={{
+                                  "--s-opacity": String(star.opacity),
+                                  "--s-dur": `${star.twinkleDurationSec}s`,
+                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                }}
+                              />
+                            </>
+                          )}
+                        </For>
+                      </g>
+                      <g class="batten-cosmos-stream batten-cosmos-stream--fast">
+                        <For each={ditherCosmos.fastStars}>
+                          {(star) => (
+                            <>
+                              <rect
+                                class={`batten-dither-star batten-dither-px--${star.tone}`}
+                                x={star.x}
+                                y={star.y}
+                                width={star.size}
+                                height={star.size}
+                                style={{
+                                  "--s-opacity": String(star.opacity),
+                                  "--s-dur": `${star.twinkleDurationSec}s`,
+                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                }}
+                              />
+                              <rect
+                                class={`batten-dither-star batten-dither-px--${star.tone}`}
+                                x={star.x + ditherCosmos.width}
+                                y={star.y}
+                                width={star.size}
+                                height={star.size}
+                                style={{
+                                  "--s-opacity": String(star.opacity),
+                                  "--s-dur": `${star.twinkleDurationSec}s`,
+                                  "--s-delay": `${star.twinkleDelaySec}s`,
+                                }}
+                              />
+                            </>
+                          )}
+                        </For>
+                      </g>
+                      <For each={ditherCosmos.orbiters}>
+                        {(orbiter) => (
+                          <g transform={`translate(${orbiter.cx}, ${orbiter.cy})`}>
+                            <g
+                              class="batten-cosmos-orbiter"
+                              data-orbiter={orbiter.id}
+                              style={{
+                                "--o-r": `${orbiter.orbitRadius}px`,
+                                "--o-dur": `${orbiter.orbitPeriodSec}s`,
+                                "--o-delay": `${orbiter.delaySec}s`,
+                              }}
+                            >
+                              <For each={orbiter.pixels}>
+                                {(pixel) => (
+                                  <rect
+                                    class={`batten-dither-px--${pixel.tone}`}
+                                    x={pixel.x}
+                                    y={pixel.y}
+                                    width={pixel.size}
+                                    height={pixel.size}
+                                    opacity={pixel.opacity}
+                                  />
+                                )}
+                              </For>
+                            </g>
                           </g>
                         )}
                       </For>
@@ -863,7 +881,7 @@ export function ModelEffortPopover(props: {
                 <span
                   style={{ left: `calc(14px + (100% - 28px) * ${displayRatio()})` }}
                   class={`batten-effort-thumb absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-pill pointer-events-none${
-                    dragRatio() === null ? " transition-[left] duration-150 ease-out" : ""
+                    dragRatio() === null ? " transition-[left] duration-200 ease-out" : ""
                   }`}
                 />
                 <input
@@ -920,20 +938,6 @@ export function ModelEffortPopover(props: {
               <span>Usage</span>
             </button>
           </div>
-          <Show when={isStreamingCurrentThread()}>
-            <div class="flex items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-              <span class="text-muted">Applies to next turn</span>
-              <Show when={selectionDiffersFromRunningTurn()}>
-                <button
-                  type="button"
-                  onClick={() => void battenStore.restartActiveTurnWithSelection()}
-                  class="rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 py-0.5 text-[11px] font-medium text-fg transition-colors whitespace-nowrap"
-                >
-                  Stop &amp; restart
-                </button>
-              </Show>
-            </div>
-          </Show>
         </div>
       </Show>
 
@@ -1753,6 +1757,7 @@ const SETTINGS_SEARCH_ITEMS: Array<{
 export function CommandPalette() {
   let dialogRef: HTMLDialogElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
+  let ignorePalettePointerHover = false;
   const [query, setQuery] = createSignal("");
   const [searchHits, setSearchHits] = createSignal<SearchHit[]>([]);
   const [activeIndex, setActiveIndex] = createSignal(0);
@@ -1762,6 +1767,7 @@ export function CommandPalette() {
       return;
     }
     if (battenStore.state.cmdkOpen) {
+      ignorePalettePointerHover = false;
       setQuery("");
       setSearchHits([]);
       setActiveIndex(0);
@@ -2013,6 +2019,7 @@ export function CommandPalette() {
     const items = selectableItems();
     if (event.key === "ArrowDown" && items.length > 0) {
       event.preventDefault();
+      ignorePalettePointerHover = true;
       const next = (activeIndex() + 1) % items.length;
       setActiveIndex(next);
       dialogRef?.querySelector(`[data-cmdk-index="${next}"]`)?.scrollIntoView({ block: "nearest" });
@@ -2020,6 +2027,7 @@ export function CommandPalette() {
     }
     if (event.key === "ArrowUp" && items.length > 0) {
       event.preventDefault();
+      ignorePalettePointerHover = true;
       const next = (activeIndex() - 1 + items.length) % items.length;
       setActiveIndex(next);
       dialogRef?.querySelector(`[data-cmdk-index="${next}"]`)?.scrollIntoView({ block: "nearest" });
@@ -2073,7 +2081,12 @@ export function CommandPalette() {
         </button>
       </div>
 
-      <div class="p-2 flex flex-col gap-3 h-[420px] max-h-[calc(100dvh-140px)] overflow-y-auto">
+      <div
+        onPointerMove={() => {
+          ignorePalettePointerHover = false;
+        }}
+        class="p-2 flex flex-col gap-3 h-[420px] max-h-[calc(100dvh-140px)] overflow-y-auto"
+      >
         <Show when={query().trim().length > 0 && selectableItems().length === 0}>
           <div class="flex-1 flex items-center justify-center px-3 py-6 text-center text-[12.5px] text-subtle">
             No matching threads, projects, or commands
@@ -2091,7 +2104,7 @@ export function CommandPalette() {
                     type="button"
                     data-cmdk-index={itemIndex()}
                     onMouseEnter={() => {
-                      if (itemIndex() >= 0) {
+                      if (!ignorePalettePointerHover && itemIndex() >= 0) {
                         setActiveIndex(itemIndex());
                       }
                     }}
@@ -2099,7 +2112,7 @@ export function CommandPalette() {
                       closePalette();
                       void battenStore.openThread(thread.id);
                     }}
-                    class={`w-full px-2.5 py-2 rounded-control flex items-baseline justify-between gap-2 text-[13px] text-fg transition-colors ${
+                    class={`w-full px-2.5 py-2 rounded-control flex items-baseline justify-between gap-2 text-[13px] text-fg ${
                       thread.archived ? "opacity-65 " : ""
                     }${
                       activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-hover"
@@ -2128,7 +2141,7 @@ export function CommandPalette() {
                     type="button"
                     data-cmdk-index={itemIndex()}
                     onMouseEnter={() => {
-                      if (itemIndex() >= 0) {
+                      if (!ignorePalettePointerHover && itemIndex() >= 0) {
                         setActiveIndex(itemIndex());
                       }
                     }}
@@ -2136,7 +2149,7 @@ export function CommandPalette() {
                       closePalette();
                       void battenStore.openThread(hit.threadId, { branchId: hit.branchId });
                     }}
-                    class={`w-full px-2.5 py-1.5 rounded-control flex items-baseline justify-between gap-2 text-[12.5px] transition-colors ${
+                    class={`w-full px-2.5 py-1.5 rounded-control flex items-baseline justify-between gap-2 text-[12.5px] ${
                       activeIndex() === itemIndex()
                         ? "bg-surface-hover text-fg"
                         : "text-muted hover:bg-surface-hover hover:text-fg"
@@ -2164,7 +2177,7 @@ export function CommandPalette() {
                     type="button"
                     data-cmdk-index={itemIndex()}
                     onMouseEnter={() => {
-                      if (itemIndex() >= 0) {
+                      if (!ignorePalettePointerHover && itemIndex() >= 0) {
                         setActiveIndex(itemIndex());
                       }
                     }}
@@ -2172,7 +2185,7 @@ export function CommandPalette() {
                       closePalette();
                       battenStore.openNewThread(directory);
                     }}
-                    class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-[13px] text-fg transition-colors ${
+                    class={`w-full px-2.5 py-1.5 rounded-control flex items-center justify-between text-[13px] text-fg ${
                       activeIndex() === itemIndex() ? "bg-surface-hover" : "hover:bg-surface-2"
                     }`}
                   >
@@ -2205,7 +2218,7 @@ export function CommandPalette() {
                     disabled={command.disabled}
                     data-cmdk-index={itemIndex() >= 0 ? itemIndex() : undefined}
                     onMouseEnter={() => {
-                      if (itemIndex() >= 0) {
+                      if (!ignorePalettePointerHover && itemIndex() >= 0) {
                         setActiveIndex(itemIndex());
                       }
                     }}
@@ -2213,7 +2226,7 @@ export function CommandPalette() {
                       closePalette();
                       command.run();
                     }}
-                    class={`w-full px-2.5 py-1.5 rounded-control disabled:opacity-40 flex items-center justify-between text-[13px] text-fg transition-colors ${
+                    class={`w-full px-2.5 py-1.5 rounded-control disabled:opacity-40 flex items-center justify-between text-[13px] text-fg ${
                       itemIndex() >= 0 && activeIndex() === itemIndex()
                         ? "bg-surface-hover"
                         : "hover:bg-surface-2"

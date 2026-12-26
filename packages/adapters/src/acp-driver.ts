@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   buildAllowTaskKey,
+  buildAlwaysAllowKeys,
   formatBridgePrompt,
   type AutoApprovalEngine,
 } from "@batten/core";
@@ -856,21 +857,22 @@ export class AcpInstance implements RuntimeInstance {
     });
 
     if (decision.action === "always_allow" || decision.action === "allow_task") {
-      const ruleKey = buildAllowTaskKey(
-        {
-          threadId: turn.threadId,
-          branchId: turn.branchId,
-          toolName,
-          command,
-          targetPaths,
-          workingDirectory: turn.workingDirectory,
-        },
-        evaluation.rule,
-      );
+      const approvalInput = {
+        threadId: turn.threadId,
+        branchId: turn.branchId,
+        toolName,
+        command,
+        targetPaths,
+        workingDirectory: turn.workingDirectory,
+      };
       if (decision.action === "always_allow") {
-        this.approvalEngine.allowAlwaysRule(ruleKey);
+        this.approvalEngine.allowAlwaysRules(buildAlwaysAllowKeys(approvalInput, evaluation.rule));
       } else {
-        this.approvalEngine.allowTaskRule(turn.threadId, turn.branchId, ruleKey);
+        this.approvalEngine.allowTaskRule(
+          turn.threadId,
+          turn.branchId,
+          buildAllowTaskKey(approvalInput, evaluation.rule),
+        );
       }
       respondSelected(pickOptionId(options, "allow", "allow_always"));
       return;
