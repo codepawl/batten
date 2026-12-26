@@ -202,6 +202,8 @@ export {
   type VerifiedGoalResult,
 } from "./verified-goal";
 export {
+  buildJudgeSystemPrompt,
+  buildJudgeUserPrompt,
   CURATED_SAFETY_JUDGE_MODELS,
   findCuratedJudgeModel,
   LocalSafetyJudgeManager,

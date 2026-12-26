@@ -1,7 +1,10 @@
 import {
   formatModelDisplayName,
   formatProviderDisplayName,
+  isFastJudgeModelName,
   type AgentSoundPreset,
+  type AutoApprovalStrictness,
+  type AutoJudgeBackend,
   type DefaultShell,
   type ShortcutActionId,
   type WebSearchProvider,
@@ -10,6 +13,7 @@ import { createEffect, createMemo, createRoot, createSignal, For, type JSX, onCl
 import {
   ApiError,
   cancelSafetyJudgeDownload,
+  clearSafetyJudgeCache,
   createPairingCode,
   deleteMcpServer,
   deleteSafetyJudgeModel,
@@ -658,6 +662,9 @@ export function SettingsView() {
   const [permissionsLoading, setPermissionsLoading] = createSignal(false);
   const [judgeStatus, setJudgeStatus] = createSignal<JudgeStatusReport | null>(null);
   const [judgeTesting, setJudgeTesting] = createSignal(false);
+  const [judgeTestCommand, setJudgeTestCommand] = createSignal("bun run scripts/check.ts");
+  const [judgeClearingCache, setJudgeClearingCache] = createSignal(false);
+  const [showLocalJudgeModels, setShowLocalJudgeModels] = createSignal(false);
   const [webSearchStatus, setWebSearchStatus] = createSignal<WebSearchStatusResponse | null>(null);
   const [searxngDraft, setSearxngDraft] = createSignal("");
   const [savingSearxng, setSavingSearxng] = createSignal(false);
@@ -1367,7 +1374,8 @@ export function SettingsView() {
     setJudgeTesting(true);
     setJudgeTestResult(null);
     try {
-      const result = await testSafetyJudge("bun run typecheck");
+      const command = judgeTestCommand().trim() || "bun run scripts/check.ts";
+      const result = await testSafetyJudge(command);
       setJudgeTestResult(result);
     } catch (error) {
       setJudgeTestResult({
@@ -1377,6 +1385,29 @@ export function SettingsView() {
     } finally {
       setJudgeTesting(false);
     }
+  };
+
+  const handleClearJudgeCache = async () => {
+    setJudgeClearingCache(true);
+    try {
+      const response = await clearSafetyJudgeCache();
+      setJudgeStatus(response.status);
+      battenStore.showToast(
+        response.cleared > 0
+          ? `Cleared ${response.cleared} cached allow verdict${response.cleared === 1 ? "" : "s"}`
+          : "Judge verdict cache is already empty",
+      );
+    } catch (error) {
+      battenStore.showToast(error instanceof Error ? error.message : "Failed to clear cache");
+    } finally {
+      setJudgeClearingCache(false);
+    }
+  };
+
+  const updateJudgeSettingsAndRefresh = async (patch: Record<string, unknown>) => {
+    await battenStore.updateSettings(patch);
+    setJudgeTestResult(null);
+    await refreshJudgeStatus();
   };
 
   const handleCustomAudioUpload = (event: Event) => {
@@ -1483,6 +1514,73 @@ export function SettingsView() {
       battenStore.showToast("Could not copy diagnostics");
     }
   };
+
+  const judgeApiModelOptions = createMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: "", label: "Auto-pick fastest ready model" },
+    ];
+    const seen = new Set<string>([""]);
+    const statuses = battenStore.state.providers?.statuses ?? [];
+    for (const status of statuses) {
+      if (!status.ready || status.profile.driver !== "native-llm") {
+        continue;
+      }
+      const profile = status.profile;
+      const providerLabel = formatProviderDisplayName(profile);
+      const candidates = Array.from(
+        new Set([
+          ...(profile.defaultModel ? [profile.defaultModel] : []),
+          ...profile.models,
+        ]),
+      ).filter((model) => model.trim().length > 0);
+      for (const model of candidates) {
+        const value = `${profile.id}:${model}`;
+        if (seen.has(value)) {
+          continue;
+        }
+        seen.add(value);
+        const fastTag = isFastJudgeModelName(model) ? " [fast]" : "";
+        options.push({
+          value,
+          label: `${formatModelDisplayName(model)} (${providerLabel})${fastTag}`,
+        });
+      }
+    }
+    const savedValue = (battenStore.state.settings.autoJudgeApiModel ?? "").trim();
+    if (savedValue && !seen.has(savedValue)) {
+      options.push({ value: savedValue, label: `Saved: ${savedValue}` });
+    }
+    return options;
+  });
+
+  const resolvedJudgeSummary = createMemo(() => {
+    const status = judgeStatus();
+    if (!battenStore.state.settings.autoJudgeEnabled) {
+      return "Fast deterministic rules handle safe reads, edits, builds, tests, lint, and reversible git commands at zero cost.";
+    }
+    if (!status) {
+      return "Checking available judge models...";
+    }
+    if (status.resolvedBackend === "api" && status.resolvedModelLabel) {
+      const fallbackNote =
+        battenStore.state.settings.autoJudgeBackend === "auto" && status.localFallbackReady
+          ? " Local offline fallback ready."
+          : "";
+      return status.resolvedSource === "auto"
+        ? `Using ${status.resolvedModelLabel} (auto-selected fastest ready model).${fallbackNote}`
+        : `Using ${status.resolvedModelLabel}.${fallbackNote}`;
+    }
+    if (status.resolvedBackend === "local" && status.resolvedModelLabel) {
+      return `Using ${status.resolvedModelLabel} on your machine.`;
+    }
+    if (battenStore.state.settings.autoJudgeBackend === "local") {
+      return "Download and activate a local GGUF model below, or switch backend to Auto.";
+    }
+    if (battenStore.state.settings.autoJudgeBackend === "api" && battenStore.state.settings.autoJudgeApiModel) {
+      return "The selected API model is unavailable right now. Falling back to manual prompts.";
+    }
+    return "No ready API or local model found. Fast rules still run, and unfamiliar commands ask you.";
+  });
 
   const compactionModelOptions = createMemo(() => {
     const options: Array<{ value: string; label: string }> = [
@@ -4093,7 +4191,7 @@ export function SettingsView() {
           <div class="flex flex-col gap-1">
             <h1 class="text-[22px] font-medium tracking-tight text-fg">Permissions</h1>
             <p class="text-[13px] text-muted">
-              Set the default session mode, local auto-approval judge, guard rules, and saved approvals.
+              Set the default session mode, auto-approval judge, guard rules, and saved approvals.
             </p>
           </div>
           <Show
@@ -4130,36 +4228,197 @@ export function SettingsView() {
                 </SettingsSection>
 
                 <SettingsSection
-                  title="Local safety judge (Auto mode)"
-                  subtitle="Curated open-weight models run locally only for gray-zone commands. Hard-stop guards always run first."
+                  title="Auto-approval judge (Auto mode)"
+                  subtitle="Fast rules run first (<1ms). Only unfamiliar commands call the judge."
                   action={
-                    <Show when={judgeStatus()?.runtimeAvailable}>
-                      <span class="text-[12px] font-medium text-ok">llama.cpp ready</span>
+                    <Show when={judgeStatus()?.resolvedBackend === "api" || judgeStatus()?.runtimeAvailable}>
+                      <span class="text-[12px] font-medium text-ok shrink-0 whitespace-nowrap">
+                        {judgeStatus()?.resolvedBackend === "api"
+                          ? "API judge ready"
+                          : "llama.cpp ready"}
+                      </span>
                     </Show>
                   }
                 >
                   <SettingsRow
-                    title="Enable local safety judge"
+                    title="Approval strictness"
                     description={
-                      judgeStatus()?.runtimeAvailable
-                        ? "Classifies unfamiliar commands when Auto mode is active. Fails closed to Ask."
-                        : "Downloads the ~26 MB llama.cpp CPU runtime automatically with your first model."
+                      battenStore.state.settings.autoApprovalStrictness === "cautious"
+                        ? "Only strictly read-only, check, test, lint, and workspace edits auto-run."
+                        : battenStore.state.settings.autoApprovalStrictness === "autonomous"
+                          ? "Minimizes manual prompts. Judge allows reversible dev work (installs, scripts, formatters); guards still ask."
+                          : "Safe dev workflows auto-run (git -C, safe scripts, checks). Judge approves safe workspace commands."
                     }
+                  >
+                    <SelectControl
+                      ariaLabel="Approval strictness"
+                      value={battenStore.state.settings.autoApprovalStrictness}
+                      onChange={(value) =>
+                        void updateJudgeSettingsAndRefresh({
+                          autoApprovalStrictness: value as AutoApprovalStrictness,
+                        })
+                      }
+                      options={[
+                        { value: "cautious", label: "Cautious" },
+                        { value: "balanced", label: "Balanced" },
+                        { value: "autonomous", label: "Autonomous" },
+                      ]}
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Enable AI safety judge"
+                    description={resolvedJudgeSummary()}
                   >
                     <SwitchPill
                       checked={battenStore.state.settings.autoJudgeEnabled}
-                      label="Enable local safety judge"
+                      label="Enable AI safety judge"
                       onToggle={() =>
-                        void battenStore.updateSettings({
+                        void updateJudgeSettingsAndRefresh({
                           autoJudgeEnabled: !battenStore.state.settings.autoJudgeEnabled,
                         })
                       }
                     />
                   </SettingsRow>
+                  <Show when={battenStore.state.settings.autoJudgeEnabled}>
+                    <SettingsRow
+                      title="Judge backend"
+                      description={
+                        battenStore.state.settings.autoJudgeBackend === "auto"
+                          ? "Uses your fastest ready API/local model first, then falls back to downloaded local GGUF."
+                          : battenStore.state.settings.autoJudgeBackend === "api"
+                            ? "Always uses a configured provider model (fast, zero disk download, tiny token budget)."
+                            : "Runs offline GGUF models locally via llama.cpp with zero API cost."
+                      }
+                    >
+                      <SelectControl
+                        ariaLabel="Judge backend"
+                        value={battenStore.state.settings.autoJudgeBackend}
+                        onChange={(value) =>
+                          void updateJudgeSettingsAndRefresh({
+                            autoJudgeBackend: value as AutoJudgeBackend,
+                          })
+                        }
+                        options={[
+                          { value: "auto", label: "Auto (recommended)" },
+                          { value: "api", label: "Configured model" },
+                          { value: "local", label: "Local GGUF" },
+                        ]}
+                      />
+                    </SettingsRow>
+                    <Show
+                      when={
+                        battenStore.state.settings.autoJudgeBackend === "auto" ||
+                        battenStore.state.settings.autoJudgeBackend === "api"
+                      }
+                    >
+                      <SettingsRow
+                        title="Judge model"
+                        description="Auto-pick prefers small and fast models (flash, mini, haiku, nano, 0.6B to 8B) to keep cost and latency low."
+                      >
+                        <SelectControl
+                          ariaLabel="Judge model"
+                          align="end"
+                          class="max-w-[240px]"
+                          value={battenStore.state.settings.autoJudgeApiModel ?? ""}
+                          options={judgeApiModelOptions()}
+                          onChange={(value) =>
+                            void updateJudgeSettingsAndRefresh({
+                              autoJudgeApiModel: value.trim() || null,
+                            })
+                          }
+                        />
+                      </SettingsRow>
+                    </Show>
+                    <SettingsRow
+                      title="Cache allow verdicts"
+                      description={
+                        (judgeStatus()?.cacheSize ?? 0) > 0
+                          ? `Reuses safe verdicts for identical commands in this workspace (${judgeStatus()!.cacheSize} cached).`
+                          : "Reuses safe verdicts for identical commands to skip repeat model calls."
+                      }
+                    >
+                      <div class="flex items-center gap-2">
+                        <Show when={(judgeStatus()?.cacheSize ?? 0) > 0}>
+                          <button
+                            type="button"
+                            disabled={judgeClearingCache()}
+                            onClick={() => void handleClearJudgeCache()}
+                            class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 px-3 text-[12px] font-medium text-fg transition-colors"
+                          >
+                            {judgeClearingCache() ? "Clearing..." : "Clear"}
+                          </button>
+                        </Show>
+                        <SwitchPill
+                          checked={battenStore.state.settings.autoJudgeCacheEnabled}
+                          label="Cache allow verdicts"
+                          onToggle={() =>
+                            void updateJudgeSettingsAndRefresh({
+                              autoJudgeCacheEnabled: !battenStore.state.settings.autoJudgeCacheEnabled,
+                            })
+                          }
+                        />
+                      </div>
+                    </SettingsRow>
+                    <div class="flex flex-col gap-2 pt-1">
+                      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                        <input
+                          type="text"
+                          aria-label="Test judge command"
+                          value={judgeTestCommand()}
+                          placeholder="bun run scripts/check.ts"
+                          onInput={(event) => setJudgeTestCommand(event.currentTarget.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !judgeTesting()) {
+                              event.preventDefault();
+                              void handleTestJudge();
+                            }
+                          }}
+                          class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-3 text-[12.5px] font-mono text-fg placeholder:text-subtle focus:outline-none focus:border-accent"
+                        />
+                        <button
+                          type="button"
+                          disabled={judgeTesting() || judgeStatus()?.resolvedBackend === "none"}
+                          onClick={() => void handleTestJudge()}
+                          class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 px-3.5 text-[12.5px] font-medium text-fg transition-colors shrink-0"
+                        >
+                          {judgeTesting() ? "Testing..." : "Test judge"}
+                        </button>
+                      </div>
+                      <Show when={judgeTestResult()}>
+                        {(result) => (
+                          <span class={`text-[12px] ${result().ok ? "text-ok" : "text-bad"}`}>
+                            {result().ok
+                              ? `${result().verdict === "allow" ? "Allowed" : "Ask user"} in ${result().latencyMs ?? 0}ms${result().modelLabel ? ` via ${result().modelLabel}` : ""} (${result().reason ?? ""})`
+                              : (result().error ?? "Test failed")}
+                          </span>
+                        )}
+                      </Show>
+                    </div>
+                  </Show>
+                  <Show
+                    when={
+                      battenStore.state.settings.autoJudgeEnabled &&
+                      battenStore.state.settings.autoJudgeBackend === "auto"
+                    }
+                  >
+                    <div class="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowLocalJudgeModels((open) => !open)}
+                        class="min-h-8 px-2 -mx-2 rounded-control inline-flex items-center text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-hover transition-colors"
+                      >
+                        {showLocalJudgeModels()
+                          ? "Hide local offline GGUF models"
+                          : "Manage local offline GGUF models (llama.cpp)"}
+                      </button>
+                    </div>
+                  </Show>
                   <Show
                     when={
                       judgeStatus() &&
-                      (battenStore.state.settings.autoJudgeEnabled ||
+                      ((battenStore.state.settings.autoJudgeEnabled &&
+                        (battenStore.state.settings.autoJudgeBackend === "local" ||
+                          showLocalJudgeModels())) ||
                         judgeStatus()!.models.some(
                           (entry) =>
                             entry.state === "downloading" || entry.state === "downloading_runtime",
@@ -4171,6 +4430,12 @@ export function SettingsView() {
                           {(model) => {
                             const isSelected = () =>
                               battenStore.state.settings.autoJudgeModelId === model.id;
+                            const isActive = () =>
+                              isSelected() && judgeStatus()?.resolvedBackend === "local";
+                            const isStandbyFallback = () =>
+                              isSelected() &&
+                              judgeStatus()?.resolvedBackend === "api" &&
+                              battenStore.state.settings.autoJudgeBackend === "auto";
                             const isDownloading = () =>
                               model.state === "downloading" || model.state === "downloading_runtime";
                             const progressPercent = () => {
@@ -4193,6 +4458,11 @@ export function SettingsView() {
                                       <Show when={model.recommended}>
                                         <span class="text-[11.5px] font-medium text-ok shrink-0">
                                           Recommended
+                                        </span>
+                                      </Show>
+                                      <Show when={isStandbyFallback()}>
+                                        <span class="text-[11.5px] font-medium text-muted shrink-0">
+                                          Fallback
                                         </span>
                                       </Show>
                                     </div>
@@ -4223,20 +4493,21 @@ export function SettingsView() {
                                     <Show when={model.state === "downloaded"}>
                                       <button
                                         type="button"
-                                        disabled={isSelected()}
+                                        disabled={isActive()}
                                         onClick={() =>
-                                          void battenStore.updateSettings({
+                                          void updateJudgeSettingsAndRefresh({
                                             autoJudgeModelId: model.id,
                                             autoJudgeEnabled: true,
+                                            autoJudgeBackend: "local",
                                           })
                                         }
                                         class={`h-7 rounded-pill px-3 text-[12px] font-medium transition-colors ${
-                                          isSelected()
+                                          isActive()
                                             ? "bg-surface-2 text-ok"
                                             : "bg-action text-action-fg hover:opacity-90"
                                         }`}
                                       >
-                                        {isSelected() ? "Active" : "Use"}
+                                        {isActive() ? "Active" : "Use"}
                                       </button>
                                       <button
                                         type="button"
@@ -4268,38 +4539,6 @@ export function SettingsView() {
                             );
                           }}
                         </For>
-                        <Show
-                          when={
-                            battenStore.state.settings.autoJudgeModelId &&
-                            judgeStatus()!.models.some(
-                              (entry) =>
-                                entry.id === battenStore.state.settings.autoJudgeModelId &&
-                                entry.state === "downloaded",
-                            )
-                          }
-                        >
-                          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            <div class="text-[12px] text-muted">
-                              <Show when={judgeTestResult()}>
-                                {(result) => (
-                                  <span class={result().ok ? "text-ok" : "text-bad"}>
-                                    {result().ok
-                                      ? `${result().verdict === "allow" ? "Allowed" : "Ask user"} in ${result().latencyMs ?? 0}ms (${result().reason ?? ""})`
-                                      : (result().error ?? "Test failed")}
-                                  </span>
-                                )}
-                              </Show>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={judgeTesting()}
-                              onClick={() => void handleTestJudge()}
-                              class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover disabled:opacity-50 px-3.5 text-[12.5px] font-medium text-fg transition-colors"
-                            >
-                              {judgeTesting() ? "Testing..." : "Test judge"}
-                            </button>
-                          </div>
-                        </Show>
                       </div>
                   </Show>
                 </SettingsSection>

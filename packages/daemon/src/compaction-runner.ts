@@ -34,7 +34,7 @@ function extractGoalLine(summary: string): string | null {
   return candidate ? candidate.slice(0, 220) : null;
 }
 
-function extractOpenAiMessageText(payload: unknown): string {
+export function extractOpenAiMessageText(payload: unknown): string {
   if (!payload || typeof payload !== "object") {
     return "";
   }
@@ -64,7 +64,7 @@ function extractOpenAiMessageText(payload: unknown): string {
   return "";
 }
 
-function extractAnthropicMessageText(payload: unknown): string {
+export function extractAnthropicMessageText(payload: unknown): string {
   if (!payload || typeof payload !== "object") {
     return "";
   }

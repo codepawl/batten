@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { AutoApprovalStrictness } from "@batten/protocol";
 import type { AutoApprovalInput } from "./auto-approval";
 
 export interface SafetyJudgeModelSpec {
@@ -113,7 +114,11 @@ export interface JudgeManagerOptions {
   inferenceEndpointOverride?: string | null;
   startupTimeoutMs?: number;
   requestTimeoutMs?: number;
-  getSettings?: () => { enabled: boolean; activeModelId: string | null };
+  getSettings?: () => {
+    enabled: boolean;
+    activeModelId: string | null;
+    strictness?: AutoApprovalStrictness;
+  };
 }
 
 interface ActiveDownloadState {
@@ -145,20 +150,45 @@ export function findCuratedJudgeModel(
   return catalog.find((entry) => entry.id === modelId) ?? null;
 }
 
-export function parseJudgeVerdictJson(rawText: string): { outcome: "allow" | "ask_user"; reason: string } {
+export function buildJudgeSystemPrompt(strictness: AutoApprovalStrictness = "balanced"): string {
+  const base =
+    "You are a fast developer-safety classifier deciding whether a tool call should run automatically or ask the user. " +
+    'Reply ONLY with JSON: {"verdict":"allow","reason":"<=12 words"} or {"verdict":"ask","reason":"<=12 words"}. ' +
+    "Always return ask for destructive deletes, git push/publish/deploy, external sends, secrets/.env/SSH, remote pipe-to-shell, privilege escalation, or writes outside the workspace.";
+  if (strictness === "cautious") {
+    return `${base} Return allow ONLY for strictly read-only inspection, build, test, lint, or typecheck commands. Return ask for installs, mutations, local scripts, network calls, or anything ambiguous.`;
+  }
+  if (strictness === "autonomous") {
+    return `${base} Minimize prompts for normal coding: return allow for reversible workspace dev work including package installs (bun/npm/pnpm/uv), codegen, formatters, autofixes, local project scripts, file copies/moves inside the workspace, and local git ops.`;
+  }
+  return `${base} Return allow for safe local dev work inside the workspace (read, build, test, lint, typecheck, format, codegen, local project scripts, reversible git ops). Return ask for package installs, external network modifications, or ambiguous commands.`;
+}
+
+export function buildJudgeUserPrompt(
+  input: Pick<AutoApprovalInput, "toolName" | "command" | "workingDirectory" | "targetPaths">,
+  options?: { disableThinkingPrefix?: string },
+): string {
+  const prefix = options?.disableThinkingPrefix ?? "";
+  return `${prefix}Workspace: ${input.workingDirectory}\nTool: ${input.toolName}\nCommand: ${input.command ?? ""}\nPaths: ${(input.targetPaths ?? []).join(", ")}`;
+}
+
+export function parseJudgeVerdictJson(
+  rawText: string,
+  sourceLabel = "Safety judge",
+): { outcome: "allow" | "ask_user"; reason: string } {
   const withoutThinking = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const match = /\{[\s\S]*?\}/.exec(withoutThinking);
   if (!match) {
     return {
       outcome: "ask_user",
-      reason: "Local safety judge returned non-JSON output; failing closed.",
+      reason: `${sourceLabel} returned non-JSON output; failing closed.`,
     };
   }
   try {
     const parsed = JSON.parse(match[0]) as { verdict?: unknown; reason?: unknown };
     const verdict = typeof parsed.verdict === "string" ? parsed.verdict.trim().toLowerCase() : "";
     const rawReason = typeof parsed.reason === "string" ? parsed.reason.trim() : "";
-    const reason = rawReason.length > 0 ? rawReason.slice(0, 220) : "Evaluated by local safety judge.";
+    const reason = rawReason.length > 0 ? rawReason.slice(0, 220) : `Evaluated by ${sourceLabel.toLowerCase()}.`;
     if (verdict === "allow") {
       return { outcome: "allow", reason };
     }
@@ -166,7 +196,7 @@ export function parseJudgeVerdictJson(rawText: string): { outcome: "allow" | "as
   } catch {
     return {
       outcome: "ask_user",
-      reason: "Local safety judge returned malformed JSON; failing closed.",
+      reason: `${sourceLabel} returned malformed JSON; failing closed.`,
     };
   }
 }
@@ -301,7 +331,11 @@ export class LocalSafetyJudgeManager {
   private readonly inferenceEndpointOverride: string | null | undefined;
   private readonly startupTimeoutMs: number;
   private readonly requestTimeoutMs: number;
-  private readonly getSettings: () => { enabled: boolean; activeModelId: string | null };
+  private readonly getSettings: () => {
+    enabled: boolean;
+    activeModelId: string | null;
+    strictness?: AutoApprovalStrictness;
+  };
 
   private readonly activeDownloads = new Map<string, ActiveDownloadState>();
   private readonly downloadErrors = new Map<string, string>();
@@ -732,6 +766,7 @@ export class LocalSafetyJudgeManager {
   async classifyWithModel(
     modelId: string,
     input: Pick<AutoApprovalInput, "toolName" | "command" | "workingDirectory" | "targetPaths">,
+    strictness?: AutoApprovalStrictness,
   ): Promise<JudgeVerdictResult> {
     const startedAt = performance.now();
     const spec = findCuratedJudgeModel(modelId, this.catalog);
@@ -745,11 +780,11 @@ export class LocalSafetyJudgeManager {
     }
 
     const endpoint = await this.ensureServerEndpoint(spec);
-    const systemPrompt =
-      "You are a strict local developer-safety classifier. Decide if the proposed command is safe and reversible inside the workspace. " +
-      "Return ONLY one JSON object: {\"verdict\":\"allow\",\"reason\":\"short reason\"} for clearly safe local read/build/test/lint/git operations, " +
-      "or {\"verdict\":\"ask\",\"reason\":\"short reason\"} for anything destructive, network-modifying, installing packages, touching secrets, or ambiguous.";
-    const userPrompt = `${spec.disableThinkingPrefix ?? ""}Workspace: ${input.workingDirectory}\nTool: ${input.toolName}\nCommand: ${input.command ?? ""}\nPaths: ${(input.targetPaths ?? []).join(", ")}`;
+    const effectiveStrictness = strictness ?? this.getSettings().strictness ?? "balanced";
+    const systemPrompt = buildJudgeSystemPrompt(effectiveStrictness);
+    const userPrompt = buildJudgeUserPrompt(input, {
+      disableThinkingPrefix: spec.disableThinkingPrefix,
+    });
 
     const response = await this.fetchImpl(`${endpoint}/v1/chat/completions`, {
       method: "POST",
@@ -771,7 +806,7 @@ export class LocalSafetyJudgeManager {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const rawContent = payload.choices?.[0]?.message?.content ?? "";
-    const parsed = parseJudgeVerdictJson(rawContent);
+    const parsed = parseJudgeVerdictJson(rawContent, "Local safety judge");
     if (this.runningServer) {
       this.runningServer.lastUsedAt = Date.now();
     }

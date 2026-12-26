@@ -1313,4 +1313,79 @@ describe("NativeLlmDriver", () => {
     expect(calls).toBe(3);
     expect(formatHttpErrorDetail(524, cloudflareHtml)).not.toContain("<!DOCTYPE");
   });
+
+  test("retries transient pre-header network errors unless aborted", async () => {
+    const testProfile: RuntimeProfile = {
+      id: "openmath-net-test",
+      label: "Open Math Net Test",
+      driver: "native-llm",
+      apiFormat: "openai",
+      baseUrl: "http://127.0.0.1:9/v1",
+      envKeys: [],
+      defaultModel: "deepseek-test",
+      models: ["deepseek-test"],
+      supportedEfforts: [],
+      defaultMode: "auto",
+      enabled: true,
+      capabilities: {
+        streaming: true,
+        fork: true,
+        hooks: false,
+        mcpHttp: false,
+        images: false,
+        reasoningEffort: false,
+        resume: true,
+      },
+    };
+
+    let networkCalls = 0;
+    const recoveryTransport = new HttpSseNativeLlmTransport(
+      async () => {
+        networkCalls += 1;
+        if (networkCalls === 1) {
+          throw new TypeError("fetch failed");
+        }
+        return sseResponse([
+          'data: {"choices":[{"delta":{"content":"Back online"}}]}',
+          "",
+          "data: [DONE]",
+        ]);
+      },
+      { retryDelaysMs: [0, 0] },
+    );
+    const recovered = await recoveryTransport.complete({
+      profile: testProfile,
+      model: "deepseek-test",
+      messages: [{ role: "user", content: "Ping" }],
+      tools: [],
+      signal: new AbortController().signal,
+      onTextDelta: () => {},
+      onReasoningDelta: () => {},
+    });
+    expect(networkCalls).toBe(2);
+    expect(recovered.text).toBe("Back online");
+
+    let abortedCalls = 0;
+    const abortController = new AbortController();
+    abortController.abort(new Error("user stopped"));
+    const abortedTransport = new HttpSseNativeLlmTransport(
+      async () => {
+        abortedCalls += 1;
+        throw new DOMException("Aborted", "AbortError");
+      },
+      { retryDelaysMs: [0, 0] },
+    );
+    await expect(
+      abortedTransport.complete({
+        profile: testProfile,
+        model: "deepseek-test",
+        messages: [{ role: "user", content: "Ping" }],
+        tools: [],
+        signal: abortController.signal,
+        onTextDelta: () => {},
+        onReasoningDelta: () => {},
+      }),
+    ).rejects.toThrow("Aborted");
+    expect(abortedCalls).toBe(1);
+  });
 });

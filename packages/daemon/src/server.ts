@@ -108,11 +108,14 @@ import {
   AgentSoundPresetSchema,
   ApprovalDecisionActionSchema,
   AppSettingsSchema,
+  AutoApprovalStrictnessSchema,
+  AutoJudgeBackendSchema,
   ContextBridgePacketSchema,
   DefaultShellSchema,
   ExecutionModeSchema,
   ExecutionStrategySchema,
   FontSizeSchema,
+  formatModelDisplayName,
   formatProviderDisplayName,
   isFrontierWidgetCapable,
   NodeKindSchema,
@@ -140,6 +143,12 @@ import {
   loadOrCreateDaemonToken,
 } from "./auth";
 import { runCompactionCheckpoint } from "./compaction-runner";
+import {
+  buildJudgeCacheKey,
+  classifyWithApiJudge,
+  JudgeVerdictCache,
+  resolveActiveApiJudgeTarget,
+} from "./judge-runner";
 import { PtySessionManager } from "./pty-manager";
 import { GuardClient } from "./guard-client";
 
@@ -197,6 +206,10 @@ const PatchSettingsBodySchema = z.object({
   agentSoundCustomDataUrl: z.string().max(400_000).nullable().optional(),
   autoJudgeEnabled: z.boolean().optional(),
   autoJudgeModelId: z.string().min(1).nullable().optional(),
+  autoJudgeBackend: AutoJudgeBackendSchema.optional(),
+  autoJudgeApiModel: z.string().min(1).nullable().optional(),
+  autoApprovalStrictness: AutoApprovalStrictnessSchema.optional(),
+  autoJudgeCacheEnabled: z.boolean().optional(),
   defaultShell: DefaultShellSchema.optional(),
   useNativeGuard: z.boolean().optional(),
   guardBinaryPath: z.string().min(1).nullable().optional(),
@@ -1799,24 +1812,180 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       currentSettings.toolPathOverrides,
       currentSettings.customEnvVars,
     );
+  const judgeVerdictCache = new JudgeVerdictCache();
   const judgeManager = new LocalSafetyJudgeManager({
     dataDirectory,
     getSettings: () => ({
       enabled: currentSettings.autoJudgeEnabled,
       activeModelId: currentSettings.autoJudgeModelId,
+      strictness: currentSettings.autoApprovalStrictness,
     }),
   });
+  const resolveEffectiveJudgeBackend = () => {
+    const readyProfiles = loadProviderSnapshot()
+      .statuses.filter((status) => status.ready)
+      .map((status) => status.profile);
+    const effectiveEnv = resolveEffectiveEnv();
+    const apiTarget = resolveActiveApiJudgeTarget({
+      backend: currentSettings.autoJudgeBackend,
+      apiModel: currentSettings.autoJudgeApiModel,
+      readyProfiles,
+      env: effectiveEnv,
+      fallbackProfileId: currentSettings.defaultProfileId,
+    });
+    const localModelSpec = currentSettings.autoJudgeModelId
+      ? findCuratedJudgeModel(currentSettings.autoJudgeModelId)
+      : null;
+    const localReady = Boolean(
+      localModelSpec && judgeManager.isModelDownloaded(localModelSpec.id),
+    );
+    if (currentSettings.autoJudgeBackend === "api") {
+      if (apiTarget) {
+        return {
+          resolvedBackend: "api" as const,
+          resolvedSource: apiTarget.source,
+          resolvedModelId: `${apiTarget.profile.id}:${apiTarget.model}`,
+          resolvedModelLabel: `${formatModelDisplayName(apiTarget.model)} (${formatProviderDisplayName(apiTarget.profile)})`,
+          localFallbackReady: false,
+          apiTarget,
+          effectiveEnv,
+        };
+      }
+      return {
+        resolvedBackend: "none" as const,
+        resolvedSource: "none" as const,
+        resolvedModelId: null,
+        resolvedModelLabel: null,
+        localFallbackReady: false,
+        apiTarget: null,
+        effectiveEnv,
+      };
+    }
+    if (currentSettings.autoJudgeBackend === "local") {
+      if (localReady && localModelSpec) {
+        return {
+          resolvedBackend: "local" as const,
+          resolvedSource: "local" as const,
+          resolvedModelId: localModelSpec.id,
+          resolvedModelLabel: `${localModelSpec.name} (local GGUF)`,
+          localFallbackReady: true,
+          apiTarget: null,
+          effectiveEnv,
+        };
+      }
+      return {
+        resolvedBackend: "none" as const,
+        resolvedSource: "none" as const,
+        resolvedModelId: null,
+        resolvedModelLabel: null,
+        localFallbackReady: false,
+        apiTarget: null,
+        effectiveEnv,
+      };
+    }
+    if (apiTarget) {
+      return {
+        resolvedBackend: "api" as const,
+        resolvedSource: apiTarget.source,
+        resolvedModelId: `${apiTarget.profile.id}:${apiTarget.model}`,
+        resolvedModelLabel: `${formatModelDisplayName(apiTarget.model)} (${formatProviderDisplayName(apiTarget.profile)})`,
+        localFallbackReady: localReady,
+        apiTarget,
+        effectiveEnv,
+      };
+    }
+    if (localReady && localModelSpec) {
+      return {
+        resolvedBackend: "local" as const,
+        resolvedSource: "local" as const,
+        resolvedModelId: localModelSpec.id,
+        resolvedModelLabel: `${localModelSpec.name} (local GGUF)`,
+        localFallbackReady: true,
+        apiTarget: null,
+        effectiveEnv,
+      };
+    }
+    return {
+      resolvedBackend: "none" as const,
+      resolvedSource: "none" as const,
+      resolvedModelId: null,
+      resolvedModelLabel: null,
+      localFallbackReady: false,
+      apiTarget: null,
+      effectiveEnv,
+    };
+  };
+  const buildJudgeStatusReport = () => {
+    const base = judgeManager.getStatus();
+    const resolved = resolveEffectiveJudgeBackend();
+    return {
+      ...base,
+      backend: currentSettings.autoJudgeBackend,
+      strictness: currentSettings.autoApprovalStrictness,
+      cacheEnabled: currentSettings.autoJudgeCacheEnabled,
+      cacheSize: judgeVerdictCache.size(),
+      apiModel: currentSettings.autoJudgeApiModel,
+      localFallbackReady: resolved.localFallbackReady,
+      resolvedBackend: resolved.resolvedBackend,
+      resolvedSource: resolved.resolvedSource,
+      resolvedModelId: resolved.resolvedModelId,
+      resolvedModelLabel: resolved.resolvedModelLabel,
+    };
+  };
   const liveClassifier: FallbackClassifier = async (input) => {
     if (options.classifier) {
       return await options.classifier(input);
     }
-    return await judgeManager.classify(input);
+    const cacheKey = buildJudgeCacheKey(input, currentSettings.autoApprovalStrictness);
+    if (currentSettings.autoJudgeCacheEnabled) {
+      const cached = judgeVerdictCache.get(cacheKey);
+      if (cached) {
+        return {
+          outcome: "allow",
+          reason: `${cached.reason} (cached)`,
+        };
+      }
+    }
+    const resolved = resolveEffectiveJudgeBackend();
+    if (resolved.resolvedBackend === "api" && resolved.apiTarget) {
+      try {
+        const result = await classifyWithApiJudge({
+          target: resolved.apiTarget,
+          input,
+          strictness: currentSettings.autoApprovalStrictness,
+          env: resolved.effectiveEnv,
+          timeoutMs: resolved.localFallbackReady ? 4_000 : undefined,
+        });
+        if (result.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
+          judgeVerdictCache.setAllow(cacheKey, result.reason);
+        }
+        return { outcome: result.outcome, reason: result.reason };
+      } catch (apiError) {
+        if (currentSettings.autoJudgeBackend === "auto" && resolved.localFallbackReady) {
+          const fallbackResult = await judgeManager.classify(input);
+          if (fallbackResult.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
+            judgeVerdictCache.setAllow(cacheKey, fallbackResult.reason);
+          }
+          return fallbackResult;
+        }
+        throw apiError;
+      }
+    }
+    if (resolved.resolvedBackend === "local") {
+      const result = await judgeManager.classify(input);
+      if (result.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
+        judgeVerdictCache.setAllow(cacheKey, result.reason);
+      }
+      return result;
+    }
+    return null;
   };
   const approvalEngine = new AutoApprovalEngine({
     guardEvaluator: guardClient,
     disabledGuardRules: options.disabledGuardRules ?? currentSettings.disabledGuardRules,
+    strictness: currentSettings.autoApprovalStrictness,
     classifier: options.classifier ?? ((input) => {
-      if (!currentSettings.autoJudgeEnabled || !currentSettings.autoJudgeModelId || !judgeManager.isModelDownloaded(currentSettings.autoJudgeModelId)) {
+      if (!currentSettings.autoJudgeEnabled) {
         return Promise.resolve(null);
       }
       return liveClassifier(input);
@@ -2897,6 +3066,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: "invalid_judge_model" }, 400);
         }
         const previousRemoteAccess = currentSettings.remoteAccessEnabled;
+        const previousJudgeCacheDeps = {
+          strictness: currentSettings.autoApprovalStrictness,
+          backend: currentSettings.autoJudgeBackend,
+          apiModel: currentSettings.autoJudgeApiModel,
+          modelId: currentSettings.autoJudgeModelId,
+        };
         currentSettings = AppSettingsSchema.parse({
           ...currentSettings,
           ...bodyResult.data,
@@ -2914,6 +3089,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         saveAppSettings(settingsPath, currentSettings);
         approvalEngine.setDisabledGuardRules(currentSettings.disabledGuardRules);
+        approvalEngine.setStrictness(currentSettings.autoApprovalStrictness);
+        if (
+          currentSettings.autoApprovalStrictness !== previousJudgeCacheDeps.strictness ||
+          currentSettings.autoJudgeBackend !== previousJudgeCacheDeps.backend ||
+          currentSettings.autoJudgeApiModel !== previousJudgeCacheDeps.apiModel ||
+          currentSettings.autoJudgeModelId !== previousJudgeCacheDeps.modelId
+        ) {
+          judgeVerdictCache.clear();
+        }
         broadcast({ type: "settings_updated", settings: currentSettings });
         return reply({ settings: currentSettings });
       }
@@ -3634,7 +3818,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/permissions/judge" && request.method === "GET") {
-        return reply(judgeManager.getStatus());
+        return reply(buildJudgeStatusReport());
+      }
+
+      if (pathname === "/api/permissions/judge/cache" && request.method === "DELETE") {
+        const cleared = judgeVerdictCache.clear();
+        return reply({ ok: true, cleared, status: buildJudgeStatusReport() });
       }
 
       if (pathname === "/api/permissions/judge/download" && request.method === "POST") {
@@ -3649,7 +3838,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: "invalid_judge_model" }, 400);
         }
         try {
-          return reply(judgeManager.startDownload(bodyResult.data.modelId));
+          judgeManager.startDownload(bodyResult.data.modelId);
+          return reply(buildJudgeStatusReport());
         } catch (downloadError) {
           return reply(
             {
@@ -3670,7 +3860,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: bodyResult.error }, 400);
         }
         const cancelled = judgeManager.cancelDownload(bodyResult.data.modelId);
-        return reply({ ok: true, cancelled, status: judgeManager.getStatus() });
+        return reply({ ok: true, cancelled, status: buildJudgeStatusReport() });
       }
 
       if (pathname === "/api/permissions/judge/test" && request.method === "POST") {
@@ -3687,8 +3877,52 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           return reply({ error: "invalid_json" }, 400);
         }
         try {
-          const result = await judgeManager.testActiveJudge(commandText);
-          return reply(result);
+          const probeCommand =
+            commandText && commandText.trim().length > 0
+              ? commandText.trim()
+              : "bun run scripts/check.ts";
+          const resolved = resolveEffectiveJudgeBackend();
+          if (resolved.resolvedBackend === "api" && resolved.apiTarget) {
+            const apiResult = await classifyWithApiJudge({
+              target: resolved.apiTarget,
+              input: {
+                toolName: "bash",
+                command: probeCommand,
+                workingDirectory: process.cwd(),
+                targetPaths: [],
+              },
+              strictness: currentSettings.autoApprovalStrictness,
+              env: resolved.effectiveEnv,
+            });
+            return reply({
+              ok: true,
+              backend: "api",
+              modelId: apiResult.modelId,
+              modelLabel: resolved.resolvedModelLabel,
+              command: probeCommand,
+              verdict: apiResult.outcome,
+              reason: apiResult.reason,
+              latencyMs: apiResult.latencyMs,
+            });
+          }
+          if (resolved.resolvedBackend === "local") {
+            const localResult = await judgeManager.testActiveJudge(probeCommand);
+            return reply({
+              ...localResult,
+              backend: "local",
+              modelLabel: resolved.resolvedModelLabel,
+            });
+          }
+          return reply(
+            {
+              ok: false,
+              error:
+                currentSettings.autoJudgeBackend === "local"
+                  ? "Select a downloaded local safety judge model first."
+                  : "No ready API or local safety judge model found.",
+            },
+            400,
+          );
         } catch (testError) {
           return reply(
             {
@@ -3708,15 +3942,19 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         const deleted = judgeManager.deleteModel(modelId);
         if (currentSettings.autoJudgeModelId === modelId) {
+          judgeVerdictCache.clear();
           currentSettings = AppSettingsSchema.parse({
             ...currentSettings,
             autoJudgeModelId: null,
-            autoJudgeEnabled: false,
+            autoJudgeEnabled:
+              currentSettings.autoJudgeBackend === "local"
+                ? false
+                : currentSettings.autoJudgeEnabled,
           });
           saveAppSettings(settingsPath, currentSettings);
           broadcast({ type: "settings_updated", settings: currentSettings });
         }
-        return reply({ ok: true, deleted, status: judgeManager.getStatus(), settings: currentSettings });
+        return reply({ ok: true, deleted, status: buildJudgeStatusReport(), settings: currentSettings });
       }
 
       if (pathname === "/api/environments" && request.method === "GET") {

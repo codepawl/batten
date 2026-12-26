@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import type { ApprovalRisk, ExecutionMode } from "@batten/protocol";
+import type { ApprovalRisk, AutoApprovalStrictness, ExecutionMode } from "@batten/protocol";
 
 export interface GuardEvaluation {
   available: boolean;
@@ -114,14 +114,44 @@ const SAFE_SHELL_EXACT = new Set([
   "git fetch",
 ]);
 
+const CAUTIOUS_MUTATING_GIT_PREFIXES = new Set([
+  "git add",
+  "git commit",
+  "git stash push",
+  "git stash save",
+  "git checkout -b",
+  "git switch -c",
+]);
+
 const SAFE_SHELL_PREFIXES = [
   "git status",
   "git diff",
+  "git diff-tree",
   "git log",
   "git show",
   "git rev-parse",
+  "git rev-list",
+  "git merge-base",
+  "git describe",
+  "git name-rev",
+  "git blame",
+  "git shortlog",
+  "git grep",
+  "git check-ignore",
   "git ls-files",
+  "git ls-tree",
+  "git cat-file",
+  "git count-objects",
+  "git reflog",
+  "git worktree list",
+  "git config --get",
+  "git config --list",
+  "git config -l",
   "git remote -v",
+  "git remote get-url",
+  "git remote show",
+  "git --version",
+  "git -v",
   "git branch --show-current",
   "git branch -a",
   "git branch -l",
@@ -132,29 +162,81 @@ const SAFE_SHELL_PREFIXES = [
   "git tag --list",
   "git add",
   "git commit",
-  "git stash",
+  "git stash show",
+  "git stash push",
+  "git stash save",
   "git checkout -b",
   "git switch -c",
   "git fetch",
   "bun test",
   "bun --version",
+  "bun -v",
+  "bun pm ls",
   "node --version",
+  "node -v",
   "npm test",
+  "npm --version",
+  "npm -v",
+  "npm ls",
+  "npm list",
   "pnpm test",
+  "pnpm --version",
+  "pnpm -v",
+  "pnpm ls",
+  "pnpm list",
+  "yarn test",
+  "yarn --version",
+  "yarn -v",
+  "uv --version",
+  "uv -v",
+  "python --version",
+  "python3 --version",
   "cargo test",
   "cargo check",
   "cargo build",
   "cargo clippy",
+  "cargo fmt --check",
+  "cargo metadata",
   "cargo --version",
+  "cargo -v",
   "rustc --version",
+  "rustc -v",
   "go test",
   "go vet",
   "go build",
+  "go version",
+  "go list",
+  "go doc",
+  "docker --version",
+  "docker ps",
+  "docker images",
   "pytest",
+  "ruff check",
+  "ruff format --check",
+  "mypy",
+  "pyright",
+  "flake8",
   "tsc",
   "eslint",
   "biome",
   "oxlint",
+  "prettier --check",
+  "vitest run",
+  "jest",
+  "bunx tsc",
+  "npx tsc",
+  "bunx eslint",
+  "npx eslint",
+  "bunx biome",
+  "npx biome",
+  "bunx oxlint",
+  "npx oxlint",
+  "bunx prettier --check",
+  "npx prettier --check",
+  "bunx vitest run",
+  "npx vitest run",
+  "bunx jest",
+  "npx jest",
   "gh run view",
   "gh run list",
   "gh run watch",
@@ -165,6 +247,8 @@ const SAFE_SHELL_PREFIXES = [
   "gh issue view",
   "gh issue list",
   "gh repo view",
+  "gh repo list",
+  "gh auth status",
   "rg",
   "fd",
   "grep",
@@ -177,13 +261,33 @@ const SAFE_SHELL_PREFIXES = [
   "sort",
   "uniq",
   "cut",
+  "nl",
+  "tr",
   "stat",
   "file",
   "tree",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "uname",
+  "hostname",
+  "date",
+  "id",
+  "nproc",
+  "df",
+  "du",
+  "free",
   "get-content",
   "gc",
   "get-childitem",
   "gci",
+  "get-command",
+  "gcm",
+  "get-alias",
+  "get-process",
+  "get-filehash",
+  "get-help",
   "select-string",
   "sls",
   "select-object",
@@ -193,10 +297,15 @@ const SAFE_SHELL_PREFIXES = [
   "sort-object",
   "measure-object",
   "measure",
+  "compare-object",
+  "group-object",
   "format-table",
   "ft",
   "format-list",
   "fl",
+  "format-hex",
+  "convertfrom-json",
+  "convertto-json",
   "out-string",
   "get-item",
   "get-itemproperty",
@@ -211,11 +320,37 @@ const SAFE_SHELL_PREFIXES = [
   "ls",
   "dir",
   "echo",
+  "printf",
   "write-output",
+  "write-host",
   "pwd",
   "whoami",
   "get-location",
   "gl",
+];
+
+const AUTONOMOUS_SAFE_SHELL_PREFIXES = [
+  "git stash pop",
+  "git stash apply",
+  "bun install",
+  "bun i",
+  "npm install",
+  "npm i",
+  "npm ci",
+  "pnpm install",
+  "pnpm i",
+  "yarn install",
+  "uv sync",
+  "cargo fetch",
+  "go mod tidy",
+  "prettier --write",
+  "ruff format",
+  "ruff check --fix",
+  "cargo fmt",
+  "gofmt -w",
+  "biome format --write",
+  "biome check --write",
+  "eslint --fix",
 ];
 
 const SAFE_SCRIPT_RUN_NAMES = new Set([
@@ -224,12 +359,58 @@ const SAFE_SCRIPT_RUN_NAMES = new Set([
   "lint",
   "test",
   "check",
+  "verify",
+  "format:check",
+  "fmt:check",
   "dev:check",
   "web:build",
   "desktop:build",
 ]);
 
-const SAFE_UV_SUBCOMMANDS = new Set(["pytest", "ruff", "mypy"]);
+const AUTONOMOUS_SAFE_SCRIPT_RUN_NAMES = new Set([
+  "format",
+  "fmt",
+  "fix",
+  "generate",
+  "codegen",
+  "compile",
+  "prepare",
+  "docs:build",
+  "dev:build",
+]);
+
+const SAFE_SCRIPT_RUN_PREFIXES = [
+  "build:",
+  "typecheck:",
+  "lint:",
+  "test:",
+  "check:",
+  "verify:",
+];
+
+const AUTONOMOUS_SAFE_SCRIPT_RUN_PREFIXES = [
+  "format:",
+  "fmt:",
+  "gen:",
+  "codegen:",
+];
+
+const NODE_CHECK_UNSAFE_FLAGS_PATTERN =
+  /(?:^|\s)(?:-r\S*|--require(?:=|\s|$)|--import(?:=|\s|$)|--loader(?:=|\s|$)|--experimental-loader(?:=|\s|$)|-e\S*|--eval(?:=|\s|$)|-p\S*|--print(?:=|\s|$)|--input-type(?:=|\s|$))/;
+const GIT_GREP_UNSAFE_FLAGS_PATTERN =
+  /(?:^|\s)(?:-O\S*|--open-files-in-pager(?:=|\s|$)|--ext-diff(?:\s|$)|--textconv(?:\s|$))/;
+const GIT_DIFF_UNSAFE_FLAGS_PATTERN = /(?:^|\s)(?:--ext-diff|--textconv)(?:\s|$)/i;
+const GIT_SWITCH_UNSAFE_FLAGS_PATTERN = /(?:^|\s)(?:--discard-changes|-f|--force|-C|--force-create)(?=\s|$)/;
+
+const SAFE_PACKAGE_EXEC_TOOLS = new Set([
+  "tsc",
+  "eslint",
+  "biome",
+  "oxlint",
+  "jest",
+]);
+
+const SAFE_UV_SUBCOMMANDS = new Set(["pytest", "ruff", "mypy", "pyright", "flake8"]);
 
 const MUTATING_SCRIPTBLOCK_PATTERN =
   /\b(?:remove-item|del|erase|rmdir|rd|rm|set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|invoke-expression|iex|invoke-webrequest|iwr|invoke-restmethod|irm|start-process|stop-process|kill|curl|wget)\b/i;
@@ -539,11 +720,224 @@ function extractBraceBlocks(segment: string): string[] {
   return blocks;
 }
 
-function isSafeScriptRunSegment(lowered: string): boolean {
-  const runMatch = /^(?:bun|npm|pnpm|yarn)\s+run\s+([a-z0-9:_-]+)(?:\s+.*)?$/i.exec(lowered);
-  if (runMatch?.[1] && SAFE_SCRIPT_RUN_NAMES.has(runMatch[1].toLowerCase())) {
+interface WorkspaceContainmentContext {
+  workingDirectory?: string;
+  additionalDirectories?: string[];
+}
+
+function unquoteShellToken(rawToken: string): string {
+  const trimmed = rawToken.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function areDirectoriesInsideWorkspace(
+  directories: readonly string[],
+  context?: WorkspaceContainmentContext,
+): boolean {
+  if (directories.length === 0) {
     return true;
   }
+  const workingDirectory = context?.workingDirectory?.trim() ?? "";
+  if (workingDirectory.length === 0) {
+    return true;
+  }
+  const additionalDirectories = context?.additionalDirectories ?? [];
+  let currentDirectory = workingDirectory;
+  for (const rawDirectory of directories) {
+    const cleaned = unquoteShellToken(rawDirectory);
+    if (cleaned.length === 0) {
+      return false;
+    }
+    const normalized = normalizePlatformPath(cleaned, currentDirectory);
+    const nextDirectory = isAbsolute(normalized)
+      ? normalized
+      : resolve(currentDirectory, normalized);
+    if (!isInsideWorkspace(nextDirectory, workingDirectory, additionalDirectories)) {
+      return false;
+    }
+    currentDirectory = nextDirectory;
+  }
+  return true;
+}
+
+function stripSafeGitLeadingFlags(segment: string): {
+  command: string;
+  directories: string[];
+} {
+  const trimmed = segment.trim();
+  const gitHeadMatch = /^git\s+([\s\S]+)$/i.exec(trimmed);
+  if (!gitHeadMatch?.[1]) {
+    return { command: trimmed, directories: [] };
+  }
+  let rest = gitHeadMatch[1].trimStart();
+  let strippedAny = false;
+  const directories: string[] = [];
+  while (rest.length > 0) {
+    // Only strip read-safe global flags (--no-pager, -P, -C <path>). Never strip -c (can execute pager/alias).
+    const noArgMatch = /^(?:--no-pager|-P)(?=\s+|$)/.exec(rest);
+    if (noArgMatch) {
+      rest = rest.slice(noArgMatch[0].length).trimStart();
+      strippedAny = true;
+      continue;
+    }
+    const dirFlagMatch = /^-C\s+("[^"]*"|'[^']*'|\S+)(?=\s+|$)/.exec(rest);
+    if (dirFlagMatch?.[1]) {
+      directories.push(dirFlagMatch[1]);
+      rest = rest.slice(dirFlagMatch[0].length).trimStart();
+      strippedAny = true;
+      continue;
+    }
+    break;
+  }
+  return {
+    command: strippedAny && rest.length > 0 ? `git ${rest}` : trimmed,
+    directories,
+  };
+}
+
+function isSafeScriptName(
+  rawName: string,
+  strictness: AutoApprovalStrictness = "balanced",
+): boolean {
+  const lowered = rawName.toLowerCase();
+  if (SAFE_SCRIPT_RUN_NAMES.has(lowered)) {
+    return true;
+  }
+  if (strictness === "autonomous" && AUTONOMOUS_SAFE_SCRIPT_RUN_NAMES.has(lowered)) {
+    return true;
+  }
+  const allowedPrefixes =
+    strictness === "autonomous"
+      ? [...SAFE_SCRIPT_RUN_PREFIXES, ...AUTONOMOUS_SAFE_SCRIPT_RUN_PREFIXES]
+      : SAFE_SCRIPT_RUN_PREFIXES;
+  return allowedPrefixes.some((prefix) => {
+    if (!lowered.startsWith(prefix)) {
+      return false;
+    }
+    const rest = lowered.slice(prefix.length);
+    return rest.length > 0 && /^[a-z0-9:_-]+$/.test(rest);
+  });
+}
+
+function stripLeadingPackageDirFlags(argsText: string): {
+  rest: string;
+  directories: string[];
+} {
+  let rest = argsText.trimStart();
+  const directories: string[] = [];
+  while (rest.length > 0) {
+    const match = /^(?:--cwd|--prefix|--dir|-C)(?:=|\s+)("[^"]*"|'[^']*'|\S+)(?=\s+|$)/i.exec(
+      rest,
+    );
+    if (!match?.[1]) {
+      break;
+    }
+    directories.push(match[1]);
+    rest = rest.slice(match[0].length).trimStart();
+  }
+  return { rest, directories };
+}
+
+function extractTrailingPackageDirFlags(argsText: string): string[] {
+  const directories: string[] = [];
+  const pattern = /(?:^|\s)(?:--cwd|--prefix|--dir)(?:=|\s+)("[^"]*"|'[^']*'|\S+)(?=\s|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(argsText)) !== null) {
+    if (match[1]) {
+      directories.push(match[1]);
+    }
+  }
+  return directories;
+}
+
+function isSafePackageExecSegment(rawSegment: string): boolean {
+  const match = /^(?:bunx|npx)\s+(?:--no-install\s+)?([a-z0-9_@/-]+)(?:\s+([\s\S]*))?$/i.exec(
+    rawSegment.trim(),
+  );
+  if (!match?.[1]) {
+    return false;
+  }
+  const tool = match[1].toLowerCase();
+  const rest = (match[2] ?? "").trim().toLowerCase();
+  if (SAFE_PACKAGE_EXEC_TOOLS.has(tool)) {
+    return true;
+  }
+  if (tool === "prettier" && /^--check(?:\s|$)/.test(rest)) {
+    return true;
+  }
+  if (tool === "vitest" && /^run(?:\s|$)/.test(rest)) {
+    return true;
+  }
+  return false;
+}
+
+function isSafeNodeCheckSegment(rawSegment: string): boolean {
+  const match = /^node\s+--check(?:\s+([\s\S]*))?$/i.exec(rawSegment.trim());
+  if (!match) {
+    return false;
+  }
+  const rest = match[1] ?? "";
+  if (rest.trim().length === 0) {
+    return false;
+  }
+  return !NODE_CHECK_UNSAFE_FLAGS_PATTERN.test(rest);
+}
+
+function hasUnsafeGitSubcommandFlags(normalizedGit: string): boolean {
+  if (/^git\s+grep\b/i.test(normalizedGit)) {
+    return GIT_GREP_UNSAFE_FLAGS_PATTERN.test(normalizedGit);
+  }
+  if (/^git\s+(?:diff|show|log)\b/i.test(normalizedGit)) {
+    return GIT_DIFF_UNSAFE_FLAGS_PATTERN.test(normalizedGit);
+  }
+  if (/^git\s+switch\b/i.test(normalizedGit)) {
+    return GIT_SWITCH_UNSAFE_FLAGS_PATTERN.test(normalizedGit);
+  }
+  if (/^git\s+checkout\b/i.test(normalizedGit)) {
+    return /(?:^|\s)(?:-B|-f|--force)(?=\s|$)/.test(normalizedGit);
+  }
+  return false;
+}
+
+function isSafeGitSwitchSegment(normalizedGit: string): boolean {
+  if (!/^git\s+switch\b/i.test(normalizedGit)) {
+    return false;
+  }
+  return !GIT_SWITCH_UNSAFE_FLAGS_PATTERN.test(normalizedGit);
+}
+
+function isSafeScriptRunSegment(
+  rawSegment: string,
+  strictness: AutoApprovalStrictness = "balanced",
+  workspaceContext?: WorkspaceContainmentContext,
+): boolean {
+  const pmMatch = /^(bun|npm|pnpm|yarn)\s+([\s\S]+)$/i.exec(rawSegment.trim());
+  if (pmMatch?.[2]) {
+    const firstPass = stripLeadingPackageDirFlags(pmMatch[2]);
+    const runPrefix = /^run\s+([\s\S]+)$/i.exec(firstPass.rest);
+    if (runPrefix?.[1]) {
+      const secondPass = stripLeadingPackageDirFlags(runPrefix[1]);
+      const scriptMatch = /^([a-z0-9:_-]+)(?:\s+([\s\S]*))?$/i.exec(secondPass.rest);
+      if (scriptMatch?.[1] && isSafeScriptName(scriptMatch[1], strictness)) {
+        const trailingDirectories = scriptMatch[2]
+          ? extractTrailingPackageDirFlags(scriptMatch[2])
+          : [];
+        const allDirectories = [
+          ...firstPass.directories,
+          ...secondPass.directories,
+          ...trailingDirectories,
+        ];
+        return areDirectoriesInsideWorkspace(allDirectories, workspaceContext);
+      }
+    }
+  }
+  const lowered = rawSegment.trim().toLowerCase();
   const uvMatch = /^uv\s+run\s+(?:--no-project\s+)?([a-z0-9_.-]+)(?:\s+(.*))?$/i.exec(lowered);
   if (uvMatch?.[1]) {
     const tool = uvMatch[1].toLowerCase();
@@ -558,19 +952,57 @@ function isSafeScriptRunSegment(lowered: string): boolean {
   return false;
 }
 
-function isSafeShellSegment(segment: string): boolean {
-  const lowered = segment.trim().toLowerCase();
+function matchesSafePrefix(lowered: string, strictness: AutoApprovalStrictness): boolean {
+  const matchesBase = SAFE_SHELL_PREFIXES.some((prefix) => {
+    if (strictness === "cautious" && CAUTIOUS_MUTATING_GIT_PREFIXES.has(prefix)) {
+      return false;
+    }
+    return lowered === prefix || lowered.startsWith(`${prefix} `);
+  });
+  if (matchesBase) {
+    return true;
+  }
+  if (strictness === "autonomous") {
+    return AUTONOMOUS_SAFE_SHELL_PREFIXES.some(
+      (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
+    );
+  }
+  return false;
+}
+
+function isSafeShellSegment(
+  segment: string,
+  strictness: AutoApprovalStrictness = "balanced",
+  workspaceContext?: WorkspaceContainmentContext,
+): boolean {
+  const { command: normalizedGit, directories: gitDirectories } = stripSafeGitLeadingFlags(segment);
+  if (!areDirectoriesInsideWorkspace(gitDirectories, workspaceContext)) {
+    return false;
+  }
+  const lowered = normalizedGit.trim().toLowerCase();
   if (lowered.length === 0) {
     return true;
   }
   if (lowered.includes("$(") || lowered.includes("`")) {
     return false;
   }
-  if (hasUnsafeRedirectionOutsideQuotes(segment)) {
+  if (hasUnsafeRedirectionOutsideQuotes(normalizedGit)) {
     return false;
   }
-  if (/^git\s+branch\b.*\s-d\b/i.test(segment)) {
+  if (/^git\s+branch\b.*\s-d\b/i.test(normalizedGit)) {
     return false;
+  }
+  if (hasUnsafeGitSubcommandFlags(normalizedGit)) {
+    return false;
+  }
+  if (isSafeNodeCheckSegment(normalizedGit)) {
+    return true;
+  }
+  if (isSafePackageExecSegment(normalizedGit)) {
+    return true;
+  }
+  if (strictness === "autonomous" && isSafeGitSwitchSegment(normalizedGit)) {
+    return true;
   }
   if (/^find\b/i.test(lowered)) {
     if (/\s-(?:delete|exec|execdir|ok|okdir)\b/i.test(lowered)) {
@@ -578,33 +1010,34 @@ function isSafeShellSegment(segment: string): boolean {
     }
     return true;
   }
-  if (segment.includes("{") || segment.includes("}")) {
-    const blocks = extractBraceBlocks(segment);
+  if (normalizedGit.includes("{") || normalizedGit.includes("}")) {
+    const blocks = extractBraceBlocks(normalizedGit);
     if (blocks.length === 0) {
       return false;
     }
     if (blocks.some((block) => MUTATING_SCRIPTBLOCK_PATTERN.test(block))) {
       return false;
     }
-    const baseHead = segment.slice(0, segment.indexOf("{")).trim().toLowerCase();
-    return SAFE_SHELL_PREFIXES.some(
-      (prefix) => baseHead === prefix || baseHead.startsWith(`${prefix} `),
-    );
+    const baseHead = normalizedGit.slice(0, normalizedGit.indexOf("{")).trim().toLowerCase();
+    return matchesSafePrefix(baseHead, strictness);
   }
   if (SAFE_SHELL_EXACT.has(lowered)) {
+    if (strictness === "cautious" && lowered === "git stash") {
+      return false;
+    }
     return true;
   }
-  if (isSafeScriptRunSegment(lowered)) {
+  if (isSafeScriptRunSegment(normalizedGit, strictness, workspaceContext)) {
     return true;
   }
-  return SAFE_SHELL_PREFIXES.some(
-    (prefix) => lowered === prefix || lowered.startsWith(`${prefix} `),
-  );
+  return matchesSafePrefix(lowered, strictness);
 }
 
 export function analyzeShellCommand(
   command: string,
-  _workingDirectory = "",
+  workingDirectory = "",
+  strictness: AutoApprovalStrictness = "balanced",
+  additionalDirectories: string[] = [],
 ): ShellAnalysisResult {
   const trimmed = command.trim();
   if (trimmed.length === 0) {
@@ -648,7 +1081,13 @@ export function analyzeShellCommand(
     return { verdict: "gray", reason: "Could not parse shell command segments." };
   }
 
-  const allSafe = segments.every((segment) => isSafeShellSegment(segment));
+  const workspaceContext: WorkspaceContainmentContext = {
+    workingDirectory,
+    additionalDirectories,
+  };
+  const allSafe = segments.every((segment) =>
+    isSafeShellSegment(segment, strictness, workspaceContext),
+  );
   if (allSafe) {
     return {
       verdict: "safe",
@@ -661,8 +1100,19 @@ export function analyzeShellCommand(
   };
 }
 
-function isSafeShellCommand(command: string): boolean {
-  return analyzeShellCommand(command).verdict === "safe";
+function isSafeShellCommand(
+  command: string,
+  strictness: AutoApprovalStrictness = "balanced",
+  workspaceContext?: WorkspaceContainmentContext,
+): boolean {
+  return (
+    analyzeShellCommand(
+      command,
+      workspaceContext?.workingDirectory ?? "",
+      strictness,
+      workspaceContext?.additionalDirectories ?? [],
+    ).verdict === "safe"
+  );
 }
 
 export function extractAllowCommandPrefix(rawCommand: string): string | null {
@@ -795,7 +1245,11 @@ export function normalizeAlwaysAllowRuleKey(rawKey: string): string {
   return `cmd:${trimmed.toLowerCase()}`;
 }
 
-export function buildAlwaysAllowKeys(input: AutoApprovalInput, rule: string | null): string[] {
+export function buildAlwaysAllowKeys(
+  input: AutoApprovalInput,
+  rule: string | null,
+  strictness: AutoApprovalStrictness = "balanced",
+): string[] {
   const fallbackKey = buildAllowTaskKey(input, rule);
   if (rule !== null) {
     return [fallbackKey];
@@ -808,7 +1262,13 @@ export function buildAlwaysAllowKeys(input: AutoApprovalInput, rule: string | nu
   if (segments.length <= 1) {
     return [fallbackKey];
   }
-  const nonSafeSegments = segments.filter((segment) => !isSafeShellSegment(segment));
+  const workspaceContext: WorkspaceContainmentContext = {
+    workingDirectory: input.workingDirectory,
+    additionalDirectories: input.additionalDirectories,
+  };
+  const nonSafeSegments = segments.filter(
+    (segment) => !isSafeShellSegment(segment, strictness, workspaceContext),
+  );
   if (nonSafeSegments.length === 0) {
     return [fallbackKey];
   }
@@ -898,6 +1358,7 @@ export class AutoApprovalEngine {
   private readonly guardEvaluator: GuardEvaluator | null;
   private readonly maxConsecutiveDenials: number;
   private disabledGuardRules: string[];
+  private strictness: AutoApprovalStrictness;
   private readonly classifier: FallbackClassifier | null;
   private readonly classifierTimeoutMs: number;
   private readonly onDecision: ((record: ApprovalDecisionTrace) => void) | null;
@@ -911,6 +1372,7 @@ export class AutoApprovalEngine {
     guardEvaluator?: GuardEvaluator | null;
     maxConsecutiveDenials?: number;
     disabledGuardRules?: string[];
+    strictness?: AutoApprovalStrictness;
     classifier?: FallbackClassifier | null;
     classifierTimeoutMs?: number;
     onDecision?: ((record: ApprovalDecisionTrace) => void) | null;
@@ -921,6 +1383,7 @@ export class AutoApprovalEngine {
     this.guardEvaluator = options?.guardEvaluator ?? null;
     this.maxConsecutiveDenials = options?.maxConsecutiveDenials ?? 3;
     this.disabledGuardRules = options?.disabledGuardRules ?? [];
+    this.strictness = options?.strictness ?? "balanced";
     this.classifier = options?.classifier ?? null;
     this.classifierTimeoutMs = Math.max(
       1,
@@ -1075,6 +1538,14 @@ export class AutoApprovalEngine {
     );
   }
 
+  getStrictness(): AutoApprovalStrictness {
+    return this.strictness;
+  }
+
+  setStrictness(strictness: AutoApprovalStrictness): void {
+    this.strictness = strictness;
+  }
+
   resetBranch(threadId: string, branchId: string): void {
     const scopeKey = this.branchKey(threadId, branchId);
     this.consecutiveDenials.delete(scopeKey);
@@ -1131,9 +1602,14 @@ export class AutoApprovalEngine {
     if (rule !== null) {
       return false;
     }
+    const workspaceContext: WorkspaceContainmentContext = {
+      workingDirectory: input.workingDirectory,
+      additionalDirectories: input.additionalDirectories,
+    };
     return segments.every(
       (segment) =>
-        isSafeShellSegment(segment) || this.segmentMatchesPrefixAllow(segment, null, combinedKeys),
+        isSafeShellSegment(segment, this.strictness, workspaceContext) ||
+        this.segmentMatchesPrefixAllow(segment, null, combinedKeys),
     );
   }
 
@@ -1456,7 +1932,13 @@ export class AutoApprovalEngine {
       }
     }
 
-    if (command.length > 0 && isSafeShellCommand(command)) {
+    if (
+      command.length > 0 &&
+      isSafeShellCommand(command, this.strictness, {
+        workingDirectory: input.workingDirectory,
+        additionalDirectories,
+      })
+    ) {
       this.consecutiveDenials.delete(scopeKey);
       return {
         layer: 1,

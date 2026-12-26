@@ -775,4 +775,228 @@ describe("AutoApprovalEngine", () => {
     );
     expect(wrapperKeys).toEqual(['cmd:write-output hi; pwsh -c "get-date"']);
   });
+
+  test("allows safe git flags, cwd scripts, and linters while blocking git -c and strictness mutations", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({ action: "allow", rule: null, reason: null })),
+    });
+
+    const newlySafeCommands = [
+      "git -C packages/core status --short",
+      'git --no-pager -C "apps/web" diff HEAD~1',
+      "git -P log -n 5",
+      "bun run --cwd apps/web build",
+      "bun --cwd apps/web run typecheck",
+      "bun run test:unit",
+      "bun run lint:check",
+      "bun run verify",
+      "ruff check packages",
+      "ruff format --check .",
+      "cargo fmt --check",
+      "node --check scripts/check.js",
+      "npm ls --depth=0",
+      "git grep AutoApprovalEngine",
+      "bunx tsc --noEmit",
+    ];
+    for (const command of newlySafeCommands) {
+      const outcome = await engine.evaluate({
+        threadId: "t-safe-ext",
+        branchId: "main",
+        toolName: "bash",
+        command,
+        workingDirectory: tmpdir(),
+        mode: "auto",
+      });
+      expect(outcome.layer).toBe(1);
+      expect(outcome.outcome).toBe("allow");
+    }
+
+    const stillBlockedCommands = [
+      "git -c core.pager=sh status",
+      "git -C . branch -D main",
+      "git -C . push origin main",
+      "bun run --cwd apps/web evil.ts",
+      "bun run scripts/deploy.ts",
+      "npm run publish-now",
+      "node --check --require ./evil.js app.js",
+      "node --check -r ./evil.js app.js",
+      "node --check -r./evil.js app.js",
+      "node --check --import data:text/javascript,1 app.js",
+      "git grep --open-files-in-pager=sh AutoApprovalEngine",
+      "git grep -O sh AutoApprovalEngine",
+      "git grep -Osh AutoApprovalEngine",
+      "git diff --ext-diff",
+      "git show --textconv HEAD",
+      "git stash drop",
+      "git stash clear",
+    ];
+    for (const command of stillBlockedCommands) {
+      const outcome = await engine.evaluate({
+        threadId: "t-safe-ext",
+        branchId: "main",
+        toolName: "bash",
+        command,
+        workingDirectory: tmpdir(),
+        mode: "auto",
+      });
+      expect(outcome.layer).toBe(3);
+      expect(outcome.outcome).toBe("ask_user");
+    }
+
+    // Outside-workspace directory flags must not auto-allow mutating git or script runs.
+    const workspaceRoot = mkdtempSync(join(tmpdir(), "batten-aa-cwd-ws-"));
+    const outsideRoot = mkdtempSync(join(tmpdir(), "batten-aa-cwd-out-"));
+    try {
+      const escapedCommands = [
+        `git -C "${outsideRoot}" add -A`,
+        "git -C apps -C ../../../other commit -m x",
+        `bun run --cwd "${outsideRoot}" build`,
+        `npm run --prefix "${outsideRoot}" test`,
+        `bun run build --cwd "${outsideRoot}"`,
+      ];
+      for (const command of escapedCommands) {
+        const outcome = await engine.evaluate({
+          threadId: "t-escape",
+          branchId: "main",
+          toolName: "bash",
+          command,
+          workingDirectory: workspaceRoot,
+          mode: "auto",
+        });
+        expect(outcome.layer).toBe(3);
+        expect(outcome.outcome).toBe("ask_user");
+      }
+
+      // Safe --no-install check wrappers remain allowed.
+      for (const command of ["bunx --no-install tsc --noEmit", "npx --no-install eslint ."]) {
+        const outcome = await engine.evaluate({
+          threadId: "t-no-install",
+          branchId: "main",
+          toolName: "bash",
+          command,
+          workingDirectory: workspaceRoot,
+          mode: "auto",
+        });
+        expect(outcome.layer).toBe(1);
+        expect(outcome.outcome).toBe("allow");
+      }
+
+      // Autonomous mode allows reversible workspace dev workflows deterministically.
+      const autonomousOnlyCommands = [
+        "git switch feat",
+        "git stash pop",
+        "bun install",
+        "npm ci",
+        "ruff format packages",
+        "prettier --write .",
+        "cargo fmt",
+        "bun run format",
+        "bun run codegen",
+      ];
+      engine.setStrictness("balanced");
+      for (const command of autonomousOnlyCommands) {
+        const balancedOutcome = await engine.evaluate({
+          threadId: "t-bal",
+          branchId: "main",
+          toolName: "bash",
+          command,
+          workingDirectory: workspaceRoot,
+          mode: "auto",
+        });
+        expect(balancedOutcome.outcome).toBe("ask_user");
+      }
+
+      engine.setStrictness("autonomous");
+      for (const command of autonomousOnlyCommands) {
+        const autonomousOutcome = await engine.evaluate({
+          threadId: "t-auto",
+          branchId: "main",
+          toolName: "bash",
+          command,
+          workingDirectory: workspaceRoot,
+          mode: "auto",
+        });
+        expect(autonomousOutcome.layer).toBe(1);
+        expect(autonomousOutcome.outcome).toBe("allow");
+      }
+
+      // Destructive/forceful switch flags and outside-workspace switch remain blocked even in autonomous.
+      for (const command of [
+        "git switch --discard-changes main",
+        "git switch -f main",
+        "git switch -C main",
+        "git checkout -B main",
+        `git -C "${outsideRoot}" switch feat`,
+      ]) {
+        const blockedOutcome = await engine.evaluate({
+          threadId: "t-auto-block",
+          branchId: "main",
+          toolName: "bash",
+          command,
+          workingDirectory: workspaceRoot,
+          mode: "auto",
+        });
+        expect(blockedOutcome.outcome).toBe("ask_user");
+      }
+
+      // buildAlwaysAllowKeys respects cautious strictness.
+      const cautiousKeys = buildAlwaysAllowKeys(
+        {
+          threadId: "t-cautious-key",
+          branchId: "main",
+          toolName: "bash",
+          command: "git add . && custom-tool",
+          targetPaths: [],
+          workingDirectory: workspaceRoot,
+        },
+        null,
+        "cautious",
+      );
+      expect(cautiousKeys).toContain("prefix:git add");
+      expect(cautiousKeys).toContain("prefix:custom-tool");
+    } finally {
+      rmSync(workspaceRoot, { recursive: true, force: true });
+      rmSync(outsideRoot, { recursive: true, force: true });
+    }
+
+    // Cautious strictness holds back reversible git mutations while still allowing read/test checks.
+    engine.setStrictness("cautious");
+    expect(engine.getStrictness()).toBe("cautious");
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "t-strict",
+          branchId: "main",
+          toolName: "bash",
+          command: "git -C . add file.ts",
+          workingDirectory: tmpdir(),
+          mode: "auto",
+        })
+      ).outcome,
+    ).toBe("ask_user");
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "t-strict",
+          branchId: "main",
+          toolName: "bash",
+          command: "git commit -m \"test\"",
+          workingDirectory: tmpdir(),
+          mode: "auto",
+        })
+      ).outcome,
+    ).toBe("ask_user");
+    expect(
+      (
+        await engine.evaluate({
+          threadId: "t-strict",
+          branchId: "main",
+          toolName: "bash",
+          command: "bun test",
+          workingDirectory: tmpdir(),
+          mode: "auto",
+        })
+      ).outcome,
+    ).toBe("allow");
+  });
 });

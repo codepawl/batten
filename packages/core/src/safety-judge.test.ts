@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  buildJudgeSystemPrompt,
+  buildJudgeUserPrompt,
   CURATED_SAFETY_JUDGE_MODELS,
   findCuratedJudgeModel,
   LocalSafetyJudgeManager,
@@ -45,6 +47,30 @@ describe("safety-judge", () => {
     expect(parseJudgeVerdictJson("not json at all").outcome).toBe("ask_user");
     expect(parseJudgeVerdictJson('{"verdict":"maybe"}').outcome).toBe("ask_user");
     expect(parseJudgeVerdictJson("{broken").outcome).toBe("ask_user");
+  });
+
+  test("buildJudgeSystemPrompt adapts to strictness and buildJudgeUserPrompt preserves prefix", () => {
+    const cautious = buildJudgeSystemPrompt("cautious");
+    const balanced = buildJudgeSystemPrompt("balanced");
+    const autonomous = buildJudgeSystemPrompt("autonomous");
+    expect(cautious).toContain("strictly read-only");
+    expect(balanced).toContain("safe local dev work");
+    expect(autonomous).toContain("package installs");
+    for (const prompt of [cautious, balanced, autonomous]) {
+      expect(prompt).toContain("destructive deletes");
+      expect(prompt).toContain("git push/publish/deploy");
+    }
+    const userPrompt = buildJudgeUserPrompt(
+      {
+        toolName: "bash",
+        command: "bun run scripts/check.ts",
+        workingDirectory: "/repo",
+        targetPaths: [],
+      },
+      { disableThinkingPrefix: "/no_think\n" },
+    );
+    expect(userPrompt.startsWith("/no_think\n")).toBe(true);
+    expect(userPrompt).toContain("bun run scripts/check.ts");
   });
 
   test("downloads, reports status, rejects unknown models, and deletes cleanly", async () => {

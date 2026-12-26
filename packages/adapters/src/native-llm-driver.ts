@@ -966,7 +966,20 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
     const maxAttempts = this.retryDelaysMs.length + 1;
     let lastResponse: Response | null = null;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const response = await this.fetchImpl(endpoint, init);
+      let response: Response;
+      try {
+        response = await this.fetchImpl(endpoint, init);
+      } catch (error) {
+        const isAbortError =
+          Boolean(init.signal?.aborted) ||
+          (error instanceof Error && error.name === "AbortError");
+        if (isAbortError || attempt >= this.retryDelaysMs.length) {
+          throw error;
+        }
+        const delayMs = this.retryDelaysMs[attempt] ?? 1500;
+        await sleepWithAbort(delayMs, init.signal);
+        continue;
+      }
       if (
         response.ok ||
         !TRANSIENT_HTTP_STATUSES.has(response.status) ||

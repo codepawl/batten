@@ -877,6 +877,16 @@ export function testSafetyJudge(command?: string): Promise<JudgeTestResult> {
   });
 }
 
+export function clearSafetyJudgeCache(): Promise<{
+  ok: boolean;
+  cleared: number;
+  status: JudgeStatusReport;
+}> {
+  return requestJson("/api/permissions/judge/cache", {
+    method: "DELETE",
+  });
+}
+
 export function importExternalMcp(): Promise<{
   ok: boolean;
   imported?: number;

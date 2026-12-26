@@ -526,11 +526,23 @@ export interface JudgeStatusReport {
   runtimeSource: "path" | "managed" | "none";
   runtimePath: string | null;
   models: JudgeModelStatus[];
+  backend?: "auto" | "api" | "local";
+  strictness?: "cautious" | "balanced" | "autonomous";
+  cacheEnabled?: boolean;
+  cacheSize?: number;
+  apiModel?: string | null;
+  localFallbackReady?: boolean;
+  resolvedBackend?: "api" | "local" | "none";
+  resolvedSource?: "configured" | "auto" | "local" | "none";
+  resolvedModelId?: string | null;
+  resolvedModelLabel?: string | null;
 }
 
 export interface JudgeTestResult {
   ok: boolean;
+  backend?: "api" | "local";
   modelId?: string;
+  modelLabel?: string | null;
   command?: string;
   verdict?: "allow" | "deny_and_continue" | "ask_user";
   reason?: string;

@@ -2804,6 +2804,198 @@ for (const entry of events) {
     }
   });
 
+  test("routes Auto-mode judge to fastest ready API model, caches allow verdicts, and invalidates on settings change", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-api-judge-"));
+    const providersDirectory = join(tempDirectory, "providers");
+    mkdirSync(providersDirectory, { recursive: true });
+    let judgeCalls = 0;
+    const judgeServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        judgeCalls += 1;
+        return Response.json({
+          choices: [{ message: { content: '{"verdict":"allow","reason":"Safe workspace script"}' } }],
+        });
+      },
+    });
+    writeFileSync(
+      join(providersDirectory, "judge-provider.toml"),
+      [
+        'id = "fast-test"',
+        'label = "Fast Test"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${judgeServer.port}/v1"`,
+        'defaultModel = "big-pro-model"',
+        'models = ["big-pro-model", "mini-fast-model"]',
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempDirectory, "data"),
+      databasePath: ":memory:",
+      providerDirectories: [providersDirectory],
+      guardBinaryPath: join(tempDirectory, "missing-guard"),
+    });
+    const headers = {
+      authorization: `Bearer ${daemon.token}`,
+      origin: daemon.url,
+      "content-type": "application/json",
+    };
+
+    try {
+      const enableRes = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          autoJudgeEnabled: true,
+          autoJudgeBackend: "auto",
+          autoApprovalStrictness: "balanced",
+          autoJudgeCacheEnabled: true,
+        }),
+      });
+      expect(enableRes.status).toBe(200);
+
+      const statusRes = await fetch(`${daemon.url}/api/permissions/judge`, { headers });
+      expect(statusRes.status).toBe(200);
+      const statusJson = (await statusRes.json()) as {
+        backend: string;
+        strictness: string;
+        cacheEnabled: boolean;
+        cacheSize: number;
+        resolvedBackend: string;
+        resolvedSource: string;
+        resolvedModelId: string;
+      };
+      expect(statusJson.backend).toBe("auto");
+      expect(statusJson.strictness).toBe("balanced");
+      expect(statusJson.cacheEnabled).toBe(true);
+      expect(statusJson.resolvedBackend).toBe("api");
+      expect(statusJson.resolvedSource).toBe("auto");
+      expect(statusJson.resolvedModelId).toBe("fast-test:mini-fast-model");
+
+      const first = await daemon.approvalEngine.evaluate({
+        threadId: "t-judge",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun run scripts/custom-verify.ts",
+        workingDirectory: tempDirectory,
+        mode: "auto",
+      });
+      expect(first.outcome).toBe("allow");
+      expect(first.decidedBy).toBe("classifier");
+      expect(judgeCalls).toBe(1);
+
+      // Identical command hits the verdict cache without calling the API again.
+      const second = await daemon.approvalEngine.evaluate({
+        threadId: "t-judge",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun run scripts/custom-verify.ts",
+        workingDirectory: tempDirectory,
+        mode: "auto",
+      });
+      expect(second.outcome).toBe("allow");
+      expect(second.reason).toContain("(cached)");
+      expect(judgeCalls).toBe(1);
+
+      // Test judge endpoint routes to API judge.
+      const testRes = await fetch(`${daemon.url}/api/permissions/judge/test`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ command: "bun run scripts/check.ts" }),
+      });
+      expect(testRes.status).toBe(200);
+      const testJson = (await testRes.json()) as { ok: boolean; backend: string; verdict: string };
+      expect(testJson.ok).toBe(true);
+      expect(testJson.backend).toBe("api");
+      expect(testJson.verdict).toBe("allow");
+      expect(judgeCalls).toBe(2);
+
+      // Strictness change clears the verdict cache automatically.
+      await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ autoApprovalStrictness: "autonomous" }),
+      });
+      const afterStrictness = await fetch(`${daemon.url}/api/permissions/judge`, { headers });
+      expect(((await afterStrictness.json()) as { cacheSize: number }).cacheSize).toBe(0);
+
+      // Populate cache again and clear explicitly via DELETE /api/permissions/judge/cache.
+      await daemon.approvalEngine.evaluate({
+        threadId: "t-judge",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun run scripts/custom-verify.ts",
+        workingDirectory: tempDirectory,
+        mode: "auto",
+      });
+      const clearRes = await fetch(`${daemon.url}/api/permissions/judge/cache`, {
+        method: "DELETE",
+        headers,
+      });
+      expect(clearRes.status).toBe(200);
+      const clearJson = (await clearRes.json()) as { ok: boolean; cleared: number; status: { cacheSize: number } };
+      expect(clearJson.ok).toBe(true);
+      expect(clearJson.cleared).toBe(1);
+      expect(clearJson.status.cacheSize).toBe(0);
+
+      // In auto mode, API failure falls back to a downloaded local GGUF model if present.
+      const modelsDirectory = join(tempDirectory, "data", "models", "judges");
+      mkdirSync(modelsDirectory, { recursive: true });
+      writeFileSync(join(modelsDirectory, "Qwen3-0.6B-Q4_K_M.gguf"), "mock-gguf", "utf8");
+      await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ autoJudgeModelId: "qwen3-0.6b", autoJudgeBackend: "auto" }),
+      });
+      const fallbackStatus = await fetch(`${daemon.url}/api/permissions/judge`, { headers });
+      const fallbackStatusJson = (await fallbackStatus.json()) as { localFallbackReady: boolean };
+      expect(fallbackStatusJson.localFallbackReady).toBe(true);
+
+      const originalServerFetch = judgeServer.fetch;
+      judgeServer.reload({
+        fetch: () => new Response("server down", { status: 500 }),
+      });
+      const autoFallbackResult = await daemon.approvalEngine.evaluate({
+        threadId: "t-judge",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun run scripts/fallback-probe.ts",
+        workingDirectory: tempDirectory,
+        mode: "auto",
+      });
+      expect(autoFallbackResult.outcome).toBe("ask_user");
+      // Without llama-server installed, fallback throws local runtime error rather than API 500.
+      expect(autoFallbackResult.reason).toContain("llama-server");
+
+      // In explicit api mode, API failure must NOT attempt local fallback.
+      await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ autoJudgeBackend: "api" }),
+      });
+      const apiOnlyResult = await daemon.approvalEngine.evaluate({
+        threadId: "t-judge",
+        branchId: "main",
+        toolName: "bash",
+        command: "bun run scripts/fallback-probe.ts",
+        workingDirectory: tempDirectory,
+        mode: "auto",
+      });
+      expect(apiOnlyResult.outcome).toBe("ask_user");
+      expect(apiOnlyResult.reason).toContain("500");
+      expect(originalServerFetch).toBeDefined();
+    } finally {
+      await daemon.close();
+      judgeServer.stop(true);
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
   test("registers and clears loopback desktop bridge and exposes web-search status booleans", async () => {
     const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-bridge-"));
     const daemon = startBattenDaemon({

@@ -578,6 +578,30 @@ export type UpdateTasksInput = z.infer<typeof UpdateTasksInputSchema>;
 export const FollowUpBehaviorSchema = z.enum(["queue", "interrupt"]);
 export type FollowUpBehavior = z.infer<typeof FollowUpBehaviorSchema>;
 
+export const AutoJudgeBackendSchema = z.enum(["auto", "api", "local"]);
+export type AutoJudgeBackend = z.infer<typeof AutoJudgeBackendSchema>;
+
+export const AutoApprovalStrictnessSchema = z.enum(["cautious", "balanced", "autonomous"]);
+export type AutoApprovalStrictness = z.infer<typeof AutoApprovalStrictnessSchema>;
+
+const ULTRA_FAST_JUDGE_MODEL_PATTERN =
+  /(?:^|[-_/:.])(flash-lite|nano|micro|0\.5b|0\.6b|1b|1\.5b|2b|3b|4b)(?:$|[-_/:.])/i;
+const FAST_JUDGE_MODEL_PATTERN =
+  /(?:^|[-_/:.])(flash|mini|haiku|lite|small|fast|turbo|7b|8b|9b)(?:$|[-_/:.])/i;
+const HEAVY_JUDGE_MODEL_PATTERN =
+  /(?:^|[-_/:.])(opus|o1|o3|o4|o5|pro|ultra|max|thinking|reasoner|r1|70b|72b|120b|405b|671b)(?:$|[-_/:.])/i;
+
+export function isFastJudgeModelName(model: string): boolean {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized || HEAVY_JUDGE_MODEL_PATTERN.test(normalized)) {
+    return false;
+  }
+  return (
+    ULTRA_FAST_JUDGE_MODEL_PATTERN.test(normalized) ||
+    FAST_JUDGE_MODEL_PATTERN.test(normalized)
+  );
+}
+
 export const WebSearchProviderSchema = z.enum([
   "auto",
   "tavily",
@@ -611,6 +635,10 @@ export const AppSettingsSchema = z.object({
   agentSoundCustomDataUrl: z.string().max(400_000).nullable().default(null),
   autoJudgeEnabled: z.boolean().default(false),
   autoJudgeModelId: z.string().min(1).nullable().default(null),
+  autoJudgeBackend: AutoJudgeBackendSchema.default("auto"),
+  autoJudgeApiModel: z.string().min(1).nullable().default(null),
+  autoApprovalStrictness: AutoApprovalStrictnessSchema.default("balanced"),
+  autoJudgeCacheEnabled: z.boolean().default(true),
   defaultShell: DefaultShellSchema.default("auto"),
   useNativeGuard: z.boolean().default(true),
   guardBinaryPath: z.string().min(1).nullable().default(null),
