@@ -836,7 +836,7 @@ export function ModelEffortPopover(props: {
             type="button"
             aria-label="Select model"
             onClick={() => setPanel("models")}
-            class="batten-reveal-host w-full min-w-0 h-8 rounded-control bg-surface-2/60 hover:bg-surface-2 px-2.5 flex items-center justify-between gap-2 text-[12px] leading-none whitespace-nowrap transition-colors"
+            class="batten-reveal-host w-full min-w-0 h-7 rounded-control px-1 flex items-center justify-between gap-2 text-[12px] leading-none whitespace-nowrap transition-opacity hover:opacity-75"
           >
             <span class="flex items-center gap-1.5 min-w-0">
               <Show when={activeProfile()}>
@@ -844,10 +844,12 @@ export function ModelEffortPopover(props: {
                   <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
                 )}
               </Show>
-              <span class="font-medium text-fg truncate">{activeModelLabel()}</span>
-              <Show when={hasEffortSlider() && activeEffortLabel()}>
-                <span class="text-muted shrink-0">{activeEffortLabel()}</span>
-              </Show>
+              <span class="batten-truncate-baseline leading-none">
+                <span class="font-medium text-fg">{activeModelLabel()}</span>
+                <Show when={hasEffortSlider() && activeEffortLabel()}>
+                  <span class="text-muted font-normal"> {activeEffortLabel()}</span>
+                </Show>
+              </span>
             </span>
             <ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />
           </button>
@@ -1114,7 +1116,7 @@ export function ModelEffortPopover(props: {
               aria-label="Select permissions"
               title={`Permissions: ${activePermissionLabel()}`}
               onClick={() => setPanel("permissions")}
-              class={`flex-1 h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] font-medium transition-colors ${
+              class={`flex-1 h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] leading-none font-medium transition-colors ${
                 battenStore.state.selectedMode === "accept-edits"
                   ? "bg-warn/10 text-warn hover:bg-warn/15"
                   : battenStore.state.selectedMode === "plan"
@@ -1123,8 +1125,9 @@ export function ModelEffortPopover(props: {
               }`}
             >
               <ShieldIcon class="w-3.5 h-3.5 shrink-0" />
-              <span>Permissions</span>
-              <span class="text-subtle font-normal truncate">({activePermissionLabel()})</span>
+              <span class="batten-truncate-baseline leading-none">
+                Permissions <span class="text-subtle font-normal">({activePermissionLabel()})</span>
+              </span>
             </button>
 
             <button
@@ -1135,7 +1138,7 @@ export function ModelEffortPopover(props: {
               onClick={() =>
                 openUsagePanel("main", battenStore.state.selectedProfileId || "all")
               }
-              class={`h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] font-medium shrink-0 transition-colors bg-surface-2/70 hover:bg-surface-2 ${
+              class={`h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] leading-none font-medium shrink-0 transition-colors bg-surface-2/70 hover:bg-surface-2 ${
                 activeQuotaIndicator()?.level === "critical"
                   ? "text-bad"
                   : activeQuotaIndicator()?.level === "warn"
