@@ -2803,45 +2803,47 @@ export function CreateProjectModal() {
 
         <div class="flex flex-col gap-1.5">
           <span class="text-[12.5px] font-medium text-muted">Select Folder(s)</span>
-          <Show when={folders().length > 0}>
-            <div class="flex flex-col gap-1 max-h-[160px] overflow-y-auto batten-scroll-contain">
-              <For each={folders()}>
-                {(folderPath, index) => (
-                  <div class="h-9 px-2.5 rounded-control border border-line bg-surface-2/50 flex items-center gap-2 min-w-0">
-                    <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                    <span
-                      class="flex-1 min-w-0 truncate font-mono text-[11.5px] text-fg"
-                      title={folderPath}
-                    >
-                      {folderPath}
-                    </span>
-                    <Show when={index() === 0}>
-                      <span class="text-[11px] text-subtle shrink-0">Primary</span>
-                    </Show>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${basenameOfPath(folderPath)}`}
-                      disabled={submitting()}
-                      onClick={() => removeFolder(index())}
-                      class="w-5 h-5 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors shrink-0"
-                    >
-                      <CloseIcon class="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
+          <div class="rounded-control border border-line bg-surface-2/40 overflow-hidden flex flex-col">
+            <Show when={folders().length > 0}>
+              <div class="max-h-[200px] overflow-y-auto p-1 flex flex-col gap-0.5 batten-scroll-contain">
+                <For each={folders()}>
+                  {(folderPath, index) => (
+                    <div class="h-8 px-2.5 rounded-[7px] bg-surface hover:bg-surface-hover flex items-center gap-2.5 min-w-0 transition-colors">
+                      <FolderIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                      <span
+                        class="flex-1 min-w-0 truncate text-[13px] text-fg"
+                        title={folderPath}
+                      >
+                        {basenameOfPath(folderPath)}/
+                      </span>
+                      <Show when={folders().length > 1 && index() === 0}>
+                        <span class="text-[11px] text-subtle shrink-0">Primary</span>
+                      </Show>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${basenameOfPath(folderPath)}`}
+                        disabled={submitting()}
+                        onClick={() => removeFolder(index())}
+                        class="w-5 h-5 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+                      >
+                        <CloseIcon class="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
 
-          <button
-            type="button"
-            disabled={submitting()}
-            onClick={() => void handleAddFolder()}
-            class="w-full h-9 rounded-control border border-line bg-surface-2/60 hover:bg-surface-hover text-[12.5px] font-medium text-fg flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-          >
-            <PlusIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>Add Folder(s)</span>
-          </button>
+            <button
+              type="button"
+              disabled={submitting()}
+              onClick={() => void handleAddFolder()}
+              class="w-full h-9 bg-surface-2/80 hover:bg-surface-hover text-[12.5px] font-medium text-fg flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <PlusIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Add Folder(s)</span>
+            </button>
+          </div>
 
           <Show when={manualInputOpen()}>
             <div class="flex items-center gap-1.5 pt-0.5">
