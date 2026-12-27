@@ -13,6 +13,7 @@ const SET_PREVENT_SLEEP_CHANNEL = "batten:set-prevent-sleep";
 const WINDOW_FOCUS_CHANNEL = "batten:window-focus";
 const SHOW_NOTIFICATION_CHANNEL = "batten:show-notification";
 const NOTIFICATION_RESPONSE_CHANNEL = "batten:notification-response";
+const PICK_FOLDERS_CHANNEL = "batten:pick-folders";
 
 contextBridge.exposeInMainWorld("battenDesktop", {
   isDesktop: true,
@@ -67,6 +68,16 @@ contextBridge.exposeInMainWorld("battenDesktop", {
   },
   focusWindow(): Promise<void> {
     return ipcRenderer.invoke(WINDOW_FOCUS_CHANNEL) as Promise<void>;
+  },
+  pickFolders(options?: {
+    defaultPath?: string;
+    multiple?: boolean;
+    title?: string;
+  }): Promise<{ cancelled: boolean; paths: string[] }> {
+    return ipcRenderer.invoke(PICK_FOLDERS_CHANNEL, options ?? {}) as Promise<{
+      cancelled: boolean;
+      paths: string[];
+    }>;
   },
   showNotification(payload: {
     id: string;

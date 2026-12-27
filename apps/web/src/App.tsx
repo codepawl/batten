@@ -45,6 +45,11 @@ declare global {
       setZoomFactor?: (factor: number) => Promise<void>;
       setPreventSleep?: (enabled: boolean) => Promise<boolean>;
       focusWindow?: () => Promise<void>;
+      pickFolders?: (options?: {
+        defaultPath?: string;
+        multiple?: boolean;
+        title?: string;
+      }) => Promise<{ cancelled: boolean; paths: string[] }>;
       showNotification?: (payload: {
         id: string;
         title: string;

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -38,6 +39,7 @@ const SET_PREVENT_SLEEP_CHANNEL = "batten:set-prevent-sleep";
 const WINDOW_FOCUS_CHANNEL = "batten:window-focus";
 const SHOW_NOTIFICATION_CHANNEL = "batten:show-notification";
 const NOTIFICATION_RESPONSE_CHANNEL = "batten:notification-response";
+const PICK_FOLDERS_CHANNEL = "batten:pick-folders";
 
 interface DesktopNotificationPayload {
   id: string;
@@ -379,6 +381,39 @@ if (!hasLock) {
 
   ipcMain.handle(WINDOW_FOCUS_CHANNEL, () => {
     focusMainWindow();
+  });
+
+  ipcMain.handle(PICK_FOLDERS_CHANNEL, async (_event, rawOptions: unknown) => {
+    const options =
+      rawOptions && typeof rawOptions === "object"
+        ? (rawOptions as { defaultPath?: string; multiple?: boolean; title?: string })
+        : {};
+    const properties: Array<"openDirectory" | "createDirectory" | "multiSelections"> = [
+      "openDirectory",
+      "createDirectory",
+    ];
+    if (options.multiple) {
+      properties.push("multiSelections");
+    }
+    const defaultPath =
+      typeof options.defaultPath === "string" && existsSync(options.defaultPath)
+        ? options.defaultPath
+        : undefined;
+    const targetWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const dialogOptions = {
+      title:
+        options.title ||
+        (options.multiple ? "Select project folders" : "Choose project folder"),
+      defaultPath,
+      properties,
+    };
+    const result = targetWindow
+      ? await dialog.showOpenDialog(targetWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
+    return {
+      cancelled: result.canceled,
+      paths: result.canceled ? [] : result.filePaths,
+    };
   });
 
   ipcMain.handle(SHOW_NOTIFICATION_CHANNEL, (_event, rawPayload: unknown) => {

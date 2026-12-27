@@ -2631,26 +2631,38 @@ export function CreateProjectModal() {
     battenStore.setState("createProjectModalOpen", false);
   };
 
-  const appendFolder = (rawPath: string) => {
-    const trimmed = rawPath.trim();
-    if (!trimmed) {
-      return;
-    }
-    const normalized = trimmed.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-    const current = folders();
-    const alreadyAdded = current.some(
-      (entry) => entry.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() === normalized,
+  const appendFolders = (rawPaths: readonly string[]) => {
+    const next = [...folders()];
+    const seen = new Set(
+      next.map((entry) => entry.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()),
     );
-    if (alreadyAdded) {
-      setErrorMessage("That folder is already added.");
+    let addedCount = 0;
+    for (const rawPath of rawPaths) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const normalized = trimmed.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+      if (seen.has(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      next.push(trimmed);
+      addedCount += 1;
+    }
+    if (addedCount === 0) {
+      setErrorMessage("Selected folder(s) are already added.");
       return;
     }
-    const next = [...current, trimmed];
     setFolders(next);
     setErrorMessage(null);
-    if (next.length === 1 && !nameEdited()) {
-      setProjectName(basenameOfPath(trimmed));
+    if (!nameEdited() && next[0]) {
+      setProjectName(basenameOfPath(next[0]));
     }
+  };
+
+  const appendFolder = (rawPath: string) => {
+    appendFolders([rawPath]);
   };
 
   const removeFolder = (indexToRemove: number) => {
@@ -2697,14 +2709,17 @@ export function CreateProjectModal() {
     setErrorMessage(null);
     const list = folders();
     const lastFolder = list[list.length - 1];
-    const outcome = await battenStore.pickFolderPath(lastFolder);
+    const outcome = await battenStore.pickFolderPaths({
+      initialDirectory: lastFolder,
+      multiple: true,
+    });
     if (outcome.remoteFallback) {
       setManualInputOpen(true);
       queueMicrotask(() => manualInputRef?.focus());
       return;
     }
-    if (!outcome.cancelled && outcome.path) {
-      appendFolder(outcome.path);
+    if (!outcome.cancelled && outcome.paths.length > 0) {
+      appendFolders(outcome.paths);
     }
   };
 
@@ -2825,7 +2840,7 @@ export function CreateProjectModal() {
             class="w-full h-9 rounded-control border border-line bg-surface-2/60 hover:bg-surface-hover text-[12.5px] font-medium text-fg flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
           >
             <PlusIcon class="w-3.5 h-3.5 shrink-0" />
-            <span>Add Folder</span>
+            <span>Add Folder(s)</span>
           </button>
 
           <Show when={manualInputOpen()}>

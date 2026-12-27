@@ -5191,21 +5191,51 @@ function createBattenStore() {
     }
   };
 
+  const pickFolderPaths = async (options?: {
+    initialDirectory?: string;
+    multiple?: boolean;
+  }): Promise<{ paths: string[]; cancelled: boolean; remoteFallback: boolean }> => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.battenDesktop?.pickFolders === "function"
+    ) {
+      try {
+        const result = await window.battenDesktop.pickFolders({
+          defaultPath: options?.initialDirectory || undefined,
+          multiple: Boolean(options?.multiple),
+        });
+        if (result.cancelled || result.paths.length === 0) {
+          return { paths: [], cancelled: true, remoteFallback: false };
+        }
+        return {
+          paths: result.paths.map((entry) => entry.trim()).filter((entry) => entry.length > 0),
+          cancelled: false,
+          remoteFallback: false,
+        };
+      } catch {
+        // Fall through to daemon picker if desktop IPC fails.
+      }
+    }
+    try {
+      const result = await pickFolder(options?.initialDirectory || undefined);
+      if (result.cancelled || !result.path?.trim()) {
+        return { paths: [], cancelled: true, remoteFallback: false };
+      }
+      return { paths: [result.path.trim()], cancelled: false, remoteFallback: false };
+    } catch {
+      return { paths: [], cancelled: false, remoteFallback: true };
+    }
+  };
+
   const pickFolderPath = async (
     initialDirectory?: string,
   ): Promise<{ path?: string; cancelled: boolean; remoteFallback: boolean }> => {
-    try {
-      const result = await pickFolder(initialDirectory || undefined);
-      if (result.cancelled || !result.path?.trim()) {
-        return { cancelled: true, remoteFallback: false };
-      }
-      return { path: result.path.trim(), cancelled: false, remoteFallback: false };
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 403) {
-        return { cancelled: false, remoteFallback: true };
-      }
-      return { cancelled: false, remoteFallback: true };
-    }
+    const result = await pickFolderPaths({ initialDirectory, multiple: false });
+    return {
+      path: result.paths[0],
+      cancelled: result.cancelled,
+      remoteFallback: result.remoteFallback,
+    };
   };
 
   const createProject = async (input: {
@@ -5743,6 +5773,7 @@ function createBattenStore() {
     killTerminal,
     pickWorkspaceFolder,
     pickFolderPath,
+    pickFolderPaths,
     createProject,
     pickDefaultWorkspaceFolder,
     setDefaultWorkspaceFolder,
