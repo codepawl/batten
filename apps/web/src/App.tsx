@@ -406,7 +406,7 @@ export function App() {
             </Show>
             <div
               data-center-pane="true"
-              class={`relative flex-1 flex min-w-0 min-h-0 ${
+              class={`batten-center-pane relative flex-1 flex min-w-0 min-h-0 ${
                 battenStore.state.sidebarOpen ||
                 (battenStore.state.inspectorOpen &&
                   battenStore.state.view === "thread" &&
@@ -426,10 +426,10 @@ export function App() {
               </Show>
               <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
                 <div
-                  data-app-notice-anchor="center"
-                  class="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-40 w-[min(360px,calc(100%-24px))] flex justify-center"
+                  data-app-notice-anchor="bottom-right"
+                  class="batten-notice-anchor"
                 >
-                  <AppNoticeStack floating />
+                  <AppNoticeStack floating align="end" />
                 </div>
               </Show>
             </div>

@@ -2524,7 +2524,7 @@ export function ChatCanvas() {
         onPointerDown={handlePointerDown}
         class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-3 batten-scroll-contain min-h-0"
       >
-        <div ref={contentWrapperRef} class="w-full max-w-[780px] mx-auto select-text">
+        <div ref={contentWrapperRef} class="w-full max-w-[var(--batten-chat-width,680px)] mx-auto select-text">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0 && !isStreaming()}>
             <div class="py-6 flex flex-col gap-5" aria-busy="true" aria-label="Loading conversation">
               <div class="self-end w-[220px] max-w-[70%] h-9 rounded-plate batten-skeleton-bar" />
@@ -3150,7 +3150,7 @@ export function ChatCanvas() {
       <TerminalDrawer />
 
       <div class="px-4 sm:px-6 pb-3.5 pt-1 shrink-0 relative">
-        <div class="w-full max-w-[780px] mx-auto flex flex-col gap-2">
+        <div class="w-full max-w-[var(--batten-chat-width,680px)] mx-auto flex flex-col gap-2">
         <Show when={activeQuestionPrompt()}>
           {(prompt) => (
             <AskingPanel

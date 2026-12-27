@@ -504,6 +504,9 @@ export type SendShortcut = z.infer<typeof SendShortcutSchema>;
 export const FontSizeSchema = z.enum(["compact", "default", "large"]);
 export type FontSizePreference = z.infer<typeof FontSizeSchema>;
 
+export const ChatWidthSchema = z.enum(["compact", "default", "wide"]);
+export type ChatWidthPreference = z.infer<typeof ChatWidthSchema>;
+
 export const AgentSoundPresetSchema = z.enum([
   "chime",
   "marimba",
@@ -631,6 +634,7 @@ export const AppSettingsSchema = z.object({
   sendShortcut: SendShortcutSchema.default("enter"),
   followUpBehavior: FollowUpBehaviorSchema.default("queue"),
   fontSize: FontSizeSchema.default("default"),
+  chatWidth: ChatWidthSchema.default("compact"),
   uiZoom: z.number().min(0.75).max(1.5).default(1),
   agentSound: z.boolean().default(false),
   agentSoundPreset: AgentSoundPresetSchema.default("chime"),

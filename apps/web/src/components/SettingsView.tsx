@@ -3993,6 +3993,25 @@ export function SettingsView() {
               />
             </SettingsRow>
             <SettingsRow
+              title="Chat width"
+              description="Adjust reading column width for conversations and the composer."
+            >
+              <SelectControl
+                ariaLabel="Chat width"
+                value={battenStore.state.settings.chatWidth}
+                onChange={(value) =>
+                  void battenStore.updateSettings({
+                    chatWidth: value as "compact" | "default" | "wide",
+                  })
+                }
+                options={[
+                  { value: "compact", label: "Compact" },
+                  { value: "default", label: "Balanced" },
+                  { value: "wide", label: "Wide" },
+                ]}
+              />
+            </SettingsRow>
+            <SettingsRow
               title="Interface zoom"
               description="Zoom the entire interface (Ctrl+=, Ctrl+-, Ctrl+0)."
             >

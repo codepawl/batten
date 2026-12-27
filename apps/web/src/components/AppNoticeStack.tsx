@@ -6,10 +6,14 @@ function isErrorToast(message: string): boolean {
   return /\b(fail|failed|error|cannot|unable|blocked|invalid|denied|not_found|not found|unauthorized|forbidden|timeout|timed out|unavailable|rejected|missing|expired|restart)\b/i.test(message);
 }
 
-export function AppNoticeStack(props: { floating?: boolean }) {
+export function AppNoticeStack(props: { floating?: boolean; align?: "center" | "end" }) {
   return (
     <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
-      <div class="flex flex-col items-center gap-1.5 w-full">
+      <div
+        class={`flex flex-col gap-1.5 w-full ${
+          props.align === "end" ? "items-end" : "items-center"
+        }`}
+      >
         <Show when={battenStore.state.toast}>
           <div
             role="status"

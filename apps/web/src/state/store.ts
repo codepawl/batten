@@ -343,6 +343,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sendShortcut: "enter",
   followUpBehavior: "queue",
   fontSize: "default",
+  chatWidth: "compact",
   uiZoom: 1,
   agentSound: false,
   agentSoundPreset: "chime",
@@ -458,6 +459,17 @@ export function applyFontSizePreference(fontSize: AppSettings["fontSize"]): void
     return;
   }
   document.documentElement.dataset.fontSize = fontSize;
+}
+
+export function applyChatWidthPreference(chatWidth: AppSettings["chatWidth"]): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (!chatWidth || chatWidth === "compact") {
+    delete document.documentElement.dataset.chatWidth;
+    return;
+  }
+  document.documentElement.dataset.chatWidth = chatWidth;
 }
 
 function playAgentDoneSound(
@@ -3052,6 +3064,7 @@ function createBattenStore() {
       setState("settings", updated);
       applyThemePreference(updated.theme);
       applyFontSizePreference(updated.fontSize);
+      applyChatWidthPreference(updated.chatWidth);
       applyUiZoomPreference(updated.uiZoom);
       return;
     }
@@ -3639,6 +3652,7 @@ function createBattenStore() {
       setState("settings", settingsRes.settings);
       applyThemePreference(settingsRes.settings.theme);
       applyFontSizePreference(settingsRes.settings.fontSize);
+      applyChatWidthPreference(settingsRes.settings.chatWidth);
       applyUiZoomPreference(settingsRes.settings.uiZoom);
       setState("providers", providersRes);
       pickDefaultProvider(providersRes, settingsRes.settings);
@@ -4491,6 +4505,9 @@ function createBattenStore() {
       }
       if (patch.fontSize) {
         applyFontSizePreference(settingsResponse.settings.fontSize);
+      }
+      if (patch.chatWidth) {
+        applyChatWidthPreference(settingsResponse.settings.chatWidth);
       }
       if (patch.uiZoom !== undefined) {
         applyUiZoomPreference(settingsResponse.settings.uiZoom);

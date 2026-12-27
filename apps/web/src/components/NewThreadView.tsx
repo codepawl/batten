@@ -25,7 +25,7 @@ export function NewThreadView() {
   return (
     <main class="flex-1 bg-surface rounded-viewport border border-line relative flex flex-col shadow-viewport overflow-hidden min-w-0">
       <div class="flex-1 w-full flex flex-col items-center justify-center pb-24 px-4 sm:px-8 min-h-0">
-        <div class="w-full max-w-[640px] flex flex-col items-center gap-5 min-w-0">
+        <div class="w-full max-w-[var(--batten-chat-width,680px)] flex flex-col items-center gap-5 min-w-0">
           <h1 class="text-[24px] sm:text-[28px] font-medium tracking-tight text-fg text-balance text-center">
             What are we working on?
           </h1>
