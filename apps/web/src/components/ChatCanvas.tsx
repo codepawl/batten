@@ -283,7 +283,7 @@ function StreamingThinkingPanel(props: {
 }) {
   let containerRef: HTMLDivElement | undefined;
   let innerContentRef: HTMLDivElement | undefined;
-  const thinkingScroll = createAutoScrollController();
+  const thinkingScroll = createAutoScrollController({ requireUserIntentToUnpin: true });
   let scrollRafId: number | null = null;
   let lastTouchY: number | null = null;
   let releasePointerListeners: (() => void) | null = null;
@@ -504,7 +504,7 @@ function StreamingThinkingPanel(props: {
 export function ChatCanvas() {
   let scrollElementRef: HTMLDivElement | undefined;
   let contentWrapperRef: HTMLDivElement | undefined;
-  const autoScroll = createAutoScrollController();
+  const autoScroll = createAutoScrollController({ requireUserIntentToUnpin: true });
   const [showJumpToBottom, setShowJumpToBottom] = createSignal(false);
   let autoScrollRafId: number | null = null;
   let lastTouchY: number | null = null;
@@ -827,9 +827,11 @@ export function ChatCanvas() {
       battenStore.state.nodes.filter((entry) => entry.kind === "user_message").length,
   );
 
-  // Follow virtualizer total-height updates while pinned.
+  // Follow virtualizer and streaming turn updates while pinned.
   createEffect(() => {
     void virtualizer.getTotalSize();
+    void battenStore.state.streamingTurn?.text.length;
+    void battenStore.state.streamingTurn?.tools.length;
     if (autoScroll.shouldAutoScroll()) {
       scheduleStickToBottom();
     }
@@ -887,7 +889,19 @@ export function ChatCanvas() {
   };
 
   const handleWheel = (event: WheelEvent) => {
-    if (event.deltaY < 0) {
+    if (event.deltaY < 0 && scrollElementRef && scrollElementRef.scrollTop > 0) {
+      cancelPendingAutoScroll();
+      autoScroll.onUserScrollUp();
+    }
+  };
+
+  const handleScrollKeyDown = (event: KeyboardEvent) => {
+    if (
+      (event.key === "PageUp" || event.key === "ArrowUp" || event.key === "Home") &&
+      scrollElementRef &&
+      scrollElementRef.scrollTop > 0 &&
+      event.target === scrollElementRef
+    ) {
       cancelPendingAutoScroll();
       autoScroll.onUserScrollUp();
     }
@@ -2515,8 +2529,10 @@ export function ChatCanvas() {
 
       <div
         ref={scrollElementRef}
+        tabIndex={-1}
         onScroll={handleScroll}
         onWheel={handleWheel}
+        onKeyDown={handleScrollKeyDown}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}

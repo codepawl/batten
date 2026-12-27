@@ -179,4 +179,32 @@ describe("createAutoScrollController", () => {
     expect(repinned.showJumpToBottom).toBe(false);
     expect(controller.shouldAutoScroll()).toBe(true);
   });
+
+  test("requireUserIntentToUnpin prevents false unpin on collapse-then-grow clamped scroll events", () => {
+    const controller = createAutoScrollController({ requireUserIntentToUnpin: true });
+    controller.recordProgrammaticScroll({
+      scrollTop: 600,
+      scrollHeight: 1200,
+      clientHeight: 600,
+    });
+
+    // Thinking block collapses (clamping scrollTop to 392) and new streaming text grows scrollHeight
+    // to 1320 before the delayed scroll event arrives.
+    const lateClampedEvent = controller.onScroll({
+      scrollTop: 392,
+      scrollHeight: 1320,
+      clientHeight: 600,
+    });
+    expect(lateClampedEvent.pinned).toBe(true);
+    expect(controller.shouldAutoScroll()).toBe(true);
+
+    // Explicit scrollbar drag upward still unpins immediately.
+    controller.setUserInteracting(true);
+    const draggedUp = controller.onScroll({
+      scrollTop: 260,
+      scrollHeight: 1320,
+      clientHeight: 600,
+    });
+    expect(draggedUp.pinned).toBe(false);
+  });
 });

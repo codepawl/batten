@@ -23,7 +23,12 @@ function computeDistanceFromBottom(metrics: ScrollMetrics): number {
   return Math.max(0, metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight);
 }
 
-export function createAutoScrollController() {
+export interface AutoScrollOptions {
+  requireUserIntentToUnpin?: boolean;
+}
+
+export function createAutoScrollController(options: AutoScrollOptions = {}) {
+  const requireUserIntentToUnpin = Boolean(options.requireUserIntentToUnpin);
   let pinned = true;
   let lastScrollTop = 0;
   let lastScrollHeight = 0;
@@ -79,7 +84,9 @@ export function createAutoScrollController() {
       lastScrollHeight = metrics.scrollHeight;
 
       if (scrolledUp && !contentShrank) {
-        pinned = false;
+        if (!requireUserIntentToUnpin || userInteracting) {
+          pinned = false;
+        }
       } else if (distanceFromBottom <= AUTO_SCROLL_REENGAGE_PX) {
         pinned = true;
       }
