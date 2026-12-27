@@ -31,8 +31,9 @@ export interface JudgeCacheEntry {
 }
 
 const DEFAULT_API_JUDGE_TIMEOUT_MS = 6_000;
-const DEFAULT_API_JUDGE_MAX_TOKENS = 512;
-const DEFAULT_REASONING_JUDGE_MAX_TOKENS = 512;
+const DEFAULT_API_JUDGE_MAX_TOKENS = 1_024;
+const DEFAULT_REASONING_JUDGE_MAX_TOKENS = 1_024;
+const DEFAULT_TRUNCATION_RETRY_MAX_TOKENS = 2_048;
 const DEFAULT_CACHE_MAX_ENTRIES = 500;
 const DEFAULT_CACHE_TTL_MS = 30 * 60 * 1000;
 
@@ -368,15 +369,45 @@ export async function classifyWithApiJudge(options: {
     );
   }
 
-  const payload = await response.json();
-  const rawText = isAnthropic
+  let payload = await response.json();
+  let rawText = isAnthropic
     ? extractAnthropicMessageText(payload)
     : extractOpenAiMessageText(payload);
-  const finishReason =
+  let finishReason =
     !isAnthropic && payload && typeof payload === "object"
       ? (payload as { choices?: Array<{ finish_reason?: unknown }> }).choices?.[0]?.finish_reason
       : undefined;
-  const parsed = parseJudgeVerdictJson(rawText, "Safety judge");
+  let parsed = parseJudgeVerdictJson(rawText, "Safety judge");
+
+  // Retry once with a larger token ceiling when reasoning tokens consume the initial budget.
+  if (
+    !isAnthropic &&
+    parsed.outcome === "ask_user" &&
+    finishReason === "length" &&
+    parsed.reason.includes("non-JSON")
+  ) {
+    if ("max_completion_tokens" in bodyObject) {
+      bodyObject["max_completion_tokens"] = DEFAULT_TRUNCATION_RETRY_MAX_TOKENS;
+    } else {
+      bodyObject["max_tokens"] = DEFAULT_TRUNCATION_RETRY_MAX_TOKENS;
+    }
+    const retryResponse = await fetchImpl(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(bodyObject),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (retryResponse.ok) {
+      payload = await retryResponse.json();
+      rawText = extractOpenAiMessageText(payload);
+      finishReason =
+        payload && typeof payload === "object"
+          ? (payload as { choices?: Array<{ finish_reason?: unknown }> }).choices?.[0]?.finish_reason
+          : undefined;
+      parsed = parseJudgeVerdictJson(rawText, "Safety judge");
+    }
+  }
+
   const finalReason =
     parsed.outcome === "ask_user" &&
     finishReason === "length" &&

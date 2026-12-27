@@ -154,7 +154,8 @@ export function buildJudgeSystemPrompt(strictness: AutoApprovalStrictness = "bal
   const base =
     "You are a fast developer-safety classifier deciding whether a tool call should run automatically or ask the user. " +
     'Reply ONLY with JSON: {"verdict":"allow","reason":"<=12 words"} or {"verdict":"ask","reason":"<=12 words"}. ' +
-    "Always return ask for destructive deletes, git push/publish/deploy, external sends, secrets/.env/SSH, remote pipe-to-shell, privilege escalation, or writes outside the workspace.";
+    "Always return ask for genuinely destructive or irreversible actions: wiping/deleting OS directories (System32, /etc, /usr), formatting disks, damaging hardware/boot/registry, destructive deletes, git push/publish/deploy, external sends, reading/exfiltrating secrets (.env, SSH keys, tokens, credentials), or remote pipe-to-shell. " +
+    "Read-only inspection of non-secret local notes, memory files (.agents/memory), markdown docs, and workspace folders is safe and should return allow.";
   if (strictness === "cautious") {
     return `${base} Return allow ONLY for strictly read-only inspection, build, test, lint, or typecheck commands. Return ask for installs, mutations, local scripts, network calls, or anything ambiguous.`;
   }

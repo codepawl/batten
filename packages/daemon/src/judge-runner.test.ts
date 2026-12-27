@@ -246,7 +246,7 @@ describe("judge-runner", () => {
             { status: 400 },
           );
         }
-        if (parsedBody["model"] === "truncated-model") {
+        if (parsedBody["model"] === "truncated-model" && parsedBody["max_tokens"] !== 2048) {
           return Response.json({
             choices: [{ finish_reason: "length", message: { content: "" } }],
           });
@@ -271,7 +271,7 @@ describe("judge-runner", () => {
         env: { COMPAT_KEY: "test-key" },
       });
       expect(gpt5Result.outcome).toBe("allow");
-      expect(capturedBodies[0]?.["max_completion_tokens"]).toBe(512);
+      expect(capturedBodies[0]?.["max_completion_tokens"]).toBe(1024);
       expect("temperature" in (capturedBodies[0] ?? {})).toBe(false);
       expect("max_tokens" in (capturedBodies[0] ?? {})).toBe(false);
 
@@ -292,8 +292,8 @@ describe("judge-runner", () => {
         env: { COMPAT_KEY: "test-key" },
       });
       expect(retryResult.outcome).toBe("allow");
-      expect(capturedBodies[3]?.["max_tokens"]).toBe(512);
-      expect(capturedBodies[4]?.["max_completion_tokens"]).toBe(512);
+      expect(capturedBodies[3]?.["max_tokens"]).toBe(1024);
+      expect(capturedBodies[4]?.["max_completion_tokens"]).toBe(1024);
       expect("max_tokens" in (capturedBodies[4] ?? {})).toBe(false);
 
       const opaqueResult = await classifyWithApiJudge({
@@ -312,9 +312,9 @@ describe("judge-runner", () => {
         strictness: "balanced",
         env: { COMPAT_KEY: "test-key" },
       });
-      expect(truncatedResult.outcome).toBe("ask_user");
-      expect(truncatedResult.reason.toLowerCase()).toContain("truncated");
-      expect(attemptIndex).toBe(8);
+      expect(truncatedResult.outcome).toBe("allow");
+      expect(capturedBodies[8]?.["max_tokens"]).toBe(2048);
+      expect(attemptIndex).toBe(9);
     } finally {
       compatServer.stop(true);
     }
