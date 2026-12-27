@@ -185,6 +185,26 @@ describe("AskingPanel state transitions and multi-question batching", () => {
     });
     expect(nativeNormalized).toHaveLength(1);
     expect(nativeNormalized[0]?.allowFreeText).toBe(true);
+
+    const recNormalized = normalizeAskQuestionItems([
+      {
+        id: "q-rec",
+        question: "Which project?",
+        options: [
+          "Local Photo Librarian (khuyên dùng)",
+          "(đề xuất) Mini compiler",
+          "Dashboard (Recommended)",
+          "Plain option",
+        ],
+        multiSelect: false,
+      },
+    ]);
+    expect(recNormalized[0]?.options.map((option) => ({ label: option.label, recommended: option.recommended }))).toEqual([
+      { label: "Local Photo Librarian", recommended: true },
+      { label: "Mini compiler", recommended: true },
+      { label: "Dashboard", recommended: true },
+      { label: "Plain option", recommended: false },
+    ]);
   });
 
   test("formats batch answers and persists locked 1-line summary chip state per scope", () => {

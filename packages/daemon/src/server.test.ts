@@ -4432,6 +4432,21 @@ for (const entry of events) {
       expect(questionRequested.questions[0]?.allowFreeText).toBe(true);
       expect(questionRequested.questions[1]?.allowFreeText).toBe(true);
 
+      const pendingQuestionsBeforeAnswer = (await (
+        await fetch(`${daemon.url}/api/threads/${thread.id}/questions`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { questions: Array<{ questionId: string }> };
+      expect(pendingQuestionsBeforeAnswer.questions.map((entry) => entry.questionId)).toEqual([
+        questionRequested.questionId,
+      ]);
+      const pendingQuestionsOtherBranch = (await (
+        await fetch(`${daemon.url}/api/threads/${thread.id}/questions?branchId=other`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { questions: Array<{ questionId: string }> };
+      expect(pendingQuestionsOtherBranch.questions).toEqual([]);
+
       const answerResponse = await fetch(
         `${daemon.url}/api/threads/${thread.id}/questions/${encodeURIComponent(questionRequested.questionId)}/answer`,
         {
@@ -4441,6 +4456,13 @@ for (const entry of events) {
         },
       );
       expect(answerResponse.status).toBe(200);
+
+      const pendingQuestionsAfterAnswer = (await (
+        await fetch(`${daemon.url}/api/threads/${thread.id}/questions`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { questions: Array<{ questionId: string }> };
+      expect(pendingQuestionsAfterAnswer.questions).toEqual([]);
 
       const askTurnResponse = await askTurnPromise;
       expect(askTurnResponse.status).toBe(200);

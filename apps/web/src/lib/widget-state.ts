@@ -18,8 +18,10 @@ import { sanitizeWidgetHtmlAndCss } from "./widget-sanitizer";
 
 const ESCALATION_STORAGE_PREFIX = "batten:widget-escalations:";
 const SUBMITTED_QUESTION_STORAGE_PREFIX = "batten:submitted-questions:";
-const RECOMMENDED_LABEL_PATTERN =
-  /^(?:\(\s*(?:recommended|khuyên dùng)\s*\)|(?:recommended|khuyên dùng)\s*:)\s*/i;
+const RECOMMENDED_LEADING_PATTERN =
+  /^(?:\(\s*(?:recommended|khuyên dùng|đề xuất)\s*\)|(?:recommended|khuyên dùng|đề xuất)\s*:)\s*/i;
+const RECOMMENDED_TRAILING_PATTERN =
+  /\s*\(\s*(?:recommended|khuyên dùng|đề xuất)\s*\)\s*$/i;
 
 export interface PersistedEscalationRecord {
   reason: WidgetEscalationReason;
@@ -53,8 +55,13 @@ function getSafeStorage(explicitStorage?: Storage | null): Storage | null {
 
 function cleanOptionLabel(rawLabel: string): { label: string; recommended: boolean } {
   const trimmed = rawLabel.trim();
-  const recommended = RECOMMENDED_LABEL_PATTERN.test(trimmed);
-  const label = trimmed.replace(RECOMMENDED_LABEL_PATTERN, "").trim() || trimmed;
+  const recommended =
+    RECOMMENDED_LEADING_PATTERN.test(trimmed) || RECOMMENDED_TRAILING_PATTERN.test(trimmed);
+  const label =
+    trimmed
+      .replace(RECOMMENDED_LEADING_PATTERN, "")
+      .replace(RECOMMENDED_TRAILING_PATTERN, "")
+      .trim() || trimmed;
   return { label, recommended };
 }
 

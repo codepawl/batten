@@ -86,6 +86,7 @@ import {
   fetchLiveDiff,
   fetchMcpDrift,
   fetchMetrics,
+  fetchPendingQuestions,
   fetchProjects,
   fetchProviders,
   fetchSettings,
@@ -2846,6 +2847,26 @@ function createBattenStore() {
       })
       .catch(() => {
         // Ignore transient approvals fetch errors.
+      });
+
+    // Restore any pending interactive question for this thread/branch after reload or switch.
+    void fetchPendingQuestions(threadId, effectiveTargetBranch)
+      .then((pendingResponse) => {
+        if (
+          requestId !== activeThreadLoadId ||
+          state.activeThreadId !== threadId ||
+          (state.activeBranchId || "main") !== effectiveTargetBranch ||
+          state.pendingNativeQuestion
+        ) {
+          return;
+        }
+        const latest = pendingResponse.questions[pendingResponse.questions.length - 1];
+        if (latest) {
+          setState("pendingNativeQuestion", latest as unknown as PendingNativeQuestion);
+        }
+      })
+      .catch(() => {
+        // Ignore transient pending-question fetch errors.
       });
 
     try {

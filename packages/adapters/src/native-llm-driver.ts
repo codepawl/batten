@@ -234,7 +234,7 @@ const CORE_TOOLS: NativeToolDefinition[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user 1 to 4 structured clarifying questions (each always allows a custom typed answer) and wait for their response.",
+      "Ask the user 1 to 4 structured clarifying questions (each always allows a custom typed answer) and wait indefinitely for their response. Always use this tool when asking the user to choose between options or decide what to do next instead of listing options in plain text or inventing a countdown/auto-select. When offering multiple choices, put the best option first prefixed with '(Recommended) '.",
     inputSchema: {
       type: "object",
       properties: {
@@ -242,7 +242,7 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         options: {
           type: "array",
           items: { type: "string" },
-          description: "Optional suggested choices (up to 6 concise labels).",
+          description: "Optional suggested choices (up to 6 concise labels; prefix your recommended choice with '(Recommended) ').",
         },
         allowFreeText: { type: "boolean", description: "Custom typed answer is always enabled." },
         multiSelect: { type: "boolean", description: "Allow selecting multiple options (default false)." },
@@ -256,7 +256,11 @@ const CORE_TOOLS: NativeToolDefinition[] = [
             properties: {
               id: { type: "string" },
               question: { type: "string" },
-              options: { type: "array", items: { type: "string" } },
+              options: {
+                type: "array",
+                items: { type: "string" },
+                description: "Concise choice labels; prefix the recommended option with '(Recommended) '.",
+              },
               multiSelect: { type: "boolean" },
               allowFreeText: { type: "boolean" },
             },

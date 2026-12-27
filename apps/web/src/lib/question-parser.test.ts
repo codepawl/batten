@@ -192,4 +192,22 @@ describe("question-parser", () => {
       "Q1 (Which storage engine should we use?): Selected option 1: SQLite\n\nQ2 (Which runtime target do you prefer?): Deno",
     );
   });
+
+  test("detects leading and trailing Recommended, khuyên dùng, and đề xuất tags", () => {
+    const markdown = [
+      "Chọn hướng nào?",
+      "1. Photo Librarian (khuyên dùng)",
+      "2. (đề xuất) Local RAG",
+      "3. Voice assistant (Recommended)",
+      "4. Compiler",
+    ].join("\n");
+
+    const parsed = parseAssistantQuestion("node-rec", markdown);
+    expect(parsed?.options).toEqual([
+      { index: 1, label: "Photo Librarian", recommended: true },
+      { index: 2, label: "Local RAG", recommended: true },
+      { index: 3, label: "Voice assistant", recommended: true },
+      { index: 4, label: "Compiler", recommended: false },
+    ]);
+  });
 });

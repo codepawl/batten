@@ -298,6 +298,14 @@ export function cancelThreadGoal(threadId: string): Promise<{ ok: boolean; cance
   });
 }
 
+export function fetchPendingQuestions(
+  threadId: string,
+  branchId?: string,
+): Promise<{ questions: Array<Record<string, unknown>> }> {
+  const query = branchId ? `?branchId=${encodeURIComponent(branchId)}` : "";
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/questions${query}`);
+}
+
 export function answerNativeQuestion(
   threadId: string,
   questionId: string,

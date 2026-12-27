@@ -2293,10 +2293,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (activeGoalControllers.has(request.threadId)) {
           return "Proceed with your best reasonable assumption during unattended /goal execution.";
         }
-        const questionCount = Math.max(1, request.questions?.length ?? 1);
-        const timeoutMs = Math.max(60_000, questionCount * 60_000);
         return await new Promise<string>((resolveAnswer) => {
-          const timer = setTimeout(() => {
+          const onAbort = () => {
             pendingQuestions.delete(request.questionId);
             broadcast({
               type: "user_question_resolved",
@@ -2305,20 +2303,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               questionId: request.questionId,
               answer: "",
             });
-            resolveAnswer(
-              `No user response within ${Math.round(timeoutMs / 1000)} seconds; proceed with your best judgment.`,
-            );
-          }, timeoutMs);
-          const onAbort = () => {
-            clearTimeout(timer);
-            pendingQuestions.delete(request.questionId);
             resolveAnswer("Cancelled.");
           };
           signal.addEventListener("abort", onAbort, { once: true });
           pendingQuestions.set(request.questionId, {
             request,
             resolve: (answer: string) => {
-              clearTimeout(timer);
               signal.removeEventListener("abort", onAbort);
               pendingQuestions.delete(request.questionId);
               broadcast({
@@ -6485,6 +6475,20 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           node,
           checkpoint,
         });
+      }
+
+      const listQuestionsMatch = /^\/api\/threads\/([^/]+)\/questions$/.exec(pathname);
+      if (listQuestionsMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(listQuestionsMatch[1] ?? "");
+        const branchId = requestUrl.searchParams.get("branchId")?.trim() || null;
+        const questions = Array.from(pendingQuestions.values())
+          .map((entry) => entry.request)
+          .filter(
+            (entry) =>
+              entry.threadId === threadId &&
+              (!branchId || (entry.branchId || "main") === branchId),
+          );
+        return reply({ questions });
       }
 
       const answerQuestionMatch = /^\/api\/threads\/([^/]+)\/questions\/([^/]+)\/answer$/.exec(pathname);

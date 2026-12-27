@@ -23,8 +23,10 @@ export interface QuestionAnswerSelection {
 }
 
 const OPTION_LINE_PATTERN = /^\s*(?:(\d{1,2})[.)]|([A-Fa-f])[.)])\s+(.+)$/;
-const RECOMMENDED_PATTERN =
-  /^(?:\(\s*(?:recommended|khuyên dùng)\s*\)|(?:recommended|khuyên dùng)\s*:)\s*/i;
+const RECOMMENDED_LEADING_PATTERN =
+  /^(?:\(\s*(?:recommended|khuyên dùng|đề xuất)\s*\)|(?:recommended|khuyên dùng|đề xuất)\s*:)\s*/i;
+const RECOMMENDED_TRAILING_PATTERN =
+  /\s*\(\s*(?:recommended|khuyên dùng|đề xuất)\s*\)\s*$/i;
 const CHOICE_CUE_PATTERN =
   /(?:\?\s*$|which\s+(?:option|direction|approach|path|way)|choose\s+(?:one|an?\s+option|between)|prefer(?:red)?|pick\s+one|select\s+(?:one|all|any)|chọn\s+(?:hướng|cách|một|phương án|nhiều)|muốn\s+(?:làm|chọn|đi|cấu trúc)\s+theo)/i;
 const MULTI_SELECT_CUE_PATTERN =
@@ -76,8 +78,12 @@ function normalizeOptionMarker(line: string): {
 
 function cleanOptionText(rawText: string): { label: string; recommended: boolean } {
   const withoutBold = rawText.replace(/^\*\*(.+?)\*\*/, "$1").trim();
-  const isRecommended = RECOMMENDED_PATTERN.test(withoutBold);
-  const cleaned = withoutBold.replace(RECOMMENDED_PATTERN, "").trim();
+  const isRecommended =
+    RECOMMENDED_LEADING_PATTERN.test(withoutBold) || RECOMMENDED_TRAILING_PATTERN.test(withoutBold);
+  const cleaned = withoutBold
+    .replace(RECOMMENDED_LEADING_PATTERN, "")
+    .replace(RECOMMENDED_TRAILING_PATTERN, "")
+    .trim();
   return {
     label: cleaned || withoutBold,
     recommended: isRecommended,
