@@ -510,6 +510,8 @@ export function ChatCanvas() {
   let lastTouchY: number | null = null;
   let releasePointerListeners: (() => void) | null = null;
   let previousThreadId: string | null | undefined;
+  let previousBranchId: string | null | undefined;
+  let previousTimelineCount = 0;
   let previousTurnId: string | null = null;
   let previousUserMessageCount = 0;
   let previousApprovalSignature = "";
@@ -628,6 +630,13 @@ export function ChatCanvas() {
       return entry ? `${entry.kind}:${entry.id}` : index;
     },
     estimateSize: () => 72,
+    measureElement: (element, entry) => {
+      const box = entry?.borderBoxSize?.[0];
+      if (box) {
+        return Math.ceil(box.blockSize);
+      }
+      return Math.ceil(element.getBoundingClientRect().height);
+    },
     overscan: 8,
   });
 
@@ -840,6 +849,8 @@ export function ChatCanvas() {
   // Re-pin on navigation, new turns, or newly mounted inline approval/question panels.
   createEffect(() => {
     const activeThreadId = battenStore.state.activeThreadId;
+    const activeBranchId = battenStore.state.activeBranchId || "main";
+    const currentTimelineCount = timelineItems().length;
     const streamingTurnId = battenStore.state.streamingTurn?.turnId ?? null;
     const currentUserCount = userMessageCount();
     const currentApprovalSignature = activeApprovals()
@@ -848,6 +859,8 @@ export function ChatCanvas() {
     const currentQuestionKey = activeQuestionPrompt()?.id ?? null;
 
     const threadChanged = activeThreadId !== previousThreadId;
+    const branchChanged = activeBranchId !== previousBranchId;
+    const timelineShrank = currentTimelineCount < previousTimelineCount;
     const newStreamingTurn =
       streamingTurnId !== null && streamingTurnId !== previousTurnId;
     const newUserMessage = !threadChanged && currentUserCount > previousUserMessageCount;
@@ -861,10 +874,26 @@ export function ChatCanvas() {
       currentQuestionKey !== previousQuestionKey;
 
     previousThreadId = activeThreadId;
+    previousBranchId = activeBranchId;
+    previousTimelineCount = currentTimelineCount;
     previousTurnId = streamingTurnId;
     previousUserMessageCount = currentUserCount;
     previousApprovalSignature = currentApprovalSignature;
     previousQuestionKey = currentQuestionKey;
+
+    if (threadChanged || branchChanged || timelineShrank || currentTimelineCount === 0) {
+      virtualizer.measure();
+      if (currentTimelineCount > 0) {
+        queueMicrotask(() => {
+          const rows = scrollElementRef?.querySelectorAll<HTMLElement>("[data-index]");
+          rows?.forEach((row) => {
+            if (row.isConnected) {
+              virtualizer.measureElement(row);
+            }
+          });
+        });
+      }
+    }
 
     if (threadChanged || newStreamingTurn || newUserMessage || newApproval || newQuestion) {
       autoScroll.pinToBottom();
@@ -2646,7 +2675,12 @@ export function ChatCanvas() {
                 void rowKey();
                 void virtualRow.index;
                 if (rowElement) {
-                  virtualizer.measureElement(rowElement);
+                  const targetRow = rowElement;
+                  queueMicrotask(() => {
+                    if (targetRow.isConnected) {
+                      virtualizer.measureElement(targetRow);
+                    }
+                  });
                 }
               });
               return (
