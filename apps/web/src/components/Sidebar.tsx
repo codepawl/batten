@@ -22,10 +22,12 @@ import { SelectControl } from "./SelectControl";
 import {
   ArchiveIcon,
   BellIcon,
+  ChatPlusIcon,
   LayersIcon,
   DatabaseIcon,
   FolderIcon,
   FolderOpenIcon,
+  FolderPlusIcon,
   GaugeIcon,
   KeyboardIcon,
   MonitorIcon,
@@ -754,7 +756,7 @@ export function Sidebar() {
                 <button
                   type="button"
                   onClick={() => battenStore.openNewThread()}
-                  class="w-full h-9 rounded-pill bg-action text-action-fg text-[13px] font-medium flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity shrink-0"
+                  class="w-full h-8 rounded-pill bg-action text-action-fg text-[12.5px] font-medium flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity shrink-0"
                 >
                   <PlusIcon class="w-3.5 h-3.5" />
                   <span>New thread</span>
@@ -763,9 +765,25 @@ export function Sidebar() {
                 <div class="flex flex-col gap-5">
                   <Show when={showProjectsSection()}>
                     <div class="flex flex-col gap-1">
-                      <div class="px-2 py-1 flex items-center justify-between">
+                      <div class="group/section px-2 py-1 flex items-center justify-between">
                         <span class="text-[11px] font-medium text-muted tracking-wide">Projects</span>
                         <div class="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-label="New project"
+                            title="New project (open folder)"
+                            onClick={() => {
+                              battenStore.openNewThread();
+                              void battenStore.pickWorkspaceFolder().then((outcome) => {
+                                if (outcome === "remote_fallback") {
+                                  battenStore.openManualFolderModal("new-thread");
+                                }
+                              });
+                            }}
+                            class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center opacity-0 pointer-events-none group-hover/section:opacity-100 group-hover/section:pointer-events-auto group-focus-within/section:opacity-100 group-focus-within/section:pointer-events-auto transition-[opacity,color,background-color]"
+                          >
+                            <FolderPlusIcon class="w-3.5 h-3.5 shrink-0" />
+                          </button>
                           <button
                             ref={projectsFilterButtonRef}
                             type="button"
@@ -788,22 +806,6 @@ export function Sidebar() {
                                 {activeProjectsFilterCount()}
                               </span>
                             </Show>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="New project thread"
-                            title="New session in folder"
-                            onClick={() => {
-                              battenStore.openNewThread();
-                              void battenStore.pickWorkspaceFolder().then((outcome) => {
-                                if (outcome === "remote_fallback") {
-                                  battenStore.openManualFolderModal("new-thread");
-                                }
-                              });
-                            }}
-                            class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-                          >
-                            <PlusIcon class="w-3 h-3 shrink-0" />
                           </button>
                         </div>
                       </div>
@@ -1139,7 +1141,7 @@ export function Sidebar() {
                         : ""
                     }`}
                   >
-                    <div class="px-2 py-1 flex items-center justify-between gap-2">
+                    <div class="group/section px-2 py-1 flex items-center justify-between gap-2">
                       <span class="text-[11px] font-medium text-muted tracking-wide">
                         Conversations
                       </span>
@@ -1162,6 +1164,15 @@ export function Sidebar() {
                         }`}
                       >
                         <button
+                          type="button"
+                          aria-label="New conversation"
+                          title="New conversation"
+                          onClick={() => battenStore.openNewThread("")}
+                          class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center opacity-0 pointer-events-none group-hover/section:opacity-100 group-hover/section:pointer-events-auto group-focus-within/section:opacity-100 group-focus-within/section:pointer-events-auto transition-[opacity,color,background-color]"
+                        >
+                          <ChatPlusIcon class="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                        <button
                           ref={conversationsFilterButtonRef}
                           type="button"
                           aria-label="Filter and sort conversations"
@@ -1183,15 +1194,6 @@ export function Sidebar() {
                               {activeConversationsFilterCount()}
                             </span>
                           </Show>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="New conversation"
-                          title="New conversation"
-                          onClick={() => battenStore.openNewThread("")}
-                          class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-                        >
-                          <PlusIcon class="w-3 h-3 shrink-0" />
                         </button>
                       </div>
                     </div>

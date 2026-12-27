@@ -279,6 +279,10 @@ export const FolderPlusIcon = (props: IconProps) => (
   <Svg class={props.class}><path d="M12 10v6" /><path d="M9 13h6" /><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></Svg>
 );
 
+export const ChatPlusIcon = (props: IconProps) => (
+  <Svg class={props.class}><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" /><path d="M8 12h8" /><path d="M12 8v8" /></Svg>
+);
+
 export const FolderOffIcon = (props: IconProps) => (
   <Svg class={props.class}><path d="M2 2l20 20" /><path d="M4 20h14" /><path d="M2 6v12a2 2 0 0 0 2 2" /><path d="M6 6h1.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H20a2 2 0 0 1 2 2v6" /></Svg>
 );

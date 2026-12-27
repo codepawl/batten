@@ -4438,6 +4438,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   payload: {
                     ...(bridgePacket as unknown as Record<string, unknown>),
                     directoryChanged: true,
+                    targetDirectory: lease.effectiveDirectory,
                   },
                 });
                 broadcast({

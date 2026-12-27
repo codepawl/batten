@@ -985,6 +985,8 @@ export function ChatCanvas() {
     const isExpanded = () => Boolean(expandedHandoffs()[node.id]);
     const sourceId = String(node.payload["sourceProfileId"] ?? "");
     const targetId = String(node.payload["targetProfileId"] ?? "");
+    const isDirectoryChanged = Boolean(node.payload["directoryChanged"]);
+    const targetDirectory = String(node.payload["targetDirectory"] ?? "").trim();
     const goal = String(node.payload["goal"] ?? "").trim();
     const changed = Array.isArray(node.payload["changedFiles"])
       ? (node.payload["changedFiles"] as string[])
@@ -1023,15 +1025,26 @@ export function ChatCanvas() {
           }`}
         >
           <span aria-hidden="true" class="flex-1 h-px bg-line/70" />
-          <span class="inline-flex items-center gap-1.5 shrink-0 max-w-[82%]">
+          <span class="relative inline-flex items-center shrink-0 max-w-[82%]">
             <span class="truncate">
-              Switched from {providerDisplayName(sourceId)}
-              <Show when={targetId && targetId !== sourceId}>
-                <span class="text-subtle"> → {providerDisplayName(targetId)}</span>
+              <Show
+                when={isDirectoryChanged}
+                fallback={
+                  <>
+                    Switched from {providerDisplayName(sourceId)}
+                    <Show when={targetId && targetId !== sourceId}>
+                      <span class="text-subtle"> → {providerDisplayName(targetId)}</span>
+                    </Show>
+                  </>
+                }
+              >
+                {targetDirectory
+                  ? `Moved to ${basenameOfPath(resolveProjectDisplayDirectory(targetDirectory))}`
+                  : "Moved workspace folder"}
               </Show>
             </span>
             <Show when={hasDetails()}>
-              <span class="batten-hover-reveal inline-flex items-center gap-0.5 text-subtle shrink-0">
+              <span class="batten-hover-reveal absolute left-full top-1/2 -translate-y-1/2 ml-1.5 bg-surface pl-1 pr-1.5 inline-flex items-center gap-0.5 text-subtle whitespace-nowrap">
                 <span>Details</span>
                 <Show
                   when={isExpanded()}
