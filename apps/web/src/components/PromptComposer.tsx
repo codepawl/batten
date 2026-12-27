@@ -1438,7 +1438,7 @@ export function PromptComposer(props: {
       <div class="px-4 pt-3 pb-2.5 flex flex-col gap-2">
         <div
           ref={editorRef}
-          contentEditable={true}
+          contentEditable="plaintext-only"
           role="textbox"
           aria-multiline="true"
           aria-label="Message prompt"
@@ -1456,7 +1456,9 @@ export function PromptComposer(props: {
             }
           }}
           onBeforeInput={(event) => {
-            if (event.inputType === "historyUndo") {
+            if (event.inputType.startsWith("format")) {
+              event.preventDefault();
+            } else if (event.inputType === "historyUndo") {
               event.preventDefault();
               performUndo();
             } else if (event.inputType === "historyRedo") {
