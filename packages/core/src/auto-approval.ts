@@ -1,6 +1,11 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { ApprovalRisk, AutoApprovalStrictness, ExecutionMode } from "@batten/protocol";
+import {
+  formatSecretLeakMessage,
+  scanGitCommandTargetsForSecretFiles,
+  scanGitRepoForSecretLeaks,
+} from "./secret-leak-gate";
 
 export interface GuardEvaluation {
   available: boolean;
@@ -1381,6 +1386,12 @@ export const GUARD_RULE_CATALOG: GuardRuleDescriptor[] = [
     description: "Protects SSH keys, cloud credentials, and .npmrc from unapproved access.",
     risk: "guarded",
   },
+  {
+    id: "secret_leak",
+    label: "Secret & .env leak guard",
+    description: "Blocks committing or pushing .env files, private keys, or API keys to GitHub.",
+    risk: "one_way",
+  },
 ];
 
 const DEFAULT_CLASSIFIER_TIMEOUT_MS = 8000;
@@ -1661,6 +1672,34 @@ export class AutoApprovalEngine {
     const normalizedTool = input.toolName.trim().toLowerCase();
     const executionMode: ExecutionMode = input.mode ?? "auto";
     const additionalDirectories = input.additionalDirectories ?? [];
+    const disabledRuleSet = new Set(this.disabledGuardRules);
+
+    // Hard-stop secret leak gate runs before guard allowlists and generic path/publish prompts
+    // so `Always allow`, `allow_task`, or `autonomous` never silently stage, commit, or push secrets.
+    if (
+      !disabledRuleSet.has("secret_leak") &&
+      command.length > 0 &&
+      /\bgit\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+(?:add|commit|push)\b/i.test(command)
+    ) {
+      const explicitTargetFindings = /\bgit\b[\s\S]*\badd\b/i.test(command)
+        ? scanGitCommandTargetsForSecretFiles(command)
+        : [];
+      const isPushCommand = /\bgit\b(?:\s+(?:-[^\s]+(?:\s+[^\s-]+)?))*\s+push\b/i.test(command);
+      const repoScan = isPushCommand
+        ? scanGitRepoForSecretLeaks(input.workingDirectory, "outgoing")
+        : scanGitRepoForSecretLeaks(input.workingDirectory, "staged");
+      const allFindings = [...explicitTargetFindings, ...repoScan.findings];
+      if (allFindings.length > 0) {
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "one_way",
+          rule: "secret_leak",
+          reason: formatSecretLeakMessage(allFindings),
+          decidedBy: "guard",
+        };
+      }
+    }
 
     // Step 1: Rust Plane A guards run before any Layer 1 allowlist (fail closed on error/timeout).
     if (this.guardEvaluator) {
@@ -1737,7 +1776,6 @@ export class AutoApprovalEngine {
     }
 
     // Step 2: TypeScript Layer 3 fallback (respecting disabledGuardRules).
-    const disabledRuleSet = new Set(this.disabledGuardRules);
     if (!disabledRuleSet.has("sensitive_path")) {
       const sensitiveReason = touchesSensitivePath(command, targetPaths);
       if (sensitiveReason) {

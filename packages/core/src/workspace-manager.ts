@@ -13,6 +13,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { WorkspaceMode } from "@batten/protocol";
+import { formatSecretLeakMessage, scanGitRepoForSecretLeaks } from "./secret-leak-gate";
 import type { TraceBus } from "./trace-bus";
 
 export interface WorkspaceLease {
@@ -1158,6 +1159,19 @@ export function commitWorkspaceChanges(
       throw new Error(decoder.decode(addAll.stderr).trim() || "git add -A failed.");
     }
   }
+  const stagedSecretScan = scanGitRepoForSecretLeaks(repoRoot, "staged");
+  if (!stagedSecretScan.safe) {
+    // Unstage flagged files without deleting them from the user's disk.
+    for (const finding of stagedSecretScan.findings) {
+      if (finding.filePath && !finding.filePath.startsWith("<")) {
+        Bun.spawnSync(["git", "-C", repoRoot, "reset", "-q", "HEAD", "--", finding.filePath], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+      }
+    }
+    throw new Error(formatSecretLeakMessage(stagedSecretScan.findings));
+  }
   const commitResult = Bun.spawnSync(
     ["git", "-C", repoRoot, "commit", "-m", trimmedMessage],
     { stdout: "pipe", stderr: "pipe" },
@@ -1198,6 +1212,15 @@ export function pushAndCreatePullRequest(
   const branch = decoder.decode(branchResult.stdout).trim() || null;
   if (!branch || branch === "HEAD") {
     return { pushed: false, prUrl: null, branch: null, error: "Detached HEAD cannot be pushed." };
+  }
+  const outgoingSecretScan = scanGitRepoForSecretLeaks(repoRoot, "outgoing");
+  if (!outgoingSecretScan.safe) {
+    return {
+      pushed: false,
+      prUrl: null,
+      branch,
+      error: formatSecretLeakMessage(outgoingSecretScan.findings),
+    };
   }
   const pushResult = Bun.spawnSync(["git", "-C", repoRoot, "push", "-u", "origin", branch], {
     stdout: "pipe",

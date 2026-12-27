@@ -19,6 +19,15 @@ export {
   type ShellAnalysisResult,
 } from "./auto-approval";
 export {
+  formatSecretLeakMessage,
+  isSecretEnvFilePath,
+  scanGitCommandTargetsForSecretFiles,
+  scanGitRepoForSecretLeaks,
+  scanTextForSecrets,
+  type SecretFinding,
+  type SecretLeakScanResult,
+} from "./secret-leak-gate";
+export {
   deleteUserProviderProfile,
   discoverOpenAiModels,
   inspectProviderStatus,
