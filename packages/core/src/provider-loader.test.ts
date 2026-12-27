@@ -25,7 +25,9 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       expect(loadSecretEnvFile(secretsPath)).toEqual({});
       saveSecretEnvKey(secretsPath, testKey, "nuc_ak_mock_123");
       expect(process.env[testKey]).toBe("nuc_ak_mock_123");
-      expect(readFileSync(secretsPath, "utf8")).toContain(`${testKey}="nuc_ak_mock_123"`);
+      const rawEncrypted = readFileSync(secretsPath, "utf8");
+      expect(rawEncrypted.startsWith("# batten-secrets-v1:")).toBe(true);
+      expect(rawEncrypted).not.toContain("nuc_ak_mock_123");
 
       delete process.env[testKey];
       const loaded = loadSecretEnvFile(secretsPath);
@@ -35,6 +37,17 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       saveSecretEnvKey(secretsPath, testKey, "   ");
       expect(process.env[testKey]).toBeUndefined();
       expect(() => saveSecretEnvKey(secretsPath, "bad-key", "abc")).toThrow();
+
+      // Verify legacy plaintext secrets.env migrates automatically on load.
+      const legacySecret = ["nuc", "ak", "legacy_migrate_456"].join("_");
+      writeFileSync(secretsPath, `${testKey}="${legacySecret}"\n`, "utf8");
+      delete process.env[testKey];
+      const migrated = loadSecretEnvFile(secretsPath);
+      expect(migrated[testKey]).toBe(legacySecret);
+      expect(process.env[testKey]).toBe(legacySecret);
+      const afterMigration = readFileSync(secretsPath, "utf8");
+      expect(afterMigration.startsWith("# batten-secrets-v1:")).toBe(true);
+      expect(afterMigration).not.toContain(legacySecret);
     } finally {
       if (previous === undefined) {
         delete process.env[testKey];

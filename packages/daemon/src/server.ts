@@ -42,6 +42,7 @@ import {
   collectProviderQuotas,
   commitWorkspaceChanges,
   DEFAULT_CRITIC_OPTIONS,
+  collectRuntimeSecrets,
   deleteCanonicalMcpServer,
   deleteUserProviderProfile,
   detectDefaultMcpTargets,
@@ -1633,7 +1634,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     options.staticDir ?? (existsSync(join(defaultStaticDir, "index.html")) ? defaultStaticDir : "");
   const settingsPath = join(dataDirectory, "settings.json");
   const secretsEnvPath = join(dataDirectory, "secrets.env");
-  loadSecretEnvFile(secretsEnvPath);
+  const loadedSecretEnv: Record<string, string> = loadSecretEnvFile(secretsEnvPath);
   const discoveredModelsByProfileId = new Map<string, { models: string[]; fetchedAt: number }>();
   const DISCOVERED_MODELS_TTL_MS = 5 * 60_000;
   const defaultScratchDirectory = resolve(join(dataDirectory, "workspaces", "default"));
@@ -2204,6 +2205,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
       getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
       getEnv: resolveEffectiveEnv,
+      getSecretValues: () =>
+        collectRuntimeSecrets(resolveEffectiveEnv(), {
+          ...loadedSecretEnv,
+          DAEMON_TOKEN: token,
+        }),
       getWebFetchImpl: resolveWebFetchImpl,
       renderSpaHtml: renderSpaHtmlViaBridge,
       hasMcpServers: () => listEnabledCanonicalMcpSpecs().length > 0,
@@ -3092,6 +3098,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         try {
           const cleanEnvKey = bodyResult.data.envKey.trim();
           saveSecretEnvKey(secretsEnvPath, cleanEnvKey, bodyResult.data.value);
+          const trimmedSecret = bodyResult.data.value.trim();
+          if (trimmedSecret.length === 0) {
+            delete loadedSecretEnv[cleanEnvKey];
+          } else {
+            loadedSecretEnv[cleanEnvKey] = trimmedSecret;
+          }
           const catalogSnapshot = loadProviderSnapshot();
           for (const profile of catalogSnapshot.profiles) {
             if (

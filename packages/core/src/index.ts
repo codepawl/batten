@@ -28,6 +28,20 @@ export {
   type SecretLeakScanResult,
 } from "./secret-leak-gate";
 export {
+  collectRuntimeSecrets,
+  hashSecretTag,
+  scrubSecrets,
+  type SecretEntry,
+  type SecretScrubResult,
+} from "./secret-scrubber";
+export {
+  decryptSecretsPayload,
+  ENCRYPTED_SECRETS_PREFIX,
+  encryptSecretsPayload,
+  isEncryptedSecretsEnvelope,
+  type SecretStoreBackend,
+} from "./secret-store";
+export {
   deleteUserProviderProfile,
   discoverOpenAiModels,
   inspectProviderStatus,

@@ -35,6 +35,7 @@ const SAFE_ENV_FILENAMES = new Set([
 
 const SENSITIVE_FILENAMES = new Set([
   "secrets.env",
+  ".secrets.key",
   ".npmrc",
   ".pypirc",
   ".netrc",
@@ -47,7 +48,7 @@ const SENSITIVE_FILENAMES = new Set([
 
 const SENSITIVE_EXTENSIONS = [".pem", ".p12", ".pfx", ".jks", ".keystore"];
 
-const SECRET_VALUE_PATTERNS: Array<{
+export const SECRET_VALUE_PATTERNS: Array<{
   kind: SecretFinding["kind"];
   label: string;
   pattern: RegExp;
@@ -99,10 +100,10 @@ const SECRET_VALUE_PATTERNS: Array<{
   },
 ];
 
-const GENERIC_SECRET_ASSIGNMENT_RE =
+export const GENERIC_SECRET_ASSIGNMENT_RE =
   /(?:api[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|secret[_-]?key|password)\s*[:=]\s*["']?([A-Za-z0-9_/+=-]{24,})["']?/i;
 
-const PLACEHOLDER_HINT_RE =
+export const PLACEHOLDER_HINT_RE =
   /(?:your[_-]?|example|placeholder|sample|changeme|dummy|replace[_-]?me|xxxx|<|>|process\.env|import\.meta\.env|\$\{|\$[A-Z_])/i;
 
 function redactSecret(rawValue: string): string {

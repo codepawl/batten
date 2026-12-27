@@ -2318,9 +2318,9 @@ for (const entry of events) {
         envKey,
         configured: true,
       });
-      expect(readFileSync(join(tempDirectory, "secrets.env"), "utf8")).toContain(
-        `${envKey}="nuc_ak_secret_test"`,
-      );
+      const storedSecrets = readFileSync(join(tempDirectory, "secrets.env"), "utf8");
+      expect(storedSecrets.startsWith("# batten-secrets-v1:")).toBe(true);
+      expect(storedSecrets).not.toContain("nuc_ak_secret_test");
 
       const testResponse = await fetch(`${daemon.url}/api/providers/test`, {
         method: "POST",

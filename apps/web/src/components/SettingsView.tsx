@@ -5467,7 +5467,7 @@ export function SettingsView() {
               <label
                 for="provider-secret-input"
                 class="text-[12px] font-medium text-muted"
-                title="Paste an API key directly (saved locally in secrets.env)"
+                title="Paste an API key directly (encrypted locally in secrets.env)"
               >
                 API key
               </label>
@@ -5519,7 +5519,7 @@ export function SettingsView() {
                 class="h-9 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
               />
               <p class="text-[11.5px] text-subtle">
-                Open Math OS is a hosted model router (os.openmathmodel.org). Create API keys in Settings -&gt; API keys; keys stay local in secrets.env.
+                Open Math OS is a hosted model router (os.openmathmodel.org). Create API keys in Settings -&gt; API keys; keys stay encrypted locally in secrets.env.
               </p>
             </div>
           </Show>

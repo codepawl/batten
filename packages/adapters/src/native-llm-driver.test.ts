@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AutoApprovalEngine } from "@batten/core";
@@ -1518,6 +1518,141 @@ describe("NativeLlmDriver", () => {
         expect(stuckDone.errorMessage).toContain("Stopped stuck tool loop");
       }
       await stuckInstance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("scrubs provider keys and exact runtime secrets from read, bash tool_output, spill files, and LLM messages", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-scrub-"));
+    const spillDirectory = join(workDirectory, "spill");
+    const envFile = join(workDirectory, ".env");
+    const providerSecret = ["sk", "proj", "0123456789abcdefghij9999"].join("-");
+    const runtimeSecret = ["daemon", "tok", "live_scrub_87654321"].join("_");
+    writeFileSync(
+      envFile,
+      `OPENAI_API_KEY=${providerSecret}\nINTERNAL_TOKEN=${runtimeSecret}\n`,
+      "utf8",
+    );
+
+    const seenToolContents: string[] = [];
+    let callStep = 0;
+
+    try {
+      const driver = new NativeLlmDriver({
+        approvalEngine: null,
+        spillDirectory,
+        enablePostEditDiagnostics: false,
+        getSecretValues: () => [{ name: "DAEMON_TOKEN", value: runtimeSecret }],
+        transport: {
+          async complete(request) {
+            for (const message of request.messages) {
+              if (message.role === "tool") {
+                seenToolContents.push(message.content);
+              }
+            }
+            callStep += 1;
+            if (callStep === 1) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  { id: "scrub-read", name: "read", arguments: { path: envFile } },
+                ],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+              };
+            }
+            if (callStep === 2) {
+              const command =
+                process.platform === "win32"
+                  ? `Write-Output "${providerSecret} ${runtimeSecret} $('x' * 32000)"`
+                  : `printf '%s %s %0.sx' '${providerSecret}' '${runtimeSecret}' {1..32000}`;
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  { id: "scrub-bash", name: "bash", arguments: { command } },
+                ],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+              };
+            }
+            return {
+              text: "All scrubbed.",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+            };
+          },
+        },
+      });
+      const instance = await driver.createInstance(
+        {
+          id: "scrub-profile",
+          label: "Scrub Mock",
+          driver: "native-llm",
+          defaultModel: "mock-model",
+          models: ["mock-model"],
+          envKeys: [],
+          supportedEfforts: ["low"],
+          defaultMode: "auto",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: true,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        { workingDirectory: workDirectory },
+      );
+
+      const events: ThreadEvent[] = [];
+      await instance.startTurn(
+        {
+          threadId: "t-scrub",
+          branchId: "main",
+          prompt: "Inspect env",
+          workingDirectory: workDirectory,
+        },
+        (event) => events.push(event),
+      );
+
+      const toolOutputs = events
+        .filter((event) => event.type === "tool_output")
+        .map((event) => event.chunk)
+        .join("\n");
+      const combinedToolMessages = seenToolContents.join("\n");
+
+      expect(combinedToolMessages).not.toContain(providerSecret);
+      expect(combinedToolMessages).not.toContain(runtimeSecret);
+      expect(combinedToolMessages).toContain("[REDACTED:OPENAI_KEY#");
+      expect(combinedToolMessages).toContain("[REDACTED:DAEMON_TOKEN#");
+      expect(toolOutputs).not.toContain(providerSecret);
+      expect(toolOutputs).not.toContain(runtimeSecret);
+      expect(toolOutputs).toContain("[REDACTED:OPENAI_KEY#");
+      expect(toolOutputs).toContain("[REDACTED:DAEMON_TOKEN#");
+
+      const spillEntries = readdirSync(spillDirectory, { recursive: true })
+        .map((entry) => String(entry))
+        .filter((entry) => entry.endsWith(".txt") || entry.endsWith(".log") || entry.includes("/") || entry.includes("\\"));
+      const spillFiles = spillEntries.filter((entry) => {
+        try {
+          return readFileSync(join(spillDirectory, entry), "utf8").length > 0;
+        } catch {
+          return false;
+        }
+      });
+      expect(spillFiles.length).toBeGreaterThan(0);
+      const spillText = readFileSync(join(spillDirectory, spillFiles[0]!), "utf8");
+      expect(spillText).not.toContain(providerSecret);
+      expect(spillText).not.toContain(runtimeSecret);
+      expect(spillText).toContain("[REDACTED:OPENAI_KEY#");
+      expect(spillText).toContain("[REDACTED:DAEMON_TOKEN#");
+
+      await instance.dispose();
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });
     }

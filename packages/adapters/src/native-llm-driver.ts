@@ -10,8 +10,10 @@ import {
   executeWebSearch,
   formatBridgePrompt,
   getWidgetGuide,
+  scrubSecrets,
   type AutoApprovalEngine,
   type FetchLike,
+  type SecretEntry,
 } from "@batten/core";
 import {
   AskUserInputSchema,
@@ -133,6 +135,7 @@ export interface NativeLlmDriverOptions {
   getGuardBinaryPath?: () => string | undefined;
   getShellPrefix?: () => string[];
   getEnv?: () => Record<string, string>;
+  getSecretValues?: () => SecretEntry[];
   onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   onBeforeToolHook?: (
     workingDirectory: string,
@@ -1472,6 +1475,7 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly getGuardBinaryPath?: () => string | undefined;
   private readonly getShellPrefix?: () => string[];
   private readonly getEnv?: () => Record<string, string>;
+  private readonly getSecretValues?: () => SecretEntry[];
   private readonly onBeforeFileMutate?: (threadId: string, filePath: string) => void;
   private readonly onBeforeToolHook?: NativeLlmDriverOptions["onBeforeToolHook"];
   private readonly onPostEditHook?: NativeLlmDriverOptions["onPostEditHook"];
@@ -1531,6 +1535,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.getGuardBinaryPath = options.getGuardBinaryPath;
     this.getShellPrefix = options.getShellPrefix;
     this.getEnv = options.getEnv;
+    this.getSecretValues = options.getSecretValues;
     this.onBeforeFileMutate = options.onBeforeFileMutate;
     this.onBeforeToolHook = options.onBeforeToolHook;
     this.onPostEditHook = options.onPostEditHook;
@@ -1625,6 +1630,15 @@ export class NativeLlmInstance implements RuntimeInstance {
       timestamp: new Date().toISOString(),
     });
     return decision;
+  }
+
+  private scrubOutputText(text: string): string {
+    if (!text) {
+      return text;
+    }
+    return scrubSecrets(text, {
+      exactSecrets: this.getSecretValues?.() ?? [],
+    }).text;
   }
 
   private async runCoreTool(
@@ -2453,8 +2467,8 @@ export class NativeLlmInstance implements RuntimeInstance {
           new Response(subprocess.stdout).arrayBuffer(),
           new Response(subprocess.stderr).arrayBuffer(),
         ]);
-        const stdoutText = decoder.decode(stdoutBytes);
-        const stderrText = decoder.decode(stderrBytes);
+        const stdoutText = this.scrubOutputText(decoder.decode(stdoutBytes));
+        const stderrText = this.scrubOutputText(decoder.decode(stderrBytes));
         if (stdoutText.length > 0) {
           onEvent({
             type: "tool_output",
@@ -2661,27 +2675,29 @@ export class NativeLlmInstance implements RuntimeInstance {
             );
             for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
               const call = batch[batchIndex]!;
-              const toolResult = batchResults[batchIndex]!;
+              const rawToolResult = batchResults[batchIndex]!;
+              const scrubbedContent = this.scrubOutputText(rawToolResult.content);
+              const scrubbedSummary = this.scrubOutputText(rawToolResult.summary);
               onEvent({
                 type: "tool_finished",
                 threadId: input.threadId,
                 branchId: input.branchId,
                 turnId,
                 callId: call.id,
-                status: toolResult.status,
-                exitCode: toolResult.exitCode,
-                summary: toolResult.summary,
-                sources: toolResult.sources,
-                suggestedCapabilities: toolResult.suggestedCapabilities,
-                ...(toolResult.widget ? { widget: toolResult.widget } : {}),
+                status: rawToolResult.status,
+                exitCode: rawToolResult.exitCode,
+                summary: scrubbedSummary,
+                sources: rawToolResult.sources,
+                suggestedCapabilities: rawToolResult.suggestedCapabilities,
+                ...(rawToolResult.widget ? { widget: rawToolResult.widget } : {}),
                 timestamp: new Date().toISOString(),
               });
               this.messages.push({
                 role: "tool",
                 toolCallId: call.id,
                 toolName: call.name,
-                content: toolResult.content,
-                isError: toolResult.status !== "ok",
+                content: scrubbedContent,
+                isError: rawToolResult.status !== "ok",
               });
             }
           } else {
@@ -2696,7 +2712,7 @@ export class NativeLlmInstance implements RuntimeInstance {
               arguments: firstCall.arguments,
               timestamp: new Date().toISOString(),
             });
-            const toolResult = await this.runCoreTool(
+            const rawToolResult = await this.runCoreTool(
               firstCall,
               input,
               turnId,
@@ -2704,26 +2720,28 @@ export class NativeLlmInstance implements RuntimeInstance {
               onEvent,
               step,
             );
+            const scrubbedContent = this.scrubOutputText(rawToolResult.content);
+            const scrubbedSummary = this.scrubOutputText(rawToolResult.summary);
             onEvent({
               type: "tool_finished",
               threadId: input.threadId,
               branchId: input.branchId,
               turnId,
               callId: firstCall.id,
-              status: toolResult.status,
-              exitCode: toolResult.exitCode,
-              summary: toolResult.summary,
-              sources: toolResult.sources,
-              suggestedCapabilities: toolResult.suggestedCapabilities,
-              ...(toolResult.widget ? { widget: toolResult.widget } : {}),
+              status: rawToolResult.status,
+              exitCode: rawToolResult.exitCode,
+              summary: scrubbedSummary,
+              sources: rawToolResult.sources,
+              suggestedCapabilities: rawToolResult.suggestedCapabilities,
+              ...(rawToolResult.widget ? { widget: rawToolResult.widget } : {}),
               timestamp: new Date().toISOString(),
             });
             this.messages.push({
               role: "tool",
               toolCallId: firstCall.id,
               toolName: firstCall.name,
-              content: toolResult.content,
-              isError: toolResult.status !== "ok",
+              content: scrubbedContent,
+              isError: rawToolResult.status !== "ok",
             });
           }
         }

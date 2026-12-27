@@ -420,7 +420,7 @@ const SAFE_UV_SUBCOMMANDS = new Set(["pytest", "ruff", "mypy", "pyright", "flake
 const MUTATING_SCRIPTBLOCK_PATTERN =
   /\b(?:remove-item|del|erase|rmdir|rd|rm|set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|invoke-expression|iex|invoke-webrequest|iwr|invoke-restmethod|irm|start-process|stop-process|kill|curl|wget)\b/i;
 
-const SAFE_PS_DOUBLE_QUOTED_LITERAL = `"(?:[^"$\\\`\\r\\n]|\\\`[nrt])*"`;
+const SAFE_PS_DOUBLE_QUOTED_LITERAL = `"(?:[^"$\\\`\\r\\n]|\\$(?:env:)?[a-z_][a-z0-9_]*|\\\`[nrt])*"`;
 const SAFE_PS_SCALAR_LITERAL = `(?:${SAFE_PS_DOUBLE_QUOTED_LITERAL}|'[^'\\r\\n]*'|\\d+(?:\\.\\d+)?|\\$true|\\$false|\\$null)`;
 const SAFE_PS_STANDALONE_LITERAL_RE = new RegExp(`^${SAFE_PS_SCALAR_LITERAL}$`, "i");
 const SAFE_PS_ARRAY_LITERAL_RE = new RegExp(
@@ -429,6 +429,10 @@ const SAFE_PS_ARRAY_LITERAL_RE = new RegExp(
 );
 const SAFE_PS_VAR_ASSIGN_RE = new RegExp(
   `^\\$[a-z_][a-z0-9_]*\\s*=\\s*(?:${SAFE_PS_SCALAR_LITERAL}|@\\(\\s*(?:${SAFE_PS_SCALAR_LITERAL}(?:\\s*,\\s*${SAFE_PS_SCALAR_LITERAL})*)?\\s*\\))$`,
+  "i",
+);
+const SAFE_PS_FOREACH_SOURCE_RE = new RegExp(
+  `^(?:\\$[a-z_][a-z0-9_]*|@\\(\\s*(?:${SAFE_PS_SCALAR_LITERAL}(?:\\s*,\\s*${SAFE_PS_SCALAR_LITERAL})*)?\\s*\\))$`,
   "i",
 );
 
@@ -447,7 +451,7 @@ const PIPE_TO_SHELL_PATTERN =
   /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[\s\S]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b|\b(?:invoke-expression|iex)\b/i;
 
 const EXFILTRATION_PATTERN =
-  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[\s\S]*(?:\s-(?:d|F|T)\b|--data(?:-[a-z]+)?|--upload-file|-Method\s+['"]?(?:POST|PUT|PATCH)|\.env\b|\.ssh\b|credentials\.json|secrets\.env|id_rsa|id_ed25519)/i;
+  /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|ssh|scp|nc)\b[\s\S]*(?:\s-(?:d|F|T)\b|--data(?:-[a-z]+)?|--upload-file|-Method\s+['"]?(?:POST|PUT|PATCH)|\.env\b|\.ssh\b|credentials\.json|secrets\.env|\.secrets\.key|daemon\.token|\.batten\b|id_rsa|id_ed25519)/i;
 
 const MULTI_WORD_PREFIX_TOOLS = new Set([
   "git",
@@ -519,6 +523,8 @@ const SENSITIVE_PATH_MARKERS = [
   ".gnupg\\",
   ".npmrc",
   "secrets.env",
+  ".secrets.key",
+  "daemon.token",
   "/etc/shadow",
   "c:\\windows\\system32",
 ];
@@ -998,10 +1004,169 @@ function matchesSafePrefix(lowered: string, strictness: AutoApprovalStrictness):
   return false;
 }
 
+function readBalancedBlock(
+  text: string,
+  startIndex: number,
+  openChar: string,
+  closeChar: string,
+): { inner: string; endIndex: number } | null {
+  if (text[startIndex] !== openChar) {
+    return null;
+  }
+  let depth = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  for (let index = startIndex; index < text.length; index += 1) {
+    const character = text[index]!;
+    const previousChar = text[index - 1] ?? "";
+    if (character === "'" && !inDoubleQuote && previousChar !== "\\") {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (character === '"' && !inSingleQuote && previousChar !== "\\") {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (inSingleQuote || inDoubleQuote) {
+      continue;
+    }
+    if (character === openChar) {
+      depth += 1;
+    } else if (character === closeChar) {
+      depth -= 1;
+      if (depth === 0) {
+        return { inner: text.slice(startIndex + 1, index), endIndex: index };
+      }
+    }
+  }
+  return null;
+}
+
+function skipWhitespace(text: string, startIndex: number): number {
+  let cursor = startIndex;
+  while (cursor < text.length && /\s/.test(text[cursor]!)) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function areAllSegmentsSafe(
+  body: string,
+  strictness: AutoApprovalStrictness,
+  workspaceContext: WorkspaceContainmentContext | undefined,
+  depth: number,
+): boolean {
+  const segments = splitTopLevelShellSegments(body);
+  if (segments.length === 0) {
+    return false;
+  }
+  return segments.every((segment) =>
+    isSafeShellSegment(segment, strictness, workspaceContext, depth),
+  );
+}
+
+function isSafePsControlFlowSegment(
+  segment: string,
+  strictness: AutoApprovalStrictness,
+  workspaceContext: WorkspaceContainmentContext | undefined,
+  depth: number,
+): boolean {
+  if (depth >= 4) {
+    return false;
+  }
+  const trimmed = segment.trim();
+  if (
+    MUTATING_SCRIPTBLOCK_PATTERN.test(trimmed) ||
+    hasUnsafeCommandSubstitution(trimmed) ||
+    hasUnsafeRedirectionOutsideQuotes(trimmed) ||
+    touchesSensitivePath(trimmed, []) !== null ||
+    EXFILTRATION_PATTERN.test(trimmed) ||
+    PIPE_TO_SHELL_PATTERN.test(trimmed) ||
+    FALLBACK_DESTRUCTIVE_PATTERN.test(trimmed)
+  ) {
+    return false;
+  }
+
+  const foreachKeyword = /^foreach\b/i.exec(trimmed);
+  if (foreachKeyword) {
+    const headerStart = skipWhitespace(trimmed, foreachKeyword[0].length);
+    const header = readBalancedBlock(trimmed, headerStart, "(", ")");
+    if (!header) {
+      return false;
+    }
+    const headerMatch = /^\s*\$[a-z_][a-z0-9_]*\s+in\s+([\s\S]+?)\s*$/i.exec(header.inner);
+    if (!headerMatch?.[1] || !SAFE_PS_FOREACH_SOURCE_RE.test(headerMatch[1].trim())) {
+      return false;
+    }
+    const bodyStart = skipWhitespace(trimmed, header.endIndex + 1);
+    const body = readBalancedBlock(trimmed, bodyStart, "{", "}");
+    if (!body || trimmed.slice(body.endIndex + 1).trim().length > 0) {
+      return false;
+    }
+    return areAllSegmentsSafe(body.inner, strictness, workspaceContext, depth + 1);
+  }
+
+  const ifKeyword = /^if\b/i.exec(trimmed);
+  if (!ifKeyword) {
+    return false;
+  }
+  let cursor = skipWhitespace(trimmed, ifKeyword[0].length);
+  const condition = readBalancedBlock(trimmed, cursor, "(", ")");
+  if (!condition || !areAllSegmentsSafe(condition.inner, strictness, workspaceContext, depth + 1)) {
+    return false;
+  }
+  cursor = skipWhitespace(trimmed, condition.endIndex + 1);
+  const thenBody = readBalancedBlock(trimmed, cursor, "{", "}");
+  if (!thenBody || !areAllSegmentsSafe(thenBody.inner, strictness, workspaceContext, depth + 1)) {
+    return false;
+  }
+  cursor = skipWhitespace(trimmed, thenBody.endIndex + 1);
+  while (cursor < trimmed.length) {
+    const rest = trimmed.slice(cursor);
+    const elseifKeyword = /^elseif\b/i.exec(rest);
+    if (elseifKeyword) {
+      const nextCondStart = skipWhitespace(trimmed, cursor + elseifKeyword[0].length);
+      const nextCond = readBalancedBlock(trimmed, nextCondStart, "(", ")");
+      if (
+        !nextCond ||
+        !areAllSegmentsSafe(nextCond.inner, strictness, workspaceContext, depth + 1)
+      ) {
+        return false;
+      }
+      const nextBodyStart = skipWhitespace(trimmed, nextCond.endIndex + 1);
+      const nextBody = readBalancedBlock(trimmed, nextBodyStart, "{", "}");
+      if (
+        !nextBody ||
+        !areAllSegmentsSafe(nextBody.inner, strictness, workspaceContext, depth + 1)
+      ) {
+        return false;
+      }
+      cursor = skipWhitespace(trimmed, nextBody.endIndex + 1);
+      continue;
+    }
+    const elseKeyword = /^else\b/i.exec(rest);
+    if (elseKeyword) {
+      const elseBodyStart = skipWhitespace(trimmed, cursor + elseKeyword[0].length);
+      const elseBody = readBalancedBlock(trimmed, elseBodyStart, "{", "}");
+      if (
+        !elseBody ||
+        trimmed.slice(elseBody.endIndex + 1).trim().length > 0 ||
+        !areAllSegmentsSafe(elseBody.inner, strictness, workspaceContext, depth + 1)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 function isSafeShellSegment(
   segment: string,
   strictness: AutoApprovalStrictness = "balanced",
   workspaceContext?: WorkspaceContainmentContext,
+  depth = 0,
 ): boolean {
   const { command: normalizedGit, directories: gitDirectories } = stripSafeGitLeadingFlags(segment);
   if (!areDirectoriesInsideWorkspace(gitDirectories, workspaceContext)) {
@@ -1047,6 +1212,9 @@ function isSafeShellSegment(
     return true;
   }
   if (normalizedGit.includes("{") || normalizedGit.includes("}")) {
+    if (isSafePsControlFlowSegment(normalizedGit, strictness, workspaceContext, depth)) {
+      return true;
+    }
     const blocks = extractBraceBlocks(normalizedGit);
     if (blocks.length === 0) {
       return false;

@@ -3,16 +3,22 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, posix } from "node:path";
+import { delimiter, dirname, join, posix } from "node:path";
 import {
   RuntimeProfileSchema,
   type RuntimeProfile,
 } from "@batten/protocol";
+import {
+  decryptSecretsPayload,
+  encryptSecretsPayload,
+  isEncryptedSecretsEnvelope,
+} from "./secret-store";
 
 export interface ProviderLoadError {
   filePath: string;
@@ -422,21 +428,71 @@ function parseSecretEnvContent(rawText: string): Record<string, string> {
   return result;
 }
 
+export function formatSecretEnvLines(entries: Record<string, string>): string {
+  const lines = Object.keys(entries)
+    .sort()
+    .map((key) => `${key}=${JSON.stringify(entries[key] ?? "")}`);
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+}
+
+function writeSecretsFileAtomically(secretsPath: string, content: string): void {
+  mkdirSync(dirname(secretsPath), { recursive: true });
+  const tempPath = `${secretsPath}.tmp`;
+  writeFileSync(tempPath, content, { encoding: "utf8", mode: 0o600 });
+  try {
+    renameSync(tempPath, secretsPath);
+  } catch {
+    writeFileSync(secretsPath, content, { encoding: "utf8", mode: 0o600 });
+    try {
+      if (existsSync(tempPath)) {
+        unlinkSync(tempPath);
+      }
+    } catch {
+      // Ignore cleanup errors for temporary secrets file.
+    }
+  }
+}
+
 export function loadSecretEnvFile(secretsPath: string): Record<string, string> {
   if (!existsSync(secretsPath)) {
     return {};
   }
+  let rawText = "";
   try {
-    const parsed = parseSecretEnvContent(readFileSync(secretsPath, "utf8"));
-    for (const [key, value] of Object.entries(parsed)) {
-      if (!process.env[key] || process.env[key]?.trim().length === 0) {
-        process.env[key] = value;
-      }
-    }
-    return parsed;
+    rawText = readFileSync(secretsPath, "utf8");
   } catch {
     return {};
   }
+
+  let parsed: Record<string, string>;
+  if (isEncryptedSecretsEnvelope(rawText)) {
+    try {
+      const plaintext = decryptSecretsPayload(rawText, secretsPath);
+      parsed = parseSecretEnvContent(plaintext);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[batten] Failed to decrypt ${secretsPath}: ${message}`);
+      return {};
+    }
+  } else {
+    parsed = parseSecretEnvContent(rawText);
+    if (Object.keys(parsed).length > 0) {
+      try {
+        const encrypted = encryptSecretsPayload(formatSecretEnvLines(parsed), secretsPath);
+        writeSecretsFileAtomically(secretsPath, encrypted.envelope);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[batten] Failed to migrate plaintext ${secretsPath}: ${message}`);
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!process.env[key] || process.env[key]?.trim().length === 0) {
+      process.env[key] = value;
+    }
+  }
+  return parsed;
 }
 
 export function saveSecretEnvKey(
@@ -448,9 +504,16 @@ export function saveSecretEnvKey(
   if (!SAFE_ENV_KEY_PATTERN.test(cleanKey)) {
     throw new Error(`Invalid environment variable name: ${keyName}`);
   }
-  const existing = existsSync(secretsPath)
-    ? parseSecretEnvContent(readFileSync(secretsPath, "utf8"))
-    : {};
+  let existing: Record<string, string> = {};
+  if (existsSync(secretsPath)) {
+    const rawText = readFileSync(secretsPath, "utf8");
+    if (isEncryptedSecretsEnvelope(rawText)) {
+      const plaintext = decryptSecretsPayload(rawText, secretsPath);
+      existing = parseSecretEnvContent(plaintext);
+    } else {
+      existing = parseSecretEnvContent(rawText);
+    }
+  }
   const trimmedValue = secretValue.trim();
   if (trimmedValue.length === 0) {
     delete existing[cleanKey];
@@ -459,14 +522,12 @@ export function saveSecretEnvKey(
     existing[cleanKey] = trimmedValue;
     process.env[cleanKey] = trimmedValue;
   }
-  mkdirSync(join(secretsPath, ".."), { recursive: true });
-  const lines = Object.keys(existing)
-    .sort()
-    .map((key) => `${key}=${JSON.stringify(existing[key] ?? "")}`);
-  writeFileSync(secretsPath, lines.length > 0 ? `${lines.join("\n")}\n` : "", {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  if (Object.keys(existing).length === 0) {
+    writeSecretsFileAtomically(secretsPath, "");
+    return;
+  }
+  const encrypted = encryptSecretsPayload(formatSecretEnvLines(existing), secretsPath);
+  writeSecretsFileAtomically(secretsPath, encrypted.envelope);
 }
 
 export interface DiscoveredModelsResult {
