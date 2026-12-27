@@ -1566,7 +1566,7 @@ describe("NativeLlmDriver", () => {
               const command =
                 process.platform === "win32"
                   ? `Write-Output "${providerSecret} ${runtimeSecret} $('x' * 32000)"`
-                  : `printf '%s %s %0.sx' '${providerSecret}' '${runtimeSecret}' {1..32000}`;
+                  : `printf '%s %s ' '${providerSecret}' '${runtimeSecret}'; head -c 32000 /dev/zero | tr '\\0' 'x'`;
               return {
                 text: "",
                 reasoning: "",
