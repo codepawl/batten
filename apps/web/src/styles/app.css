@@ -949,17 +949,19 @@ dialog::backdrop {
   box-shadow: inset 0 0 0 1px var(--batten-cosmos-rim);
   transition:
     width 210ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 220ms ease,
-    box-shadow 220ms ease;
+    opacity 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms ease;
 }
 
-.batten-effort-fill[data-effort-energy="low"] {
-  --batten-dither-warm: color-mix(in srgb, var(--batten-dither-fg) 76%, var(--batten-cosmos-bg));
-  background: var(--batten-cosmos-bg);
+.batten-effort-tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.batten-effort-fill[data-effort-energy="medium"] {
-  --batten-dither-warm: color-mix(in srgb, var(--info) 74%, var(--batten-dither-fg));
+.batten-effort-tint--medium {
   background: linear-gradient(
     90deg,
     var(--batten-cosmos-bg) 0%,
@@ -968,8 +970,7 @@ dialog::backdrop {
   );
 }
 
-.batten-effort-fill[data-effort-energy="high"] {
-  --batten-dither-warm: color-mix(in srgb, var(--warn) 78%, var(--batten-dither-fg));
+.batten-effort-tint--high {
   background: linear-gradient(
     90deg,
     var(--batten-cosmos-bg) 0%,
@@ -978,8 +979,7 @@ dialog::backdrop {
   );
 }
 
-.batten-effort-fill[data-effort-energy="ultra"] {
-  --batten-dither-warm: color-mix(in srgb, var(--molten) 55%, var(--warn));
+.batten-effort-tint--ultra {
   background: linear-gradient(
     90deg,
     var(--batten-cosmos-bg) 0%,
@@ -987,13 +987,43 @@ dialog::backdrop {
     color-mix(in srgb, var(--warn) 34%, var(--batten-cosmos-bg)) 84%,
     color-mix(in srgb, var(--molten) 48%, var(--batten-cosmos-bg)) 100%
   );
+}
+
+.batten-effort-fill[data-effort-energy="low"] {
+  --batten-dither-warm: color-mix(in srgb, var(--batten-dither-fg) 76%, var(--batten-cosmos-bg));
+}
+
+.batten-effort-fill[data-effort-energy="medium"] {
+  --batten-dither-warm: color-mix(in srgb, var(--info) 74%, var(--batten-dither-fg));
+}
+
+.batten-effort-fill[data-effort-energy="medium"] .batten-effort-tint--medium {
+  opacity: 1;
+}
+
+.batten-effort-fill[data-effort-energy="high"] {
+  --batten-dither-warm: color-mix(in srgb, var(--warn) 78%, var(--batten-dither-fg));
+}
+
+.batten-effort-fill[data-effort-energy="high"] .batten-effort-tint--high {
+  opacity: 1;
+}
+
+.batten-effort-fill[data-effort-energy="ultra"] {
+  --batten-dither-warm: color-mix(in srgb, var(--molten) 55%, var(--warn));
   box-shadow:
     inset 0 0 0 1px var(--batten-cosmos-rim),
     inset -1.5px 0 0 color-mix(in srgb, var(--warn) 66%, var(--action-fg));
 }
 
+.batten-effort-fill[data-effort-energy="ultra"] .batten-effort-tint--ultra {
+  opacity: 1;
+}
+
 .batten-effort-fill.batten-effort-dragging {
-  transition: background 220ms ease, box-shadow 220ms ease;
+  transition:
+    opacity 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms ease;
 }
 
 .batten-effort-cosmos {
@@ -1015,41 +1045,21 @@ dialog::backdrop {
 
 .batten-dither-px--warm {
   fill: var(--batten-dither-warm);
+  transition: fill 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes batten-cosmos-stream {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(-304px, 0, 0);
-  }
-}
-
-.batten-cosmos-stream {
-  will-change: transform;
-}
-
-.batten-cosmos-stream--fast {
-  animation: batten-cosmos-stream var(--cosmos-fast-dur, 4.6s) linear infinite;
-}
-
-.batten-cosmos-stream--deep {
-  animation: batten-cosmos-stream var(--cosmos-deep-dur, 7.8s) linear infinite;
-}
-
-@keyframes batten-orbit-ccw {
-  from {
-    transform: rotate(0deg) translate3d(var(--o-r, 6.5px), 0, 0) rotate(0deg);
-  }
-  to {
-    transform: rotate(-360deg) translate3d(var(--o-r, 6.5px), 0, 0) rotate(360deg);
-  }
-}
-
+.batten-cosmos-stream,
 .batten-cosmos-orbiter {
   will-change: transform;
-  animation: batten-orbit-ccw var(--cosmos-orbit-dur, 4s) linear calc(var(--o-phase, 0) * var(--cosmos-orbit-dur, 4s)) infinite;
+}
+
+.batten-cosmos-item {
+  opacity: 0;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.batten-cosmos-item[data-visible="true"] {
+  opacity: 1;
 }
 
 @keyframes batten-dither-twinkle {
@@ -1079,7 +1089,7 @@ dialog::backdrop {
 
 .batten-effort-thumb--smooth {
   transition:
-    left 200ms ease-out,
+    left 210ms cubic-bezier(0.22, 1, 0.36, 1),
     scale 160ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 160ms ease,
     border-color 160ms ease;
@@ -1111,6 +1121,9 @@ dialog::backdrop {
   }
 
   .batten-effort-fill,
+  .batten-effort-tint,
+  .batten-cosmos-item,
+  .batten-dither-px--warm,
   .batten-effort-thumb {
     transition: none;
   }
