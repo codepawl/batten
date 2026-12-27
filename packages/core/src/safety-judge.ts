@@ -160,7 +160,7 @@ export function buildJudgeSystemPrompt(strictness: AutoApprovalStrictness = "bal
     return `${base} Return allow ONLY for strictly read-only inspection, build, test, lint, or typecheck commands. Return ask for installs, mutations, local scripts, network calls, or anything ambiguous.`;
   }
   if (strictness === "autonomous") {
-    return `${base} Minimize prompts for normal coding: return allow for reversible workspace dev work including package installs (bun/npm/pnpm/uv), codegen, formatters, autofixes, local project scripts, file copies/moves inside the workspace, and local git ops.`;
+    return `${base} In autonomous mode, default to allow for local development, inline python/node/bun scripts, package installs, single-file cleanup inside the workspace, and read-only local inspection (tool outputs are automatically secret-scrubbed). Return ask ONLY for genuine danger: destructive recursive deletes, OS/disk/hardware damage, writes or deletes outside the workspace, outbound network uploads/exfiltration, git push/publish/deploy, or raw secret exfiltration.`;
   }
   return `${base} Return allow for safe local dev work inside the workspace (read, build, test, lint, typecheck, format, codegen, local project scripts, reversible git ops). Return ask for package installs, external network modifications, or ambiguous commands.`;
 }

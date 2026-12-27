@@ -770,12 +770,18 @@ export const TurnOptionsSchema = z.object({
 
 export type TurnOptions = z.infer<typeof TurnOptionsSchema>;
 
+export interface TurnHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface StartTurnInput extends TurnOptions {
   threadId: string;
   branchId: string;
   prompt: string;
   workingDirectory: string;
   bridgePacket?: ContextBridgePacket;
+  initialHistory?: TurnHistoryMessage[];
 }
 
 export interface RuntimeInstance {

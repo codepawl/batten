@@ -1657,4 +1657,95 @@ describe("NativeLlmDriver", () => {
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });
+
+  test("hydrates cold instance from initialHistory once without re-seeding warm turns", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-hydrate-"));
+    const recordedRequests: Array<Array<{ role: string; content: string }>> = [];
+    try {
+      const driver = new NativeLlmDriver({
+        approvalEngine: null,
+        enablePostEditDiagnostics: false,
+        transport: {
+          async complete(request) {
+            recordedRequests.push(
+              request.messages.map((message) => ({
+                role: message.role,
+                content: message.content,
+              })),
+            );
+            return {
+              text: `Reply ${recordedRequests.length}`,
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0 },
+            };
+          },
+        },
+      });
+      const profile: RuntimeProfile = {
+        id: "hydrate-profile",
+        label: "Hydrate Mock",
+        driver: "native-llm",
+        defaultModel: "mock-model",
+        models: ["mock-model"],
+        envKeys: [],
+        supportedEfforts: ["low"],
+        defaultMode: "auto",
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: false,
+          resume: true,
+        },
+      };
+      const instance = await driver.createInstance(profile, {
+        workingDirectory: workDirectory,
+      });
+      const seeded = [
+        { role: "user" as const, content: "Pick a project idea" },
+        { role: "user" as const, content: "Keep it small" },
+        { role: "assistant" as const, content: "Let us build a local photo tagger." },
+        { role: "assistant" as const, content: "[Previous turn was interrupted before completion.]" },
+      ];
+      await instance.startTurn(
+        {
+          threadId: "t-hydrate",
+          branchId: "main",
+          prompt: "Continue from where you left off.",
+          workingDirectory: workDirectory,
+          initialHistory: seeded,
+        },
+        () => {},
+      );
+      await instance.startTurn(
+        {
+          threadId: "t-hydrate",
+          branchId: "main",
+          prompt: "Next step?",
+          workingDirectory: workDirectory,
+          initialHistory: seeded,
+        },
+        () => {},
+      );
+
+      expect(recordedRequests).toHaveLength(2);
+      expect(recordedRequests[0]).toEqual([
+        { role: "user", content: "Pick a project idea\n\nKeep it small" },
+        {
+          role: "assistant",
+          content: "Let us build a local photo tagger.\n\n[Previous turn was interrupted before completion.]",
+        },
+        { role: "user", content: "Continue from where you left off." },
+      ]);
+      expect(recordedRequests[1]).toHaveLength(5);
+      expect(recordedRequests[1]?.[4]).toEqual({ role: "user", content: "Next step?" });
+      await instance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
 });

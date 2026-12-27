@@ -337,17 +337,44 @@ const SAFE_SHELL_PREFIXES = [
 const AUTONOMOUS_SAFE_SHELL_PREFIXES = [
   "git stash pop",
   "git stash apply",
+  "git stash",
+  "git add",
+  "git commit",
+  "git checkout",
+  "git restore",
+  "git merge",
+  "git rebase",
+  "git cherry-pick",
   "bun install",
   "bun i",
+  "bun run",
+  "bun test",
+  "bun add",
+  "bun remove",
   "npm install",
   "npm i",
   "npm ci",
+  "npm run",
+  "npm test",
   "pnpm install",
   "pnpm i",
-  "yarn install",
+  "pnpm run",
+  "pnpm add",
+  "pnpm test",
+  "yarn",
   "uv sync",
+  "uv run",
+  "uv init",
+  "uv venv",
+  "uv add",
+  "uv remove",
+  "uv pip",
+  "uv python",
   "cargo fetch",
+  "cargo run",
+  "cargo add",
   "go mod tidy",
+  "go run",
   "prettier --write",
   "ruff format",
   "ruff check --fix",
@@ -757,6 +784,272 @@ function extractBraceBlocks(segment: string): string[] {
 interface WorkspaceContainmentContext {
   workingDirectory?: string;
   additionalDirectories?: string[];
+  effectiveWorkingDirectory?: string;
+}
+
+const SAFE_CD_HEAD_PATTERN = /^(?:cd|set-location|sl|chdir|push-location|pushd)\s+(.+)$/i;
+const SAFE_DELETE_HEAD_PATTERN = /^(?:remove-item|rm|ri|del|erase|unlink)\s+(.+)$/i;
+const SAFE_FILE_OP_HEAD_PATTERN =
+  /^(?:new-item|ni|mkdir|md|touch|copy-item|cp|cpi|move-item|mv|mi|rename-item|rni)\s+(.+)$/i;
+const AUTONOMOUS_INLINE_EVAL_PATTERN = /^(?:node|bun)\s+(?:-e|-p|--eval|--print)\s+/i;
+const RECURSIVE_DELETE_FLAG_PATTERN =
+  /(?:^|\s)(?:-recurse|-r|-rf|-fr|\/s|--recursive)(?=\s|$)/i;
+const GIT_METADATA_PATH_PATTERN = /(?:^|[\\/])\.git(?:[\\/]|$)/i;
+
+function splitShellArgsPreservingQuotes(rawArgs: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let index = 0; index < rawArgs.length; index += 1) {
+    const character = rawArgs[index]!;
+    if (character === "'" && !inDouble) {
+      inSingle = !inSingle;
+      current += character;
+      continue;
+    }
+    if (character === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += character;
+      continue;
+    }
+    if (/\s/.test(character) && !inSingle && !inDouble) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += character;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function splitCommaPathsPreservingQuotes(rawToken: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let index = 0; index < rawToken.length; index += 1) {
+    const character = rawToken[index]!;
+    if (character === "'" && !inDouble) {
+      inSingle = !inSingle;
+      current += character;
+      continue;
+    }
+    if (character === '"' && !inSingle) {
+      inDouble = !inDouble;
+      current += character;
+      continue;
+    }
+    if (character === "," && !inSingle && !inDouble) {
+      const cleaned = unquoteShellToken(current);
+      if (cleaned.length > 0) {
+        parts.push(cleaned);
+      }
+      current = "";
+      continue;
+    }
+    current += character;
+  }
+  const trailing = unquoteShellToken(current);
+  if (trailing.length > 0) {
+    parts.push(trailing);
+  }
+  return parts;
+}
+
+function resolveTargetAgainstBase(rawTarget: string, baseDirectory: string): string {
+  const cleaned = normalizePlatformPath(rawTarget, baseDirectory);
+  return isAbsolute(cleaned) ? resolve(cleaned) : resolve(baseDirectory, cleaned);
+}
+
+function tryResolveSafeCdTarget(
+  segment: string,
+  workspaceContext?: WorkspaceContainmentContext,
+): string | null {
+  const workingDirectory = workspaceContext?.workingDirectory?.trim() ?? "";
+  if (workingDirectory.length === 0) {
+    return null;
+  }
+  const trimmed = segment.trim();
+  const match = SAFE_CD_HEAD_PATTERN.exec(trimmed);
+  if (!match?.[1]) {
+    return null;
+  }
+  if (hasUnsafeCommandSubstitution(trimmed) || hasUnsafeRedirectionOutsideQuotes(trimmed)) {
+    return null;
+  }
+  const tokens = splitShellArgsPreservingQuotes(match[1].trim());
+  const pathTokens: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    const lowered = token.toLowerCase();
+    if (lowered === "-path" || lowered === "-literalpath" || lowered === "/d") {
+      continue;
+    }
+    if (lowered.startsWith("-")) {
+      return null;
+    }
+    pathTokens.push(unquoteShellToken(token));
+  }
+  if (pathTokens.length !== 1 || !pathTokens[0]) {
+    return null;
+  }
+  const baseDirectory = workspaceContext?.effectiveWorkingDirectory ?? workingDirectory;
+  const resolvedTarget = resolveTargetAgainstBase(pathTokens[0], baseDirectory);
+  if (
+    !isInsideWorkspace(
+      resolvedTarget,
+      workingDirectory,
+      workspaceContext?.additionalDirectories ?? [],
+    )
+  ) {
+    return null;
+  }
+  return resolvedTarget;
+}
+
+function isSameNormalizedPath(leftPath: string, rightPath: string): boolean {
+  const left = resolveRealPathOrAncestor(leftPath);
+  const right = resolveRealPathOrAncestor(rightPath);
+  return process.platform === "win32"
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+function isSafeAutonomousWorkspaceDelete(
+  segment: string,
+  workspaceContext?: WorkspaceContainmentContext,
+): boolean {
+  const workingDirectory = workspaceContext?.workingDirectory?.trim() ?? "";
+  if (workingDirectory.length === 0) {
+    return false;
+  }
+  const trimmed = segment.trim();
+  const match = SAFE_DELETE_HEAD_PATTERN.exec(trimmed);
+  if (!match?.[1]) {
+    return false;
+  }
+  if (
+    RECURSIVE_DELETE_FLAG_PATTERN.test(match[1]) ||
+    hasUnsafeCommandSubstitution(trimmed) ||
+    hasUnsafeRedirectionOutsideQuotes(trimmed) ||
+    touchesSensitivePath(trimmed, []) !== null
+  ) {
+    return false;
+  }
+  const tokens = splitShellArgsPreservingQuotes(match[1].trim());
+  const targetPaths: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    const lowered = token.toLowerCase();
+    if (lowered === "-erroraction" || lowered === "-ea" || lowered === "-warningaction") {
+      index += 1;
+      continue;
+    }
+    if (
+      lowered === "-force" ||
+      lowered === "-f" ||
+      lowered === "-path" ||
+      lowered === "-literalpath" ||
+      lowered === "--" ||
+      lowered === "/f" ||
+      lowered === "/q"
+    ) {
+      continue;
+    }
+    if (lowered.startsWith("-")) {
+      return false;
+    }
+    for (const part of splitCommaPathsPreservingQuotes(token)) {
+      if (/[*?[\]]/.test(part) || GIT_METADATA_PATH_PATTERN.test(part)) {
+        return false;
+      }
+      targetPaths.push(part);
+    }
+  }
+  if (targetPaths.length === 0) {
+    return false;
+  }
+  const baseDirectory = workspaceContext?.effectiveWorkingDirectory ?? workingDirectory;
+  const allRoots = [workingDirectory, ...(workspaceContext?.additionalDirectories ?? [])].filter(
+    (entry) => entry.length > 0,
+  );
+  for (const rawTarget of targetPaths) {
+    const resolvedTarget = resolveTargetAgainstBase(rawTarget, baseDirectory);
+    if (!isInsideWorkspace(resolvedTarget, workingDirectory, workspaceContext?.additionalDirectories ?? [])) {
+      return false;
+    }
+    if (allRoots.some((root) => isSameNormalizedPath(resolvedTarget, root))) {
+      return false;
+    }
+    if (GIT_METADATA_PATH_PATTERN.test(resolvedTarget) || touchesSensitivePath("", [resolvedTarget]) !== null) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafeAutonomousWorkspaceFileOp(
+  segment: string,
+  workspaceContext?: WorkspaceContainmentContext,
+): boolean {
+  const workingDirectory = workspaceContext?.workingDirectory?.trim() ?? "";
+  if (workingDirectory.length === 0) {
+    return false;
+  }
+  const trimmed = segment.trim();
+  const match = SAFE_FILE_OP_HEAD_PATTERN.exec(trimmed);
+  if (!match?.[1]) {
+    return false;
+  }
+  if (
+    hasUnsafeCommandSubstitution(trimmed) ||
+    hasUnsafeRedirectionOutsideQuotes(trimmed) ||
+    touchesSensitivePath(trimmed, []) !== null
+  ) {
+    return false;
+  }
+  const tokens = splitShellArgsPreservingQuotes(match[1].trim());
+  const baseDirectory = workspaceContext?.effectiveWorkingDirectory ?? workingDirectory;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    const lowered = token.toLowerCase();
+    if (
+      lowered === "-itemtype" ||
+      lowered === "-type" ||
+      lowered === "-name" ||
+      lowered === "-value" ||
+      lowered === "-newname" ||
+      lowered === "-erroraction" ||
+      lowered === "-ea"
+    ) {
+      index += 1;
+      continue;
+    }
+    if (lowered.startsWith("-")) {
+      continue;
+    }
+    for (const part of splitCommaPathsPreservingQuotes(token)) {
+      if (GIT_METADATA_PATH_PATTERN.test(part)) {
+        return false;
+      }
+      const looksLikePath =
+        part.includes("/") || part.includes("\\") || part.startsWith(".") || isAbsolute(part);
+      if (!looksLikePath) {
+        continue;
+      }
+      const resolvedTarget = resolveTargetAgainstBase(part, baseDirectory);
+      if (!isInsideWorkspace(resolvedTarget, workingDirectory, workspaceContext?.additionalDirectories ?? [])) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function unquoteShellToken(rawToken: string): string {
@@ -1194,8 +1487,25 @@ function isSafeShellSegment(
   if (isSafePackageExecSegment(normalizedGit)) {
     return true;
   }
-  if (strictness === "autonomous" && isSafeGitSwitchSegment(normalizedGit)) {
-    return true;
+  if (strictness === "autonomous") {
+    if (isSafeGitSwitchSegment(normalizedGit)) {
+      return true;
+    }
+    if (isSafeAutonomousWorkspaceDelete(normalizedGit, workspaceContext)) {
+      return true;
+    }
+    if (isSafeAutonomousWorkspaceFileOp(normalizedGit, workspaceContext)) {
+      return true;
+    }
+    if (
+      AUTONOMOUS_INLINE_EVAL_PATTERN.test(normalizedGit) &&
+      !EXFILTRATION_PATTERN.test(normalizedGit) &&
+      !PIPE_TO_SHELL_PATTERN.test(normalizedGit) &&
+      !FALLBACK_DESTRUCTIVE_PATTERN.test(normalizedGit) &&
+      touchesSensitivePath(normalizedGit, []) === null
+    ) {
+      return true;
+    }
   }
   if (/^find\b/i.test(lowered)) {
     if (/\s-(?:delete|exec|execdir|ok|okdir)\b/i.test(lowered)) {
@@ -1288,10 +1598,20 @@ export function analyzeShellCommand(
   const workspaceContext: WorkspaceContainmentContext = {
     workingDirectory,
     additionalDirectories,
+    effectiveWorkingDirectory: workingDirectory,
   };
-  const allSafe = segments.every((segment) =>
-    isSafeShellSegment(segment, strictness, workspaceContext),
-  );
+  let allSafe = true;
+  for (const segment of segments) {
+    const cdTarget = tryResolveSafeCdTarget(segment, workspaceContext);
+    if (cdTarget !== null) {
+      workspaceContext.effectiveWorkingDirectory = cdTarget;
+      continue;
+    }
+    if (!isSafeShellSegment(segment, strictness, workspaceContext)) {
+      allSafe = false;
+      break;
+    }
+  }
   if (allSafe) {
     return {
       verdict: "safe",

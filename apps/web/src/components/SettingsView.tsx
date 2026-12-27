@@ -4357,7 +4357,7 @@ export function SettingsView() {
                       battenStore.state.settings.autoApprovalStrictness === "cautious"
                         ? "Only strictly read-only, check, test, lint, and workspace edits auto-run."
                         : battenStore.state.settings.autoApprovalStrictness === "autonomous"
-                          ? "Minimizes manual prompts. Judge allows reversible dev work (installs, scripts, formatters); guards still ask."
+                          ? "Only blocks real danger (destructive deletes, outside-workspace writes, push/publish, secret leaks); local dev scripts, installs, and single-file workspace cleanup auto-run."
                           : "Safe dev workflows auto-run (git -C, safe scripts, checks). Judge approves safe workspace commands."
                     }
                   >

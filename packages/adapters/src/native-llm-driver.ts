@@ -2555,6 +2555,25 @@ export class NativeLlmInstance implements RuntimeInstance {
       includeToolSearch,
       enableTier3Widgets,
     });
+    if (
+      this.messages.length === 0 &&
+      !input.bridgePacket &&
+      Array.isArray(input.initialHistory) &&
+      input.initialHistory.length > 0
+    ) {
+      for (const entry of input.initialHistory) {
+        const text = entry.content.trim();
+        if (text.length === 0) {
+          continue;
+        }
+        const previous = this.messages[this.messages.length - 1];
+        if (previous && previous.role === entry.role) {
+          previous.content = `${previous.content}\n\n${text}`;
+        } else {
+          this.messages.push({ role: entry.role, content: text });
+        }
+      }
+    }
     this.messages.push({ role: "user", content: effectivePrompt });
 
     onEvent({

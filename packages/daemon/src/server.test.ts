@@ -6,6 +6,7 @@ import { AutoApprovalEngine, TraceBus } from "@batten/core";
 import type { RuntimeDriver } from "@batten/protocol";
 import { GuardClient } from "./guard-client";
 import {
+  buildInitialHistoryFromBranchNodes,
   buildTurnSystemPromptAppend,
   resolvePromptSkillDirectives,
   startBattenDaemon,
@@ -2946,7 +2947,7 @@ for (const entry of events) {
         threadId: "t-judge",
         branchId: "main",
         toolName: "bash",
-        command: "bun run scripts/custom-verify.ts",
+        command: "my-custom-judge-probe --verify",
         workingDirectory: tempDirectory,
         mode: "auto",
       });
@@ -2981,7 +2982,7 @@ for (const entry of events) {
         threadId: "t-judge",
         branchId: "main",
         toolName: "bash",
-        command: "bun run scripts/fallback-probe.ts",
+        command: "my-custom-fallback-probe --verify",
         workingDirectory: tempDirectory,
         mode: "auto",
       });
@@ -2999,7 +3000,7 @@ for (const entry of events) {
         threadId: "t-judge",
         branchId: "main",
         toolName: "bash",
-        command: "bun run scripts/fallback-probe.ts",
+        command: "my-custom-fallback-probe --verify",
         workingDirectory: tempDirectory,
         mode: "auto",
       });
@@ -4515,5 +4516,29 @@ for (const entry of events) {
       await daemon.close();
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  test("buildInitialHistoryFromBranchNodes recovers prior context and respects compaction checkpoints", () => {
+    const history = buildInitialHistoryFromBranchNodes([
+      { kind: "user_message", payload: { text: "old question" } },
+      { kind: "assistant_message", payload: { text: "old answer" } },
+      { kind: "compaction_checkpoint", payload: { summary: "compacted summary" } },
+      { kind: "user_message", payload: { text: "Pick a project idea" } },
+      { kind: "tool_call", payload: { callId: "call-1", toolName: "bash" } },
+      { kind: "tool_result", payload: { callId: "call-1", summary: "exit 0", status: "ok" } },
+      { kind: "system_note", payload: { subtype: "assistant_step", text: "Workspace is empty." } },
+      { kind: "tool_call", payload: { callId: "call-2", toolName: "ask_user" } },
+      { kind: "tool_result", payload: { callId: "call-2", summary: "Interrupted", status: "error" } },
+      { kind: "system_note", payload: { subtype: "turn_interrupted" } },
+    ]);
+
+    expect(history).toEqual([
+      { role: "user", content: "Pick a project idea" },
+      {
+        role: "assistant",
+        content:
+          "[Prior tools: bash (exit 0)]\n\nWorkspace is empty.\n\n[Prior tools: ask_user (Interrupted)]\n\n[Previous turn was interrupted before completion.]",
+      },
+    ]);
   });
 });

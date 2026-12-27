@@ -137,6 +137,7 @@ import {
   type RuntimeInstance,
   type RuntimeProfile,
   type ThreadEvent,
+  type TurnHistoryMessage,
 } from "@batten/protocol";
 import {
   DaemonAuthManager,
@@ -874,6 +875,127 @@ export function resolvePromptSkillDirectives(
     matchedSkills,
     injectedBlock: blocks.join("\n\n"),
   };
+}
+
+const INITIAL_HISTORY_MAX_MESSAGES = 24;
+const INITIAL_HISTORY_MAX_CHARS = 24_000;
+
+function mergeHistoryMessage(
+  messages: TurnHistoryMessage[],
+  role: TurnHistoryMessage["role"],
+  rawContent: string,
+): void {
+  const content = rawContent.trim();
+  if (content.length === 0) {
+    return;
+  }
+  const previous = messages[messages.length - 1];
+  if (previous && previous.role === role) {
+    previous.content = `${previous.content}\n\n${content}`;
+    return;
+  }
+  messages.push({ role, content });
+}
+
+export function buildInitialHistoryFromBranchNodes(
+  nodes: readonly { kind: string; payload: Record<string, unknown> }[],
+): TurnHistoryMessage[] {
+  let startIndex = 0;
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    if (nodes[index]?.kind === "compaction_checkpoint") {
+      startIndex = index + 1;
+      break;
+    }
+  }
+
+  const messages: TurnHistoryMessage[] = [];
+  const toolNameByCallId = new Map<string, string>();
+  let pendingTools: string[] = [];
+
+  const flushPendingTools = (assistantText?: string): void => {
+    const parts: string[] = [];
+    if (pendingTools.length > 0) {
+      parts.push(`[Prior tools: ${pendingTools.slice(-12).join(", ")}]`);
+      pendingTools = [];
+    }
+    if (assistantText && assistantText.trim().length > 0) {
+      parts.push(assistantText.trim());
+    }
+    if (parts.length > 0) {
+      mergeHistoryMessage(messages, "assistant", parts.join("\n\n"));
+    }
+  };
+
+  for (let index = startIndex; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    if (!node) {
+      continue;
+    }
+    if (node.kind === "user_message") {
+      flushPendingTools();
+      const text = typeof node.payload["text"] === "string" ? node.payload["text"] : "";
+      mergeHistoryMessage(messages, "user", text);
+      continue;
+    }
+    if (node.kind === "tool_call") {
+      const callId = String(node.payload["callId"] ?? "");
+      const toolName = String(node.payload["toolName"] ?? "tool");
+      if (callId) {
+        toolNameByCallId.set(callId, toolName);
+      }
+      pendingTools.push(toolName);
+      continue;
+    }
+    if (node.kind === "tool_result") {
+      const callId = String(node.payload["callId"] ?? "");
+      const toolName = toolNameByCallId.get(callId) ?? "tool";
+      const summary = String(node.payload["summary"] ?? node.payload["status"] ?? "done")
+        .trim()
+        .slice(0, 60);
+      const label = summary.length > 0 ? `${toolName} (${summary})` : toolName;
+      const lastPending = pendingTools[pendingTools.length - 1];
+      if (lastPending === toolName) {
+        pendingTools[pendingTools.length - 1] = label;
+      } else {
+        pendingTools.push(label);
+      }
+      continue;
+    }
+    if (node.kind === "assistant_message") {
+      const text = typeof node.payload["text"] === "string" ? node.payload["text"] : "";
+      flushPendingTools(text);
+      continue;
+    }
+    if (node.kind === "system_note") {
+      const subtype = String(node.payload["subtype"] ?? "");
+      if (subtype === "assistant_step") {
+        const text = typeof node.payload["text"] === "string" ? node.payload["text"] : "";
+        flushPendingTools(text);
+      } else if (subtype === "asking_submission") {
+        flushPendingTools();
+        const answer =
+          typeof node.payload["formattedAnswer"] === "string"
+            ? node.payload["formattedAnswer"]
+            : typeof node.payload["answer"] === "string"
+              ? node.payload["answer"]
+              : "";
+        if (answer.trim().length > 0) {
+          mergeHistoryMessage(messages, "user", `[Answered clarifying question]\n${answer.trim()}`);
+        }
+      } else if (subtype === "turn_interrupted") {
+        flushPendingTools("[Previous turn was interrupted before completion.]");
+      }
+    }
+  }
+  flushPendingTools();
+
+  let bounded = messages.slice(-INITIAL_HISTORY_MAX_MESSAGES);
+  let totalChars = bounded.reduce((sum, entry) => sum + entry.content.length, 0);
+  while (bounded.length > 1 && totalChars > INITIAL_HISTORY_MAX_CHARS) {
+    const removed = bounded.shift();
+    totalChars -= removed?.content.length ?? 0;
+  }
+  return bounded;
 }
 
 export function buildTurnSystemPromptAppend(input: {
@@ -5612,6 +5734,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           preSnapshotRef: preSnapshot?.ref ?? null,
           promptText: bodyResult.data.prompt,
         });
+        const historySourceNodes = reusedRetryUserNode
+          ? existingBranchNodes.filter((entry) => entry.id !== reusedRetryUserNode.id)
+          : existingBranchNodes;
+        const initialHistory =
+          !pendingBridgePacket && instance.profile.driver === "native-llm"
+            ? buildInitialHistoryFromBranchNodes(historySourceNodes)
+            : undefined;
         const turnPromise = instance
           .startTurn(
             {
@@ -5621,6 +5750,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               model: bodyResult.data.model,
               reasoningEffort: bodyResult.data.reasoningEffort,
               mode: effectiveMode,
+              initialHistory,
               systemPromptOverride:
                 instance.profile.driver === "native-llm"
                   ? buildImmutableTier0Prompt()
