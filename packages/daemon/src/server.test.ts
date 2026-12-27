@@ -11,6 +11,23 @@ import {
   startBattenDaemon,
 } from "./server";
 
+async function removeTempDirectory(targetDirectory: string): Promise<void> {
+  const maxAttempts = 20;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      rmSync(targetDirectory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const retryable = code === "EBUSY" || code === "EPERM" || code === "ENOTEMPTY";
+      if (!retryable || attempt === maxAttempts) {
+        throw error;
+      }
+      await Bun.sleep(100);
+    }
+  }
+}
+
 const MOCK_DAEMON_ACP = `
 const decoder = new TextDecoder();
 let remainder = "";
@@ -1408,7 +1425,7 @@ for (const entry of events) {
       socket.close();
     } finally {
       await daemon.close();
-      rmSync(tempDirectory, { recursive: true, force: true });
+      await removeTempDirectory(tempDirectory);
     }
   }, 15_000);
 
