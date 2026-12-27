@@ -13,6 +13,7 @@ import {
   CommandPalette,
   ConfirmModal,
   ContextMenus,
+  CreateProjectModal,
   MoveFolderModal,
   QuickStartModal,
   RenameThreadModal,
@@ -449,6 +450,7 @@ export function App() {
           <BrowserConnectorModal />
           <QuickStartModal />
           <RenameThreadModal />
+          <CreateProjectModal />
           <MoveFolderModal />
           <ConfirmModal />
           <ContextMenus />

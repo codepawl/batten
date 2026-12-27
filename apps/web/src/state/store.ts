@@ -120,6 +120,7 @@ import {
   switchBranch,
   undoChanges,
   updateAlwaysAllowRule as updateAlwaysAllowRuleApi,
+  updateProjectConfig,
   updateThreadTask,
 } from "../lib/api";
 import {
@@ -319,6 +320,7 @@ export interface BattenState {
   appMenuOpen: boolean;
   browserConnectorModalOpen: boolean;
   quickStartModalOpen: boolean;
+  createProjectModalOpen: boolean;
   renameModal: { threadId: string; currentTitle: string } | null;
   moveFolderModal: {
     mode?: "new-thread" | "move-thread";
@@ -713,6 +715,7 @@ function createBattenStore() {
     appMenuOpen: false,
     browserConnectorModalOpen: false,
     quickStartModalOpen: false,
+    createProjectModalOpen: false,
     renameModal: null,
     moveFolderModal: null,
     confirmModal: null,
@@ -5188,6 +5191,62 @@ function createBattenStore() {
     }
   };
 
+  const pickFolderPath = async (
+    initialDirectory?: string,
+  ): Promise<{ path?: string; cancelled: boolean; remoteFallback: boolean }> => {
+    try {
+      const result = await pickFolder(initialDirectory || undefined);
+      if (result.cancelled || !result.path?.trim()) {
+        return { cancelled: true, remoteFallback: false };
+      }
+      return { path: result.path.trim(), cancelled: false, remoteFallback: false };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        return { cancelled: false, remoteFallback: true };
+      }
+      return { cancelled: false, remoteFallback: true };
+    }
+  };
+
+  const createProject = async (input: {
+    displayName?: string;
+    folders: string[];
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const dedupedFolders: string[] = [];
+    const seenFolders = new Set<string>();
+    for (const rawFolder of input.folders) {
+      const trimmed = rawFolder.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const key = normalizeDirectoryKey(trimmed);
+      if (!seenFolders.has(key)) {
+        seenFolders.add(key);
+        dedupedFolders.push(trimmed);
+      }
+    }
+    const primaryFolder = dedupedFolders[0];
+    if (!primaryFolder) {
+      return { ok: false, error: "Add at least one folder." };
+    }
+    const additionalDirectories = dedupedFolders.slice(1);
+    const trimmedName = input.displayName?.trim() || "";
+    try {
+      await updateProjectConfig({
+        directory: primaryFolder,
+        displayName: trimmedName || null,
+        additionalDirectories,
+      });
+      await refreshProjects();
+      openNewThread(primaryFolder);
+      showToast(`Created project ${trimmedName || basenameOfPath(primaryFolder)}`);
+      return { ok: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to create project";
+      return { ok: false, error: message };
+    }
+  };
+
   const moveThreadToPickedFolder = async (threadId: string): Promise<void> => {
     const currentDirectory =
       state.threads.find((entry) => entry.id === threadId)?.workingDirectory ?? "";
@@ -5683,6 +5742,8 @@ function createBattenStore() {
     runTerminal,
     killTerminal,
     pickWorkspaceFolder,
+    pickFolderPath,
+    createProject,
     pickDefaultWorkspaceFolder,
     setDefaultWorkspaceFolder,
     moveThreadToPickedFolder,

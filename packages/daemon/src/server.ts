@@ -400,6 +400,8 @@ const CompactThreadBodySchema = z.object({
 
 const PatchProjectConfigBodySchema = z.object({
   directory: z.string().min(1),
+  displayName: z.string().trim().max(120).nullable().optional(),
+  additionalDirectories: z.array(z.string().min(1)).max(32).optional(),
   instructions: z.string().max(16_000).optional(),
   readRepoAgentsMd: z.boolean().optional(),
   defaultModel: z.string().min(1).nullable().optional(),
@@ -1654,6 +1656,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const listKnownProjects = (): ProjectListEntry[] => {
     const projects: ProjectListEntry[] = [];
     const seen = new Set<string>([scratchKey]);
+    const projectNameByKey = new Map<string, string>();
+    for (const config of store.listProjectConfigs()) {
+      if (config.projectKey === "general") {
+        continue;
+      }
+      const key = normalizeProjectPathKey(resolve(config.projectKey));
+      if (config.displayName) {
+        projectNameByKey.set(key, config.displayName);
+      }
+    }
     const pushCandidate = (candidatePath: string | null | undefined, source: "recent" | "discovered") => {
       if (!candidatePath || !candidatePath.trim() || projects.length >= MAX_KNOWN_PROJECTS) {
         return;
@@ -1673,12 +1685,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       seen.add(key);
       projects.push({
         path: resolvedPath,
-        name: basename(resolvedPath) || resolvedPath,
+        name: projectNameByKey.get(key) ?? (basename(resolvedPath) || resolvedPath),
         isGitRepo: detectGitRepoRoot(resolvedPath) !== null,
         source,
       });
     };
 
+    for (const config of store.listProjectConfigs()) {
+      if (config.projectKey !== "general") {
+        pushCandidate(stripWorktreeSuffix(config.projectKey), "recent");
+      }
+    }
     const sortedThreads = [...store.listThreads()].sort((left, right) =>
       right.updatedAt.localeCompare(left.updatedAt),
     );
@@ -4031,6 +4048,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({
           config: stored ?? {
             projectKey: normalizedKey,
+            displayName: null,
+            additionalDirectories: [],
             instructions: "",
             readRepoAgentsMd: false,
             defaultModel: null,
@@ -4050,7 +4069,32 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           bodyResult.data.directory.trim().length > 0 && bodyResult.data.directory !== "general"
             ? resolve(bodyResult.data.directory.trim())
             : "general";
+        let resolvedAdditionalDirectories: string[] | undefined;
+        if (bodyResult.data.additionalDirectories !== undefined) {
+          resolvedAdditionalDirectories = [];
+          const seenAdditional = new Set<string>();
+          if (normalizedKey !== "general") {
+            seenAdditional.add(normalizeProjectPathKey(normalizedKey));
+          }
+          for (const rawFolder of bodyResult.data.additionalDirectories) {
+            const trimmedFolder = rawFolder.trim();
+            if (!trimmedFolder) {
+              continue;
+            }
+            const resolvedFolder = resolve(trimmedFolder);
+            if (!existsSync(resolvedFolder) || !statSync(resolvedFolder).isDirectory()) {
+              return reply({ error: `Folder not found: ${trimmedFolder}` }, 400);
+            }
+            const folderKey = normalizeProjectPathKey(resolvedFolder);
+            if (!seenAdditional.has(folderKey)) {
+              seenAdditional.add(folderKey);
+              resolvedAdditionalDirectories.push(resolvedFolder);
+            }
+          }
+        }
         const config = store.upsertProjectConfig(normalizedKey, {
+          displayName: bodyResult.data.displayName,
+          additionalDirectories: resolvedAdditionalDirectories,
           instructions: bodyResult.data.instructions,
           readRepoAgentsMd: bodyResult.data.readRepoAgentsMd,
           defaultModel: bodyResult.data.defaultModel,
@@ -5627,7 +5671,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   projectConfig?.readRepoAgentsMd || currentSettings.readRepoAgentsMd,
                 ),
               }),
-              additionalDirectories: bodyResult.data.additionalDirectories,
+              additionalDirectories: (() => {
+                const mergedDirectories = Array.from(
+                  new Set([
+                    ...(projectConfig?.additionalDirectories ?? []),
+                    ...(bodyResult.data.additionalDirectories ?? []),
+                  ]),
+                );
+                return mergedDirectories.length > 0 ? mergedDirectories : undefined;
+              })(),
               timeoutMs: bodyResult.data.timeoutMs,
               vendorOptions: bodyResult.data.vendorOptions,
               workingDirectory: thread.workingDirectory,

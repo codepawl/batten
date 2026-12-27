@@ -421,6 +421,8 @@ export class SqliteSessionStore {
 
       CREATE TABLE IF NOT EXISTS project_configs (
         project_key TEXT PRIMARY KEY,
+        display_name TEXT,
+        additional_directories_json TEXT NOT NULL DEFAULT '[]',
         instructions TEXT NOT NULL DEFAULT '',
         read_repo_agents_md INTEGER NOT NULL DEFAULT 0,
         default_model TEXT,
@@ -491,6 +493,19 @@ export class SqliteSessionStore {
     const existingNodeColumns = new Set(nodeColumns.map((column) => column.name));
     if (!existingNodeColumns.has("undone_by_checkpoint_id")) {
       this.database.exec("ALTER TABLE nodes ADD COLUMN undone_by_checkpoint_id TEXT;");
+    }
+
+    const projectConfigColumns = this.database
+      .query("PRAGMA table_info(project_configs)")
+      .all() as Array<{ name: string }>;
+    const existingProjectConfigColumns = new Set(projectConfigColumns.map((column) => column.name));
+    if (!existingProjectConfigColumns.has("display_name")) {
+      this.database.exec("ALTER TABLE project_configs ADD COLUMN display_name TEXT;");
+    }
+    if (!existingProjectConfigColumns.has("additional_directories_json")) {
+      this.database.exec(
+        "ALTER TABLE project_configs ADD COLUMN additional_directories_json TEXT NOT NULL DEFAULT '[]';",
+      );
     }
   }
 
@@ -1664,12 +1679,14 @@ export class SqliteSessionStore {
   getProjectConfig(projectKey: string): ProjectConfig | null {
     const row = this.database
       .query(
-        `SELECT project_key, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at
+        `SELECT project_key, display_name, additional_directories_json, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at
          FROM project_configs
          WHERE project_key = ?`,
       )
       .get(projectKey) as {
       project_key: string;
+      display_name: string | null;
+      additional_directories_json: string | null;
       instructions: string;
       read_repo_agents_md: number;
       default_model: string | null;
@@ -1680,8 +1697,23 @@ export class SqliteSessionStore {
     if (!row) {
       return null;
     }
+    let additionalDirectories: string[] = [];
+    if (row.additional_directories_json) {
+      try {
+        const parsed = JSON.parse(row.additional_directories_json);
+        if (Array.isArray(parsed)) {
+          additionalDirectories = parsed.filter(
+            (item): item is string => typeof item === "string" && item.trim().length > 0,
+          );
+        }
+      } catch {
+        additionalDirectories = [];
+      }
+    }
     return {
       projectKey: row.project_key,
+      displayName: row.display_name?.trim() || null,
+      additionalDirectories,
       instructions: row.instructions,
       readRepoAgentsMd: Boolean(row.read_repo_agents_md),
       defaultModel: row.default_model,
@@ -1694,6 +1726,8 @@ export class SqliteSessionStore {
   upsertProjectConfig(
     projectKey: string,
     patch: {
+      displayName?: string | null;
+      additionalDirectories?: string[];
       instructions?: string;
       readRepoAgentsMd?: boolean;
       defaultModel?: string | null;
@@ -1703,8 +1737,24 @@ export class SqliteSessionStore {
   ): ProjectConfig {
     const existing = this.getProjectConfig(projectKey);
     const updatedAt = new Date().toISOString();
+    const nextDisplayName =
+      patch.displayName !== undefined
+        ? patch.displayName?.trim() || null
+        : (existing?.displayName ?? null);
+    const nextAdditionalDirectories =
+      patch.additionalDirectories !== undefined
+        ? Array.from(
+            new Set(
+              patch.additionalDirectories
+                .map((directory) => directory.trim())
+                .filter((directory) => directory.length > 0),
+            ),
+          )
+        : (existing?.additionalDirectories ?? []);
     const next: ProjectConfig = {
       projectKey,
+      displayName: nextDisplayName,
+      additionalDirectories: nextAdditionalDirectories,
       instructions: patch.instructions ?? existing?.instructions ?? "",
       readRepoAgentsMd: patch.readRepoAgentsMd ?? existing?.readRepoAgentsMd ?? false,
       defaultModel: patch.defaultModel !== undefined ? patch.defaultModel : (existing?.defaultModel ?? null),
@@ -1714,9 +1764,11 @@ export class SqliteSessionStore {
     };
     this.database
       .query(
-        `INSERT INTO project_configs (project_key, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO project_configs (project_key, display_name, additional_directories_json, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_key) DO UPDATE SET
+           display_name = excluded.display_name,
+           additional_directories_json = excluded.additional_directories_json,
            instructions = excluded.instructions,
            read_repo_agents_md = excluded.read_repo_agents_md,
            default_model = excluded.default_model,
@@ -1726,6 +1778,8 @@ export class SqliteSessionStore {
       )
       .run(
         next.projectKey,
+        next.displayName,
+        JSON.stringify(next.additionalDirectories),
         next.instructions,
         next.readRepoAgentsMd ? 1 : 0,
         next.defaultModel,
@@ -1739,12 +1793,14 @@ export class SqliteSessionStore {
   listProjectConfigs(): ProjectConfig[] {
     const rows = this.database
       .query(
-        `SELECT project_key, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at
+        `SELECT project_key, display_name, additional_directories_json, instructions, read_repo_agents_md, default_model, default_effort, default_mode, updated_at
          FROM project_configs
          ORDER BY updated_at DESC`,
       )
       .all() as Array<{
       project_key: string;
+      display_name: string | null;
+      additional_directories_json: string | null;
       instructions: string;
       read_repo_agents_md: number;
       default_model: string | null;
@@ -1752,15 +1808,32 @@ export class SqliteSessionStore {
       default_mode: string | null;
       updated_at: string;
     }>;
-    return rows.map((row) => ({
-      projectKey: row.project_key,
-      instructions: row.instructions,
-      readRepoAgentsMd: Boolean(row.read_repo_agents_md),
-      defaultModel: row.default_model,
-      defaultEffort: (row.default_effort as ReasoningEffort | null) ?? null,
-      defaultMode: (row.default_mode as ExecutionMode | null) ?? null,
-      updatedAt: row.updated_at,
-    }));
+    return rows.map((row) => {
+      let additionalDirectories: string[] = [];
+      if (row.additional_directories_json) {
+        try {
+          const parsed = JSON.parse(row.additional_directories_json);
+          if (Array.isArray(parsed)) {
+            additionalDirectories = parsed.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            );
+          }
+        } catch {
+          additionalDirectories = [];
+        }
+      }
+      return {
+        projectKey: row.project_key,
+        displayName: row.display_name?.trim() || null,
+        additionalDirectories,
+        instructions: row.instructions,
+        readRepoAgentsMd: Boolean(row.read_repo_agents_md),
+        defaultModel: row.default_model,
+        defaultEffort: (row.default_effort as ReasoningEffort | null) ?? null,
+        defaultMode: (row.default_mode as ExecutionMode | null) ?? null,
+        updatedAt: row.updated_at,
+      };
+    });
   }
 
   listThreadTasks(threadId: string): ThreadTask[] {

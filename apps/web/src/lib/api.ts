@@ -780,6 +780,8 @@ export function fetchProjectConfig(directory: string): Promise<{ config: Project
 
 export function updateProjectConfig(patch: {
   directory: string;
+  displayName?: string | null;
+  additionalDirectories?: string[];
   instructions?: string;
   readRepoAgentsMd?: boolean;
   defaultModel?: string | null;

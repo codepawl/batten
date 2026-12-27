@@ -771,15 +771,8 @@ export function Sidebar() {
                           <button
                             type="button"
                             aria-label="New project"
-                            title="New project (open folder)"
-                            onClick={() => {
-                              battenStore.openNewThread();
-                              void battenStore.pickWorkspaceFolder().then((outcome) => {
-                                if (outcome === "remote_fallback") {
-                                  battenStore.openManualFolderModal("new-thread");
-                                }
-                              });
-                            }}
+                            title="New project"
+                            onClick={() => battenStore.setState("createProjectModalOpen", true)}
                             class="w-6 h-6 rounded-pill text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center opacity-0 pointer-events-none group-hover/section:opacity-100 group-hover/section:pointer-events-auto group-focus-within/section:opacity-100 group-focus-within/section:pointer-events-auto transition-[opacity,color,background-color]"
                           >
                             <FolderPlusIcon class="w-3.5 h-3.5 shrink-0" />

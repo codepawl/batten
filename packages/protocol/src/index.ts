@@ -531,6 +531,8 @@ export type DefaultShell = z.infer<typeof DefaultShellSchema>;
 
 export const ProjectConfigSchema = z.object({
   projectKey: z.string().min(1),
+  displayName: z.string().trim().min(1).nullable().default(null),
+  additionalDirectories: z.array(z.string().min(1)).default([]),
   instructions: z.string().default(""),
   readRepoAgentsMd: z.boolean().default(false),
   defaultModel: z.string().min(1).nullable().default(null),

@@ -472,12 +472,19 @@ describe("loadProviderProfiles and catalog", () => {
       expect(truncated.nodes[0]?.id).toBe(userNode.id);
 
       const savedConfig = store.upsertProjectConfig(tempDirectory, {
+        displayName: "My Workspace",
+        additionalDirectories: ["/extra/one", "/extra/two", "/extra/one"],
         instructions: "Always run bun test",
         readRepoAgentsMd: true,
         defaultMode: "auto",
       });
+      expect(savedConfig.displayName).toBe("My Workspace");
+      expect(savedConfig.additionalDirectories).toEqual(["/extra/one", "/extra/two"]);
       expect(savedConfig.readRepoAgentsMd).toBe(true);
-      expect(store.getProjectConfig(tempDirectory)?.instructions).toBe("Always run bun test");
+      const reloadedConfig = store.getProjectConfig(tempDirectory);
+      expect(reloadedConfig?.instructions).toBe("Always run bun test");
+      expect(reloadedConfig?.displayName).toBe("My Workspace");
+      expect(reloadedConfig?.additionalDirectories).toEqual(["/extra/one", "/extra/two"]);
       expect(store.listProjectConfigs()).toHaveLength(1);
 
       const task = store.createThreadTask({
