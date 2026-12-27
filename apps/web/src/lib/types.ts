@@ -779,13 +779,20 @@ export interface GitShipStatusResponse {
   suggestedMessage: string;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ConfirmModalState {
   title: string;
   description: string;
   confirmLabel: string;
   cancelLabel?: string;
   tone?: "danger" | "default";
-  onConfirm: () => Promise<void> | void;
+  checkboxLabel?: string;
+  checkboxDefaultChecked?: boolean;
+  onConfirm: (options?: { checkboxChecked: boolean }) => Promise<void> | void;
 }
 
 export function resolveProjectDisplayDirectory(workingDirectory: string): string {

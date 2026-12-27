@@ -26,6 +26,21 @@ export function AppNoticeStack(props: { floating?: boolean }) {
               <AlertTriangleIcon class="w-3.5 h-3.5 text-bad shrink-0" />
             </Show>
             <span class="min-w-0 flex-1">{battenStore.state.toast}</span>
+            <Show when={battenStore.state.toastAction}>
+              {(action) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const callback = action().onClick;
+                    battenStore.dismissToast();
+                    callback();
+                  }}
+                  class="h-6 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover text-fg text-[11.5px] font-medium leading-none inline-flex items-center justify-center whitespace-nowrap shrink-0 transition-colors"
+                >
+                  {action().label}
+                </button>
+              )}
+            </Show>
           </div>
         </Show>
         <Show when={battenStore.state.updateAvailable}>

@@ -340,11 +340,19 @@ export function Sidebar() {
             if (event.dataTransfer) {
               event.dataTransfer.dropEffect = "move";
             }
-            setDropIndicator({
-              kind: "thread",
-              id: thread.id,
-              position: computeInsertPosition(event),
-            });
+            if (payload.groupKey !== options.groupKey) {
+              setDropIndicator({
+                kind: "group",
+                id: options.groupKey,
+                position: computeInsertPosition(event),
+              });
+            } else {
+              setDropIndicator({
+                kind: "thread",
+                id: thread.id,
+                position: computeInsertPosition(event),
+              });
+            }
           }}
           onDragLeave={() => {
             const indicator = dropIndicator();
@@ -847,7 +855,23 @@ export function Sidebar() {
                             };
                             const groupThreadIds = () => group.threads.map((entry) => entry.id);
                             return (
-                              <div class="flex flex-col gap-0.5">
+                              <div
+                                onDragLeave={(event) => {
+                                  const nextTarget = event.relatedTarget as Node | null;
+                                  if (nextTarget && event.currentTarget.contains(nextTarget)) {
+                                    return;
+                                  }
+                                  const indicator = dropIndicator();
+                                  if (indicator?.kind === "group" && indicator.id === group.key) {
+                                    setDropIndicator(null);
+                                  }
+                                }}
+                                class={`flex flex-col gap-0.5 rounded-control transition-colors ${
+                                  isThreadDropTarget()
+                                    ? "ring-1 ring-fg/35 bg-surface-hover/40"
+                                    : ""
+                                }`}
+                              >
                                 <div
                                   draggable={true}
                                   onDragStart={(event) => {
@@ -885,11 +909,7 @@ export function Sidebar() {
                                   }}
                                   onDragLeave={() => {
                                     const indicator = dropIndicator();
-                                    if (
-                                      indicator &&
-                                      (indicator.kind === "project" || indicator.kind === "group") &&
-                                      indicator.id === group.key
-                                    ) {
+                                    if (indicator?.kind === "project" && indicator.id === group.key) {
                                       setDropIndicator(null);
                                     }
                                   }}
@@ -941,7 +961,7 @@ export function Sidebar() {
                                     isProjectDragging() ? "opacity-40" : ""
                                   } ${
                                     isThreadDropTarget()
-                                      ? "ring-1 ring-fg/35 bg-surface-hover"
+                                      ? "bg-surface-hover/70"
                                       : "hover:bg-surface-hover"
                                   }`}
                                 >
@@ -980,7 +1000,13 @@ export function Sidebar() {
                                     </Show>
                                   </button>
 
-                                  <Show when={isCollapsed()}>
+                                  <Show when={isThreadDropTarget()}>
+                                    <span class="text-[11px] font-medium text-fg pr-2 whitespace-nowrap shrink-0 max-w-[130px] truncate">
+                                      Move to {group.label}
+                                    </span>
+                                  </Show>
+
+                                  <Show when={isCollapsed() && !isThreadDropTarget()}>
                                     <span
                                       class={`font-mono text-[11px] text-muted pr-2 shrink-0 ${
                                         isProjectMenuOpen()
@@ -994,9 +1020,11 @@ export function Sidebar() {
 
                                   <div
                                     class={`items-center gap-0.5 pr-1 shrink-0 ${
-                                      isProjectMenuOpen()
-                                        ? "flex"
-                                        : "hidden group-hover:flex group-focus-within:flex"
+                                      isThreadDropTarget()
+                                        ? "hidden"
+                                        : isProjectMenuOpen()
+                                          ? "flex"
+                                          : "hidden group-hover:flex group-focus-within:flex"
                                     }`}
                                   >
                                     <button
@@ -1077,7 +1105,11 @@ export function Sidebar() {
                         });
                       }
                     }}
-                    onDragLeave={() => {
+                    onDragLeave={(event) => {
+                      const nextTarget = event.relatedTarget as Node | null;
+                      if (nextTarget && event.currentTarget.contains(nextTarget)) {
+                        return;
+                      }
                       const indicator = dropIndicator();
                       if (indicator?.kind === "group" && indicator.id === GENERAL_GROUP_KEY) {
                         setDropIndicator(null);
@@ -1107,11 +1139,28 @@ export function Sidebar() {
                         : ""
                     }`}
                   >
-                    <div class="px-2 py-1 flex items-center justify-between">
+                    <div class="px-2 py-1 flex items-center justify-between gap-2">
                       <span class="text-[11px] font-medium text-muted tracking-wide">
                         Conversations
                       </span>
-                      <div class="flex items-center gap-1 shrink-0">
+                      <Show
+                        when={
+                          dropIndicator()?.kind === "group" &&
+                          dropIndicator()?.id === GENERAL_GROUP_KEY
+                        }
+                      >
+                        <span class="text-[11px] font-medium text-fg whitespace-nowrap shrink-0">
+                          Move to General
+                        </span>
+                      </Show>
+                      <div
+                        class={`items-center gap-1 shrink-0 ${
+                          dropIndicator()?.kind === "group" &&
+                          dropIndicator()?.id === GENERAL_GROUP_KEY
+                            ? "hidden"
+                            : "flex"
+                        }`}
+                      >
                         <button
                           ref={conversationsFilterButtonRef}
                           type="button"

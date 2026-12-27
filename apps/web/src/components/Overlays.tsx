@@ -2661,8 +2661,10 @@ export function MoveFolderModal() {
       battenStore.showToast(`Opened ${basenameOfPath(trimmed)}`);
       return;
     }
-    await battenStore.handleThreadPatch(modal.threadId, { workingDirectory: trimmed });
-    battenStore.showToast(`Moved to ${basenameOfPath(trimmed)}`);
+    await battenStore.requestMoveThread({
+      threadId: modal.threadId,
+      targetDirectory: trimmed,
+    });
   };
 
   const isOpenFolderMode = () => battenStore.state.moveFolderModal?.mode === "new-thread";
@@ -2721,6 +2723,7 @@ export function ConfirmModal() {
   let dialogRef: HTMLDialogElement | undefined;
   let cancelButtonRef: HTMLButtonElement | undefined;
   const [submitting, setSubmitting] = createSignal(false);
+  const [checkboxChecked, setCheckboxChecked] = createSignal(false);
 
   const closeModal = () => {
     if (submitting()) {
@@ -2744,6 +2747,7 @@ export function ConfirmModal() {
     const active = battenStore.state.confirmModal;
     if (active) {
       setSubmitting(false);
+      setCheckboxChecked(Boolean(active.checkboxDefaultChecked));
       if (dialogRef && !dialogRef.open) {
         dialogRef.showModal();
       }
@@ -2762,7 +2766,7 @@ export function ConfirmModal() {
     }
     setSubmitting(true);
     try {
-      await active.onConfirm();
+      await active.onConfirm({ checkboxChecked: checkboxChecked() });
     } finally {
       setSubmitting(false);
       if (dialogRef?.open) {
@@ -2810,6 +2814,20 @@ export function ConfirmModal() {
         <p id="confirm-modal-description" class="text-[13px] text-muted leading-relaxed break-words">
           {battenStore.state.confirmModal?.description ?? ""}
         </p>
+        <Show when={battenStore.state.confirmModal?.checkboxLabel}>
+          {(label) => (
+            <label class="flex items-center gap-2 text-[12.5px] text-muted hover:text-fg cursor-pointer select-none pt-0.5">
+              <input
+                type="checkbox"
+                checked={checkboxChecked()}
+                disabled={submitting()}
+                onChange={(event) => setCheckboxChecked(event.currentTarget.checked)}
+                class="w-3.5 h-3.5 rounded-[4px] accent-fg"
+              />
+              <span>{label()}</span>
+            </label>
+          )}
+        </Show>
         <div class="flex items-center justify-end gap-2 pt-1">
           <button
             ref={cancelButtonRef}

@@ -660,6 +660,7 @@ export const AppSettingsSchema = z.object({
   compactThresholdRatio: z.number().min(0.4).max(0.95).default(0.75),
   compactionModel: z.string().min(1).nullable().default(null),
   preventSleepWhileRunning: z.boolean().default(true),
+  confirmMoveThreadBetweenProjects: z.boolean().default(true),
   remoteAccessEnabled: z.boolean().default(false),
 });
 

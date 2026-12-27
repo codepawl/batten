@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ThreadRecord } from "./types";
 import {
+  classifyThreadMove,
   countActiveSidebarFilters,
   DEFAULT_SIDEBAR_FILTER_STATE,
   filterAndSortThreads,
@@ -187,5 +188,84 @@ describe("sidebar-list helpers", () => {
         { projectOrder: [], pinnedProjectKeys: [] },
       ).map((entry) => entry.key),
     ).toEqual(["/a", "/c", "/b"]);
+  });
+
+  test("classifies thread move tiers across same dir, running, general, empty, and real projects", () => {
+    expect(
+      classifyThreadMove({
+        sameDirectory: true,
+        isRunning: false,
+        sourceIsGeneral: false,
+        targetIsGeneral: false,
+        hasMessages: true,
+        confirmEnabled: true,
+      }),
+    ).toBe("noop");
+
+    expect(
+      classifyThreadMove({
+        sameDirectory: false,
+        isRunning: true,
+        sourceIsGeneral: false,
+        targetIsGeneral: false,
+        hasMessages: true,
+        confirmEnabled: true,
+      }),
+    ).toBe("block_running");
+
+    expect(
+      classifyThreadMove({
+        sameDirectory: false,
+        isRunning: false,
+        sourceIsGeneral: true,
+        targetIsGeneral: false,
+        hasMessages: true,
+        confirmEnabled: true,
+      }),
+    ).toBe("delay_undo");
+
+    expect(
+      classifyThreadMove({
+        sameDirectory: false,
+        isRunning: false,
+        sourceIsGeneral: false,
+        targetIsGeneral: true,
+        hasMessages: true,
+        confirmEnabled: true,
+      }),
+    ).toBe("delay_undo");
+
+    expect(
+      classifyThreadMove({
+        sameDirectory: false,
+        isRunning: false,
+        sourceIsGeneral: false,
+        targetIsGeneral: false,
+        hasMessages: false,
+        confirmEnabled: true,
+      }),
+    ).toBe("delay_undo");
+
+    expect(
+      classifyThreadMove({
+        sameDirectory: false,
+        isRunning: false,
+        sourceIsGeneral: false,
+        targetIsGeneral: false,
+        hasMessages: true,
+        confirmEnabled: false,
+      }),
+    ).toBe("delay_undo");
+
+    expect(
+      classifyThreadMove({
+        sameDirectory: false,
+        isRunning: false,
+        sourceIsGeneral: false,
+        targetIsGeneral: false,
+        hasMessages: true,
+        confirmEnabled: true,
+      }),
+    ).toBe("confirm");
   });
 });

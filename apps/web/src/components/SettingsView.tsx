@@ -3675,6 +3675,21 @@ export function SettingsView() {
                 }
               />
             </SettingsRow>
+            <SettingsRow
+              title="Confirm moving sessions between projects"
+              description="Ask before moving a session with messages to a different project folder."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.confirmMoveThreadBetweenProjects}
+                label="Confirm moving sessions between projects"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    confirmMoveThreadBetweenProjects:
+                      !battenStore.state.settings.confirmMoveThreadBetweenProjects,
+                  })
+                }
+              />
+            </SettingsRow>
           </SettingsSection>
 
           <SettingsSection id="settings-remote-access" title="Remote access">

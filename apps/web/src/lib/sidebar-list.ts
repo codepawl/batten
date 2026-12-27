@@ -227,3 +227,26 @@ export function sortProjectGroups<T extends SortableProjectGroup>(
     return compareTimestampsDesc(latestTimestamp(left), latestTimestamp(right));
   });
 }
+
+export type ThreadMoveDecision = "noop" | "block_running" | "confirm" | "delay_undo";
+
+export function classifyThreadMove(input: {
+  sameDirectory: boolean;
+  isRunning: boolean;
+  sourceIsGeneral: boolean;
+  targetIsGeneral: boolean;
+  hasMessages: boolean;
+  confirmEnabled: boolean;
+}): ThreadMoveDecision {
+  if (input.sameDirectory) {
+    return "noop";
+  }
+  if (input.isRunning) {
+    return "block_running";
+  }
+  const betweenRealProjects = !input.sourceIsGeneral && !input.targetIsGeneral;
+  if (betweenRealProjects && input.hasMessages && input.confirmEnabled) {
+    return "confirm";
+  }
+  return "delay_undo";
+}
