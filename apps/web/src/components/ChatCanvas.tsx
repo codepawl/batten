@@ -2509,7 +2509,7 @@ export function ChatCanvas() {
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
         onPointerDown={handlePointerDown}
-        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-14 batten-scroll-contain min-h-0"
+        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-3 batten-scroll-contain min-h-0"
       >
         <div ref={contentWrapperRef} class="w-full max-w-[780px] mx-auto select-text">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0 && !isStreaming()}>
@@ -3117,7 +3117,7 @@ export function ChatCanvas() {
       </div>
       <div
         aria-hidden="true"
-        class="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface via-surface/85 to-transparent z-[5]"
+        class="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-surface via-surface/85 to-transparent z-[5]"
       />
       <Show when={showJumpToBottom() && !activeQuestionPrompt()}>
         <button
