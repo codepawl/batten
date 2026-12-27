@@ -33,7 +33,6 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
   const [projectMenuOpen, setProjectMenuOpen] = createSignal(false);
   const [branchMenuOpen, setBranchMenuOpen] = createSignal(false);
   const [searchQuery, setSearchQuery] = createSignal("");
-  const [pickingFolder, setPickingFolder] = createSignal(false);
   const [manualInputOpen, setManualInputOpen] = createSignal(false);
   const [manualPath, setManualPath] = createSignal("");
 
@@ -164,22 +163,9 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
     void battenStore.selectNewThreadProject(directory);
   };
 
-  const handleNewProject = async () => {
-    if (pickingFolder()) {
-      return;
-    }
-    setPickingFolder(true);
-    try {
-      const outcome = await battenStore.pickWorkspaceFolder();
-      if (outcome === "picked") {
-        setProjectMenuOpen(false);
-      } else if (outcome === "remote_fallback") {
-        setManualPath(selectedDirectory());
-        setManualInputOpen(true);
-      }
-    } finally {
-      setPickingFolder(false);
-    }
+  const handleNewProject = () => {
+    setProjectMenuOpen(false);
+    battenStore.setState("createProjectModalOpen", true);
   };
 
   const handleApplyManualPath = () => {
@@ -278,14 +264,14 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
                 when={filteredProjects().length > 0 || Boolean(directFolderCandidate())}
                 fallback={
                   <div class="px-2.5 py-3 text-[12px] text-subtle text-center">
-                    No matching projects
+                    {searchQuery().trim().length > 0 ? "No matching projects" : "No projects yet"}
                   </div>
                 }
               >
                 <For each={filteredProjects()}>
                   {(entry) => {
                     const entryDisplayPath = () => resolveProjectDisplayDirectory(entry.path);
-                    const entryDisplayName = () => basenameOfPath(entryDisplayPath());
+                    const entryDisplayName = () => entry.name || basenameOfPath(entryDisplayPath());
                     const isSelected = () =>
                       hasProject() && normalizeKey(entryDisplayPath()) === selectedKey();
                     const showParent = () =>
@@ -351,13 +337,12 @@ export function ProjectContextBar(props: { placement?: "top" | "bottom" }) {
 
               <button
                 type="button"
-                disabled={pickingFolder()}
-                title="Browse or enter a project directory path"
-                onClick={() => void handleNewProject()}
-                class="w-full rounded-control px-2.5 py-1.5 text-left text-[12.5px] text-fg hover:bg-surface-hover flex items-center gap-2 transition-colors disabled:opacity-60"
+                title="Create a new project"
+                onClick={() => handleNewProject()}
+                class="w-full rounded-control px-2.5 py-1.5 text-left text-[12.5px] text-fg hover:bg-surface-hover flex items-center gap-2 transition-colors"
               >
                 <FolderPlusIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                <span>{pickingFolder() ? "Opening picker..." : "New project"}</span>
+                <span>New project</span>
               </button>
 
               <button

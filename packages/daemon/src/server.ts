@@ -541,7 +541,6 @@ function saveAppSettings(settingsPath: string, settings: AppSettings): void {
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
 }
 
-const PROJECT_MARKERS = [".git", "package.json", "Cargo.toml", "pyproject.toml"];
 const MAX_KNOWN_PROJECTS = 24;
 
 interface ProjectListEntry {
@@ -675,17 +674,6 @@ function inspectProjectDirectory(directory: string): ProjectInspection {
     branch,
     canWorktree,
   };
-}
-
-function isProjectDirectory(directory: string): boolean {
-  try {
-    if (!existsSync(directory) || !statSync(directory).isDirectory()) {
-      return false;
-    }
-    return PROJECT_MARKERS.some((marker) => existsSync(join(directory, marker)));
-  } catch {
-    return false;
-  }
 }
 
 function listWorkspaceEntries(
@@ -1620,7 +1608,6 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const dataDirectory = options.dataDirectory ?? join(homedir(), ".batten");
   const isDefaultDataDir =
     resolve(dataDirectory).toLowerCase() === resolve(join(homedir(), ".batten")).toLowerCase();
-  const isolateProjects = options.isolated ?? !isDefaultDataDir;
   const isolateProviders =
     options.isolated ?? (!isDefaultDataDir && !options.providerDirectories);
   const hostname = options.hostname ?? "127.0.0.1";
@@ -1709,28 +1696,6 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       "recent",
     );
 
-    if (!isolateProjects) {
-      pushCandidate(process.cwd(), "discovered");
-      const documentsDirectory = join(homedir(), "Documents");
-      try {
-        if (existsSync(documentsDirectory) && statSync(documentsDirectory).isDirectory()) {
-          const entries = readdirSync(documentsDirectory, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-            .sort((left, right) => left.name.localeCompare(right.name));
-          for (const entry of entries) {
-            if (projects.length >= MAX_KNOWN_PROJECTS) {
-              break;
-            }
-            const fullPath = join(documentsDirectory, entry.name);
-            if (isProjectDirectory(fullPath)) {
-              pushCandidate(fullPath, "discovered");
-            }
-          }
-        }
-      } catch {
-        // Ignore unreadable home Documents directory.
-      }
-    }
     return projects;
   };
   const quotaCollector = options.quotaCollector ?? collectProviderQuotas;
