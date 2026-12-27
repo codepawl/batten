@@ -1214,8 +1214,8 @@ html[data-chat-width="wide"] {
   pointer-events: none;
 }
 
-@container (max-width: 1059px) {
-  .batten-notice-anchor {
+@container (max-width: 980px) {
+  .batten-notice-anchor[data-lift-narrow="true"] {
     bottom: 102px;
   }
 }

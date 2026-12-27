@@ -433,6 +433,7 @@ export function App() {
               <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
                 <div
                   data-app-notice-anchor="bottom-right"
+                  data-lift-narrow={battenStore.state.view === "thread" ? "true" : "false"}
                   class="batten-notice-anchor"
                 >
                   <AppNoticeStack floating align="end" />
