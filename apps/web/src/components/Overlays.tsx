@@ -176,22 +176,45 @@ export function ModelEffortPopover(props: {
   let modelSearchRef: HTMLInputElement | undefined;
   let modelListRef: HTMLDivElement | undefined;
   let usageTabsContainer: HTMLDivElement | undefined;
+  let providerTabsContainer: HTMLDivElement | undefined;
   const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
   const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
   const [usageFocusProfileId, setUsageFocusProfileId] = createSignal<string>("all");
   const [usageTabsFadeLeft, setUsageTabsFadeLeft] = createSignal(false);
   const [usageTabsFadeRight, setUsageTabsFadeRight] = createSignal(false);
+  const [providerTabsFadeLeft, setProviderTabsFadeLeft] = createSignal(false);
+  const [providerTabsFadeRight, setProviderTabsFadeRight] = createSignal(false);
 
-  const syncUsageTabsFade = () => {
-    const strip = usageTabsContainer;
+  const syncScrollStripFade = (
+    strip: HTMLDivElement | undefined,
+    setLeft: (value: boolean) => void,
+    setRight: (value: boolean) => void,
+  ) => {
     if (!strip) {
-      setUsageTabsFadeLeft(false);
-      setUsageTabsFadeRight(false);
+      setLeft(false);
+      setRight(false);
       return;
     }
     const maxScroll = strip.scrollWidth - strip.clientWidth;
-    setUsageTabsFadeLeft(strip.scrollLeft > 2);
-    setUsageTabsFadeRight(maxScroll - strip.scrollLeft > 2);
+    setLeft(strip.scrollLeft > 2);
+    setRight(maxScroll - strip.scrollLeft > 2);
+  };
+
+  const syncUsageTabsFade = () => {
+    syncScrollStripFade(usageTabsContainer, setUsageTabsFadeLeft, setUsageTabsFadeRight);
+  };
+
+  const syncProviderTabsFade = () => {
+    syncScrollStripFade(providerTabsContainer, setProviderTabsFadeLeft, setProviderTabsFadeRight);
+  };
+
+  const handleStripWheel = (event: WheelEvent) => {
+    const strip = event.currentTarget as HTMLDivElement;
+    if (strip.scrollWidth <= strip.clientWidth || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
+      return;
+    }
+    strip.scrollLeft += event.deltaY;
+    event.preventDefault();
   };
   const [modelQuery, setModelQuery] = createSignal("");
   const [selectedProviderFilter, setSelectedProviderFilter] = createSignal<string>("all");
@@ -287,6 +310,14 @@ export function ModelEffortPopover(props: {
       profile: status.profile,
     })),
   );
+
+  createEffect(() => {
+    const isOpen = filtersOpen();
+    void providerFilterOptions().length;
+    if (isOpen) {
+      queueMicrotask(syncProviderTabsFade);
+    }
+  });
 
   const activeCapabilityCount = createMemo(
     () =>
@@ -1250,9 +1281,9 @@ export function ModelEffortPopover(props: {
             </div>
 
             <Show when={filtersOpen()}>
-              <div class="rounded-control bg-surface-2/60 p-2 flex flex-col gap-2">
+              <div class="rounded-control bg-surface-2/60 px-2 py-1.5 flex flex-col gap-1.5">
                 <Show when={providerFilterOptions().length > 1}>
-                  <div class="flex flex-col gap-1.5">
+                  <div class="flex flex-col gap-1">
                     <div class="flex items-center justify-between px-0.5">
                       <span class="text-[11px] font-medium text-subtle">Provider</span>
                       <Show when={hasActiveModelFilter()}>
@@ -1265,12 +1296,29 @@ export function ModelEffortPopover(props: {
                         </button>
                       </Show>
                     </div>
-                    <div class="flex flex-wrap items-center gap-1">
+                    <div
+                      ref={(node) => {
+                        providerTabsContainer = node;
+                        queueMicrotask(syncProviderTabsFade);
+                      }}
+                      onScroll={syncProviderTabsFade}
+                      onWheel={handleStripWheel}
+                      data-fade-left={providerTabsFadeLeft() ? "true" : "false"}
+                      data-fade-right={providerTabsFadeRight() ? "true" : "false"}
+                      class="batten-scroll-strip flex flex-nowrap overflow-x-auto items-center gap-1"
+                    >
                       <button
                         type="button"
                         aria-pressed={selectedProviderFilter() === "all"}
-                        onClick={() => setSelectedProviderFilter("all")}
-                        class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                        onClick={(event) => {
+                          setSelectedProviderFilter("all");
+                          event.currentTarget.scrollIntoView({
+                            behavior: "smooth",
+                            inline: "nearest",
+                            block: "nearest",
+                          });
+                        }}
+                        class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                           selectedProviderFilter() === "all"
                             ? "bg-action text-action-fg"
                             : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
@@ -1284,9 +1332,17 @@ export function ModelEffortPopover(props: {
                           return (
                             <button
                               type="button"
+                              title={provider.name}
                               aria-pressed={isActive()}
-                              onClick={() => setSelectedProviderFilter(provider.id)}
-                              class={`h-6 px-2 rounded-pill text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+                              onClick={(event) => {
+                                setSelectedProviderFilter(provider.id);
+                                event.currentTarget.scrollIntoView({
+                                  behavior: "smooth",
+                                  inline: "nearest",
+                                  block: "nearest",
+                                });
+                              }}
+                              class={`h-6 px-2 rounded-pill text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
                                 isActive()
                                   ? "bg-action text-action-fg"
                                   : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
@@ -1302,7 +1358,7 @@ export function ModelEffortPopover(props: {
                   </div>
                 </Show>
 
-                <div class="flex flex-col gap-1.5">
+                <div class="flex flex-col gap-1">
                   <div class="flex items-center justify-between px-0.5">
                     <span class="text-[11px] font-medium text-subtle">Capabilities</span>
                     <Show when={providerFilterOptions().length <= 1 && hasActiveModelFilter()}>
@@ -1315,12 +1371,12 @@ export function ModelEffortPopover(props: {
                       </button>
                     </Show>
                   </div>
-                  <div class="flex flex-wrap items-center gap-1">
+                  <div class="flex flex-nowrap items-center gap-1 overflow-x-auto batten-scroll-strip">
                     <button
                       type="button"
                       aria-pressed={filterReasoning()}
                       onClick={() => setFilterReasoning(!filterReasoning())}
-                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                         filterReasoning()
                           ? "bg-surface-hover text-fg ring-1 ring-fg/25"
                           : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
@@ -1332,7 +1388,7 @@ export function ModelEffortPopover(props: {
                       type="button"
                       aria-pressed={filterImages()}
                       onClick={() => setFilterImages(!filterImages())}
-                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                         filterImages()
                           ? "bg-surface-hover text-fg ring-1 ring-fg/25"
                           : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
@@ -1344,7 +1400,7 @@ export function ModelEffortPopover(props: {
                       type="button"
                       aria-pressed={filterLocal()}
                       onClick={() => setFilterLocal(!filterLocal())}
-                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      class={`h-6 px-2.5 rounded-pill text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                         filterLocal()
                           ? "bg-surface-hover text-fg ring-1 ring-fg/25"
                           : "bg-surface hover:bg-surface-hover text-muted hover:text-fg"
