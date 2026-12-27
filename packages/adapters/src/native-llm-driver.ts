@@ -234,7 +234,7 @@ const CORE_TOOLS: NativeToolDefinition[] = [
   {
     name: "ask_user",
     description:
-      "Ask the user 1 to 4 structured clarifying questions (each always allows a custom typed answer) and wait indefinitely for their response. Always use this tool when asking the user to choose between options or decide what to do next instead of listing options in plain text or inventing a countdown/auto-select. When offering multiple choices, put the best option first prefixed with '(Recommended) '.",
+      "Ask the user a clarifying question (always allows a custom typed answer) and wait indefinitely for their response. Always use this tool when asking the user to choose between options or decide what to do next instead of listing options in plain text or inventing a countdown/auto-select. Prefer asking 1 question at a time when follow-up questions depend on the user's answer (for example, goal before stack, stack before scope) so you can adapt the next question and its options to what they picked. Only batch 2 to 4 questions in 'questions' when they are genuinely independent. When offering multiple choices, put the best option first prefixed with '(Recommended) '.",
     inputSchema: {
       type: "object",
       properties: {
@@ -250,7 +250,7 @@ const CORE_TOOLS: NativeToolDefinition[] = [
           type: "array",
           minItems: 1,
           maxItems: 4,
-          description: "Batch of 1 to 4 structured questions.",
+          description: "Optional batch of 2 to 4 genuinely independent questions. Omit and use 'question' when a later question depends on the previous answer.",
           items: {
             type: "object",
             properties: {
