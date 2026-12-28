@@ -239,6 +239,10 @@ describe("SqliteSessionStore", () => {
         cachedTokens: 550,
         totalTokens: 2150,
         threadsCount: 2,
+        estimatedCostUsd: 0,
+        cacheSavingsUsd: 0,
+        pricedTurns: 0,
+        unpricedTurns: 3,
       });
       expect(allSummary.byProvider).toHaveLength(2);
       expect(allSummary.byProvider[0]).toMatchObject({
@@ -263,6 +267,29 @@ describe("SqliteSessionStore", () => {
       expect(allSummary.recent[0]?.model).toBe("gemini-helium");
       expect(allSummary.recent[0]?.totalTokens).toBe(350);
 
+      // Verify priced model cost estimation and cache savings.
+      store.appendNode({
+        threadId: firstThread.id,
+        branchId: firstThread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "openmath-os",
+        model: "deepseek/deepseek-v4.1-flash",
+        payload: {
+          text: "Priced reply",
+          durationMs: 500,
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000, cachedTokens: 600_000 },
+        },
+      });
+      const pricedSummary = store.summarizeUsage({ recentLimit: 10 });
+      expect(pricedSummary.totals.pricedTurns).toBe(1);
+      expect(pricedSummary.totals.unpricedTurns).toBe(3);
+      expect(pricedSummary.totals.estimatedCostUsd).toBeCloseTo(0.7, 6);
+      expect(pricedSummary.totals.cacheSavingsUsd).toBeCloseTo(0.12, 6);
+      const pricedProvider = pricedSummary.byProvider.find((entry) => entry.profileId === "openmath-os");
+      expect(pricedProvider?.estimatedCostUsd).toBeCloseTo(0.7, 6);
+      const firstThreadTop = pricedSummary.topThreads.find((entry) => entry.threadId === firstThread.id);
+      expect(firstThreadTop?.estimatedCostUsd).toBeCloseTo(0.7, 6);
+
       const futureSummary = store.summarizeUsage({
         sinceIso: new Date(Date.now() + 60_000).toISOString(),
       });
@@ -276,9 +303,9 @@ describe("SqliteSessionStore", () => {
       });
       expect(hourlySummary.series).toHaveLength(24);
       const latestHourly = hourlySummary.series[hourlySummary.series.length - 1]!;
-      expect(latestHourly.turns).toBe(3);
-      expect(latestHourly.totalTokens).toBe(2150);
-      expect(latestHourly.avgDurationMs).toBe(1200);
+      expect(latestHourly.turns).toBe(4);
+      expect(latestHourly.totalTokens).toBe(1_502_150);
+      expect(latestHourly.avgDurationMs).toBe(1025);
       expect(hourlySummary.series[0]?.turns).toBe(0);
 
       const dailySummary = store.summarizeUsage({
@@ -287,13 +314,13 @@ describe("SqliteSessionStore", () => {
       });
       expect(dailySummary.series).toHaveLength(7);
       const latestDaily = dailySummary.series[dailySummary.series.length - 1]!;
-      expect(latestDaily.turns).toBe(3);
+      expect(latestDaily.turns).toBe(4);
       expect(latestDaily.byProvider["agy-main"]?.tokens).toBe(1550);
       expect(latestDaily.byProvider["codex-personal"]?.tokens).toBe(600);
       expect(latestDaily.byModel["gemini-helium"]?.turns).toBe(2);
       expect(dailySummary.topThreads).toHaveLength(2);
       expect(dailySummary.topThreads[0]?.title).toBe("First usage thread");
-      expect(dailySummary.topThreads[0]?.totalTokens).toBe(1550);
+      expect(dailySummary.topThreads[0]?.totalTokens).toBe(1_501_550);
 
       store.appendNode({
         threadId: firstThread.id,

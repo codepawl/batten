@@ -41,6 +41,19 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { LatencyPlot } from "./UsageChart";
 import { WorkbenchNewTabHub } from "./WorkbenchNewTabHub";
 
+function formatUsdCompact(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+    return "$0";
+  }
+  if (value < 0.001) {
+    return "<$0.001";
+  }
+  if (value < 0.1) {
+    return `$${value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}`;
+  }
+  return `$${value.toFixed(2)}`;
+}
+
 function formatCriticVerdict(review: { verdict?: string; status?: string }): string {
   const raw = review.verdict ?? review.status ?? "error";
   if (raw === "clean") {
@@ -982,6 +995,102 @@ export function InspectorPane() {
               }
             >
               <div class="flex flex-col gap-2 batten-fade-in">
+                <Show
+                  when={
+                    battenStore.state.traceSummary &&
+                    (battenStore.state.traceSummary.totalDecisions > 0 ||
+                      battenStore.state.traceSummary.judge.calls > 0)
+                  }
+                >
+                  {(() => {
+                    const summary = () => battenStore.state.traceSummary!;
+                    const total = () => Math.max(1, summary().totalDecisions);
+                    const pct = (count: number) => `${(count / total()) * 100}%`;
+                    return (
+                      <div class="rounded-card border border-line bg-surface p-2.5 flex flex-col gap-2">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-[12px] font-medium text-fg">Safety funnel</span>
+                          <span class="text-[11.5px] font-mono tabular-nums text-ok">
+                            {summary().autoHandledPercent}% auto
+                          </span>
+                        </div>
+                        <div class="grid grid-cols-4 gap-1.5">
+                          <div class="rounded-control bg-surface-2/60 px-2 py-1.5 flex flex-col gap-0.5 min-w-0">
+                            <span class="text-[10.5px] text-muted truncate">L1 fast</span>
+                            <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
+                              {summary().layer1Count}
+                            </span>
+                            <span class="text-[10px] font-mono tabular-nums text-subtle">
+                              {summary().avgLayer1Ms !== null ? `${summary().avgLayer1Ms}ms` : "0ms"}
+                            </span>
+                          </div>
+                          <div class="rounded-control bg-surface-2/60 px-2 py-1.5 flex flex-col gap-0.5 min-w-0">
+                            <span class="text-[10.5px] text-muted truncate">L2 nudge</span>
+                            <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
+                              {summary().layer2Count}
+                            </span>
+                            <span class="text-[10px] font-mono tabular-nums text-subtle">self-fix</span>
+                          </div>
+                          <div class="rounded-control bg-surface-2/60 px-2 py-1.5 flex flex-col gap-0.5 min-w-0">
+                            <span class="text-[10.5px] text-muted truncate">Judge</span>
+                            <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
+                              {summary().judge.calls}
+                            </span>
+                            <span class="text-[10px] font-mono tabular-nums text-subtle truncate">
+                              {summary().judge.cacheHits > 0
+                                ? `${summary().judge.cacheHits} cached`
+                                : summary().judge.avgLatencyMs !== null
+                                  ? `${summary().judge.avgLatencyMs}ms`
+                                  : "idle"}
+                            </span>
+                          </div>
+                          <div class="rounded-control bg-surface-2/60 px-2 py-1.5 flex flex-col gap-0.5 min-w-0">
+                            <span class="text-[10.5px] text-muted truncate">Manual</span>
+                            <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
+                              {summary().layer3ManualCount}
+                            </span>
+                            <span class="text-[10px] font-mono tabular-nums text-subtle">asked</span>
+                          </div>
+                        </div>
+                        <Show when={summary().totalDecisions > 0}>
+                          <div class="h-1.5 w-full rounded-pill bg-surface-2 overflow-hidden flex">
+                            <div
+                              class="h-full bg-ok/75"
+                              style={{ width: pct(summary().layer1Count) }}
+                            />
+                            <div
+                              class="h-full bg-warn/75"
+                              style={{ width: pct(summary().layer2Count) }}
+                            />
+                            <div
+                              class="h-full bg-fg/45"
+                              style={{ width: pct(summary().layer3JudgeCount) }}
+                            />
+                            <div
+                              class="h-full bg-bad/65"
+                              style={{ width: pct(summary().layer3ManualCount) }}
+                            />
+                          </div>
+                        </Show>
+                        <Show when={summary().judge.calls > 0}>
+                          <div class="flex items-center justify-between gap-2 text-[10.5px] text-muted font-mono tabular-nums">
+                            <span class="truncate">
+                              {summary().judge.lastModelLabel ?? "Safety judge"}
+                            </span>
+                            <span class="shrink-0">
+                              {summary().judge.inputTokens + summary().judge.outputTokens} tok
+                              {", "}
+                              {summary().judge.apiCalls > 0
+                                ? formatUsdCompact(summary().judge.estimatedCostUsd)
+                                : "local $0"}
+                              {summary().judge.errors > 0 ? `, ${summary().judge.errors} err` : ""}
+                            </span>
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  })()}
+                </Show>
                 <LatencyPlot traces={battenStore.state.traces} />
                 <Show
                   when={battenStore.state.traces.length > 0}

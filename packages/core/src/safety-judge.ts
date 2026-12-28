@@ -102,6 +102,9 @@ export interface JudgeVerdictResult {
   reason: string;
   latencyMs: number;
   modelId: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
 }
 
 export interface JudgeManagerOptions {

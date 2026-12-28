@@ -147,6 +147,11 @@ describe("judge-runner", () => {
         lastOpenAiBody = (await req.json()) as Record<string, unknown>;
         return Response.json({
           choices: [{ message: { content: openAiReply } }],
+          usage: {
+            prompt_tokens: 180,
+            completion_tokens: 24,
+            prompt_tokens_details: { cached_tokens: 60 },
+          },
         });
       },
     });
@@ -163,6 +168,7 @@ describe("judge-runner", () => {
         capturedHeaders.anthropicVersion = req.headers.get("anthropic-version");
         return Response.json({
           content: [{ type: "text", text: '{"verdict":"ask","reason":"Modifies lockfile"}' }],
+          usage: { input_tokens: 140, output_tokens: 18, cache_read_input_tokens: 40 },
         });
       },
     });
@@ -186,6 +192,9 @@ describe("judge-runner", () => {
       });
       expect(allowRes.outcome).toBe("allow");
       expect(allowRes.modelId).toBe("local-qwen:qwen3-4b");
+      expect(allowRes.inputTokens).toBe(180);
+      expect(allowRes.outputTokens).toBe(24);
+      expect(allowRes.cachedTokens).toBe(60);
       const messages = (lastOpenAiBody?.["messages"] ?? []) as Array<{ content?: string }>;
       expect(messages[1]?.content?.startsWith("/no_think\n")).toBe(true);
 
@@ -216,6 +225,9 @@ describe("judge-runner", () => {
         env: { ANTHROPIC_KEY: "ant-key" },
       });
       expect(askRes.outcome).toBe("ask_user");
+      expect(askRes.inputTokens).toBe(140);
+      expect(askRes.outputTokens).toBe(18);
+      expect(askRes.cachedTokens).toBe(40);
       expect(capturedHeaders.apiKey).toBe("ant-key");
       expect(capturedHeaders.anthropicVersion).toBe("2023-06-01");
     } finally {

@@ -238,6 +238,39 @@ export class JudgeVerdictCache {
   }
 }
 
+function extractJudgeUsage(
+  payload: unknown,
+  isAnthropic: boolean,
+): { inputTokens: number; outputTokens: number; cachedTokens: number } {
+  if (!payload || typeof payload !== "object") {
+    return { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  }
+  const usage = (payload as { usage?: Record<string, unknown> }).usage;
+  if (!usage || typeof usage !== "object") {
+    return { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  }
+  const readNonNegative = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+
+  if (isAnthropic) {
+    return {
+      inputTokens: readNonNegative(usage["input_tokens"]),
+      outputTokens: readNonNegative(usage["output_tokens"]),
+      cachedTokens: readNonNegative(usage["cache_read_input_tokens"]),
+    };
+  }
+  const promptDetails = usage["prompt_tokens_details"];
+  const cachedTokens =
+    promptDetails && typeof promptDetails === "object"
+      ? readNonNegative((promptDetails as Record<string, unknown>)["cached_tokens"])
+      : 0;
+  return {
+    inputTokens: readNonNegative(usage["prompt_tokens"]),
+    outputTokens: readNonNegative(usage["completion_tokens"]),
+    cachedTokens,
+  };
+}
+
 export async function classifyWithApiJudge(options: {
   target: ResolvedApiJudgeTarget;
   input: Pick<AutoApprovalInput, "toolName" | "command" | "workingDirectory" | "targetPaths">;
@@ -370,6 +403,10 @@ export async function classifyWithApiJudge(options: {
   }
 
   let payload = await response.json();
+  const initialUsage = extractJudgeUsage(payload, isAnthropic);
+  let totalInputTokens = initialUsage.inputTokens;
+  let totalOutputTokens = initialUsage.outputTokens;
+  let totalCachedTokens = initialUsage.cachedTokens;
   let rawText = isAnthropic
     ? extractAnthropicMessageText(payload)
     : extractOpenAiMessageText(payload);
@@ -399,6 +436,10 @@ export async function classifyWithApiJudge(options: {
     });
     if (retryResponse.ok) {
       payload = await retryResponse.json();
+      const retryUsage = extractJudgeUsage(payload, isAnthropic);
+      totalInputTokens += retryUsage.inputTokens;
+      totalOutputTokens += retryUsage.outputTokens;
+      totalCachedTokens += retryUsage.cachedTokens;
       rawText = extractOpenAiMessageText(payload);
       finishReason =
         payload && typeof payload === "object"
@@ -419,5 +460,8 @@ export async function classifyWithApiJudge(options: {
     reason: finalReason,
     latencyMs: Math.round(performance.now() - startedAt),
     modelId: `${options.target.profile.id}:${options.target.model}`,
+    inputTokens: totalInputTokens,
+    outputTokens: totalOutputTokens,
+    cachedTokens: totalCachedTokens,
   };
 }

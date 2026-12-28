@@ -50,6 +50,7 @@ import {
   detectGitRepoRoot,
   discoverOpenAiModels,
   estimateNodesTokens,
+  estimateTokenCostUsd,
   findCuratedJudgeModel,
   forkThreadWithBridge,
   formatAlwaysAllowRuleLabel,
@@ -91,6 +92,7 @@ import {
   shouldTriggerBackgroundCompaction,
   SqliteSessionStore,
   suggestCommitMessage,
+  summarizeApprovalAndJudgeTelemetry,
   syncMcpTargets,
   TraceBus,
   TurnReceiptCollector,
@@ -2041,16 +2043,40 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       resolvedSource: resolved.resolvedSource,
       resolvedModelId: resolved.resolvedModelId,
       resolvedModelLabel: resolved.resolvedModelLabel,
+      telemetry: summarizeApprovalAndJudgeTelemetry(traceBus.query({ limit: 2000 })),
     };
   };
   const liveClassifier: FallbackClassifier = async (input) => {
     if (options.classifier) {
       return await options.classifier(input);
     }
+    const commandPreview = (input.command ?? "").slice(0, 120);
     const cacheKey = buildJudgeCacheKey(input, currentSettings.autoApprovalStrictness);
     if (currentSettings.autoJudgeCacheEnabled) {
       const cached = judgeVerdictCache.get(cacheKey);
       if (cached) {
+        traceBus.emit({
+          kind: "classifier_call",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          durationMs: 0,
+          outcome: "allow",
+          detail: "cache | hit",
+          meta: {
+            backend: "cache",
+            cacheHit: true,
+            modelId: null,
+            modelLabel: "Verdict cache",
+            profileId: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            estimatedCostUsd: 0,
+            toolName: input.toolName,
+            commandPreview,
+            reason: cached.reason,
+          },
+        });
         return {
           outcome: "allow",
           reason: `${cached.reason} (cached)`,
@@ -2059,6 +2085,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     }
     const resolved = resolveEffectiveJudgeBackend();
     if (resolved.resolvedBackend === "api" && resolved.apiTarget) {
+      const startedAt = performance.now();
       try {
         const result = await classifyWithApiJudge({
           target: resolved.apiTarget,
@@ -2067,27 +2094,173 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           env: resolved.effectiveEnv,
           timeoutMs: resolved.localFallbackReady ? 4_000 : undefined,
         });
+        const inputTokens = result.inputTokens ?? 0;
+        const outputTokens = result.outputTokens ?? 0;
+        const cachedTokens = result.cachedTokens ?? 0;
+        const cost = estimateTokenCostUsd({
+          model: resolved.apiTarget.model,
+          driver: resolved.apiTarget.profile.driver,
+          profileId: resolved.apiTarget.profile.id,
+          inputTokens,
+          outputTokens,
+          cachedTokens,
+        });
+        traceBus.emit({
+          kind: "classifier_call",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          durationMs: result.latencyMs,
+          outcome: result.outcome === "allow" ? "allow" : "ask_user",
+          detail: `${resolved.resolvedModelLabel ?? result.modelId} | api`,
+          meta: {
+            backend: "api",
+            cacheHit: false,
+            modelId: resolved.resolvedModelId,
+            modelLabel: resolved.resolvedModelLabel,
+            profileId: resolved.apiTarget.profile.id,
+            inputTokens,
+            outputTokens,
+            cachedTokens,
+            estimatedCostUsd: cost.costUsd,
+            toolName: input.toolName,
+            commandPreview,
+            reason: result.reason,
+          },
+        });
         if (result.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
           judgeVerdictCache.setAllow(cacheKey, result.reason);
         }
         return { outcome: result.outcome, reason: result.reason };
       } catch (apiError) {
         if (currentSettings.autoJudgeBackend === "auto" && resolved.localFallbackReady) {
-          const fallbackResult = await judgeManager.classify(input);
-          if (fallbackResult.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
-            judgeVerdictCache.setAllow(cacheKey, fallbackResult.reason);
+          try {
+            const localStartedAt = performance.now();
+            const fallbackResult = await judgeManager.classify(input);
+            const fallbackModelId = judgeManager.getStatus().activeModelId ?? "local";
+            traceBus.emit({
+              kind: "classifier_call",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              durationMs: Math.round(performance.now() - localStartedAt),
+              outcome: fallbackResult.outcome === "allow" ? "allow" : "ask_user",
+              detail: `${fallbackModelId} | local`,
+              meta: {
+                backend: "local",
+                cacheHit: false,
+                modelId: fallbackModelId,
+                modelLabel: fallbackModelId,
+                profileId: null,
+                inputTokens: 0,
+                outputTokens: 0,
+                cachedTokens: 0,
+                estimatedCostUsd: 0,
+                toolName: input.toolName,
+                commandPreview,
+                reason: fallbackResult.reason,
+              },
+            });
+            if (fallbackResult.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
+              judgeVerdictCache.setAllow(cacheKey, fallbackResult.reason);
+            }
+            return fallbackResult;
+          } catch (localError) {
+            const localMessage =
+              localError instanceof Error ? localError.message : String(localError);
+            traceBus.emit({
+              kind: "classifier_call",
+              threadId: input.threadId,
+              branchId: input.branchId,
+              durationMs: Math.round(performance.now() - startedAt),
+              outcome: "error",
+              error: localMessage,
+              detail: "local | error",
+              meta: {
+                backend: "local",
+                cacheHit: false,
+                modelId: null,
+                modelLabel: null,
+                toolName: input.toolName,
+                commandPreview,
+              },
+            });
+            throw localError;
           }
-          return fallbackResult;
         }
+        const errorMessage = apiError instanceof Error ? apiError.message : String(apiError);
+        traceBus.emit({
+          kind: "classifier_call",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          durationMs: Math.round(performance.now() - startedAt),
+          outcome: "error",
+          error: errorMessage,
+          detail: `${resolved.resolvedModelLabel ?? "api"} | error`,
+          meta: {
+            backend: "api",
+            cacheHit: false,
+            modelId: resolved.resolvedModelId,
+            modelLabel: resolved.resolvedModelLabel,
+            profileId: resolved.apiTarget.profile.id,
+            toolName: input.toolName,
+            commandPreview,
+          },
+        });
         throw apiError;
       }
     }
     if (resolved.resolvedBackend === "local") {
-      const result = await judgeManager.classify(input);
-      if (result.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
-        judgeVerdictCache.setAllow(cacheKey, result.reason);
+      const startedAt = performance.now();
+      try {
+        const result = await judgeManager.classify(input);
+        const localModelId = resolved.resolvedModelId ?? judgeManager.getStatus().activeModelId ?? "local";
+        const localModelLabel = resolved.resolvedModelLabel ?? localModelId;
+        traceBus.emit({
+          kind: "classifier_call",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          durationMs: Math.round(performance.now() - startedAt),
+          outcome: result.outcome === "allow" ? "allow" : "ask_user",
+          detail: `${localModelLabel} | local`,
+          meta: {
+            backend: "local",
+            cacheHit: false,
+            modelId: localModelId,
+            modelLabel: localModelLabel,
+            profileId: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            estimatedCostUsd: 0,
+            toolName: input.toolName,
+            commandPreview,
+            reason: result.reason,
+          },
+        });
+        if (result.outcome === "allow" && currentSettings.autoJudgeCacheEnabled) {
+          judgeVerdictCache.setAllow(cacheKey, result.reason);
+        }
+        return result;
+      } catch (localError) {
+        const localMessage = localError instanceof Error ? localError.message : String(localError);
+        traceBus.emit({
+          kind: "classifier_call",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          durationMs: Math.round(performance.now() - startedAt),
+          outcome: "error",
+          error: localMessage,
+          detail: `${resolved.resolvedModelLabel ?? "local"} | error`,
+          meta: {
+            backend: "local",
+            cacheHit: false,
+            modelId: resolved.resolvedModelId,
+            modelLabel: resolved.resolvedModelLabel,
+            toolName: input.toolName,
+            commandPreview,
+          },
+        });
+        throw localError;
       }
-      return result;
     }
     return null;
   };
@@ -2115,6 +2288,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         outcome: outcome.outcome,
         rule: outcome.rule,
         detail: `${input.toolName} (L${outcome.layer}/${outcome.decidedBy})`,
+        meta: {
+          layer: outcome.layer,
+          decidedBy: outcome.decidedBy,
+          toolName: input.toolName,
+          risk: outcome.risk,
+          reason: outcome.reason.slice(0, 160),
+        },
       });
     },
   });
@@ -3107,8 +3287,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit > 0
             ? Math.trunc(parsedLimit)
             : undefined;
+        const traces = traceBus.query({ kind, threadId, branchId, limit });
+        const summary = summarizeApprovalAndJudgeTelemetry(
+          traceBus.query({ threadId, branchId, limit: 2000 }),
+        );
         return reply({
-          traces: traceBus.query({ kind, threadId, branchId, limit }),
+          traces,
+          summary,
         });
       }
 
@@ -3325,6 +3510,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               outputTokens: usage?.outputTokens ?? 0,
               cachedTokens: usage?.cachedTokens ?? 0,
               totalTokens,
+              estimatedCostUsd: usage?.estimatedCostUsd ?? 0,
+              cacheSavingsUsd: usage?.cacheSavingsUsd ?? 0,
+              pricedTurns: usage?.pricedTurns ?? 0,
+              unpricedTurns: usage?.unpricedTurns ?? 0,
               sharePercent,
               avgDurationMs: usage?.avgDurationMs ?? null,
               lastUsedAt: usage?.lastUsedAt ?? null,
@@ -3351,6 +3540,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           series: summary.series,
           topThreads: summary.topThreads,
           toolActivity: summary.toolActivity,
+          approvalTelemetry: summarizeApprovalAndJudgeTelemetry(
+            traceBus.query({ limit: 2000 }),
+            { sinceIso },
+          ),
           quotas,
           providers,
           recent: summary.recent,
@@ -4015,6 +4208,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               verdict: apiResult.outcome,
               reason: apiResult.reason,
               latencyMs: apiResult.latencyMs,
+              inputTokens: apiResult.inputTokens ?? 0,
+              outputTokens: apiResult.outputTokens ?? 0,
             });
           }
           if (resolved.resolvedBackend === "local") {

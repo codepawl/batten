@@ -12,6 +12,7 @@ import type {
   ThreadTaskStatus,
   WorkspaceMode,
 } from "@batten/protocol";
+import { estimateTokenCostUsd } from "./model-pricing";
 
 const ZSTD_THRESHOLD_BYTES = 4096;
 
@@ -112,6 +113,8 @@ export interface ModelUsageSummary {
   outputTokens: number;
   cachedTokens: number;
   totalTokens: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd: number;
 }
 
 export interface ProviderUsageSummary {
@@ -121,6 +124,10 @@ export interface ProviderUsageSummary {
   outputTokens: number;
   cachedTokens: number;
   totalTokens: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd: number;
+  pricedTurns: number;
+  unpricedTurns: number;
   avgDurationMs: number | null;
   lastUsedAt: string | null;
   models: ModelUsageSummary[];
@@ -136,6 +143,8 @@ export interface RecentUsageEntry {
   outputTokens: number;
   cachedTokens: number;
   totalTokens: number;
+  estimatedCostUsd: number | null;
+  cacheSavingsUsd: number;
   durationMs: number | null;
   createdAt: string;
 }
@@ -158,6 +167,8 @@ export interface TopThreadUsage {
   turns: number;
   totalTokens: number;
   sharePercent: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd: number;
 }
 
 export interface ToolActivityBucket {
@@ -180,6 +191,10 @@ export interface UsageSummary {
     cachedTokens: number;
     totalTokens: number;
     threadsCount: number;
+    estimatedCostUsd: number;
+    cacheSavingsUsd: number;
+    pricedTurns: number;
+    unpricedTurns: number;
   };
   series: UsageTimeBucket[];
   byProvider: ProviderUsageSummary[];
@@ -1172,6 +1187,10 @@ export class SqliteSessionStore {
     let totalInput = 0;
     let totalOutput = 0;
     let totalCached = 0;
+    let totalEstimatedCostUsd = 0;
+    let totalCacheSavingsUsd = 0;
+    let totalPricedTurns = 0;
+    let totalUnpricedTurns = 0;
 
     interface ProviderAccumulator {
       profileId: string;
@@ -1179,6 +1198,10 @@ export class SqliteSessionStore {
       inputTokens: number;
       outputTokens: number;
       cachedTokens: number;
+      estimatedCostUsd: number;
+      cacheSavingsUsd: number;
+      pricedTurns: number;
+      unpricedTurns: number;
       durationSum: number;
       durationCount: number;
       lastUsedAt: string | null;
@@ -1220,7 +1243,15 @@ export class SqliteSessionStore {
 
     const threadAccumulators = new Map<
       string,
-      { threadId: string; title: string; profileId: string; turns: number; totalTokens: number }
+      {
+        threadId: string;
+        title: string;
+        profileId: string;
+        turns: number;
+        totalTokens: number;
+        estimatedCostUsd: number;
+        cacheSavingsUsd: number;
+      }
     >();
 
     for (const row of rows) {
@@ -1259,12 +1290,28 @@ export class SqliteSessionStore {
 
       const profileId = row.profile_id && row.profile_id.trim().length > 0 ? row.profile_id : "unknown";
       const modelName = row.model && row.model.trim().length > 0 ? row.model : "default";
+      const costEstimate = estimateTokenCostUsd({
+        model: modelName,
+        profileId,
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+      });
+      const turnCostUsd = costEstimate.costUsd ?? 0;
+      const turnSavingsUsd = costEstimate.savingsFromCacheUsd;
 
       threadIds.add(row.thread_id);
       totalTurns += 1;
       totalInput += inputTokens;
       totalOutput += outputTokens;
       totalCached += cachedTokens;
+      if (costEstimate.matched) {
+        totalEstimatedCostUsd += turnCostUsd;
+        totalCacheSavingsUsd += turnSavingsUsd;
+        totalPricedTurns += 1;
+      } else {
+        totalUnpricedTurns += 1;
+      }
 
       const rowTimestampMs = Date.parse(row.created_at);
       if (Number.isFinite(rowTimestampMs)) {
@@ -1300,6 +1347,8 @@ export class SqliteSessionStore {
       if (existingThread) {
         existingThread.turns += 1;
         existingThread.totalTokens += turnTotalTokens;
+        existingThread.estimatedCostUsd += turnCostUsd;
+        existingThread.cacheSavingsUsd += turnSavingsUsd;
       } else {
         threadAccumulators.set(row.thread_id, {
           threadId: row.thread_id,
@@ -1307,6 +1356,8 @@ export class SqliteSessionStore {
           profileId,
           turns: 1,
           totalTokens: turnTotalTokens,
+          estimatedCostUsd: turnCostUsd,
+          cacheSavingsUsd: turnSavingsUsd,
         });
       }
 
@@ -1318,6 +1369,10 @@ export class SqliteSessionStore {
           inputTokens: 0,
           outputTokens: 0,
           cachedTokens: 0,
+          estimatedCostUsd: 0,
+          cacheSavingsUsd: 0,
+          pricedTurns: 0,
+          unpricedTurns: 0,
           durationSum: 0,
           durationCount: 0,
           lastUsedAt: row.created_at,
@@ -1329,6 +1384,13 @@ export class SqliteSessionStore {
       accumulator.inputTokens += inputTokens;
       accumulator.outputTokens += outputTokens;
       accumulator.cachedTokens += cachedTokens;
+      if (costEstimate.matched) {
+        accumulator.estimatedCostUsd += turnCostUsd;
+        accumulator.cacheSavingsUsd += turnSavingsUsd;
+        accumulator.pricedTurns += 1;
+      } else {
+        accumulator.unpricedTurns += 1;
+      }
       if (durationMs !== null) {
         accumulator.durationSum += durationMs;
         accumulator.durationCount += 1;
@@ -1346,6 +1408,8 @@ export class SqliteSessionStore {
           outputTokens: 0,
           cachedTokens: 0,
           totalTokens: 0,
+          estimatedCostUsd: 0,
+          cacheSavingsUsd: 0,
         };
         accumulator.models.set(modelName, modelEntry);
       }
@@ -1354,6 +1418,8 @@ export class SqliteSessionStore {
       modelEntry.outputTokens += outputTokens;
       modelEntry.cachedTokens += cachedTokens;
       modelEntry.totalTokens += turnTotalTokens;
+      modelEntry.estimatedCostUsd += turnCostUsd;
+      modelEntry.cacheSavingsUsd += turnSavingsUsd;
 
       if (recent.length < recentLimit) {
         recent.push({
@@ -1366,6 +1432,8 @@ export class SqliteSessionStore {
           outputTokens,
           cachedTokens,
           totalTokens: turnTotalTokens,
+          estimatedCostUsd: costEstimate.costUsd,
+          cacheSavingsUsd: turnSavingsUsd,
           durationMs,
           createdAt: row.created_at,
         });
@@ -1380,6 +1448,10 @@ export class SqliteSessionStore {
         outputTokens: accumulator.outputTokens,
         cachedTokens: accumulator.cachedTokens,
         totalTokens: accumulator.inputTokens + accumulator.outputTokens,
+        estimatedCostUsd: accumulator.estimatedCostUsd,
+        cacheSavingsUsd: accumulator.cacheSavingsUsd,
+        pricedTurns: accumulator.pricedTurns,
+        unpricedTurns: accumulator.unpricedTurns,
         avgDurationMs:
           accumulator.durationCount > 0
             ? Math.round(accumulator.durationSum / accumulator.durationCount)
@@ -1489,6 +1561,10 @@ export class SqliteSessionStore {
         cachedTokens: totalCached,
         totalTokens: grandTotalTokens,
         threadsCount: threadIds.size,
+        estimatedCostUsd: totalEstimatedCostUsd,
+        cacheSavingsUsd: totalCacheSavingsUsd,
+        pricedTurns: totalPricedTurns,
+        unpricedTurns: totalUnpricedTurns,
       },
       series,
       byProvider,

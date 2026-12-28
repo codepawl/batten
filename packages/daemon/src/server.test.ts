@@ -4542,4 +4542,73 @@ for (const entry of events) {
       },
     ]);
   });
+
+  test("exposes approval and cost telemetry across judge, traces, and usage endpoints", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-telemetry-api-"));
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      isolated: true,
+      port: 0,
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+      const thread = daemon.store.createThread({
+        title: "Telemetry Thread",
+        workingDirectory: tempRoot,
+      });
+      daemon.store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "openmath-os",
+        model: "deepseek/deepseek-v4.1-flash",
+        payload: {
+          text: "Done",
+          durationMs: 420,
+          usage: { inputTokens: 1_000_000, outputTokens: 500_000, cachedTokens: 600_000 },
+        },
+      });
+
+      const judgePayload = (await (
+        await fetch(`${daemon.url}/api/permissions/judge`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { telemetry?: { totalDecisions: number; judge: { calls: number } } };
+      expect(judgePayload.telemetry).toBeDefined();
+      expect(typeof judgePayload.telemetry?.totalDecisions).toBe("number");
+      expect(typeof judgePayload.telemetry?.judge.calls).toBe("number");
+
+      const tracesPayload = (await (
+        await fetch(`${daemon.url}/api/debug/traces?limit=20`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as { traces: unknown[]; summary?: { autoHandledPercent: number } };
+      expect(Array.isArray(tracesPayload.traces)).toBe(true);
+      expect(tracesPayload.summary).toBeDefined();
+      expect(typeof tracesPayload.summary?.autoHandledPercent).toBe("number");
+
+      const usagePayload = (await (
+        await fetch(`${daemon.url}/api/usage?window=7d`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as {
+        totals: { estimatedCostUsd: number; cacheSavingsUsd: number; pricedTurns: number };
+        approvalTelemetry?: { totalDecisions: number };
+      };
+      expect(usagePayload.totals.pricedTurns).toBe(1);
+      expect(usagePayload.totals.estimatedCostUsd).toBeCloseTo(0.7, 6);
+      expect(usagePayload.totals.cacheSavingsUsd).toBeCloseTo(0.12, 6);
+      expect(usagePayload.approvalTelemetry).toBeDefined();
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

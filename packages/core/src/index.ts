@@ -316,3 +316,15 @@ export {
   getWidgetGuide,
   type WidgetGuideTopic,
 } from "./widget-guide";
+export {
+  estimateTokenCostUsd,
+  resolveModelPriceRates,
+  type ModelPriceRates,
+  type TokenCostEstimate,
+} from "./model-pricing";
+export {
+  summarizeApprovalAndJudgeTelemetry,
+  type ApprovalTelemetrySummary,
+  type JudgeTelemetrySummary,
+  type RecentJudgeCallSummary,
+} from "./telemetry-summary";

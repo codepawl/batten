@@ -2,6 +2,7 @@ import type {
   AppSettings,
   ApprovalDecisionAction,
   ApprovalRequest,
+  ApprovalTelemetrySummary,
   BackgroundTaskRecord,
   BranchRecord,
   ContextBudgetReport,
@@ -354,12 +355,17 @@ export function fetchMetrics(): Promise<DaemonMetrics> {
   return requestJson<DaemonMetrics>("/api/debug/metrics");
 }
 
-export function fetchTraces(threadId?: string, limit = 100): Promise<{ traces: TraceEvent[] }> {
+export function fetchTraces(
+  threadId?: string,
+  limit = 100,
+): Promise<{ traces: TraceEvent[]; summary?: ApprovalTelemetrySummary }> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (threadId) {
     params.set("threadId", threadId);
   }
-  return requestJson<{ traces: TraceEvent[] }>(`/api/debug/traces?${params.toString()}`);
+  return requestJson<{ traces: TraceEvent[]; summary?: ApprovalTelemetrySummary }>(
+    `/api/debug/traces?${params.toString()}`,
+  );
 }
 
 export function fetchSettings(): Promise<{ settings: AppSettings }> {

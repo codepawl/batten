@@ -327,6 +327,10 @@ export interface ProviderUsageItem {
   outputTokens: number;
   cachedTokens: number;
   totalTokens: number;
+  estimatedCostUsd?: number;
+  cacheSavingsUsd?: number;
+  pricedTurns?: number;
+  unpricedTurns?: number;
   sharePercent: number;
   avgDurationMs: number | null;
   lastUsedAt: string | null;
@@ -343,6 +347,8 @@ export interface RecentUsageItem {
   outputTokens: number;
   cachedTokens: number;
   totalTokens: number;
+  estimatedCostUsd?: number | null;
+  cacheSavingsUsd?: number;
   durationMs: number | null;
   createdAt: string;
 }
@@ -394,6 +400,8 @@ export interface TopThreadUsage {
   turns: number;
   totalTokens: number;
   sharePercent: number;
+  estimatedCostUsd?: number;
+  cacheSavingsUsd?: number;
 }
 
 export interface ToolActivityBucket {
@@ -408,6 +416,51 @@ export interface ToolActivitySummary {
   series: ToolActivityBucket[];
 }
 
+export interface RecentJudgeCallSummary {
+  traceId: string;
+  timestamp: string;
+  outcome: "allow" | "ask_user" | "error";
+  backend: "cache" | "api" | "local";
+  cacheHit: boolean;
+  modelLabel: string | null;
+  durationMs: number;
+  commandPreview: string;
+  reason: string | null;
+  error: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number | null;
+}
+
+export interface JudgeTelemetrySummary {
+  calls: number;
+  apiCalls: number;
+  localCalls: number;
+  cacheHits: number;
+  errors: number;
+  allowCount: number;
+  askCount: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  lastModelLabel: string | null;
+  lastCallAt: string | null;
+}
+
+export interface ApprovalTelemetrySummary {
+  totalDecisions: number;
+  layer1Count: number;
+  layer2Count: number;
+  layer3JudgeCount: number;
+  layer3ManualCount: number;
+  autoHandledPercent: number;
+  avgLayer1Ms: number | null;
+  judge: JudgeTelemetrySummary;
+  recentJudgeCalls: RecentJudgeCallSummary[];
+}
+
 export interface UsageReport {
   window: UsageWindow;
   sinceIso: string | null;
@@ -418,10 +471,15 @@ export interface UsageReport {
     cachedTokens: number;
     totalTokens: number;
     threadsCount: number;
+    estimatedCostUsd?: number;
+    cacheSavingsUsd?: number;
+    pricedTurns?: number;
+    unpricedTurns?: number;
   };
   series?: UsageTimeBucket[];
   topThreads?: TopThreadUsage[];
   toolActivity?: ToolActivitySummary;
+  approvalTelemetry?: ApprovalTelemetrySummary;
   quotas?: ProviderQuotaSnapshot[];
   providers: ProviderUsageItem[];
   recent: RecentUsageItem[];
@@ -537,6 +595,7 @@ export interface JudgeStatusReport {
   resolvedSource?: "configured" | "auto" | "local" | "none";
   resolvedModelId?: string | null;
   resolvedModelLabel?: string | null;
+  telemetry?: ApprovalTelemetrySummary;
 }
 
 export interface JudgeTestResult {
@@ -548,6 +607,8 @@ export interface JudgeTestResult {
   verdict?: "allow" | "deny_and_continue" | "ask_user";
   reason?: string;
   latencyMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
   error?: string;
 }
 

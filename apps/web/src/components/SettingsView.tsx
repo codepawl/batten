@@ -552,6 +552,19 @@ const persistedSettingsResults = createRoot(() => {
   return { mcpProbeByServer, setMcpProbeByServer, judgeTestResult, setJudgeTestResult };
 });
 
+function formatUsdEstimate(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+    return "$0";
+  }
+  if (value < 0.001) {
+    return "<$0.001";
+  }
+  if (value < 0.1) {
+    return `$${value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}`;
+  }
+  return `$${value.toFixed(2)}`;
+}
+
 export function SettingsView() {
   const { mcpProbeByServer, setMcpProbeByServer, judgeTestResult, setJudgeTestResult } =
     persistedSettingsResults;
@@ -2970,6 +2983,52 @@ export function SettingsView() {
                   </Show>
 
                   <Show when={usageSubTab() === "analytics"}>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div class="rounded-card border border-line bg-surface px-3.5 py-2.5 flex flex-col gap-0.5 min-w-0">
+                        <span class="text-[11.5px] text-muted">Est. spend</span>
+                        <span class="text-[16px] font-semibold font-mono tabular-nums text-fg">
+                          {formatUsdEstimate(report().totals.estimatedCostUsd)}
+                        </span>
+                        <span class="text-[11px] text-subtle truncate tabular-nums">
+                          {(report().totals.unpricedTurns ?? 0) > 0
+                            ? `${report().totals.pricedTurns ?? 0}/${report().totals.turns} priced`
+                            : `${report().totals.turns} turns`}
+                        </span>
+                      </div>
+                      <div class="rounded-card border border-line bg-surface px-3.5 py-2.5 flex flex-col gap-0.5 min-w-0">
+                        <span class="text-[11.5px] text-muted">Cache savings</span>
+                        <span class="text-[16px] font-semibold font-mono tabular-nums text-ok">
+                          {formatUsdEstimate(report().totals.cacheSavingsUsd)}
+                        </span>
+                        <span class="text-[11px] text-subtle truncate tabular-nums">
+                          {formatCompactTokens(report().totals.cachedTokens)} cached
+                        </span>
+                      </div>
+                      <div class="rounded-card border border-line bg-surface px-3.5 py-2.5 flex flex-col gap-0.5 min-w-0">
+                        <span class="text-[11.5px] text-muted">Auto-handled</span>
+                        <span class="text-[16px] font-semibold font-mono tabular-nums text-fg">
+                          {(report().approvalTelemetry?.totalDecisions ?? 0) > 0
+                            ? `${report().approvalTelemetry!.autoHandledPercent}%`
+                            : "n/a"}
+                        </span>
+                        <span class="text-[11px] text-subtle truncate tabular-nums">
+                          {report().approvalTelemetry?.totalDecisions ?? 0} checks
+                        </span>
+                      </div>
+                      <div class="rounded-card border border-line bg-surface px-3.5 py-2.5 flex flex-col gap-0.5 min-w-0">
+                        <span class="text-[11.5px] text-muted">Judge spend</span>
+                        <span class="text-[16px] font-semibold font-mono tabular-nums text-fg">
+                          {formatUsdEstimate(report().approvalTelemetry?.judge.estimatedCostUsd)}
+                        </span>
+                        <span class="text-[11px] text-subtle truncate tabular-nums">
+                          {report().approvalTelemetry?.judge.calls ?? 0} calls
+                          {(report().approvalTelemetry?.judge.cacheHits ?? 0) > 0
+                            ? `, ${report().approvalTelemetry!.judge.cacheHits} cached`
+                            : ""}
+                        </span>
+                      </div>
+                    </div>
+
                     <SettingsSection
                       title="Usage history"
                       subtitle="Compare token and turn share across providers or models."
@@ -3089,10 +3148,11 @@ export function SettingsView() {
                         }
                       >
                         <div class="rounded-card border border-line bg-surface overflow-hidden">
-                          <div class="grid grid-cols-[minmax(0,1fr)_88px_84px_64px] gap-3 px-4 py-2 bg-surface-2/55 text-[11.5px] font-medium text-muted">
+                          <div class="grid grid-cols-[minmax(0,1fr)_72px_72px_76px_52px] gap-3 px-4 py-2 bg-surface-2/55 text-[11.5px] font-medium text-muted">
                             <span>Thread</span>
                             <span class="text-right">% of total</span>
                             <span class="text-right">Tokens</span>
+                            <span class="text-right">Est. cost</span>
                             <span class="text-right">Turns</span>
                           </div>
                           <For each={topThreads()}>
@@ -3100,7 +3160,7 @@ export function SettingsView() {
                               <button
                                 type="button"
                                 onClick={() => void battenStore.openThread(thread.threadId)}
-                                class="w-full grid grid-cols-[minmax(0,1fr)_88px_84px_64px] gap-3 px-4 py-2.5 text-left text-[12.5px] hover:bg-surface-2/60 transition-colors items-center"
+                                class="w-full grid grid-cols-[minmax(0,1fr)_72px_72px_76px_52px] gap-3 px-4 py-2.5 text-left text-[12.5px] hover:bg-surface-2/60 transition-colors items-center"
                               >
                                 <span class="font-medium text-fg truncate">{thread.title}</span>
                                 <span class="text-right font-mono tabular-nums text-muted">
@@ -3108,6 +3168,9 @@ export function SettingsView() {
                                 </span>
                                 <span class="text-right font-mono tabular-nums text-fg">
                                   {formatCompactTokens(thread.totalTokens)}
+                                </span>
+                                <span class="text-right font-mono tabular-nums text-muted">
+                                  {formatUsdEstimate(thread.estimatedCostUsd)}
                                 </span>
                                 <span class="text-right font-mono tabular-nums text-muted">
                                   {thread.turns}
@@ -4470,6 +4533,104 @@ export function SettingsView() {
                         />
                       </div>
                     </SettingsRow>
+                    <Show when={judgeStatus()?.telemetry}>
+                      {(telemetry) => (
+                        <div class="rounded-control bg-surface-2/45 p-3 flex flex-col gap-2.5">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="text-[12.5px] font-medium text-fg">
+                              Live judge telemetry
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Refresh judge telemetry"
+                              title="Refresh judge telemetry"
+                              onClick={() => void refreshJudgeStatus()}
+                              class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors shrink-0"
+                            >
+                              <RetryIcon class="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            <div class="rounded-control bg-surface px-2.5 py-2 flex flex-col gap-0.5 min-w-0">
+                              <span class="text-[11px] text-muted">L1 fast (&lt;1ms)</span>
+                              <span class="text-[14px] font-semibold font-mono tabular-nums text-fg">
+                                {telemetry().layer1Count}
+                              </span>
+                              <span class="text-[10.5px] font-mono tabular-nums text-subtle">
+                                {telemetry().layer2Count} nudged
+                              </span>
+                            </div>
+                            <div class="rounded-control bg-surface px-2.5 py-2 flex flex-col gap-0.5 min-w-0">
+                              <span class="text-[11px] text-muted">Judge calls</span>
+                              <span class="text-[14px] font-semibold font-mono tabular-nums text-fg">
+                                {telemetry().judge.calls}
+                              </span>
+                              <span class="text-[10.5px] font-mono tabular-nums text-subtle truncate">
+                                {telemetry().judge.cacheHits} cached
+                                {telemetry().judge.avgLatencyMs !== null
+                                  ? `, ${telemetry().judge.avgLatencyMs}ms`
+                                  : ""}
+                              </span>
+                            </div>
+                            <div class="rounded-control bg-surface px-2.5 py-2 flex flex-col gap-0.5 min-w-0">
+                              <span class="text-[11px] text-muted">Manual asks</span>
+                              <span class="text-[14px] font-semibold font-mono tabular-nums text-fg">
+                                {telemetry().layer3ManualCount}
+                              </span>
+                              <span class="text-[10.5px] font-mono tabular-nums text-subtle">
+                                {telemetry().autoHandledPercent}% auto
+                              </span>
+                            </div>
+                            <div class="rounded-control bg-surface px-2.5 py-2 flex flex-col gap-0.5 min-w-0">
+                              <span class="text-[11px] text-muted">Judge spend</span>
+                              <span class="text-[14px] font-semibold font-mono tabular-nums text-fg">
+                                {telemetry().judge.apiCalls > 0
+                                  ? formatUsdEstimate(telemetry().judge.estimatedCostUsd)
+                                  : "$0 local"}
+                              </span>
+                              <span class="text-[10.5px] font-mono tabular-nums text-subtle">
+                                {telemetry().judge.inputTokens + telemetry().judge.outputTokens} tok
+                              </span>
+                            </div>
+                          </div>
+                          <Show
+                            when={telemetry().recentJudgeCalls.length > 0}
+                            fallback={
+                              <span class="text-[11.5px] text-subtle">
+                                No judge calls recorded yet. Fast rules handled everything so far.
+                              </span>
+                            }
+                          >
+                            <div class="flex flex-col gap-1">
+                              <For each={telemetry().recentJudgeCalls.slice(0, 5)}>
+                                {(entry) => (
+                                  <div class="rounded-control bg-surface px-2.5 py-1.5 flex items-center gap-2 text-[11.5px] font-mono min-w-0">
+                                    <span
+                                      class={`font-medium shrink-0 w-10 ${
+                                        entry.outcome === "allow"
+                                          ? "text-ok"
+                                          : entry.outcome === "error"
+                                            ? "text-bad"
+                                            : "text-warn"
+                                      }`}
+                                    >
+                                      {entry.outcome === "ask_user" ? "ask" : entry.outcome}
+                                    </span>
+                                    <span class="text-subtle shrink-0 w-11">{entry.backend}</span>
+                                    <span class="text-subtle shrink-0 tabular-nums w-12 text-right">
+                                      {entry.durationMs}ms
+                                    </span>
+                                    <span class="text-fg truncate flex-1 min-w-0">
+                                      {entry.commandPreview || entry.reason || entry.error || ""}
+                                    </span>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
                     <div class="flex flex-col gap-2 pt-1">
                       <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
                         <input
@@ -4499,7 +4660,7 @@ export function SettingsView() {
                         {(result) => (
                           <span class={`text-[12px] ${result().ok ? "text-ok" : "text-bad"}`}>
                             {result().ok
-                              ? `${result().verdict === "allow" ? "Allowed" : "Ask user"} in ${result().latencyMs ?? 0}ms${result().modelLabel ? ` via ${result().modelLabel}` : ""} (${result().reason ?? ""})`
+                              ? `${result().verdict === "allow" ? "Allowed" : "Ask user"} in ${result().latencyMs ?? 0}ms${result().modelLabel ? ` via ${result().modelLabel}` : ""}${(result().inputTokens ?? 0) + (result().outputTokens ?? 0) > 0 ? `, ${(result().inputTokens ?? 0) + (result().outputTokens ?? 0)} tok` : ""} (${result().reason ?? ""})`
                               : (result().error ?? "Test failed")}
                           </span>
                         )}

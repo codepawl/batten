@@ -163,6 +163,7 @@ import {
   type AppSettings,
   type ApprovalDecisionAction,
   type ApprovalRequest,
+  type ApprovalTelemetrySummary,
   type ArtifactView,
   type BackgroundTaskRecord,
   type BranchRecord,
@@ -267,6 +268,7 @@ export interface BattenState {
   diffLoading: boolean;
   tracesLoading: boolean;
   traces: TraceEvent[];
+  traceSummary: ApprovalTelemetrySummary | null;
   traceScope: "thread" | "all";
   updateAvailable: boolean;
   initialBuildId: string | null;
@@ -596,6 +598,7 @@ function createBattenStore() {
     diffLoading: false,
     tracesLoading: false,
     traces: [],
+    traceSummary: null,
     traceScope: "thread",
     updateAvailable: false,
     initialBuildId: null,
@@ -1310,12 +1313,13 @@ function createBattenStore() {
     try {
       const effectiveThreadId =
         state.traceScope === "all" ? undefined : (threadId ?? state.activeThreadId ?? undefined);
-      const [{ traces }, metrics] = await Promise.all([
+      const [{ traces, summary }, metrics] = await Promise.all([
         fetchTraces(effectiveThreadId, 150),
         fetchMetrics(),
       ]);
       if (requestId === activeTracesLoadId) {
         setState("traces", traces);
+        setState("traceSummary", summary ?? null);
         setState("metrics", metrics);
       }
     } catch {
