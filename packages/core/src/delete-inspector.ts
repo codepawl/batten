@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { AutoApprovalStrictness } from "@batten/protocol";
 
 export const RECONSTRUCTIBLE_CACHE_DIR_NAMES = new Set([
@@ -185,16 +185,38 @@ function splitCommaPathsPreservingQuotes(rawToken: string): string[] {
 }
 
 function normalizeDrivePath(rawPath: string): string {
-  return normalize(resolve(rawPath.replace(/^\/([a-zA-Z]:[\\/])/, "$1")));
+  const converted = rawPath.replace(/^\/([a-zA-Z]:[\\/])/, "$1");
+  const resolved = normalize(resolve(converted));
+  return resolved.replace(/^([a-z]):\\/, (_, drive: string) => `${drive.toUpperCase()}:\\`);
+}
+
+function realpathCrossPlatform(filePath: string): string {
+  if (typeof realpathSync.native === "function") {
+    return realpathSync.native(filePath);
+  }
+  return realpathSync(filePath);
 }
 
 function canonicalizeExistingPath(filePath: string): string {
   const normalized = normalizeDrivePath(filePath);
-  if (!existsSync(normalized)) {
-    return normalized;
+  const missingSegments: string[] = [];
+  let cursor = normalized;
+
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      return normalized;
+    }
+    missingSegments.unshift(basename(cursor));
+    cursor = parent;
   }
+
   try {
-    return normalizeDrivePath(realpathSync(normalized));
+    const resolvedBase = normalizeDrivePath(realpathCrossPlatform(cursor));
+    if (missingSegments.length === 0) {
+      return resolvedBase;
+    }
+    return normalizeDrivePath(join(resolvedBase, ...missingSegments));
   } catch {
     return normalized;
   }
@@ -247,7 +269,7 @@ function isReconstructibleCachePath(resolvedTarget: string, containingRoot: stri
   if (RECONSTRUCTIBLE_CACHE_DIR_NAMES.has(baseName) || baseName.endsWith(".egg-info")) {
     return true;
   }
-  const rel = relative(containingRoot, resolvedTarget);
+  const rel = relative(compareKey(containingRoot), compareKey(resolvedTarget));
   if (!rel || isAbsolute(rel)) {
     return false;
   }
@@ -494,7 +516,9 @@ export function inspectDeleteSegment(
       };
     }
 
-    const relativeDisplay = relative(containingRoot, resolvedTarget).replaceAll("\\", "/") || rawTarget;
+    const relativeDisplay =
+      relative(canonicalizeExistingPath(containingRoot), canonicalizeExistingPath(resolvedTarget)).replaceAll("\\", "/") ||
+      rawTarget;
     if (isReconstructibleCachePath(resolvedTarget, containingRoot)) {
       if (options.strictness === "cautious") {
         return {
