@@ -5123,6 +5123,156 @@ for await (const chunk of process.stdin) {
     }
   });
 
+  test("isolated schedules honor backgroundModel override, suppress NO_REPLY as silent, and post schedule_report on alerts", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-isolated-sched-"));
+    const workDirectory = join(tempRoot, "workspace");
+    const providersDirectory = join(tempRoot, "providers");
+    mkdirSync(workDirectory, { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const seenModels: string[] = [];
+    let callNumber = 0;
+    const mockLlm = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as { model?: string };
+        seenModels.push(String(body.model ?? ""));
+        callNumber += 1;
+        const replyText = callNumber === 1 ? "NO_REPLY" : "CI failed on main";
+        const stream = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: replyText } }] })}`,
+          "",
+          `data: ${JSON.stringify({ choices: [{ finish_reason: "stop" }] })}`,
+          "",
+          "data: [DONE]",
+          "",
+          "",
+        ].join("\n");
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    writeFileSync(
+      join(providersDirectory, "mock-util.toml"),
+      [
+        'id = "mock-util"',
+        'label = "Mock Utility"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${mockLlm.port}/v1"`,
+        'defaultModel = "main-model"',
+        'models = ["main-model", "cheap-flash"]',
+        'envKeys = []',
+        'enabled = true',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      databasePath: ":memory:",
+      isolated: true,
+      port: 0,
+      providerDirectories: [providersDirectory],
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const headers = { "content-type": "application/json", Cookie: cookie };
+
+      const patchRes = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          backgroundModelProfileId: "mock-util",
+          backgroundModel: "cheap-flash",
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            title: "Isolated sched",
+            workingDirectory: workDirectory,
+            lastProfileId: "mock-util",
+            lastModel: "main-model",
+          }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+      const threadId = created.thread.id;
+      const branchId = created.thread.activeBranchId;
+
+      const silentSched = (await (
+        await fetch(`${daemon.url}/api/schedules`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            threadId,
+            branchId,
+            durationSeconds: 0.05,
+            prompt: "Silent health check",
+            executionMode: "isolated",
+          }),
+        })
+      ).json()) as { schedule: { id: string } };
+
+      const alertSched = (await (
+        await fetch(`${daemon.url}/api/schedules`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            threadId,
+            branchId,
+            durationSeconds: 0.25,
+            prompt: "Check CI",
+            executionMode: "isolated",
+          }),
+        })
+      ).json()) as { schedule: { id: string } };
+
+      const deadlineMs = Date.now() + 4000;
+      while (Date.now() < deadlineMs) {
+        const nodes = daemon.store.getBranchNodes(threadId, branchId);
+        if (
+          nodes.some(
+            (node) => node.kind === "system_note" && node.payload["subtype"] === "schedule_report",
+          )
+        ) {
+          break;
+        }
+        await Bun.sleep(40);
+      }
+
+      expect(seenModels).toEqual(["cheap-flash", "cheap-flash"]);
+      const reportNodes = daemon.store
+        .getBranchNodes(threadId, branchId)
+        .filter(
+          (node) => node.kind === "system_note" && node.payload["subtype"] === "schedule_report",
+        );
+      expect(reportNodes).toHaveLength(1);
+      expect(reportNodes[0]?.payload["text"]).toBe("CI failed on main");
+      expect(daemon.store.getSchedule(silentSched.schedule.id)?.lastOutcome).toBe("silent");
+      expect(daemon.store.getSchedule(alertSched.schedule.id)?.lastOutcome).toBe("ok");
+    } finally {
+      mockLlm.stop(true);
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
+
   test("non-git diff endpoint omits deleted scratch files that were only added", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "batten-nongit-diff-"));
     const workDirectory = join(tempRoot, "workspace");

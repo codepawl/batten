@@ -216,6 +216,9 @@ export interface NativeLlmDriverOptions {
     exactTiming?: boolean;
     isDaemon?: boolean;
     maxIterations?: number;
+    executionMode?: "in_thread" | "isolated";
+    model?: string;
+    expiresInHours?: number;
   }) => Promise<string>;
   enablePostEditDiagnostics?: boolean;
   spillDirectory?: string;
@@ -505,6 +508,19 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         exactTiming: { type: "boolean", description: "Disable default cron jitter when true." },
         isDaemon: { type: "boolean", description: "Mark recurring schedule as a standing job." },
         maxIterations: { type: "integer", description: "Optional max trigger count for cron." },
+        executionMode: {
+          type: "string",
+          enum: ["in_thread", "isolated"],
+          description: "Run in main thread context (in_thread) or detached background check (isolated).",
+        },
+        model: {
+          type: "string",
+          description: "Optional model override (useful for cheap isolated cron checks).",
+        },
+        expiresInHours: {
+          type: "number",
+          description: "Optional TTL in hours after which the schedule expires automatically.",
+        },
       },
       required: ["prompt"],
     },
@@ -2162,6 +2178,17 @@ export class NativeLlmInstance implements RuntimeInstance {
           maxIterations:
             typeof call.arguments["maxIterations"] === "number"
               ? Math.trunc(call.arguments["maxIterations"])
+              : undefined,
+          executionMode:
+            call.arguments["executionMode"] === "isolated" ? "isolated" : "in_thread",
+          model:
+            typeof call.arguments["model"] === "string" && call.arguments["model"].trim().length > 0
+              ? call.arguments["model"].trim()
+              : undefined,
+          expiresInHours:
+            typeof call.arguments["expiresInHours"] === "number" &&
+            call.arguments["expiresInHours"] > 0
+              ? call.arguments["expiresInHours"]
               : undefined,
         });
         return { status: "ok", content: message, summary: "scheduled" };

@@ -38,6 +38,7 @@ import {
   CheckCircleIcon,
   ChecklistIcon,
   ChevronDownIcon,
+  ClockIcon,
   CloseIcon,
   CommentIcon,
   CompactIcon,
@@ -75,11 +76,13 @@ interface BuiltinActionItem {
 const BUILTIN_ACTIONS: BuiltinActionItem[] = [
   { command: "/research", name: "research", description: "Read-only investigation with primary citations", source: "Action", immediate: false },
   { command: "/code", name: "code", description: "Targeted edit with sibling pattern sweep", source: "Action", immediate: false },
-  { command: "/goal", name: "goal", description: "Verified goal loop (up to 3 rounds)", source: "Action", immediate: false },
+  { command: "/goal", name: "goal", description: "Verified goal loop (--rounds, --budget, --minutes, --fork)", source: "Action", immediate: false },
+  { command: "/loop", name: "loop", description: "Recurring background check (auto-expires in 72h)", source: "Action", immediate: false },
+  { command: "/schedule", name: "schedule", description: "Create or manage background schedules", source: "Action", immediate: true },
   { command: "/undo", name: "undo", description: "Undo last turn and restore files + prompt", source: "Action", immediate: true },
   { command: "/redo", name: "redo", description: "Redo last undone turn and files", source: "Action", immediate: true },
   { command: "/compact", name: "compact", description: "Compact older context into a checkpoint", source: "Action", immediate: true },
-  { command: "/tasks", name: "tasks", description: "Open thread task checklist", source: "Action", immediate: true },
+  { command: "/tasks", name: "tasks", description: "Open tasks and background activity", source: "Action", immediate: true },
   { command: "/checks", name: "checks", description: "Run workspace verification checks", source: "Action", immediate: true },
   { command: "/review", name: "review", description: "Run cross-vendor code review on diff", source: "Action", immediate: true },
   { command: "/fork", name: "fork", description: "Branch conversation from latest turn", source: "Action", immediate: true },
@@ -114,6 +117,9 @@ function renderSlashItemIcon(item: SlashMenuItem): JSX.Element {
     case "activity":
     case "chart":
       return <ActivityIcon class={iconClass} />;
+    case "loop":
+    case "schedule":
+      return <ClockIcon class={iconClass} />;
     case "undo":
       return <UndoIcon class={iconClass} />;
     case "redo":

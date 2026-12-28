@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { BackgroundTaskRecord, GoalLedgerState, ScheduleRecord } from "../lib/types";
 import { battenStore } from "../state/store";
-import { CloseIcon, PauseIcon, PlayIcon, StopCircleIcon } from "./Icons";
+import { CloseIcon, PauseIcon, PlayIcon, PlusIcon, StopCircleIcon } from "./Icons";
 
 function formatRemainingTime(targetIso: string | null, nowMs: number): string {
   if (!targetIso) {
@@ -25,11 +25,47 @@ function formatRemainingTime(targetIso: string | null, nowMs: number): string {
   return remainderMinutes > 0 ? `${hours}h ${remainderMinutes}m` : `${hours}h`;
 }
 
+function formatExpiryLabel(expiresAt: string | null | undefined, nowMs: number): string {
+  if (!expiresAt) {
+    return "";
+  }
+  const targetMs = Date.parse(expiresAt);
+  if (!Number.isFinite(targetMs)) {
+    return "";
+  }
+  if (targetMs <= nowMs) {
+    return "expired";
+  }
+  return `exp ${formatRemainingTime(expiresAt, nowMs)}`;
+}
+
+type CadencePreset = "5m" | "15m" | "1h" | "daily" | "once5m" | "custom";
+
 export function LiveActivityBar(props: { threadId?: string | null }) {
   const [expanded, setExpanded] = createSignal(false);
   const [nowMs, setNowMs] = createSignal(Date.now());
   const [selectedLogTaskId, setSelectedLogTaskId] = createSignal<string | null>(null);
   const [loadedLogLines, setLoadedLogLines] = createSignal<string[]>([]);
+  const [followLogs, setFollowLogs] = createSignal(true);
+  const [stdinDraft, setStdinDraft] = createSignal("");
+  const [showCreateForm, setShowCreateForm] = createSignal(false);
+  const [newPrompt, setNewPrompt] = createSignal("");
+  const [cadencePreset, setCadencePreset] = createSignal<CadencePreset>("15m");
+  const [customCron, setCustomCron] = createSignal("*/10 * * * *");
+  const [executionMode, setExecutionMode] = createSignal<"isolated" | "in_thread">("isolated");
+  const [autoExpire72h, setAutoExpire72h] = createSignal(true);
+  const [creatingSchedule, setCreatingSchedule] = createSignal(false);
+  let lastSeenOpenToken = battenStore.state.activityBarOpenToken;
+
+  // Allow `/schedule` slash command to open the popover straight to the creator form.
+  createEffect(() => {
+    const token = battenStore.state.activityBarOpenToken;
+    if (token > lastSeenOpenToken) {
+      lastSeenOpenToken = token;
+      setExpanded(true);
+      setShowCreateForm(true);
+    }
+  });
 
   const threadSchedules = createMemo<ScheduleRecord[]>(() => {
     const all = battenStore.state.schedules;
@@ -44,7 +80,10 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
   );
 
   const activeOrPausedCrons = createMemo(() =>
-    threadSchedules().filter((entry) => entry.kind === "cron"),
+    threadSchedules().filter(
+      (entry) =>
+        entry.kind === "cron" && (entry.status === "active" || entry.status === "paused"),
+    ),
   );
 
   const threadTasks = createMemo<BackgroundTaskRecord[]>(() => {
@@ -97,6 +136,26 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
     onCleanup(() => clearInterval(intervalId));
   });
 
+  // Live follow tail logs for the open running task drawer.
+  createEffect(() => {
+    const taskId = selectedLogTaskId();
+    if (!taskId || !followLogs() || !expanded()) {
+      return;
+    }
+    const targetTask = threadTasks().find((entry) => entry.id === taskId);
+    if (!targetTask || targetTask.status !== "running") {
+      return;
+    }
+    const timerId = setInterval(() => {
+      void battenStore.loadBackgroundTaskLogs(taskId, 40).then((lines) => {
+        if (selectedLogTaskId() === taskId) {
+          setLoadedLogLines(lines);
+        }
+      });
+    }, 1500);
+    onCleanup(() => clearInterval(timerId));
+  });
+
   const summaryText = createMemo(() => {
     const parts: string[] = [];
     const timers = activeTimers();
@@ -137,6 +196,9 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
       }
     }
 
+    if (parts.length === 0) {
+      return "Background activity";
+    }
     return parts.join(", ");
   });
 
@@ -144,77 +206,275 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
     if (selectedLogTaskId() === taskId) {
       setSelectedLogTaskId(null);
       setLoadedLogLines([]);
+      setStdinDraft("");
       return;
     }
     setSelectedLogTaskId(taskId);
-    const lines = await battenStore.loadBackgroundTaskLogs(taskId, 20);
+    setStdinDraft("");
+    const lines = await battenStore.loadBackgroundTaskLogs(taskId, 40);
     setLoadedLogLines(lines);
   };
 
+  const handleSendStdin = async (taskId: string, event: Event) => {
+    event.preventDefault();
+    const value = stdinDraft();
+    if (!value) {
+      return;
+    }
+    const ok = await battenStore.sendBackgroundTaskInput(taskId, `${value}\n`);
+    if (ok) {
+      setStdinDraft("");
+      const lines = await battenStore.loadBackgroundTaskLogs(taskId, 40);
+      setLoadedLogLines(lines);
+    }
+  };
+
+  const handleCreateSchedule = async (event: Event) => {
+    event.preventDefault();
+    const threadId = props.threadId ?? battenStore.state.activeThreadId;
+    const prompt = newPrompt().trim();
+    if (!threadId || !prompt || creatingSchedule()) {
+      return;
+    }
+    const preset = cadencePreset();
+    let durationSeconds: number | undefined;
+    let cronExpression: string | undefined;
+    if (preset === "once5m") {
+      durationSeconds = 300;
+    } else if (preset === "5m") {
+      cronExpression = "*/5 * * * *";
+    } else if (preset === "15m") {
+      cronExpression = "*/15 * * * *";
+    } else if (preset === "1h") {
+      cronExpression = "0 * * * *";
+    } else if (preset === "daily") {
+      cronExpression = "0 9 * * *";
+    } else {
+      cronExpression = customCron().trim();
+    }
+    setCreatingSchedule(true);
+    const created = await battenStore.createThreadSchedule({
+      threadId,
+      branchId: battenStore.state.activeBranchId ?? "main",
+      durationSeconds,
+      cronExpression,
+      prompt,
+      executionMode: executionMode(),
+      expiresInHours: preset === "once5m" ? null : autoExpire72h() ? 72 : null,
+    });
+    setCreatingSchedule(false);
+    if (created) {
+      setNewPrompt("");
+      setShowCreateForm(false);
+    }
+  };
+
+  const outcomeTone = (outcome: string | null | undefined): string => {
+    if (outcome === "ok") {
+      return "text-ok";
+    }
+    if (outcome === "error") {
+      return "text-bad";
+    }
+    return "text-muted";
+  };
+
   return (
-    <Show when={hasAnyActivity()}>
+    <Show when={hasAnyActivity() || expanded()}>
       <div class="relative w-full mb-1.5 flex flex-col">
         <Show when={expanded()}>
           <div
             role="dialog"
             aria-label="Background activity"
-            class="mb-1.5 rounded-card border border-line bg-surface shadow-popover p-3 flex flex-col gap-3 text-[12px] batten-fade-in max-h-[300px] overflow-y-auto batten-scroll-contain"
+            class="mb-1.5 rounded-card border border-line bg-surface shadow-popover p-3 flex flex-col gap-3 text-[12px] batten-fade-in max-h-[380px] overflow-y-auto batten-scroll-contain"
           >
             <div class="flex items-center justify-between gap-2">
               <span class="font-medium text-fg">Background activity</span>
-              <button
-                type="button"
-                aria-label="Close background activity"
-                onClick={() => setExpanded(false)}
-                class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-              >
-                <CloseIcon class="w-3.5 h-3.5" />
-              </button>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm((previous) => !previous)}
+                  class="h-6 px-2 rounded-control text-[11px] font-medium text-fg bg-surface-2 hover:bg-surface-hover inline-flex items-center gap-1 transition-colors"
+                >
+                  <PlusIcon class="w-3 h-3" />
+                  <span>New schedule</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Close background activity"
+                  onClick={() => setExpanded(false)}
+                  class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
+                >
+                  <CloseIcon class="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
+
+            <Show when={showCreateForm()}>
+              <form
+                onSubmit={(event) => void handleCreateSchedule(event)}
+                class="rounded-control bg-surface-2/60 p-2.5 flex flex-col gap-2"
+              >
+                <input
+                  type="text"
+                  value={newPrompt()}
+                  onInput={(event) => setNewPrompt(event.currentTarget.value)}
+                  placeholder="What should be checked or done?"
+                  aria-label="Schedule prompt"
+                  class="w-full h-7 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg"
+                />
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <For
+                    each={[
+                      { id: "5m", label: "Every 5m" },
+                      { id: "15m", label: "Every 15m" },
+                      { id: "1h", label: "Every 1h" },
+                      { id: "daily", label: "Daily 09:00" },
+                      { id: "once5m", label: "In 5m" },
+                      { id: "custom", label: "Custom" },
+                    ] as const}
+                  >
+                    {(preset) => (
+                      <button
+                        type="button"
+                        aria-pressed={cadencePreset() === preset.id}
+                        onClick={() => setCadencePreset(preset.id)}
+                        class={`h-6 px-2 rounded-control text-[11px] transition-colors ${
+                          cadencePreset() === preset.id
+                            ? "bg-action text-action-fg font-medium"
+                            : "bg-surface text-muted hover:text-fg"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <Show when={cadencePreset() === "custom"}>
+                  <input
+                    type="text"
+                    value={customCron()}
+                    onInput={(event) => setCustomCron(event.currentTarget.value)}
+                    placeholder="*/10 * * * *"
+                    aria-label="Custom cron expression"
+                    class="w-full h-7 rounded-control border border-line bg-surface px-2.5 text-[11.5px] font-mono text-fg focus:outline-none focus:border-fg"
+                  />
+                </Show>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={executionMode() === "isolated"}
+                      onClick={() => setExecutionMode("isolated")}
+                      class={`h-6 px-2 rounded-control text-[11px] transition-colors ${
+                        executionMode() === "isolated"
+                          ? "bg-action text-action-fg font-medium"
+                          : "bg-surface text-muted hover:text-fg"
+                      }`}
+                    >
+                      Isolated
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={executionMode() === "in_thread"}
+                      onClick={() => setExecutionMode("in_thread")}
+                      class={`h-6 px-2 rounded-control text-[11px] transition-colors ${
+                        executionMode() === "in_thread"
+                          ? "bg-action text-action-fg font-medium"
+                          : "bg-surface text-muted hover:text-fg"
+                      }`}
+                    >
+                      In thread
+                    </button>
+                    <Show when={cadencePreset() !== "once5m"}>
+                      <button
+                        type="button"
+                        aria-pressed={autoExpire72h()}
+                        onClick={() => setAutoExpire72h((previous) => !previous)}
+                        class={`h-6 px-2 rounded-control text-[11px] transition-colors ${
+                          autoExpire72h()
+                            ? "bg-surface-hover text-fg font-medium"
+                            : "bg-surface text-muted hover:text-fg"
+                        }`}
+                      >
+                        {autoExpire72h() ? "Expires 72h" : "No expiry"}
+                      </button>
+                    </Show>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={creatingSchedule() || !newPrompt().trim()}
+                    class="h-7 px-3 rounded-pill bg-action text-action-fg text-[11px] font-medium disabled:opacity-45 transition-opacity"
+                  >
+                    Create
+                  </button>
+                </div>
+              </form>
+            </Show>
 
             <Show when={threadSchedules().length > 0}>
               <div class="flex flex-col gap-1.5">
                 <span class="text-[11px] font-medium text-muted">Timers and schedules</span>
                 <For each={threadSchedules()}>
-                  {(entry) => (
-                    <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
-                      <div class="flex flex-col min-w-0 flex-1">
-                        <span class="text-fg truncate">{entry.prompt}</span>
-                        <span class="text-[11px] font-mono tabular-nums text-muted">
-                          {entry.kind === "timer"
-                            ? `timer in ${formatRemainingTime(entry.nextFireAt, nowMs())}`
-                            : `${entry.cronExpression ?? "cron"} (${entry.status})`}
-                        </span>
-                      </div>
-                      <div class="flex items-center gap-1 shrink-0">
-                        <Show when={entry.kind === "cron"}>
-                          <button
-                            type="button"
-                            aria-label={entry.status === "paused" ? "Resume schedule" : "Pause schedule"}
-                            onClick={() =>
-                              void battenStore.togglePauseSchedule(entry.id, entry.status === "paused")
-                            }
-                            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface flex items-center justify-center transition-colors"
-                          >
-                            <Show
-                              when={entry.status === "paused"}
-                              fallback={<PauseIcon class="w-3.5 h-3.5" />}
-                            >
-                              <PlayIcon class="w-3.5 h-3.5" />
+                  {(entry) => {
+                    const isFinished = () =>
+                      entry.status === "expired" || entry.status === "fired" || entry.status === "cancelled";
+                    const expiryText = () => formatExpiryLabel(entry.expiresAt, nowMs());
+                    return (
+                      <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
+                        <div class="flex flex-col min-w-0 flex-1">
+                          <span class="text-fg truncate">{entry.prompt}</span>
+                          <span class="text-[11px] font-mono tabular-nums text-muted flex flex-wrap items-center gap-x-1.5">
+                            <span>
+                              {entry.kind === "timer" && entry.status === "active"
+                                ? `timer in ${formatRemainingTime(entry.nextFireAt, nowMs())}`
+                                : `${entry.cronExpression ?? entry.kind} (${entry.status})`}
+                            </span>
+                            <Show when={entry.executionMode}>
+                              <span>{entry.executionMode === "isolated" ? "isolated" : "in thread"}</span>
                             </Show>
-                          </button>
+                            <Show when={expiryText() && entry.status === "active"}>
+                              <span>{expiryText()}</span>
+                            </Show>
+                            <Show when={entry.lastOutcome}>
+                              <span class={outcomeTone(entry.lastOutcome)}>
+                                last: {entry.lastOutcome}
+                              </span>
+                            </Show>
+                          </span>
+                        </div>
+                        <Show when={!isFinished()}>
+                          <div class="flex items-center gap-1 shrink-0">
+                            <Show when={entry.kind === "cron"}>
+                              <button
+                                type="button"
+                                aria-label={entry.status === "paused" ? "Resume schedule" : "Pause schedule"}
+                                onClick={() =>
+                                  void battenStore.togglePauseSchedule(entry.id, entry.status === "paused")
+                                }
+                                class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface flex items-center justify-center transition-colors"
+                              >
+                                <Show
+                                  when={entry.status === "paused"}
+                                  fallback={<PauseIcon class="w-3.5 h-3.5" />}
+                                >
+                                  <PlayIcon class="w-3.5 h-3.5" />
+                                </Show>
+                              </button>
+                            </Show>
+                            <button
+                              type="button"
+                              aria-label="Cancel schedule"
+                              onClick={() => void battenStore.cancelSchedule(entry.id)}
+                              class="w-6 h-6 rounded-control text-muted hover:text-bad hover:bg-surface flex items-center justify-center transition-colors"
+                            >
+                              <CloseIcon class="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </Show>
-                        <button
-                          type="button"
-                          aria-label="Cancel schedule"
-                          onClick={() => void battenStore.cancelSchedule(entry.id)}
-                          class="w-6 h-6 rounded-control text-muted hover:text-bad hover:bg-surface flex items-center justify-center transition-colors"
-                        >
-                          <CloseIcon class="w-3.5 h-3.5" />
-                        </button>
                       </div>
-                    </div>
-                  )}
+                    );
+                  }}
                 </For>
               </div>
             </Show>
@@ -241,6 +501,8 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
                           </button>
                           <span class="text-[11px] font-mono tabular-nums text-muted">
                             {task.status}
+                            {task.kind === "subagent" ? " (subagent)" : ""}
+                            {task.watchPattern ? ` | watch ${task.watchPattern}` : ""}
                           </span>
                         </div>
                         <button
@@ -253,11 +515,50 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
                         </button>
                       </div>
                       <Show when={selectedLogTaskId() === task.id}>
-                        <pre class="rounded-control bg-code-bg px-2 py-1.5 font-mono text-[10.5px] text-muted overflow-x-auto max-h-28 whitespace-pre-wrap break-words">
-                          {loadedLogLines().length > 0
-                            ? loadedLogLines().join("\n")
-                            : "No output yet."}
-                        </pre>
+                        <div class="flex flex-col gap-1.5">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="text-[10.5px] font-mono text-muted">Live output</span>
+                            <button
+                              type="button"
+                              aria-pressed={followLogs()}
+                              onClick={() => setFollowLogs((previous) => !previous)}
+                              class={`h-6 px-2 rounded-control text-[10.5px] transition-colors ${
+                                followLogs()
+                                  ? "bg-surface text-fg font-medium"
+                                  : "text-muted hover:text-fg"
+                              }`}
+                            >
+                              {followLogs() ? "Following" : "Follow"}
+                            </button>
+                          </div>
+                          <pre class="rounded-control bg-code-bg px-2 py-1.5 font-mono text-[10.5px] text-muted overflow-x-auto max-h-28 whitespace-pre-wrap break-words">
+                            {loadedLogLines().length > 0
+                              ? loadedLogLines().join("\n")
+                              : "No output yet."}
+                          </pre>
+                          <Show when={task.status === "running" && task.kind === "shell_bg"}>
+                            <form
+                              onSubmit={(event) => void handleSendStdin(task.id, event)}
+                              class="flex items-center gap-1.5"
+                            >
+                              <input
+                                type="text"
+                                value={stdinDraft()}
+                                onInput={(event) => setStdinDraft(event.currentTarget.value)}
+                                placeholder="Send stdin..."
+                                aria-label="Send stdin to background task"
+                                class="flex-1 min-w-0 h-7 rounded-control border border-line bg-surface px-2 text-[11px] font-mono text-fg focus:outline-none focus:border-fg"
+                              />
+                              <button
+                                type="submit"
+                                disabled={!stdinDraft()}
+                                class="h-7 px-2.5 rounded-control bg-surface hover:bg-surface-hover text-[11px] text-fg font-medium disabled:opacity-45 transition-colors"
+                              >
+                                Send
+                              </button>
+                            </form>
+                          </Show>
+                        </div>
                       </Show>
                     </div>
                   )}

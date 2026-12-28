@@ -48,6 +48,7 @@ import {
   reconcileBothPanelWidths,
   RIGHT_PANEL,
 } from "../lib/panel-resize";
+import { parseGoalSlashCommand, parseLoopSlashCommand } from "../lib/slash-parsers";
 import {
   formatAnnotationsForPrompt,
   type AnnotatorTarget,
@@ -84,7 +85,9 @@ import {
   createThreadTask,
   deleteThreadTask,
   cancelScheduleApi,
+  createScheduleApi,
   fetchActivity,
+  sendBackgroundTaskInputApi,
   fetchBackgroundTaskLogs,
   fetchBackgroundTasks,
   pauseScheduleApi,
@@ -288,6 +291,7 @@ export interface BattenState {
   schedules: ScheduleRecord[];
   activeGoalsByThread: Record<string, GoalLedgerState>;
   maxConcurrentBackgroundTasks: number;
+  activityBarOpenToken: number;
   activeFileView: WorkspaceFileView | null;
   fileViewLoading: boolean;
   activeArtifactView: ArtifactView | null;
@@ -394,6 +398,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   remoteAccessEnabled: false,
   backgroundCronWhenClosed: false,
   maxConcurrentBackgroundTasks: 4,
+  backgroundModelProfileId: null,
+  backgroundModel: null,
 };
 
 let themeSwitchFrameOne: number | null = null;
@@ -624,6 +630,7 @@ function createBattenStore() {
     schedules: [],
     activeGoalsByThread: {},
     maxConcurrentBackgroundTasks: 4,
+    activityBarOpenToken: 0,
     activeFileView: null,
     fileViewLoading: false,
     activeArtifactView: null,
@@ -1539,6 +1546,51 @@ function createBattenStore() {
       return result.lines;
     } catch {
       return [];
+    }
+  };
+
+  const openSchedulePanel = (): void => {
+    void refreshActivity();
+    setState("activityBarOpenToken", (previous) => previous + 1);
+  };
+
+  const createThreadSchedule = async (input: {
+    threadId: string;
+    branchId?: string;
+    durationSeconds?: number;
+    cronExpression?: string;
+    prompt: string;
+    executionMode?: "in_thread" | "isolated";
+    profileId?: string | null;
+    model?: string | null;
+    expiresInHours?: number | null;
+  }): Promise<boolean> => {
+    try {
+      await createScheduleApi(input);
+      await refreshActivity();
+      showToast(
+        input.executionMode === "isolated"
+          ? "Isolated schedule created"
+          : "Schedule created",
+      );
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to create schedule");
+      return false;
+    }
+  };
+
+  const sendBackgroundTaskInput = async (taskId: string, input: string): Promise<boolean> => {
+    try {
+      const result = await sendBackgroundTaskInputApi(taskId, input);
+      if (!result.ok) {
+        showToast(result.error ?? "Failed to send input");
+        return false;
+      }
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to send input");
+      return false;
     }
   };
 
@@ -3399,6 +3451,22 @@ function createBattenStore() {
       return;
     }
 
+    if (eventType === "schedule_fired" && eventThreadId) {
+      void refreshActivity();
+      if (typeof document !== "undefined" && document.hidden) {
+        const label = String(event["label"] ?? "Scheduled check").slice(0, 90);
+        const preview = String(event["preview"] ?? "").slice(0, 140);
+        void dispatchSystemNotification({
+          id: `sched-${String(event["scheduleId"] ?? Date.now())}-${Date.now()}`,
+          title: label,
+          body: preview || "Scheduled check completed.",
+          kind: "turn_completed",
+          threadId: eventThreadId,
+        });
+      }
+      return;
+    }
+
     if (eventType === "turn_receipt" && eventThreadId === state.activeThreadId && event["nodeId"] && event["receipt"]) {
       const targetNodeId = String(event["nodeId"]);
       const receipt = event["receipt"] as TurnReceiptView;
@@ -4123,13 +4191,20 @@ function createBattenStore() {
   const startGoal = async (
     threadId: string,
     goalText: string,
-    options?: { maxRounds?: number; replayFork?: boolean },
+    options?: {
+      maxRounds?: number;
+      maxBudgetUsd?: number;
+      maxDurationMinutes?: number;
+      replayFork?: boolean;
+    },
   ): Promise<void> => {
     setState("goalRunning", true);
     try {
       await runThreadGoal(threadId, {
         goal: goalText,
         maxRounds: options?.maxRounds ?? 3,
+        maxBudgetUsd: options?.maxBudgetUsd,
+        maxDurationMinutes: options?.maxDurationMinutes,
         replayFork: options?.replayFork,
         profileId: state.selectedProfileId || undefined,
         model: state.selectedModel || undefined,
@@ -4288,18 +4363,48 @@ function createBattenStore() {
       }
       return;
     }
-    if (rawDraftText.startsWith("/goal ") || rawDraftText === "/goal") {
-      const goalBody = rawDraftText.slice("/goal".length).trim();
-      if (!goalBody) {
-        showToast("Usage: /goal [--fork] <objective>");
+    if (rawDraftText === "/schedule") {
+      setState("composerDraft", "");
+      openSchedulePanel();
+      return;
+    }
+    if (rawDraftText.startsWith("/loop ") || rawDraftText === "/loop") {
+      const parsedLoop = parseLoopSlashCommand(rawDraftText);
+      if (!parsedLoop.ok) {
+        showToast(parsedLoop.error);
         return;
       }
-      const useFork = goalBody.startsWith("--fork ");
-      const cleanedGoal = useFork ? goalBody.slice("--fork ".length).trim() : goalBody;
+      if (!state.activeThreadId) {
+        showToast("Open or create a thread first to run /loop");
+        return;
+      }
+      setState("composerDraft", "");
+      await createThreadSchedule({
+        threadId: state.activeThreadId,
+        branchId: state.activeBranchId ?? "main",
+        cronExpression: parsedLoop.cronExpression,
+        prompt: parsedLoop.prompt,
+        executionMode: parsedLoop.executionMode,
+        expiresInHours: parsedLoop.expiresInHours,
+      });
+      openSchedulePanel();
+      return;
+    }
+    if (rawDraftText.startsWith("/goal ") || rawDraftText === "/goal") {
+      const parsedGoal = parseGoalSlashCommand(rawDraftText);
+      if (!parsedGoal.ok) {
+        showToast(parsedGoal.error);
+        return;
+      }
       setState("composerDraft", "");
       if (state.activeThreadId) {
         openInspectorTab("tasks");
-        await startGoal(state.activeThreadId, cleanedGoal, { replayFork: useFork });
+        await startGoal(state.activeThreadId, parsedGoal.goal, {
+          replayFork: parsedGoal.replayFork,
+          maxRounds: parsedGoal.maxRounds,
+          maxBudgetUsd: parsedGoal.maxBudgetUsd,
+          maxDurationMinutes: parsedGoal.maxDurationMinutes,
+        });
       } else {
         showToast("Open or create a thread first to run /goal");
       }
@@ -5964,6 +6069,9 @@ function createBattenStore() {
     refreshActivity,
     cancelSchedule,
     togglePauseSchedule,
+    openSchedulePanel,
+    createThreadSchedule,
+    sendBackgroundTaskInput,
     loadBackgroundTaskLogs,
     stopBackgroundTask,
     appendComposerDraft,

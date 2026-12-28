@@ -1628,6 +1628,53 @@ export function SettingsView() {
     return "No ready API or local model found. Fast rules still run, and unfamiliar commands ask you.";
   });
 
+  const backgroundModelOptions = createMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: "", label: "Follow thread model (default)" },
+    ];
+    const seen = new Set<string>([""]);
+    const statuses = battenStore.state.providers?.statuses ?? [];
+    for (const status of statuses) {
+      if (!status.ready || status.profile.driver !== "native-llm") {
+        continue;
+      }
+      const profile = status.profile;
+      const providerLabel = formatProviderDisplayName(profile);
+      const candidates = Array.from(
+        new Set([
+          ...(profile.defaultModel ? [profile.defaultModel] : []),
+          ...profile.models,
+        ]),
+      ).filter((model) => model.trim().length > 0);
+      for (const model of candidates) {
+        const value = `${profile.id}::${model}`;
+        if (seen.has(value)) {
+          continue;
+        }
+        seen.add(value);
+        options.push({
+          value,
+          label: `${formatModelDisplayName(model)} (${providerLabel})`,
+        });
+      }
+    }
+    const savedProfile = (battenStore.state.settings.backgroundModelProfileId ?? "").trim();
+    const savedModel = (battenStore.state.settings.backgroundModel ?? "").trim();
+    if (savedProfile && savedModel) {
+      const savedValue = `${savedProfile}::${savedModel}`;
+      if (!seen.has(savedValue)) {
+        options.push({ value: savedValue, label: `Saved: ${savedModel} (${savedProfile})` });
+      }
+    }
+    return options;
+  });
+
+  const selectedBackgroundModelValue = createMemo(() => {
+    const profileId = (battenStore.state.settings.backgroundModelProfileId ?? "").trim();
+    const model = (battenStore.state.settings.backgroundModel ?? "").trim();
+    return profileId && model ? `${profileId}::${model}` : "";
+  });
+
   const compactionModelOptions = createMemo(() => {
     const options: Array<{ value: string; label: string }> = [
       { value: "", label: "Active session model (Auto)" },
@@ -3772,6 +3819,36 @@ export function SettingsView() {
                   }
                 }}
                 class="w-20 h-8 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono tabular-nums text-fg text-right focus:outline-none focus:border-accent"
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Background / utility model"
+              description="Optional cheaper model used for isolated background schedules. Defaults to the thread's active model."
+            >
+              <SelectControl
+                ariaLabel="Background / utility model"
+                value={selectedBackgroundModelValue()}
+                options={backgroundModelOptions()}
+                onChange={(nextValue) => {
+                  const trimmed = nextValue.trim();
+                  if (!trimmed) {
+                    void battenStore.updateSettings({
+                      backgroundModelProfileId: null,
+                      backgroundModel: null,
+                    });
+                    return;
+                  }
+                  const separatorIndex = trimmed.indexOf("::");
+                  if (separatorIndex <= 0) {
+                    return;
+                  }
+                  const profileId = trimmed.slice(0, separatorIndex);
+                  const model = trimmed.slice(separatorIndex + 2);
+                  void battenStore.updateSettings({
+                    backgroundModelProfileId: profileId || null,
+                    backgroundModel: model || null,
+                  });
+                }}
               />
             </SettingsRow>
             <SettingsRow

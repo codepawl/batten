@@ -107,6 +107,7 @@ import {
   type McpTargetSpec,
   type ProviderQuotaSnapshot,
   type ProviderStatus,
+  type ScheduleRecord,
   type TraceKind,
   type VerifiedGoalRoundRecord,
 } from "@batten/core";
@@ -241,6 +242,8 @@ const PatchSettingsBodySchema = z.object({
   remoteAccessEnabled: z.boolean().optional(),
   backgroundCronWhenClosed: z.boolean().optional(),
   maxConcurrentBackgroundTasks: z.number().int().min(1).max(32).optional(),
+  backgroundModelProfileId: z.string().nullable().optional(),
+  backgroundModel: z.string().nullable().optional(),
 });
 
 const RemoteAccessBodySchema = z.object({
@@ -2591,6 +2594,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     threadId: string,
     branchId: string,
     combinedPrompt: string,
+    sourceLabels: string[] = [],
   ): Promise<void> => {
     const scopeKey = `${threadId}:${branchId}`;
     if (activeTurns.has(scopeKey)) {
@@ -2858,8 +2862,26 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           });
         }
       }
+      for (const sourceId of sourceLabels) {
+        if (scheduler.getSchedule(sourceId)) {
+          scheduler.recordRunOutcome(
+            sourceId,
+            finalErrorMessage || (finalStatus as string) === "failed"
+              ? "error"
+              : isSilentNoOp
+                ? "silent"
+                : "ok",
+            finalErrorMessage ?? null,
+          );
+        }
+      }
     } catch (wakeupError) {
       const message = wakeupError instanceof Error ? wakeupError.message : String(wakeupError);
+      for (const sourceId of sourceLabels) {
+        if (scheduler.getSchedule(sourceId)) {
+          scheduler.recordRunOutcome(sourceId, "error", message);
+        }
+      }
       traceBus.emit({
         kind: "driver_turn",
         threadId,
@@ -2912,7 +2934,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     const combinedPrompt = queued
       .map((item) => `[Background notification: ${item.sourceLabel}]\n${item.message}`)
       .join("\n\n");
-    void runHiddenWakeupTurn(threadId, branchId, combinedPrompt);
+    const sourceLabels = queued.map((item) => item.sourceLabel);
+    void runHiddenWakeupTurn(threadId, branchId, combinedPrompt, sourceLabels);
   };
 
   const enqueueThreadWakeup = (
@@ -2976,6 +2999,145 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     },
   });
 
+  const runIsolatedScheduledTurn = async (record: ScheduleRecord): Promise<void> => {
+    const thread = store.getThread(record.threadId);
+    if (!thread) {
+      scheduler.recordRunOutcome(record.id, "error", "Thread not found.");
+      return;
+    }
+    const { profiles } = loadProviderSnapshot();
+    const chosenProfile =
+      (record.profileId
+        ? profiles.find((entry) => entry.id === record.profileId && entry.enabled)
+        : undefined) ??
+      (currentSettings.backgroundModelProfileId
+        ? profiles.find(
+            (entry) => entry.id === currentSettings.backgroundModelProfileId && entry.enabled,
+          )
+        : undefined) ??
+      (thread.lastProfileId
+        ? profiles.find((entry) => entry.id === thread.lastProfileId && entry.enabled)
+        : undefined) ??
+      (currentSettings.defaultProfileId
+        ? profiles.find((entry) => entry.id === currentSettings.defaultProfileId && entry.enabled)
+        : undefined) ??
+      profiles.find((entry) => entry.enabled);
+    if (!chosenProfile) {
+      scheduler.recordRunOutcome(record.id, "error", "No enabled provider available.");
+      return;
+    }
+    const chosenModel =
+      record.model ??
+      (currentSettings.backgroundModelProfileId === chosenProfile.id &&
+      currentSettings.backgroundModel
+        ? currentSettings.backgroundModel
+        : undefined) ??
+      (thread.lastProfileId === chosenProfile.id && thread.lastModel
+        ? thread.lastModel
+        : undefined) ??
+      chosenProfile.defaultModel;
+    const startedAt = performance.now();
+    const instance = await driverRegistry.createInstance(chosenProfile, {
+      workingDirectory: thread.workingDirectory,
+    });
+    let assistantText = "";
+    let finalStatus: "completed" | "cancelled" | "failed" = "completed";
+    let finalErrorMessage: string | undefined;
+    try {
+      const prompt = `[Isolated scheduled check. Reply with exactly NO_REPLY if nothing requires user attention, otherwise return a brief update.]\n\n${record.prompt}`;
+      await instance.startTurn(
+        {
+          threadId: `sched-${record.id}-${Date.now()}`,
+          branchId: "isolated",
+          prompt,
+          workingDirectory: thread.workingDirectory,
+          model: chosenModel,
+          reasoningEffort: currentSettings.defaultEffort,
+          mode: currentSettings.defaultMode,
+        },
+        (event) => {
+          if (event.type === "text_delta") {
+            assistantText += event.delta;
+          } else if (event.type === "turn_completed") {
+            finalStatus = event.status;
+            finalErrorMessage = event.errorMessage;
+          }
+        },
+      );
+      const trimmedReply = assistantText.trim();
+      const isSilentNoOp =
+        (trimmedReply === "NO_REPLY" || trimmedReply === "HEARTBEAT_OK") && !finalErrorMessage;
+      traceBus.emit({
+        kind: "driver_turn",
+        threadId: record.threadId,
+        branchId: record.branchId,
+        durationMs: Number((performance.now() - startedAt).toFixed(3)),
+        outcome: isSilentNoOp ? "completed" : finalStatus,
+        detail: isSilentNoOp ? "isolated_schedule:silent" : "isolated_schedule",
+        error: finalErrorMessage,
+      });
+      if (isSilentNoOp) {
+        scheduler.recordRunOutcome(record.id, "silent", null);
+        return;
+      }
+      if ((finalStatus as string) === "failed" || finalErrorMessage) {
+        scheduler.recordRunOutcome(
+          record.id,
+          "error",
+          finalErrorMessage ?? "Scheduled check failed.",
+        );
+        return;
+      }
+      scheduler.recordRunOutcome(record.id, "ok", null);
+      if (trimmedReply.length > 0) {
+        const reportNode = store.appendNode({
+          threadId: record.threadId,
+          branchId: record.branchId,
+          kind: "system_note",
+          profileId: chosenProfile.id,
+          model: chosenModel ?? null,
+          searchText: `${record.prompt} ${trimmedReply}`,
+          payload: {
+            subtype: "schedule_report",
+            scheduleId: record.id,
+            label: record.prompt.slice(0, 80),
+            text: trimmedReply,
+            model: chosenModel ?? null,
+          },
+        });
+        broadcast({
+          type: "node_appended",
+          threadId: record.threadId,
+          branchId: record.branchId,
+          node: reportNode,
+        });
+        broadcast({
+          type: "schedule_fired",
+          threadId: record.threadId,
+          branchId: record.branchId,
+          scheduleId: record.id,
+          label: record.prompt.slice(0, 80),
+          preview: trimmedReply.slice(0, 180),
+        });
+      }
+    } catch (scheduleError) {
+      const message =
+        scheduleError instanceof Error ? scheduleError.message : String(scheduleError);
+      traceBus.emit({
+        kind: "driver_turn",
+        threadId: record.threadId,
+        branchId: record.branchId,
+        durationMs: Number((performance.now() - startedAt).toFixed(3)),
+        outcome: "error",
+        detail: "isolated_schedule",
+        error: message,
+      });
+      scheduler.recordRunOutcome(record.id, "error", message);
+    } finally {
+      await instance.dispose().catch(() => {});
+    }
+  };
+
   const scheduler = new SchedulerEngine({
     store,
     onChanged: () => {
@@ -2985,7 +3147,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       });
     },
     onFire: (record) => {
-      enqueueThreadWakeup(record.threadId, record.branchId, record.prompt, record.id);
+      if (record.executionMode === "isolated") {
+        void runIsolatedScheduledTurn(record);
+      } else {
+        enqueueThreadWakeup(record.threadId, record.branchId, record.prompt, record.id);
+      }
     },
   });
   scheduler.setAppOpenState(false, currentSettings.backgroundCronWhenClosed);
@@ -3095,8 +3261,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           exactTiming: schedInput.exactTiming,
           isDaemon: schedInput.isDaemon,
           maxIterations: schedInput.maxIterations,
+          executionMode: schedInput.executionMode,
+          model: schedInput.model,
+          expiresInHours: schedInput.expiresInHours,
         });
-        return `Scheduled ${record.kind} ${record.id} (next fire: ${record.nextFireAt ?? "none"}).`;
+        return `Scheduled ${record.kind} ${record.id} (${record.executionMode}, next fire: ${record.nextFireAt ?? "none"}).`;
       },
       getSecretValues: () =>
         collectRuntimeSecrets(resolveEffectiveEnv(), {
@@ -5067,8 +5236,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             return { threadId: entry.threadId, ledger: { goal: entry.goal, status: entry.status, maxRounds: entry.maxRounds, roundsRun: 0, spentUsd: entry.spentUsd, maxBudgetUsd: entry.maxBudgetUsd } };
           }
         });
+        const allSchedules = scheduler.list();
+        const activeOrPausedSchedules = allSchedules.filter(
+          (entry) => entry.status === "active" || entry.status === "paused",
+        );
+        const recentFinishedSchedules = allSchedules
+          .filter(
+            (entry) =>
+              (entry.status === "expired" || entry.status === "fired") &&
+              Boolean(entry.lastRunAt),
+          )
+          .sort((left, right) =>
+            (right.lastRunAt ?? "").localeCompare(left.lastRunAt ?? ""),
+          )
+          .slice(0, 10);
         return reply({
-          schedules: scheduler.list().filter((entry) => entry.status === "active" || entry.status === "paused"),
+          schedules: [...activeOrPausedSchedules, ...recentFinishedSchedules],
           tasks: listUnifiedBackgroundTasks(),
           maxConcurrent: backgroundRegistry.getMaxConcurrent(),
           activeGoals,
@@ -5095,6 +5278,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             exactTiming: z.boolean().optional(),
             isDaemon: z.boolean().optional(),
             maxIterations: z.number().int().positive().optional(),
+            executionMode: z.enum(["in_thread", "isolated"]).optional(),
+            profileId: z.string().min(1).nullable().optional(),
+            model: z.string().min(1).nullable().optional(),
+            expiresAt: z.string().min(1).nullable().optional(),
+            expiresInHours: z.number().positive().nullable().optional(),
           }),
         );
         if (!bodyResult.ok) {

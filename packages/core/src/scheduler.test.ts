@@ -97,4 +97,55 @@ describe("scheduler", () => {
       engine.dispose();
     }
   });
+
+  test("supports executionMode, expiresAt auto-expiry, recordRunOutcome, and 50-schedule cap", async () => {
+    let fakeNowMs = Date.parse("2026-12-28T10:00:00.000Z");
+    const firedIds: string[] = [];
+    const engine = new SchedulerEngine({
+      now: () => fakeNowMs,
+      onFire: (record) => {
+        firedIds.push(record.id);
+      },
+    });
+    try {
+      const expiring = engine.createSchedule({
+        id: "exp-1",
+        threadId: "t-exp",
+        branchId: "main",
+        durationSeconds: 0.05,
+        prompt: "Should expire first",
+        executionMode: "isolated",
+        expiresAt: new Date(fakeNowMs + 10).toISOString(),
+      });
+      expect(expiring.executionMode).toBe("isolated");
+      engine.recordRunOutcome("exp-1", "silent", null);
+      expect(engine.getSchedule("exp-1")?.lastOutcome).toBe("silent");
+
+      fakeNowMs += 2_000;
+      engine.start();
+      expect(engine.getSchedule("exp-1")?.status).toBe("expired");
+      expect(firedIds).not.toContain("exp-1");
+
+      for (let i = 0; i < 50; i += 1) {
+        engine.createSchedule({
+          threadId: "t-cap",
+          branchId: "main",
+          cronExpression: "0 * * * *",
+          prompt: `Job ${i}`,
+          executionMode: "isolated",
+          expiresInHours: 72,
+        });
+      }
+      expect(() =>
+        engine.createSchedule({
+          threadId: "t-cap",
+          branchId: "main",
+          cronExpression: "0 * * * *",
+          prompt: "One too many",
+        }),
+      ).toThrow(/50/);
+    } finally {
+      engine.dispose();
+    }
+  });
 });

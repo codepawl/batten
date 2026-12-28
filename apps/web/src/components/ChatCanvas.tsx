@@ -37,6 +37,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CloseIcon,
   CompactIcon,
   CopyIcon,
@@ -101,6 +102,7 @@ type TimelineItem =
       submittedQuestions: SubmittedQuestionRecord[];
       verifyReport?: VerifyGateReport | null;
       interruptedNote?: SessionNode | null;
+      scheduleReports?: SessionNode[];
       capabilitySuggestions?: CapabilityCardId[];
     };
 
@@ -139,6 +141,7 @@ function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
   let pendingAskingNotes: SessionNode[] = [];
   let pendingAnchor: SessionNode | null = null;
   let pendingInterruptedNote: SessionNode | null = null;
+  let pendingScheduleReports: SessionNode[] = [];
   let pendingCapabilities: CapabilityCardId[] = [];
 
   const flushPendingGroup = (assistantNode: SessionNode | null) => {
@@ -165,6 +168,7 @@ function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
       widgets: pendingWidgets,
       submittedQuestions: reconstructedSubmissions,
       interruptedNote: pendingInterruptedNote,
+      scheduleReports: pendingScheduleReports.length > 0 ? pendingScheduleReports : undefined,
       capabilitySuggestions: pendingCapabilities.length > 0 ? Array.from(new Set(pendingCapabilities)) : undefined,
     });
     pendingTools = [];
@@ -174,6 +178,7 @@ function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
     pendingAskingNotes = [];
     pendingAnchor = null;
     pendingInterruptedNote = null;
+    pendingScheduleReports = [];
     pendingCapabilities = [];
   };
 
@@ -256,6 +261,9 @@ function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
       } else if (subtype === "turn_interrupted") {
         pendingAnchor = pendingAnchor ?? node;
         pendingInterruptedNote = node;
+      } else if (subtype === "schedule_report") {
+        pendingAnchor = pendingAnchor ?? node;
+        pendingScheduleReports.push(node);
       } else if (subtype === "capability_suggestion") {
         const ids = extractValidCapabilityIds(node.payload["capabilities"]);
         if (ids.length > 0) {
@@ -2055,6 +2063,26 @@ export function ChatCanvas() {
               </InlineNoticeBlock>
             );
           }}
+        </Show>
+
+        <Show when={item.scheduleReports && item.scheduleReports.length > 0}>
+          <For each={item.scheduleReports}>
+            {(reportNode) => (
+              <InlineNoticeBlock
+                icon={<ClockIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                title={String(reportNode.payload["label"] ?? "Scheduled update")}
+                code={
+                  typeof reportNode.payload["model"] === "string"
+                    ? `isolated (${reportNode.payload["model"]})`
+                    : "isolated"
+                }
+              >
+                <div class="text-[12.5px] text-fg leading-relaxed whitespace-pre-wrap">
+                  {String(reportNode.payload["text"] ?? "")}
+                </div>
+              </InlineNoticeBlock>
+            )}
+          </For>
         </Show>
 
         <Show when={item.interruptedNote}>

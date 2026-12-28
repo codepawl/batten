@@ -670,6 +670,8 @@ export const AppSettingsSchema = z.object({
   remoteAccessEnabled: z.boolean().default(false),
   backgroundCronWhenClosed: z.boolean().default(false),
   maxConcurrentBackgroundTasks: z.number().int().min(1).max(32).default(4),
+  backgroundModelProfileId: z.string().nullable().default(null),
+  backgroundModel: z.string().nullable().default(null),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

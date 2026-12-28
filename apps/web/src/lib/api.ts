@@ -26,6 +26,7 @@ import type {
   ProviderTestResponse,
   ReasoningEffort,
   RuntimeProfile,
+  ScheduleRecord,
   SearchHit,
   SessionNode,
   SkillEntry,
@@ -282,6 +283,8 @@ export function runThreadGoal(
   input: {
     goal: string;
     maxRounds?: number;
+    maxBudgetUsd?: number;
+    maxDurationMinutes?: number;
     replayFork?: boolean;
     profileId?: string;
     model?: string;
@@ -1017,6 +1020,33 @@ export function fetchBackgroundTaskLogs(
 export function killBackgroundTask(taskId: string): Promise<{ ok: boolean }> {
   return requestJson(`/api/background-tasks/${encodeURIComponent(taskId)}/kill`, {
     method: "POST",
+  });
+}
+
+export function sendBackgroundTaskInputApi(
+  taskId: string,
+  input: string,
+): Promise<{ ok: boolean; error?: string }> {
+  return requestJson(`/api/background-tasks/${encodeURIComponent(taskId)}/input`, {
+    method: "POST",
+    body: JSON.stringify({ input }),
+  });
+}
+
+export function createScheduleApi(input: {
+  threadId: string;
+  branchId?: string;
+  durationSeconds?: number;
+  cronExpression?: string;
+  prompt: string;
+  executionMode?: "in_thread" | "isolated";
+  profileId?: string | null;
+  model?: string | null;
+  expiresInHours?: number | null;
+}): Promise<{ schedule: ScheduleRecord }> {
+  return requestJson<{ schedule: ScheduleRecord }>("/api/schedules", {
+    method: "POST",
+    body: JSON.stringify(input),
   });
 }
 

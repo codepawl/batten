@@ -527,7 +527,14 @@ export interface ScheduleRecord {
   isDaemon: boolean;
   maxIterations: number | null;
   firedCount: number;
-  status: "active" | "paused" | "fired" | "cancelled";
+  status: "active" | "paused" | "fired" | "cancelled" | "expired";
+  executionMode?: "in_thread" | "isolated";
+  profileId?: string | null;
+  model?: string | null;
+  expiresAt?: string | null;
+  lastRunAt?: string | null;
+  lastOutcome?: "ok" | "silent" | "error" | null;
+  lastError?: string | null;
   createdAt: string;
   updatedAt: string;
 }

@@ -513,3 +513,10 @@ export const WrapTextIcon = (props: IconProps) => (
     <line x1="3" y1="18" x2="10" y2="18" />
   </Svg>
 );
+
+export const ClockIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </Svg>
+);

@@ -535,6 +535,13 @@ export class SqliteSessionStore {
         max_iterations INTEGER,
         fired_count INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'active',
+        execution_mode TEXT NOT NULL DEFAULT 'in_thread',
+        profile_id TEXT,
+        model TEXT,
+        expires_at TEXT,
+        last_run_at TEXT,
+        last_outcome TEXT,
+        last_error TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -593,6 +600,25 @@ export class SqliteSessionStore {
       CREATE INDEX IF NOT EXISTS index_background_tasks_scope
         ON background_tasks(thread_id, status, created_at);
     `);
+
+    const scheduleColumns = this.database
+      .query("PRAGMA table_info(schedules)")
+      .all() as Array<{ name: string }>;
+    const existingScheduleColumns = new Set(scheduleColumns.map((column) => column.name));
+    const scheduleMigrations: Array<[string, string]> = [
+      ["execution_mode", "TEXT NOT NULL DEFAULT 'in_thread'"],
+      ["profile_id", "TEXT"],
+      ["model", "TEXT"],
+      ["expires_at", "TEXT"],
+      ["last_run_at", "TEXT"],
+      ["last_outcome", "TEXT"],
+      ["last_error", "TEXT"],
+    ];
+    for (const [columnName, columnDef] of scheduleMigrations) {
+      if (!existingScheduleColumns.has(columnName)) {
+        this.database.exec(`ALTER TABLE schedules ADD COLUMN ${columnName} ${columnDef};`);
+      }
+    }
 
     const threadColumns = this.database
       .query("PRAGMA table_info(threads)")
@@ -2392,6 +2418,13 @@ export class SqliteSessionStore {
     max_iterations: number | null;
     fired_count: number;
     status: string;
+    execution_mode: string | null;
+    profile_id: string | null;
+    model: string | null;
+    expires_at: string | null;
+    last_run_at: string | null;
+    last_outcome: string | null;
+    last_error: string | null;
     created_at: string;
     updated_at: string;
   }): ScheduleRecord {
@@ -2410,6 +2443,16 @@ export class SqliteSessionStore {
       maxIterations: row.max_iterations,
       firedCount: row.fired_count,
       status: row.status as ScheduleStatus,
+      executionMode: row.execution_mode === "isolated" ? "isolated" : "in_thread",
+      profileId: row.profile_id ?? null,
+      model: row.model ?? null,
+      expiresAt: row.expires_at ?? null,
+      lastRunAt: row.last_run_at ?? null,
+      lastOutcome:
+        row.last_outcome === "ok" || row.last_outcome === "silent" || row.last_outcome === "error"
+          ? row.last_outcome
+          : null,
+      lastError: row.last_error ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -2421,12 +2464,20 @@ export class SqliteSessionStore {
         `INSERT INTO schedules (
           id, thread_id, branch_id, kind, cron_expression, duration_seconds, next_fire_at,
           prompt, timer_condition, exact_timing, is_daemon, max_iterations, fired_count,
-          status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          status, execution_mode, profile_id, model, expires_at, last_run_at, last_outcome,
+          last_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           next_fire_at = excluded.next_fire_at,
           fired_count = excluded.fired_count,
           status = excluded.status,
+          execution_mode = excluded.execution_mode,
+          profile_id = excluded.profile_id,
+          model = excluded.model,
+          expires_at = excluded.expires_at,
+          last_run_at = excluded.last_run_at,
+          last_outcome = excluded.last_outcome,
+          last_error = excluded.last_error,
           updated_at = excluded.updated_at`,
       )
       .run(
@@ -2444,6 +2495,13 @@ export class SqliteSessionStore {
         record.maxIterations,
         record.firedCount,
         record.status,
+        record.executionMode,
+        record.profileId,
+        record.model,
+        record.expiresAt,
+        record.lastRunAt,
+        record.lastOutcome,
+        record.lastError,
         record.createdAt,
         record.updatedAt,
       );

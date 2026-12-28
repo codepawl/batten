@@ -345,9 +345,12 @@ export {
 } from "./background-task-registry";
 export {
   computeNextCronTime,
+  MAX_ACTIVE_SCHEDULES_PER_THREAD,
   SchedulerEngine,
   type CreateScheduleInput,
+  type ScheduleExecutionMode,
   type ScheduleKind,
+  type ScheduleRunOutcome,
   type SchedulerEngineOptions,
   type ScheduleRecord,
   type ScheduleStatus,
