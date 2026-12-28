@@ -2099,12 +2099,14 @@ export function ChatCanvas() {
             compact
             icon={<FileIcon class="w-4 h-4 text-muted shrink-0" />}
             title={
-              <span class="inline-flex items-center gap-2 text-[12.5px]">
-                <span>
+              <span class="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[12.5px] leading-none">
+                <span class="font-medium text-fg whitespace-nowrap">
                   Edited {item.diffs.length} {item.diffs.length === 1 ? "file" : "files"}
                 </span>
-                <span class="font-mono text-[12px] text-ok">+{totalAdds}</span>
-                <span class="font-mono text-[12px] text-bad">-{totalDels}</span>
+                <span class="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                  <span class="font-mono text-[12px] font-medium tabular-nums text-ok">+{totalAdds}</span>
+                  <span class="font-mono text-[12px] font-medium tabular-nums text-bad">-{totalDels}</span>
+                </span>
               </span>
             }
             trailing={
@@ -2116,9 +2118,9 @@ export function ChatCanvas() {
                       battenStore.confirmUndoChanges(battenStore.state.activeThreadId);
                     }
                   }}
-                  class="rounded-pill px-2.5 py-1 text-[12px] font-medium text-muted hover:text-fg hover:bg-surface flex items-center gap-1.5 transition-colors"
+                  class="h-7 rounded-pill px-2.5 text-[12px] font-sans font-medium leading-none text-muted hover:text-fg hover:bg-surface inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
-                  <UndoIcon class="w-3.5 h-3.5" />
+                  <UndoIcon class="w-3.5 h-3.5 shrink-0" />
                   <span>Undo</span>
                 </button>
                 <button
@@ -2126,7 +2128,7 @@ export function ChatCanvas() {
                   onClick={() => {
                     battenStore.openInspectorTab("diff");
                   }}
-                  class="rounded-pill bg-surface hover:bg-surface-hover px-3 py-1 text-[12px] font-medium text-fg transition-colors"
+                  class="h-7 rounded-pill bg-surface hover:bg-surface-hover px-3 text-[12px] font-sans font-medium leading-none text-fg inline-flex items-center transition-colors whitespace-nowrap"
                 >
                   View changes
                 </button>
@@ -2192,7 +2194,7 @@ export function ChatCanvas() {
                             void battenStore.saveDetectedVerifyConfig(battenStore.state.activeThreadId);
                           }
                         }}
-                        class="rounded-pill bg-surface hover:bg-surface-hover px-2.5 py-0.5 text-[11px] font-medium text-fg transition-colors"
+                        class="h-7 rounded-pill bg-surface hover:bg-surface-hover px-2.5 text-[11.5px] font-medium leading-none text-fg inline-flex items-center whitespace-nowrap transition-colors"
                       >
                         Save verify.toml
                       </button>
@@ -2207,7 +2209,7 @@ export function ChatCanvas() {
                           void battenStore.triggerVerify(battenStore.state.activeThreadId);
                         }
                       }}
-                      class="batten-hover-reveal w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface disabled:opacity-50 flex items-center justify-center transition-colors"
+                      class="batten-hover-reveal w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface disabled:opacity-50 flex items-center justify-center transition-colors"
                     >
                       <RetryIcon class="w-3.5 h-3.5" />
                     </button>
