@@ -4538,7 +4538,7 @@ for (const entry of events) {
       {
         role: "assistant",
         content:
-          "[Prior tools: bash (exit 0)]\n\nWorkspace is empty.\n\n[Prior tools: ask_user (Interrupted)]\n\n[Previous turn was interrupted before completion.]",
+          "[Prior tools: bash (exit 0)]\n\nWorkspace is empty.\n\n[Prior tools: ask_user (Interrupted)]\n\n[Previous turn was interrupted by an app restart while waiting for the user to answer your ask_user question. The user never saw or skipped your question. Do NOT guess or build ahead on your own; ask your clarifying question again with ask_user.]",
       },
     ]);
   });
@@ -4864,6 +4864,77 @@ for await (const chunk of process.stdin) {
       expect(followUpTurn.status).toBe(202);
 
       socket.close();
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
+
+  test("cancel with reason=redirect repairs dangling tool calls without inserting a visible turn_interrupted note", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-redirect-cancel-"));
+    const workDirectory = join(tempRoot, "workspace");
+    mkdirSync(workDirectory, { recursive: true });
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      databasePath: ":memory:",
+      isolated: true,
+      port: 0,
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const headers = { "content-type": "application/json", Cookie: cookie };
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ title: "Redirect cancel", workingDirectory: workDirectory }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+      const threadId = created.thread.id;
+      const branchId = created.thread.activeBranchId;
+
+      daemon.store.appendNode({
+        threadId,
+        branchId,
+        kind: "user_message",
+        searchText: "run check",
+        payload: { text: "run check" },
+      });
+      daemon.store.appendNode({
+        threadId,
+        branchId,
+        kind: "tool_call",
+        searchText: "bash",
+        payload: { callId: "call-redirect-1", toolName: "bash", arguments: { command: "ls" } },
+      });
+
+      const cancelResponse = await fetch(`${daemon.url}/api/threads/${threadId}/cancel`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reason: "redirect" }),
+      });
+      expect(cancelResponse.status).toBe(200);
+
+      const branchNodes = daemon.store.getBranchNodes(threadId, branchId);
+      const repairedResult = branchNodes.find(
+        (node) => node.kind === "tool_result" && node.payload["callId"] === "call-redirect-1",
+      );
+      expect(repairedResult).toBeDefined();
+      expect(repairedResult?.payload["summary"]).toBe("Stopped because user sent a new message");
+      expect(
+        branchNodes.some(
+          (node) =>
+            node.kind === "system_note" && node.payload["subtype"] === "turn_interrupted",
+        ),
+      ).toBe(false);
     } finally {
       await daemon.close();
       await removeTempDirectory(tempRoot);

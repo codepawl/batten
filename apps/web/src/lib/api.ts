@@ -615,9 +615,18 @@ export function startTurn(
   });
 }
 
-export function cancelTurn(threadId: string): Promise<{ ok: boolean; cancelledCount: number }> {
+export function cancelTurn(
+  threadId: string,
+  options?: { reason?: "user_stopped" | "redirect" },
+): Promise<{ ok: boolean; cancelledCount: number }> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/cancel`, {
     method: "POST",
+    ...(options?.reason
+      ? {
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ reason: options.reason }),
+        }
+      : {}),
   });
 }
 

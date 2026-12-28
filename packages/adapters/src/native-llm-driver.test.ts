@@ -1757,11 +1757,16 @@ describe("NativeLlmDriver", () => {
     const approvalEngine = new AutoApprovalEngine({
       guardEvaluator: guardClient,
     });
+    const recordedMessages: Array<Array<{ role?: string; tool_call_id?: string }>> = [];
     let step = 0;
 
     const mockServer = Bun.serve({
       port: 0,
-      async fetch() {
+      async fetch(request) {
+        const requestBody = (await request.json()) as {
+          messages?: Array<{ role?: string; tool_call_id?: string }>;
+        };
+        recordedMessages.push(requestBody.messages ?? []);
         step += 1;
         if (step === 1) {
           return sseResponse([
@@ -1792,27 +1797,36 @@ describe("NativeLlmDriver", () => {
             "data: [DONE]",
           ]);
         }
-        return sseResponse([
-          `data: ${JSON.stringify({
-            choices: [
-              {
-                delta: {
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: "call-bash-1",
-                      function: {
-                        name: "bash",
-                        arguments: JSON.stringify({ command: "git push origin main" }),
+        if (step === 2) {
+          return sseResponse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call-bash-1",
+                        function: {
+                          name: "bash",
+                          arguments: JSON.stringify({ command: "git push origin main" }),
+                        },
                       },
-                    },
-                  ],
+                    ],
+                  },
                 },
-              },
-            ],
-          })}`,
+              ],
+            })}`,
+            "",
+            `data: ${JSON.stringify({ choices: [{ finish_reason: "tool_calls" }] })}`,
+            "",
+            "data: [DONE]",
+          ]);
+        }
+        return sseResponse([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "redirected-ok" } }] })}`,
           "",
-          `data: ${JSON.stringify({ choices: [{ finish_reason: "tool_calls" }] })}`,
+          `data: ${JSON.stringify({ choices: [{ finish_reason: "stop" }] })}`,
           "",
           "data: [DONE]",
         ]);
@@ -1895,6 +1909,22 @@ describe("NativeLlmDriver", () => {
       expect(cancelledResolved).toBeDefined();
       const completed = events.find((event) => event.type === "turn_completed");
       expect(completed?.status).toBe("cancelled");
+
+      await instance.startTurn(
+        {
+          threadId: "t-cancel",
+          branchId: "main",
+          prompt: "what were you doing?",
+          workingDirectory: workDirectory,
+        },
+        () => {},
+      );
+      const followUpMessages = recordedMessages[2] ?? [];
+      expect(
+        followUpMessages.some(
+          (message) => message.role === "tool" && message.tool_call_id === "call-bash-1",
+        ),
+      ).toBe(true);
       await instance.dispose();
     } finally {
       mockServer.stop(true);

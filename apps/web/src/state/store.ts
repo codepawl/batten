@@ -972,6 +972,18 @@ function createBattenStore() {
     setQueuedPromptsMap(next);
   };
 
+  const removeFirstMatchingQueuedPrompt = (threadId: string, text: string): void => {
+    const trimmed = text.trim();
+    if (!threadId || !trimmed) {
+      return;
+    }
+    const existing = state.queuedPromptsByThread[threadId] ?? [];
+    const matched = existing.find((entry) => entry.text.trim() === trimmed);
+    if (matched) {
+      removeQueuedPrompt(threadId, matched.id);
+    }
+  };
+
   const drainQueuedPromptsForThread = async (threadId: string): Promise<void> => {
     if (localSubmittingThreadIds.has(threadId)) {
       return;
@@ -1031,7 +1043,11 @@ function createBattenStore() {
       const health = await fetchHealth();
       const activeIds = new Set(health.activeTurnThreadIds ?? []);
       for (const threadId of queuedThreadIds) {
-        if (!activeIds.has(threadId) && !localSubmittingThreadIds.has(threadId)) {
+        if (
+          !activeIds.has(threadId) &&
+          !localSubmittingThreadIds.has(threadId) &&
+          !state.interruptingThreadIds[threadId]
+        ) {
           setState(
             produce((draft) => {
               delete draft.runningThreadIds[threadId];
@@ -1071,6 +1087,8 @@ function createBattenStore() {
     }
     if (removeItemId) {
       removeQueuedPrompt(threadId, removeItemId);
+    } else {
+      removeFirstMatchingQueuedPrompt(threadId, trimmed);
     }
     localSubmittingThreadIds.add(threadId);
     setState(
@@ -1096,7 +1114,7 @@ function createBattenStore() {
       state.selectedEffort,
     );
     try {
-      await cancelTurn(threadId).catch(() => {});
+      await cancelTurn(threadId, { reason: "redirect" }).catch(() => {});
       const deadlineMs = Date.now() + 3000;
       while (Date.now() < deadlineMs) {
         try {
@@ -1121,6 +1139,35 @@ function createBattenStore() {
           }
         }),
       );
+      if (state.activeThreadId === threadId && state.view === "thread") {
+        await submitPrompt(trimmed, { midTurnBehavior: "queue" });
+        return;
+      }
+      const threadRecord = state.threads.find((entry) => entry.id === threadId);
+      if (!threadRecord || !state.selectedProfileId) {
+        return;
+      }
+      try {
+        await startTurn(threadId, {
+          profileId: state.selectedProfileId,
+          prompt: trimmed,
+          model: state.selectedModel || undefined,
+          reasoningEffort: state.selectedEffort,
+          mode: state.selectedMode,
+          branchId: threadRecord.activeBranchId || undefined,
+        });
+        removeFirstMatchingQueuedPrompt(threadId, trimmed);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) {
+          const existingQueue = state.queuedPromptsByThread[threadId] ?? [];
+          const lastQueued = existingQueue[existingQueue.length - 1];
+          if (!lastQueued || lastQueued.text.trim() !== trimmed) {
+            enqueueQueuedPrompt(threadId, trimmed);
+          }
+        } else {
+          showToast(error instanceof Error ? error.message : "Failed to send prompt");
+        }
+      }
     } finally {
       localSubmittingThreadIds.delete(threadId);
       setState(
@@ -1128,34 +1175,6 @@ function createBattenStore() {
           delete draft.interruptingThreadIds[threadId];
         }),
       );
-    }
-    if (state.activeThreadId === threadId && state.view === "thread") {
-      await submitPrompt(trimmed, { midTurnBehavior: "queue" });
-      return;
-    }
-    const threadRecord = state.threads.find((entry) => entry.id === threadId);
-    if (!threadRecord || !state.selectedProfileId) {
-      return;
-    }
-    try {
-      await startTurn(threadId, {
-        profileId: state.selectedProfileId,
-        prompt: trimmed,
-        model: state.selectedModel || undefined,
-        reasoningEffort: state.selectedEffort,
-        mode: state.selectedMode,
-        branchId: threadRecord.activeBranchId || undefined,
-      });
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        const existingQueue = state.queuedPromptsByThread[threadId] ?? [];
-        const lastQueued = existingQueue[existingQueue.length - 1];
-        if (!lastQueued || lastQueued.text.trim() !== trimmed) {
-          enqueueQueuedPrompt(threadId, trimmed);
-        }
-      } else {
-        showToast(error instanceof Error ? error.message : "Failed to send prompt");
-      }
     }
   };
 
@@ -3517,6 +3536,19 @@ function createBattenStore() {
           }),
         );
       } else if (eventType === "turn_completed") {
+        const eventTurnId = typeof event["turnId"] === "string" ? event["turnId"] : "";
+        const activeStream = state.streamingTurn;
+        const isStaleCompletion =
+          activeStream !== null &&
+          activeStream.threadId === eventThreadId &&
+          ((activeStream.turnId === "pending" && localSubmittingThreadIds.has(eventThreadId)) ||
+            (eventTurnId.length > 0 &&
+              activeStream.turnId.length > 0 &&
+              activeStream.turnId !== "pending" &&
+              activeStream.turnId !== eventTurnId));
+        if (isStaleCompletion) {
+          return;
+        }
         const completionStatus = String(event["status"] ?? "completed");
         if (state.streamingTurn?.threadId === eventThreadId) {
           setState("streamingTurn", null);
@@ -3734,7 +3766,12 @@ function createBattenStore() {
         if (state.view === "settings" && state.settingsTab === "usage") {
           void refreshUsage();
         }
-        await drainQueuedPromptsForThread(eventThreadId);
+        if (
+          !state.interruptingThreadIds[eventThreadId] &&
+          !localSubmittingThreadIds.has(eventThreadId)
+        ) {
+          await drainQueuedPromptsForThread(eventThreadId);
+        }
       })();
       return;
     }
@@ -4485,6 +4522,7 @@ function createBattenStore() {
         ...(retryFromUserNodeId ? { retryFromUserNodeId } : {}),
         ...(isHiddenUserPrompt ? { hiddenUserPrompt: true } : {}),
       });
+      removeFirstMatchingQueuedPrompt(threadId, promptText);
       const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
       setState("nodes", nodeResponse.nodes);
     } catch (error) {

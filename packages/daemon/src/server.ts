@@ -920,6 +920,7 @@ export function buildInitialHistoryFromBranchNodes(
   const messages: TurnHistoryMessage[] = [];
   const toolNameByCallId = new Map<string, string>();
   let pendingTools: string[] = [];
+  let lastPendingToolWasInterruptedAskUser = false;
 
   const flushPendingTools = (assistantText?: string): void => {
     const parts: string[] = [];
@@ -933,6 +934,7 @@ export function buildInitialHistoryFromBranchNodes(
     if (parts.length > 0) {
       mergeHistoryMessage(messages, "assistant", parts.join("\n\n"));
     }
+    lastPendingToolWasInterruptedAskUser = false;
   };
 
   for (let index = startIndex; index < nodes.length; index += 1) {
@@ -964,6 +966,11 @@ export function buildInitialHistoryFromBranchNodes(
       const summary = String(node.payload["summary"] ?? node.payload["status"] ?? "done")
         .trim()
         .slice(0, 60);
+      const isInterruptedResult =
+        /interrupted|stopped/i.test(summary) ||
+        Boolean(node.payload["isError"]) ||
+        Boolean(node.payload["synthetic"]);
+      lastPendingToolWasInterruptedAskUser = toolName === "ask_user" && isInterruptedResult;
       const label = summary.length > 0 ? `${toolName} (${summary})` : toolName;
       const lastPending = pendingTools[pendingTools.length - 1];
       if (lastPending === toolName) {
@@ -995,7 +1002,15 @@ export function buildInitialHistoryFromBranchNodes(
           mergeHistoryMessage(messages, "user", `[Answered clarifying question]\n${answer.trim()}`);
         }
       } else if (subtype === "turn_interrupted") {
-        flushPendingTools("[Previous turn was interrupted before completion.]");
+        if (lastPendingToolWasInterruptedAskUser) {
+          flushPendingTools(
+            "[Previous turn was interrupted by an app restart while waiting for the user to answer your ask_user question. The user never saw or skipped your question. Do NOT guess or build ahead on your own; ask your clarifying question again with ask_user.]",
+          );
+        } else {
+          flushPendingTools(
+            "[Previous turn was interrupted before completion. Continue from the exact unfinished step without assuming the user skipped any question or confirmation.]",
+          );
+        }
       }
     }
   }
@@ -2979,6 +2994,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const hibernatedSessionIds = new Map<string, string>();
   const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
   const activeTurns = new Set<string>();
+  const redirectCancelThreads = new Set<string>();
   const activeGoalControllers = new Map<string, AbortController>();
   const activeGoalPromises = new Map<string, Promise<void>>();
   const activeCompactions = new Set<string>();
@@ -6137,6 +6153,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (activeTurns.has(turnScopeKey)) {
           return reply({ error: "turn_already_running" }, 409);
         }
+        redirectCancelThreads.delete(threadId);
         activeTurns.add(turnScopeKey);
 
         let instance: RuntimeInstance;
@@ -6742,7 +6759,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 });
               }
             } else if (finalStatus === "cancelled") {
-              store.reconcileInterruptedTurns("user_stopped", threadId);
+              const cancelReason = redirectCancelThreads.has(threadId)
+                ? "redirect"
+                : "user_stopped";
+              redirectCancelThreads.delete(threadId);
+              store.reconcileInterruptedTurns(cancelReason, threadId);
             }
             const postSnapshot = captureTurnSnapshot(thread.workingDirectory, threadId);
             store.completeTurnCheckpoint(initialCheckpoint.id, {
@@ -7681,6 +7702,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const cancelMatch = /^\/api\/threads\/([^/]+)\/cancel$/.exec(pathname);
       if (cancelMatch && request.method === "POST") {
         const threadId = decodeURIComponent(cancelMatch[1] ?? "");
+        let cancelReason: "user_stopped" | "redirect" = "user_stopped";
+        try {
+          const rawBody = await request.text();
+          if (rawBody.trim().length > 0) {
+            const parsedBody = JSON.parse(rawBody) as { reason?: unknown };
+            if (parsedBody?.reason === "redirect") {
+              cancelReason = "redirect";
+            }
+          }
+        } catch {
+          // Ignore empty or malformed optional cancel body.
+        }
+        if (cancelReason === "redirect") {
+          redirectCancelThreads.add(threadId);
+        }
         let cancelledCount = 0;
         for (const [key, instance] of activeInstances) {
           if (key.startsWith(`${threadId}:`)) {
@@ -7698,7 +7734,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           }
         }
         if (!isThreadTurnActive()) {
-          store.reconcileInterruptedTurns("user_stopped", threadId);
+          store.reconcileInterruptedTurns(cancelReason, threadId);
+          redirectCancelThreads.delete(threadId);
         }
         return reply({ ok: true, cancelledCount });
       }

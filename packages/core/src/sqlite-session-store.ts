@@ -1677,7 +1677,7 @@ export class SqliteSessionStore {
   }
 
   reconcileInterruptedTurns(
-    reason: "daemon_restarted" | "user_stopped" = "daemon_restarted",
+    reason: "daemon_restarted" | "user_stopped" | "redirect" = "daemon_restarted",
     onlyThreadId?: string,
   ): number {
     const branchRows = onlyThreadId
@@ -1703,11 +1703,15 @@ export class SqliteSessionStore {
     const summaryText =
       reason === "user_stopped"
         ? "Response stopped"
-        : "Response interrupted when batten restarted";
+        : reason === "redirect"
+          ? "Stopped because user sent a new message"
+          : "Response interrupted when batten restarted";
     const toolErrorText =
       reason === "user_stopped"
         ? "Stopped before completion"
-        : "Interrupted when batten restarted";
+        : reason === "redirect"
+          ? "Stopped because user sent a new message"
+          : "Interrupted when batten restarted";
     let reconciledCount = 0;
 
     for (const branch of branchRows) {
@@ -1788,20 +1792,22 @@ export class SqliteSessionStore {
         });
       }
 
-      this.appendNode({
-        threadId: branch.thread_id,
-        branchId: branch.id,
-        kind: "system_note",
-        profileId: null,
-        model: null,
-        searchText: summaryText,
-        payload: {
-          subtype: "turn_interrupted",
-          reason,
-          message: summaryText,
-          repairedToolCalls: danglingCalls.length,
-        },
-      });
+      if (reason !== "redirect") {
+        this.appendNode({
+          threadId: branch.thread_id,
+          branchId: branch.id,
+          kind: "system_note",
+          profileId: null,
+          model: null,
+          searchText: summaryText,
+          payload: {
+            subtype: "turn_interrupted",
+            reason,
+            message: summaryText,
+            repairedToolCalls: danglingCalls.length,
+          },
+        });
+      }
       reconciledCount += 1;
     }
 

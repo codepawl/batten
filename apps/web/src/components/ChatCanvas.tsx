@@ -128,7 +128,7 @@ function summarizeToolTarget(args: Record<string, unknown>): string {
 }
 
 const RESUME_CONTINUE_PROMPT =
-  "Continue seamlessly from where you were interrupted. Match the exact language, tone, and conventions of the user's prior messages in this conversation (do not switch languages because of this instruction).";
+  "The app restarted and cut off your previous response. Resume from the exact point where you were interrupted. If you were waiting for my answer to a question (such as ask_user), ask that question again instead of assuming I skipped it or building ahead on your own. Match the exact language, tone, and conventions of my prior messages in this conversation (do not switch languages because of this instruction).";
 
 function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
   const items: TimelineItem[] = [];

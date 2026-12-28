@@ -3040,6 +3040,33 @@ export class NativeLlmInstance implements RuntimeInstance {
       });
     } catch (error) {
       const cancelled = abortController.signal.aborted;
+      const recordedToolCallIds = new Set<string>();
+      for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+        const message = this.messages[index];
+        if (!message || message.role === "user") {
+          break;
+        }
+        if (message.role === "tool") {
+          recordedToolCallIds.add(message.toolCallId);
+          continue;
+        }
+        if (message.role === "assistant" && message.toolCalls && message.toolCalls.length > 0) {
+          for (const call of message.toolCalls) {
+            if (!recordedToolCallIds.has(call.id)) {
+              this.messages.push({
+                role: "tool",
+                toolCallId: call.id,
+                toolName: call.name,
+                content: cancelled
+                  ? "Interrupted because the user stopped or redirected the turn."
+                  : "Tool call did not finish before the turn ended.",
+                isError: true,
+              });
+            }
+          }
+          break;
+        }
+      }
       onEvent({
         type: "turn_completed",
         threadId: input.threadId,

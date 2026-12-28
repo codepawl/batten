@@ -477,63 +477,59 @@ export function AskingPanel(props: {
                     <span>{optionItem.label}</span>
                   </span>
                 </button>
+                <Show
+                  when={
+                    isSelected() &&
+                    (!lockedMode ||
+                      Boolean((selection().notesByIndex[optionItem.index] ?? "").trim()))
+                  }
+                >
+                  <div class="pl-10 pr-2.5 pb-2 pt-0.5">
+                    <input
+                      id={`asking-${questionItem.id}-note-${optionItem.index}`}
+                      name={`asking-${questionItem.id}-note-${optionItem.index}`}
+                      type="text"
+                      disabled={lockedMode}
+                      readOnly={lockedMode}
+                      aria-disabled={lockedMode ? "true" : undefined}
+                      data-locked={lockedMode ? "true" : undefined}
+                      aria-label={`Optional note for option ${optionItem.index}`}
+                      placeholder={
+                        questionItem.options.length > 1
+                          ? `Optional note for option ${optionItem.index}...`
+                          : "Add optional note for this choice..."
+                      }
+                      value={selection().notesByIndex[optionItem.index] ?? ""}
+                      onInput={(event) => {
+                        const nextValue = event.currentTarget.value;
+                        updateQuestionSelection(questionItem.id, (previous) => ({
+                          ...previous,
+                          notesByIndex: {
+                            ...previous.notesByIndex,
+                            [optionItem.index]: nextValue,
+                          },
+                        }));
+                      }}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          if (canSubmit()) {
+                            handleSubmit(questionIndex);
+                          } else if (isMultiQuestion() && !isLastQuestion()) {
+                            goToQuestion(questionIndex + 1);
+                          } else {
+                            handleSubmit(questionIndex);
+                          }
+                        }
+                      }}
+                      class="w-full h-7 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg disabled:opacity-75"
+                    />
+                  </div>
+                </Show>
               </div>
             );
           }}
-        </For>
-
-        <For
-          each={questionItem.options.filter(
-            (optionItem) =>
-              selection().selectedIndices.includes(optionItem.index) &&
-              (!lockedMode ||
-                Boolean((selection().notesByIndex[optionItem.index] ?? "").trim())),
-          )}
-        >
-          {(optionItem) => (
-            <div class="pl-10 pr-2.5 py-1">
-              <input
-                id={`asking-${questionItem.id}-note-${optionItem.index}`}
-                name={`asking-${questionItem.id}-note-${optionItem.index}`}
-                type="text"
-                disabled={lockedMode}
-                readOnly={lockedMode}
-                aria-disabled={lockedMode ? "true" : undefined}
-                data-locked={lockedMode ? "true" : undefined}
-                aria-label={`Optional note for option ${optionItem.index}`}
-                placeholder={
-                  questionItem.options.length > 1
-                    ? `Optional note for option ${optionItem.index}...`
-                    : "Add optional note for this choice..."
-                }
-                value={selection().notesByIndex[optionItem.index] ?? ""}
-                onInput={(event) => {
-                  const nextValue = event.currentTarget.value;
-                  updateQuestionSelection(questionItem.id, (previous) => ({
-                    ...previous,
-                    notesByIndex: {
-                      ...previous.notesByIndex,
-                      [optionItem.index]: nextValue,
-                    },
-                  }));
-                }}
-                onClick={(event) => event.stopPropagation()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    if (canSubmit()) {
-                      handleSubmit(questionIndex);
-                    } else if (isMultiQuestion() && !isLastQuestion()) {
-                      goToQuestion(questionIndex + 1);
-                    } else {
-                      handleSubmit(questionIndex);
-                    }
-                  }
-                }}
-                class="w-full h-7 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg disabled:opacity-75"
-              />
-            </div>
-          )}
         </For>
 
         <div
