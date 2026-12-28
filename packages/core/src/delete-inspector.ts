@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { AutoApprovalStrictness } from "@batten/protocol";
 
@@ -188,9 +188,21 @@ function normalizeDrivePath(rawPath: string): string {
   return normalize(resolve(rawPath.replace(/^\/([a-zA-Z]:[\\/])/, "$1")));
 }
 
-function compareKey(filePath: string): string {
+function canonicalizeExistingPath(filePath: string): string {
   const normalized = normalizeDrivePath(filePath);
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+  if (!existsSync(normalized)) {
+    return normalized;
+  }
+  try {
+    return normalizeDrivePath(realpathSync(normalized));
+  } catch {
+    return normalized;
+  }
+}
+
+function compareKey(filePath: string): string {
+  const canonical = canonicalizeExistingPath(filePath);
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
 }
 
 function isInsideRoot(targetPath: string, rootPath: string): boolean {
@@ -417,7 +429,10 @@ export function inspectDeleteSegment(
       return null;
     }
     const probe = runGitRead(workingDirectory, ["rev-parse", "--show-toplevel"]);
-    cachedGitRoot = probe.exitCode === 0 && probe.stdout.trim() ? probe.stdout.trim() : null;
+    cachedGitRoot =
+      probe.exitCode === 0 && probe.stdout.trim()
+        ? canonicalizeExistingPath(probe.stdout.trim())
+        : null;
     return cachedGitRoot;
   };
 
@@ -530,7 +545,8 @@ export function inspectDeleteSegment(
     const countLabel = formatCountLabel(fileCount);
     const gitRoot = resolveGitRoot();
     if (gitRoot && isInsideRoot(resolvedTarget, gitRoot)) {
-      const relativeToRepo = relative(gitRoot, resolvedTarget).replaceAll("\\", "/");
+      const canonicalTarget = canonicalizeExistingPath(resolvedTarget);
+      const relativeToRepo = relative(gitRoot, canonicalTarget).replaceAll("\\", "/");
       const ignoreCheck = runGitRead(gitRoot, ["check-ignore", "--quiet", "--", relativeToRepo]);
       if (ignoreCheck.exitCode === 0 && options.strictness === "autonomous") {
         overallCategory = "gitignored";
