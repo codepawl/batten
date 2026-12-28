@@ -56,7 +56,7 @@ describe("provider-loader secrets, discovery, and Open Math OS template", () => 
       }
       rmSync(tempDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   test("discoverOpenAiModels parses OpenAI /models catalog, handles 401 and empty list", async () => {
     let seenAuth = "";

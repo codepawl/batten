@@ -1359,6 +1359,92 @@ function areAllSegmentsSafe(
   );
 }
 
+function flattenPsControlFlowSegments(rawBody: string, depth: number): string[] {
+  const flattened: string[] = [];
+  for (const child of splitTopLevelShellSegments(rawBody)) {
+    const nested = extractPsControlFlowInnerSegments(child, depth + 1);
+    if (nested) {
+      flattened.push(...nested);
+    } else {
+      flattened.push(child);
+    }
+  }
+  return flattened;
+}
+
+function extractPsControlFlowInnerSegments(segment: string, depth = 0): string[] | null {
+  if (depth >= 4) {
+    return null;
+  }
+  const trimmed = segment.trim();
+
+  const foreachKeyword = /^foreach\b/i.exec(trimmed);
+  if (foreachKeyword) {
+    const headerStart = skipWhitespace(trimmed, foreachKeyword[0].length);
+    const header = readBalancedBlock(trimmed, headerStart, "(", ")");
+    if (!header) {
+      return null;
+    }
+    const bodyStart = skipWhitespace(trimmed, header.endIndex + 1);
+    const body = readBalancedBlock(trimmed, bodyStart, "{", "}");
+    if (!body || trimmed.slice(body.endIndex + 1).trim().length > 0) {
+      return null;
+    }
+    return flattenPsControlFlowSegments(body.inner, depth);
+  }
+
+  const ifKeyword = /^if\b/i.exec(trimmed);
+  if (!ifKeyword) {
+    return null;
+  }
+  const collected: string[] = [];
+  let cursor = skipWhitespace(trimmed, ifKeyword[0].length);
+  const condition = readBalancedBlock(trimmed, cursor, "(", ")");
+  if (!condition) {
+    return null;
+  }
+  collected.push(...flattenPsControlFlowSegments(condition.inner, depth));
+  cursor = skipWhitespace(trimmed, condition.endIndex + 1);
+  const thenBody = readBalancedBlock(trimmed, cursor, "{", "}");
+  if (!thenBody) {
+    return null;
+  }
+  collected.push(...flattenPsControlFlowSegments(thenBody.inner, depth));
+  cursor = skipWhitespace(trimmed, thenBody.endIndex + 1);
+  while (cursor < trimmed.length) {
+    const rest = trimmed.slice(cursor);
+    const elseifKeyword = /^elseif\b/i.exec(rest);
+    if (elseifKeyword) {
+      const nextCondStart = skipWhitespace(trimmed, cursor + elseifKeyword[0].length);
+      const nextCond = readBalancedBlock(trimmed, nextCondStart, "(", ")");
+      if (!nextCond) {
+        return null;
+      }
+      collected.push(...flattenPsControlFlowSegments(nextCond.inner, depth));
+      const nextBodyStart = skipWhitespace(trimmed, nextCond.endIndex + 1);
+      const nextBody = readBalancedBlock(trimmed, nextBodyStart, "{", "}");
+      if (!nextBody) {
+        return null;
+      }
+      collected.push(...flattenPsControlFlowSegments(nextBody.inner, depth));
+      cursor = skipWhitespace(trimmed, nextBody.endIndex + 1);
+      continue;
+    }
+    const elseKeyword = /^else\b/i.exec(rest);
+    if (elseKeyword) {
+      const elseBodyStart = skipWhitespace(trimmed, cursor + elseKeyword[0].length);
+      const elseBody = readBalancedBlock(trimmed, elseBodyStart, "{", "}");
+      if (!elseBody || trimmed.slice(elseBody.endIndex + 1).trim().length > 0) {
+        return null;
+      }
+      collected.push(...flattenPsControlFlowSegments(elseBody.inner, depth));
+      return collected;
+    }
+    return null;
+  }
+  return collected;
+}
+
 function isSafePsControlFlowSegment(
   segment: string,
   strictness: AutoApprovalStrictness,
@@ -1370,13 +1456,12 @@ function isSafePsControlFlowSegment(
   }
   const trimmed = segment.trim();
   if (
-    MUTATING_SCRIPTBLOCK_PATTERN.test(trimmed) ||
     hasUnsafeCommandSubstitution(trimmed) ||
     hasUnsafeRedirectionOutsideQuotes(trimmed) ||
     touchesSensitivePath(trimmed, []) !== null ||
     EXFILTRATION_PATTERN.test(trimmed) ||
     PIPE_TO_SHELL_PATTERN.test(trimmed) ||
-    FALLBACK_DESTRUCTIVE_PATTERN.test(trimmed)
+    NON_DELETE_DESTRUCTIVE_PATTERN.test(trimmed)
   ) {
     return false;
   }
@@ -1542,6 +1627,17 @@ function isSafeShellSegment(
     }
     return true;
   }
+  if (workspaceContext?.workingDirectory) {
+    const inspectedDelete = inspectDeleteSegment(normalizedGit, {
+      workingDirectory: workspaceContext.workingDirectory,
+      effectiveWorkingDirectory: workspaceContext.effectiveWorkingDirectory,
+      additionalDirectories: workspaceContext.additionalDirectories,
+      strictness,
+    });
+    if (inspectedDelete.kind === "allow") {
+      return true;
+    }
+  }
   if (isSafeScriptRunSegment(normalizedGit, strictness, workspaceContext)) {
     return true;
   }
@@ -1575,20 +1671,23 @@ function inspectDeleteCommandAcrossSegments(
       workspaceContext.effectiveWorkingDirectory = cdTarget;
       continue;
     }
-    const inspected = inspectDeleteSegment(segment, {
-      workingDirectory,
-      effectiveWorkingDirectory: workspaceContext.effectiveWorkingDirectory,
-      additionalDirectories,
-      strictness,
-    });
-    if (inspected.kind === "not_delete") {
-      continue;
+    const candidates = extractPsControlFlowInnerSegments(segment) ?? [segment];
+    for (const candidate of candidates) {
+      const inspected = inspectDeleteSegment(candidate, {
+        workingDirectory,
+        effectiveWorkingDirectory: workspaceContext.effectiveWorkingDirectory,
+        additionalDirectories,
+        strictness,
+      });
+      if (inspected.kind === "not_delete") {
+        continue;
+      }
+      sawDelete = true;
+      if (inspected.kind === "deny_and_continue" || inspected.kind === "ask_user") {
+        return inspected;
+      }
+      lastAllow = inspected;
     }
-    sawDelete = true;
-    if (inspected.kind === "deny_and_continue" || inspected.kind === "ask_user") {
-      return inspected;
-    }
-    lastAllow = inspected;
   }
   if (!sawDelete || !lastAllow) {
     return { kind: "not_delete" };
@@ -1677,15 +1776,6 @@ export function analyzeShellCommand(
       continue;
     }
     if (!isSafeShellSegment(segment, strictness, workspaceContext)) {
-      const inspectedDelete = inspectDeleteSegment(segment, {
-        workingDirectory,
-        effectiveWorkingDirectory: workspaceContext.effectiveWorkingDirectory,
-        additionalDirectories,
-        strictness,
-      });
-      if (inspectedDelete.kind === "allow") {
-        continue;
-      }
       allSafe = false;
       break;
     }

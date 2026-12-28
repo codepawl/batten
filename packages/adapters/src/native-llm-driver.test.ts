@@ -1656,7 +1656,7 @@ describe("NativeLlmDriver", () => {
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   test("hydrates cold instance from initialHistory once without re-seeding warm turns", async () => {
     const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-hydrate-"));

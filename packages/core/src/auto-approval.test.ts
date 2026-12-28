@@ -1194,6 +1194,73 @@ describe("AutoApprovalEngine", () => {
       expect(sourceDeleteResult.layer).toBe(3);
       expect(sourceDeleteResult.outcome).toBe("ask_user");
       expect(sourceDeleteResult.reason).toContain("Will permanently delete 2 file(s)");
+
+      // Conditional PowerShell Test-Path cleanup (both balanced and autonomous).
+      for (const strictness of ["balanced", "autonomous"] as const) {
+        const conditionalEngine = new AutoApprovalEngine({
+          strictness,
+          guardEvaluator: createFakeGuard(() => ({
+            action: "allow",
+            rule: null,
+            reason: null,
+          })),
+        });
+        const conditionalCache = await conditionalEngine.evaluate({
+          threadId: "t-smart-del-if",
+          branchId: "main",
+          toolName: "bash",
+          command: `cd ${workDirectory}; if (Test-Path __pycache__) { Remove-Item -Recurse -Force __pycache__ }; Get-ChildItem -Force | Select-Object Name, Length`,
+          workingDirectory: workDirectory,
+          mode: "auto",
+        });
+        expect(conditionalCache.layer).toBe(1);
+        expect(conditionalCache.outcome).toBe("allow");
+      }
+
+      const conditionalSource = await engine.evaluate({
+        threadId: "t-smart-del-if",
+        branchId: "main",
+        toolName: "bash",
+        command: "if (Test-Path src) { Remove-Item -Recurse -Force src }",
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(conditionalSource.layer).toBe(3);
+      expect(conditionalSource.outcome).toBe("ask_user");
+      expect(conditionalSource.reason).toContain("Will permanently delete 2 file(s)");
+
+      const conditionalWildcard = await engine.evaluate({
+        threadId: "t-smart-del-if",
+        branchId: "main",
+        toolName: "bash",
+        command: "if (Test-Path .) { rm -rf * }",
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(conditionalWildcard.layer).toBe(2);
+      expect(conditionalWildcard.outcome).toBe("deny_and_continue");
+      expect(conditionalWildcard.rule).toBe("broad_wildcard_delete");
+
+      const foreachVariableDelete = await engine.evaluate({
+        threadId: "t-smart-del-if",
+        branchId: "main",
+        toolName: "bash",
+        command: 'foreach ($p in @("__pycache__")) { Remove-Item -Recurse -Force $p }',
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(foreachVariableDelete.outcome).toBe("ask_user");
+
+      const conditionalWithMutating = await engine.evaluate({
+        threadId: "t-smart-del-if",
+        branchId: "main",
+        toolName: "bash",
+        command: 'if (Test-Path __pycache__) { Remove-Item -Recurse -Force __pycache__; Set-Content evil.txt "x" }',
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(conditionalWithMutating.layer).not.toBe(1);
+      expect(conditionalWithMutating.outcome).not.toBe("allow");
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });
     }

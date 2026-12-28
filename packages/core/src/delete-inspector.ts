@@ -410,6 +410,16 @@ export function inspectDeleteSegment(
   }
 
   for (const target of targetPaths) {
+    if (target.includes("$") || /%[^%]+%/.test(target)) {
+      return {
+        kind: "ask_user",
+        rule: "destructive_command",
+        reason: `Delete target '${target}' uses shell variable expansion and requires explicit approval.`,
+      };
+    }
+  }
+
+  for (const target of targetPaths) {
     if (/[*?[\]]/.test(target)) {
       if (isRecursive || target === "*" || target === "*.*" || target.endsWith("/*") || target.endsWith("\\*")) {
         return {

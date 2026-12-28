@@ -154,6 +154,9 @@ describe("delete-inspector", () => {
         `rm -rf "${workDir}"`,
         "rm -rf ../outside",
         "rm .env",
+        "Remove-Item $p -Force",
+        "Remove-Item -Recurse -Force $dir",
+        "del /s /q %TEMP%",
       ]) {
         const result = inspectDeleteSegment(protectedCommand, {
           workingDirectory: workDir,
