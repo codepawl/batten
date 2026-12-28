@@ -5712,4 +5712,68 @@ for await (const chunk of process.stdin) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("serves swarm routes, validates git requirement, and cancels missing runs cleanly", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-daemon-swarm-"));
+    const nonGitDir = join(tempRoot, "plain");
+    mkdirSync(nonGitDir, { recursive: true });
+    const daemon = await startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempRoot, "data"),
+      providerDirectories: [join(tempRoot, "providers")],
+    });
+
+    try {
+      const headers = {
+        authorization: `Bearer ${daemon.token}`,
+        "content-type": "application/json",
+      };
+      const createResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "Swarm route test",
+          workingDirectory: nonGitDir,
+        }),
+      });
+      expect(createResponse.status).toBe(201);
+      const createdPayload = (await createResponse.json()) as {
+        id?: string;
+        thread?: { id: string };
+      };
+      const threadId = createdPayload.thread?.id ?? createdPayload.id ?? "";
+      expect(threadId.length).toBeGreaterThan(0);
+
+      const listResponse = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/swarm`,
+        { headers },
+      );
+      expect(listResponse.status).toBe(200);
+      const listed = (await listResponse.json()) as { runs: unknown[] };
+      expect(listed.runs).toEqual([]);
+
+      const runResponse = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/swarm/run`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ goal: "Split work" }),
+        },
+      );
+      expect(runResponse.status).toBe(400);
+      const runError = (await runResponse.json()) as { error: string };
+      expect(runError.error).toBe("swarm_requires_git_repo");
+
+      const cancelResponse = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/swarm/swarm-missing/cancel`,
+        { method: "POST", headers },
+      );
+      expect(cancelResponse.status).toBe(200);
+      const cancelled = (await cancelResponse.json()) as { ok: boolean; cancelled: boolean };
+      expect(cancelled).toEqual({ ok: true, cancelled: false });
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

@@ -388,3 +388,14 @@ export {
   type LspSymbolItem,
   type LspSymbolsResult,
 } from "./lsp-hub";
+export {
+  parseSwarmPlanJson,
+  parseSwarmVerifierJson,
+  runCrossVendorSwarm,
+  type RunCrossVendorSwarmInput,
+  type SwarmPlannedTask,
+  type SwarmVerifierOutcome,
+  type SwarmVerifyOutcome,
+  type SwarmWorkerDiffSummary,
+  type SwarmWorktreeHandle,
+} from "./swarm-orchestrator";

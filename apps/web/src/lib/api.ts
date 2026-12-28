@@ -317,6 +317,42 @@ export function resumeThreadGoal(
   });
 }
 
+export function fetchThreadSwarms(
+  threadId: string,
+): Promise<{ runs: import("./types").SwarmRunRecord[] }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/swarm`);
+}
+
+export function runThreadSwarm(
+  threadId: string,
+  input: {
+    goal: string;
+    preset?: import("./types").SwarmPreset;
+    maxParallelWorkers?: number;
+    plannerProviderId?: string;
+    plannerModel?: string;
+    workerProviderId?: string;
+    workerModel?: string;
+    verifierProviderId?: string;
+    verifierModel?: string;
+  },
+): Promise<{ ok: boolean; swarm: import("./types").SwarmRunRecord }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/swarm/run`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function cancelThreadSwarm(
+  threadId: string,
+  swarmId: string,
+): Promise<{ ok: boolean; cancelled: boolean }> {
+  return requestJson(
+    `/api/threads/${encodeURIComponent(threadId)}/swarm/${encodeURIComponent(swarmId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
 export function fetchPendingQuestions(
   threadId: string,
   branchId?: string,

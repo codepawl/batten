@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { parseGoalSlashCommand, parseLoopSlashCommand } from "./slash-parsers";
+import {
+  parseGoalSlashCommand,
+  parseLoopSlashCommand,
+  parseSwarmSlashCommand,
+} from "./slash-parsers";
 
 describe("parseLoopSlashCommand", () => {
   test("parses interval, flags, and default 72h isolated TTL", () => {
@@ -45,5 +49,29 @@ describe("parseGoalSlashCommand", () => {
     expect(parseGoalSlashCommand("/goal --rounds 99 nope").ok).toBe(false);
     expect(parseGoalSlashCommand("/goal --budget -1 nope").ok).toBe(false);
     expect(parseGoalSlashCommand("/goal --fork").ok).toBe(false);
+  });
+});
+
+describe("parseSwarmSlashCommand", () => {
+  test("parses workers, preset, role routing overrides, and rejects invalid flags", () => {
+    expect(
+      parseSwarmSlashCommand(
+        "/swarm --workers 4 --preset pro --planner anthropic:claude-opus-5-5 --worker openai:gpt-5 --verifier google:gemini-2.5 refactor core",
+      ),
+    ).toEqual({
+      ok: true,
+      goal: "refactor core",
+      maxParallelWorkers: 4,
+      preset: "pro_custom",
+      plannerProviderId: "anthropic",
+      plannerModel: "claude-opus-5-5",
+      workerProviderId: "openai",
+      workerModel: "gpt-5",
+      verifierProviderId: "google",
+      verifierModel: "gemini-2.5",
+    });
+    expect(parseSwarmSlashCommand("/swarm --workers 9 nope").ok).toBe(false);
+    expect(parseSwarmSlashCommand("/swarm --preset unknown nope").ok).toBe(false);
+    expect(parseSwarmSlashCommand("/swarm --workers 2").ok).toBe(false);
   });
 });

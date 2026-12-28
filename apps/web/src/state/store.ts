@@ -51,7 +51,11 @@ import {
   reconcileBothPanelWidths,
   RIGHT_PANEL,
 } from "../lib/panel-resize";
-import { parseGoalSlashCommand, parseLoopSlashCommand } from "../lib/slash-parsers";
+import {
+  parseGoalSlashCommand,
+  parseLoopSlashCommand,
+  parseSwarmSlashCommand,
+} from "../lib/slash-parsers";
 import {
   formatAnnotationsForPrompt,
   type AnnotatorTarget,
@@ -63,6 +67,7 @@ import {
   answerNativeQuestion,
   ApiError,
   cancelThreadGoal,
+  cancelThreadSwarm,
   cancelTurn,
   pauseThreadGoal as pauseThreadGoalApi,
   resumeThreadGoal as resumeThreadGoalApi,
@@ -80,6 +85,7 @@ import {
   pushThreadGitPr,
   revertThreadDiffHunk,
   runThreadGoal,
+  runThreadSwarm,
   timeTravelRedo,
   timeTravelUndo,
   execTerminalCommand,
@@ -106,6 +112,7 @@ import {
   fetchSkills,
   fetchThreadNodes,
   fetchThreads,
+  fetchThreadSwarms,
   fetchThreadTasks,
   fetchTraces,
   fetchUsage,
@@ -193,6 +200,8 @@ import {
   type ExecutionMode,
   type GitShipStatusResponse,
   type GoalLedgerState,
+  type SwarmPreset,
+  type SwarmRunRecord,
   type HealthResponse,
   type InspectorTab,
   type LiveDiffResponse,
@@ -293,6 +302,7 @@ export interface BattenState {
   backgroundTasks: BackgroundTaskRecord[];
   schedules: ScheduleRecord[];
   activeGoalsByThread: Record<string, GoalLedgerState>;
+  swarmsByThread: Record<string, SwarmRunRecord[]>;
   maxConcurrentBackgroundTasks: number;
   activityBarOpenToken: number;
   activeFileView: WorkspaceFileView | null;
@@ -637,6 +647,7 @@ function createBattenStore() {
     backgroundTasks: [],
     schedules: [],
     activeGoalsByThread: {},
+    swarmsByThread: {},
     maxConcurrentBackgroundTasks: 4,
     activityBarOpenToken: 0,
     activeFileView: null,
@@ -1432,6 +1443,15 @@ function createBattenStore() {
     setState("tasksLoading", true);
     try {
       const response = await fetchThreadTasks(threadId);
+    void fetchThreadSwarms(threadId)
+      .then((swarmResponse) => {
+        setState(
+          produce((draft) => {
+            draft.swarmsByThread[threadId] = swarmResponse.runs;
+          }),
+        );
+      })
+      .catch(() => {});
       const branchId = state.threads.find((entry) => entry.id === threadId)?.activeBranchId ?? null;
       upsertCachedThread(threadId, branchId, { threadTasks: response.tasks });
       if (state.activeThreadId === threadId) {
@@ -3411,6 +3431,20 @@ function createBattenStore() {
       return;
     }
 
+    if (eventType === "swarm_update" && eventThreadId && event["swarm"]) {
+      const swarm = event["swarm"] as SwarmRunRecord;
+      setState(
+        produce((draft) => {
+          const existing = draft.swarmsByThread[eventThreadId] ?? [];
+          draft.swarmsByThread[eventThreadId] = [
+            swarm,
+            ...existing.filter((entry) => entry.id !== swarm.id),
+          ].slice(0, 10);
+        }),
+      );
+      return;
+    }
+
     if (eventType === "goal_round_updated" && eventThreadId && event["ledger"]) {
       const ledger = event["ledger"] as GoalLedgerState;
       setState(
@@ -4263,6 +4297,66 @@ function createBattenStore() {
     }
   };
 
+  const startSwarm = async (
+    threadId: string,
+    goalText: string,
+    options?: {
+      preset?: SwarmPreset;
+      maxParallelWorkers?: number;
+      plannerProviderId?: string;
+      plannerModel?: string;
+      workerProviderId?: string;
+      workerModel?: string;
+      verifierProviderId?: string;
+      verifierModel?: string;
+    },
+  ): Promise<void> => {
+    const defaultPreset: SwarmPreset =
+      state.settings.experienceProfile === "guided"
+        ? "guided_auto"
+        : state.settings.experienceProfile === "pro"
+          ? "pro_custom"
+          : "builder_balanced";
+    try {
+      const response = await runThreadSwarm(threadId, {
+        goal: goalText,
+        preset: options?.preset ?? defaultPreset,
+        maxParallelWorkers: options?.maxParallelWorkers,
+        plannerProviderId: options?.plannerProviderId,
+        plannerModel: options?.plannerModel,
+        workerProviderId: options?.workerProviderId,
+        workerModel: options?.workerModel,
+        verifierProviderId: options?.verifierProviderId,
+        verifierModel: options?.verifierModel,
+      });
+      setState(
+        produce((draft) => {
+          const existing = draft.swarmsByThread[threadId] ?? [];
+          draft.swarmsByThread[threadId] = [
+            response.swarm,
+            ...existing.filter((entry) => entry.id !== response.swarm.id),
+          ].slice(0, 10);
+        }),
+      );
+      showToast(
+        state.settings.experienceProfile === "guided"
+          ? "Started deep check and build"
+          : "Started cross-vendor swarm",
+      );
+    } catch (swarmError) {
+      showToast(swarmError instanceof Error ? swarmError.message : "Failed to start /swarm");
+    }
+  };
+
+  const stopSwarm = async (threadId: string, swarmId: string): Promise<void> => {
+    try {
+      await cancelThreadSwarm(threadId, swarmId);
+      showToast("Stopping swarm...");
+    } catch (stopError) {
+      showToast(stopError instanceof Error ? stopError.message : "Failed to stop swarm");
+    }
+  };
+
   const submitNativeQuestionAnswer = async (
     question: PendingNativeQuestion,
     answer: string,
@@ -4401,6 +4495,29 @@ function createBattenStore() {
         expiresInHours: parsedLoop.expiresInHours,
       });
       openSchedulePanel();
+      return;
+    }
+    if (rawDraftText.startsWith("/swarm ") || rawDraftText === "/swarm") {
+      const parsedSwarm = parseSwarmSlashCommand(rawDraftText);
+      if (!parsedSwarm.ok) {
+        showToast(parsedSwarm.error);
+        return;
+      }
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        await startSwarm(state.activeThreadId, parsedSwarm.goal, {
+          preset: parsedSwarm.preset,
+          maxParallelWorkers: parsedSwarm.maxParallelWorkers,
+          plannerProviderId: parsedSwarm.plannerProviderId,
+          plannerModel: parsedSwarm.plannerModel,
+          workerProviderId: parsedSwarm.workerProviderId,
+          workerModel: parsedSwarm.workerModel,
+          verifierProviderId: parsedSwarm.verifierProviderId,
+          verifierModel: parsedSwarm.verifierModel,
+        });
+      } else {
+        showToast("Open or create a thread first to run /swarm");
+      }
       return;
     }
     if (rawDraftText.startsWith("/goal ") || rawDraftText === "/goal") {
@@ -6127,6 +6244,8 @@ function createBattenStore() {
     handleCompactThread,
     startGoal,
     stopGoal,
+    startSwarm,
+    stopSwarm,
     pauseThreadGoal,
     resumeThreadGoal,
     submitNativeQuestionAnswer,

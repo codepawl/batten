@@ -125,6 +125,7 @@ const BUILDER_SLASH_COMMANDS = new Set([
   "/code",
   "/research",
   "/goal",
+  "/swarm",
   "/loop",
   "/checks",
   "/review",

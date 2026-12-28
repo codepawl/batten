@@ -77,6 +77,7 @@ import {
   LspHub,
   measureContextBudget,
   parseSkepticJson,
+  parseSwarmVerifierJson,
   planContextCompaction,
   pushAndCreatePullRequest,
   readOptInRepoInstructions,
@@ -88,6 +89,7 @@ import {
   restoreTurnSnapshot,
   revertDiffHunk,
   runCrossVendorCritic,
+  runCrossVendorSwarm,
   runLifecycleHooks,
   runReplayFork,
   runVerifiedGoal,
@@ -140,6 +142,7 @@ import {
   RuntimeProfileSchema,
   SandboxModeSchema,
   SendShortcutSchema,
+  SwarmPresetSchema,
   FollowUpBehaviorSchema,
   ThemePreferenceSchema,
   ThreadTaskStatusSchema,
@@ -155,6 +158,7 @@ import {
   type ReasoningEffort,
   type RuntimeInstance,
   type RuntimeProfile,
+  type SwarmRunRecord,
   type ThreadEvent,
   type TokenUsage,
   type TurnHistoryMessage,
@@ -3570,6 +3574,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const activeGoalControllers = new Map<string, AbortController>();
   const pausedGoalThreads = new Set<string>();
   const activeGoalPromises = new Map<string, Promise<void>>();
+  const threadSwarms = new Map<string, SwarmRunRecord[]>();
+  const activeSwarmControllers = new Map<string, AbortController>();
   const activeCompactions = new Set<string>();
   const pendingQuestions = new Map<
     string,
@@ -9186,6 +9192,363 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({ ok: true, cancelled: true });
       }
 
+      const swarmListMatch = /^\/api\/threads\/([^/]+)\/swarm$/.exec(pathname);
+      if (swarmListMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(swarmListMatch[1] ?? "");
+        if (!store.getThread(threadId)) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        return reply({ runs: threadSwarms.get(threadId) ?? [] });
+      }
+
+      const swarmCancelMatch = /^\/api\/threads\/([^/]+)\/swarm\/([^/]+)\/cancel$/.exec(pathname);
+      if (swarmCancelMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(swarmCancelMatch[1] ?? "");
+        const swarmId = decodeURIComponent(swarmCancelMatch[2] ?? "");
+        const controller = activeSwarmControllers.get(`${threadId}:${swarmId}`);
+        if (!controller) {
+          return reply({ ok: true, cancelled: false });
+        }
+        controller.abort();
+        activeSwarmControllers.delete(`${threadId}:${swarmId}`);
+        return reply({ ok: true, cancelled: true });
+      }
+
+      const swarmRunMatch = /^\/api\/threads\/([^/]+)\/swarm\/run$/.exec(pathname);
+      if (swarmRunMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(swarmRunMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const parsedBody = await parseJsonBody(
+          request,
+          z.object({
+            goal: z.string().trim().min(1).max(4000),
+            preset: SwarmPresetSchema.optional(),
+            maxParallelWorkers: z.number().int().min(1).max(6).optional(),
+            plannerProviderId: z.string().min(1).optional(),
+            plannerModel: z.string().min(1).optional(),
+            workerProviderId: z.string().min(1).optional(),
+            workerModel: z.string().min(1).optional(),
+            verifierProviderId: z.string().min(1).optional(),
+            verifierModel: z.string().min(1).optional(),
+          }),
+        );
+        if (!parsedBody.ok) {
+          return reply({ error: parsedBody.error }, 400);
+        }
+        const workingDirectory = thread.workingDirectory;
+        if (!detectGitRepoRoot(workingDirectory)) {
+          return reply(
+            {
+              error: "swarm_requires_git_repo",
+              message:
+                "Swarm requires a git repository with at least one commit so each worker runs in an isolated worktree.",
+            },
+            400,
+          );
+        }
+        const catalog = loadProviderSnapshot();
+        const enabledProfiles = catalog.profiles.filter((entry) => entry.enabled);
+        if (enabledProfiles.length === 0) {
+          return reply({ error: "no_enabled_provider" }, 400);
+        }
+        const activeProfile =
+          enabledProfiles.find((entry) => entry.id === thread.lastProfileId) ?? enabledProfiles[0]!;
+        const pickProfile = (requestedId: string | undefined, fallback: RuntimeProfile) =>
+          (requestedId ? enabledProfiles.find((entry) => entry.id === requestedId) : undefined) ??
+          fallback;
+        const plannerProfile = pickProfile(parsedBody.data.plannerProviderId, activeProfile);
+        const alternateProfile =
+          enabledProfiles.find((entry) => entry.id !== plannerProfile.id) ?? plannerProfile;
+        const workerProfile = pickProfile(parsedBody.data.workerProviderId, activeProfile);
+        const verifierProfile = pickProfile(parsedBody.data.verifierProviderId, alternateProfile);
+
+        const preset =
+          parsedBody.data.preset ??
+          (currentSettings.experienceProfile === "guided"
+            ? "guided_auto"
+            : currentSettings.experienceProfile === "pro"
+              ? "pro_custom"
+              : "builder_balanced");
+        const plannerModel =
+          parsedBody.data.plannerModel ??
+          (plannerProfile.id === thread.lastProfileId && thread.lastModel
+            ? thread.lastModel
+            : plannerProfile.defaultModel);
+        const workerModel =
+          parsedBody.data.workerModel ??
+          (workerProfile.id === thread.lastProfileId && thread.lastModel
+            ? thread.lastModel
+            : workerProfile.defaultModel);
+        const verifierModel = parsedBody.data.verifierModel ?? verifierProfile.defaultModel;
+        const maxParallelWorkers = parsedBody.data.maxParallelWorkers ?? (preset === "guided_auto" ? 2 : 3);
+        const swarmId = `swarm-${randomUUID().slice(0, 8)}`;
+        const branchId = thread.activeBranchId;
+        const abortController = new AbortController();
+        activeSwarmControllers.set(`${threadId}:${swarmId}`, abortController);
+
+        const upsertSwarmSnapshot = (snapshot: SwarmRunRecord) => {
+          const existingList = threadSwarms.get(threadId) ?? [];
+          const nextList = [snapshot, ...existingList.filter((entry) => entry.id !== snapshot.id)].slice(0, 10);
+          threadSwarms.set(threadId, nextList);
+          broadcast({
+            type: "swarm_update",
+            threadId,
+            branchId,
+            swarm: snapshot,
+          });
+        };
+
+        const runSingleRoleTurn = async (options: {
+          profile: RuntimeProfile;
+          model: string;
+          targetDirectory: string;
+          prompt: string;
+          readOnly: boolean;
+          signal?: AbortSignal;
+        }): Promise<{ text: string; costUsd: number }> => {
+          const instance = await driverRegistry.createInstance(options.profile, {
+            workingDirectory: options.targetDirectory,
+          });
+          let outputText = "";
+          let usage: TokenUsage = {
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            cacheHitPercent: 0,
+          };
+          const onAbort = () => {
+            void instance.cancel().catch(() => {});
+          };
+          options.signal?.addEventListener("abort", onAbort, { once: true });
+          try {
+            await instance.startTurn(
+              {
+                threadId: `${threadId}-${swarmId}`,
+                branchId,
+                prompt: options.prompt,
+                workingDirectory: options.targetDirectory,
+                model: options.model,
+                readOnly: options.readOnly,
+                mode: options.readOnly ? "ask" : "auto",
+              },
+              (event) => {
+                if (event.type === "text_delta") {
+                  outputText += event.delta;
+                } else if (event.type === "turn_completed" && event.usage) {
+                  usage = event.usage;
+                }
+              },
+            );
+          } finally {
+            options.signal?.removeEventListener("abort", onAbort);
+            await instance.dispose().catch(() => {});
+          }
+          const estimated = estimateTokenCostUsd({
+            model: options.model,
+            driver: options.profile.driver,
+            profileId: options.profile.id,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            cachedTokens: usage.cachedTokens,
+          });
+          return { text: outputText.trim(), costUsd: estimated.costUsd ?? 0 };
+        };
+
+        const nowIso = new Date().toISOString();
+        const initialRecord: SwarmRunRecord = {
+          id: swarmId,
+          threadId,
+          branchId,
+          goal: parsedBody.data.goal,
+          preset,
+          status: "planning",
+          plannerProviderId: plannerProfile.id,
+          plannerModel,
+          workerProviderId: workerProfile.id,
+          workerModel,
+          verifierProviderId: verifierProfile.id,
+          verifierModel,
+          maxParallelWorkers,
+          workers: [],
+          mergedBranches: [],
+          blockedBranches: [],
+          totalCostUsd: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        upsertSwarmSnapshot(initialRecord);
+
+        void runCrossVendorSwarm({
+          id: swarmId,
+          threadId,
+          branchId,
+          goal: parsedBody.data.goal,
+          preset,
+          plannerProviderId: plannerProfile.id,
+          plannerModel,
+          workerProviderId: workerProfile.id,
+          workerModel,
+          verifierProviderId: verifierProfile.id,
+          verifierModel,
+          maxParallelWorkers,
+          signal: abortController.signal,
+          onUpdate: upsertSwarmSnapshot,
+          runPlanner: async ({ goal, maxWorkers, signal }) => {
+            const plannerPrompt = [
+              "You are the Swarm Planner. Split the goal into disjoint parallel tasks so workers editing isolated git worktrees do not conflict.",
+              `Return ONLY valid JSON: {"tasks":[{"role":"short-slug","title":"Short title","prompt":"Concrete instructions","ownedPaths":["path/file.ts"]}]}`,
+              `Maximum tasks: ${maxWorkers}.`,
+              `Goal: ${goal}`,
+            ].join("\n");
+            const outcome = await runSingleRoleTurn({
+              profile: plannerProfile,
+              model: plannerModel,
+              targetDirectory: workingDirectory,
+              prompt: plannerPrompt,
+              readOnly: true,
+              signal,
+            });
+            return { rawText: outcome.text, costUsd: outcome.costUsd };
+          },
+          createWorktree: async (workerId) => {
+            const lease = workspaceManager.acquire({
+              threadId: `${threadId}-${workerId}`,
+              workingDirectory,
+              requestedMode: "auto-worktree",
+            });
+            return {
+              worktreeThreadId: lease.threadId,
+              worktreePath: lease.effectiveDirectory,
+              branchName: lease.branchName,
+            };
+          },
+          runWorker: async ({ task, worktreeDirectory, signal }) => {
+            const workerPrompt = [
+              `[Swarm Worker: ${task.role}] ${task.title}`,
+              task.ownedPaths.length > 0 ? `Focus files: ${task.ownedPaths.join(", ")}` : "",
+              task.prompt,
+              "Commit your changes in this worktree before finishing if you modified files.",
+            ]
+              .filter(Boolean)
+              .join("\n");
+            const outcome = await runSingleRoleTurn({
+              profile: workerProfile,
+              model: workerModel,
+              targetDirectory: worktreeDirectory,
+              prompt: workerPrompt,
+              readOnly: false,
+              signal,
+            });
+            const statusCheck = Bun.spawnSync(["git", "-C", worktreeDirectory, "status", "--porcelain"], {
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            if (new TextDecoder().decode(statusCheck.stdout).trim().length > 0) {
+              Bun.spawnSync(["git", "-C", worktreeDirectory, "add", "-A"], {
+                stdout: "pipe",
+                stderr: "pipe",
+              });
+              Bun.spawnSync(
+                ["git", "-C", worktreeDirectory, "commit", "-m", `swarm(${task.role}): ${task.title}`],
+                { stdout: "pipe", stderr: "pipe" },
+              );
+            }
+            return { summary: outcome.text.slice(0, 600) || "Worker finished.", costUsd: outcome.costUsd };
+          },
+          inspectDiff: async (worktreeDirectory) => {
+            const diffReport = collectLiveDiff(worktreeDirectory);
+            return {
+              diffFilesCount: diffReport.files.length,
+              additions: diffReport.files.reduce((sum, entry) => sum + entry.additions, 0),
+              deletions: diffReport.files.reduce((sum, entry) => sum + entry.deletions, 0),
+              patchText: diffReport.files.map((entry) => entry.patch).join("\n").slice(0, 8000),
+            };
+          },
+          runVerify: async (worktreeDirectory) => {
+            const report = await runVerifyGate({
+              workingDirectory: worktreeDirectory,
+              autoDetect: true,
+              traceBus,
+              threadId,
+              branchId,
+            });
+            if (report.results.length === 0) {
+              return { passed: true, summary: "No default verify checks detected." };
+            }
+            return {
+              passed: report.passed,
+              summary: report.passed
+                ? `${report.results.length} verify checks passed.`
+                : report.results
+                    .filter((entry) => !entry.passed)
+                    .map((entry) => `${entry.name}: exit ${entry.exitCode ?? "timeout"}`)
+                    .join(", "),
+            };
+          },
+          runVerifier: async ({ goal, workers, combinedDiff, signal }) => {
+            const workerLines = workers
+              .map(
+                (worker) =>
+                  `- ${worker.role} (${worker.verifyPassed ? "PASS" : "FAIL"}): ${worker.verifySummary}`,
+              )
+              .join("\n");
+            const verifierPrompt = [
+              "You are the independent Cross-Vendor Verifier for a parallel git worktree swarm.",
+              `Return ONLY valid JSON: {"verdict":"pass|warn|fail","summary":"1-2 sentence verdict","blockedWorkerIds":[]}`,
+              `Goal: ${goal}`,
+              `Workers:\n${workerLines}`,
+              combinedDiff ? `Combined diff:\n${combinedDiff}` : "No diff produced.",
+            ].join("\n\n");
+            const outcome = await runSingleRoleTurn({
+              profile: verifierProfile,
+              model: verifierModel,
+              targetDirectory: workingDirectory,
+              prompt: verifierPrompt,
+              readOnly: true,
+              signal,
+            });
+            const parsed = parseSwarmVerifierJson(outcome.text);
+            return { ...parsed, costUsd: outcome.costUsd };
+          },
+          mergeWorktree: async (worktreeThreadId) => {
+            workspaceManager.mergeWorktree(worktreeThreadId);
+          },
+          releaseWorktree: async (worktreeThreadId) => {
+            workspaceManager.release(worktreeThreadId, { force: true });
+          },
+        })
+          .then((finalRecord) => {
+            activeSwarmControllers.delete(`${threadId}:${swarmId}`);
+            store.appendNode({
+              threadId,
+              branchId,
+              kind: "system_note",
+              profileId: plannerProfile.id,
+              model: plannerModel,
+              searchText: `swarm ${finalRecord.status} ${finalRecord.goal}`,
+              payload: {
+                text: `Swarm ${finalRecord.status}: ${finalRecord.mergedBranches.length} merged, ${finalRecord.blockedBranches.length} blocked. ${finalRecord.verifierSummary ?? ""}`.trim(),
+                swarmId: finalRecord.id,
+              },
+            });
+          })
+          .catch((swarmError) => {
+            activeSwarmControllers.delete(`${threadId}:${swarmId}`);
+            upsertSwarmSnapshot({
+              ...initialRecord,
+              status: "failed",
+              error: swarmError instanceof Error ? swarmError.message : String(swarmError),
+              updatedAt: new Date().toISOString(),
+              completedAt: new Date().toISOString(),
+            });
+          });
+
+        return reply({ ok: true, swarm: initialRecord }, 202);
+      }
+
       const snapshotMatch = /^\/api\/threads\/([^/]+)\/snapshot$/.exec(pathname);
       if (snapshotMatch && request.method === "GET") {
         const threadId = decodeURIComponent(snapshotMatch[1] ?? "");
@@ -9400,6 +9763,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       controller.abort();
     }
     activeGoalControllers.clear();
+    for (const [, controller] of activeSwarmControllers) {
+      controller.abort();
+    }
+    activeSwarmControllers.clear();
     if (activeGoalPromises.size > 0) {
       await Promise.race([
         Promise.allSettled(Array.from(activeGoalPromises.values())),

@@ -55,12 +55,19 @@ Every feature ships on one unified engine and adapts presentation, wording, and 
   - Pro: exposes full LSP tools and server latency stats in `Settings > Environments`.
 - **Done when:** OS sandbox tests prove out-of-workspace writes are blocked by the kernel while workspace edits succeed without prompts, and LSP A/B tests show fewer search calls and post-edit type errors.
 
-### Wave 3: Cross-Vendor Swarm (`/swarm`)
-- Orchestrate Planner, parallel Git worktree Workers, and an independent Verifier across different providers on top of `DriverRegistry`, `WorkspaceManager`, `BackgroundTaskRegistry`, cross-session messaging, and `VerifyGate`.
-  - Guided: one "Deep check and build" preset that splits work and double-checks results before answering.
-  - Builder: curated presets (for example, strong planner plus fast workers plus cross-vendor verifier).
-  - Pro: explicit per-role model routing, parallel worktree caps, DAG board, and per-branch `TurnReceipt` merge gates.
-- **Done when:** a multi-file task completes across 2+ isolated worktrees using at least 2 distinct providers, and failing tests block automatic merge.
+### Wave 3: Cross-Vendor Swarm (`/swarm`) (shipped)
+- Orchestrate Planner, parallel Git worktree Workers, `VerifyGate`, and an independent Cross-Vendor Verifier across distinct providers on top of `DriverRegistry`, `WorkspaceManager`, and `runCrossVendorSwarm` (`packages/core/src/swarm-orchestrator.ts`).
+- Daemon routes: `GET /api/threads/:threadId/swarm`, `POST /api/threads/:threadId/swarm/run`, `POST /api/threads/:threadId/swarm/:swarmId/cancel` with WS `swarm_update` broadcasts.
+- 3-tier `SwarmBoardCard` UI (`apps/web/src/components/SwarmBoardCard.tsx`): `Deep check and build` for Guided, worker/verify cards for Builder, explicit Planner/Worker/Verifier routing, branch names, and cost USD for Pro.
+- **Done when:** a multi-file task completes across 2+ isolated worktrees using at least 2 distinct providers, and failing tests or verifier `fail` verdicts block automatic merge.
+
+## Hermes Agent Takeaways (for Wave 4)
+
+Verified directly from `NousResearch/hermes-agent` (`tools/memory_tool.py`, `tools/skill_manager_tool.py`, `agent/prompt_cache_boundary.py`):
+- **Frozen memory snapshot at session start:** inject tightly capped `MEMORY.md` (~2.2 KB) and `USER.md` (~1.4 KB) once at session startup so mid-session disk writes never break KV prefix caching.
+- **Declarative vs procedural split:** keep broad facts in `MEMORY.md`/`USER.md` and narrow reusable workflows in `SKILL.md` files (with optional auto-drafting after multi-step successes, gated by review).
+- **Explicit stable prompt cache boundaries:** register large static scaffolds (skills, cron headers) via an LRU prefix boundary table instead of fragile delimiter re-parsing.
+- **What to skip:** Hermes scatters 200+ modules across `tools/` and `agent/` with sprawling gateways, UI bloat, and unverified auto-edits. Keep `batten` focused on strict verification gates, clean 3-tier UX, and bounded Rust + Bun primitives.
 
 ### Wave 4: Public Harness Eval Suite, Extensions & Visual QA
 - **`batten bench` A/B + Trace Replay:** extend `benchmarks/harness-eval/run-phase1-ab.ts` with paired McNemar testing to compare pass rate, tokens, latency, and USD cost with harness layers toggled on or off (`hashline`, `LSP`, `VerifyGate`, `Compaction`).

@@ -64,6 +64,7 @@ import { extractValidCapabilityIds, type CapabilityCardId } from "../lib/capabil
 import { FileTypeIcon } from "./FileTypeIcon";
 import { InlineNoticeBlock } from "./InlineNoticeBlock";
 import { LiveActivityBar } from "./LiveActivityBar";
+import { SwarmBoardCard } from "./SwarmBoardCard";
 import { TimelineHairlineNotice } from "./TimelineHairlineNotice";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -3413,6 +3414,7 @@ export function ChatCanvas() {
           )}
         </Show>
         <LiveActivityBar threadId={activeThread()?.id ?? null} />
+        <SwarmBoardCard threadId={activeThread()?.id ?? null} />
         <PromptComposer
           placement="top"
           workingDirectory={() => activeThread()?.workingDirectory ?? ""}
