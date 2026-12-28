@@ -1,4 +1,5 @@
 import type {
+  ActivitySnapshot,
   AppSettings,
   ApprovalDecisionAction,
   ApprovalRequest,
@@ -974,12 +975,46 @@ export function deleteThreadTask(
   );
 }
 
-export function fetchBackgroundTasks(): Promise<{ tasks: BackgroundTaskRecord[] }> {
+export function fetchBackgroundTasks(): Promise<{
+  tasks: BackgroundTaskRecord[];
+  maxConcurrent?: number;
+}> {
   return requestJson("/api/background-tasks");
+}
+
+export function fetchBackgroundTaskLogs(
+  taskId: string,
+  lines = 30,
+): Promise<{ taskId: string; lines: string[] }> {
+  return requestJson(
+    `/api/background-tasks/${encodeURIComponent(taskId)}/logs?lines=${encodeURIComponent(String(lines))}`,
+  );
 }
 
 export function killBackgroundTask(taskId: string): Promise<{ ok: boolean }> {
   return requestJson(`/api/background-tasks/${encodeURIComponent(taskId)}/kill`, {
+    method: "POST",
+  });
+}
+
+export function fetchActivity(): Promise<ActivitySnapshot> {
+  return requestJson<ActivitySnapshot>("/api/activity");
+}
+
+export function cancelScheduleApi(scheduleId: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/schedules/${encodeURIComponent(scheduleId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function pauseScheduleApi(scheduleId: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/schedules/${encodeURIComponent(scheduleId)}/pause`, {
+    method: "POST",
+  });
+}
+
+export function resumeScheduleApi(scheduleId: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/schedules/${encodeURIComponent(scheduleId)}/resume`, {
     method: "POST",
   });
 }

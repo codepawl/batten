@@ -668,6 +668,8 @@ export const AppSettingsSchema = z.object({
   preventSleepWhileRunning: z.boolean().default(true),
   confirmMoveThreadBetweenProjects: z.boolean().default(true),
   remoteAccessEnabled: z.boolean().default(false),
+  backgroundCronWhenClosed: z.boolean().default(false),
+  maxConcurrentBackgroundTasks: z.number().int().min(1).max(32).default(4),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

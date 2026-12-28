@@ -261,11 +261,47 @@ function createMainWindow(handle: DaemonHandle): BrowserWindow {
     }
   });
 
+  let allowCloseChecked = false;
   window.on("close", (event) => {
-    if (!isQuitting && !config.quitOnClose && tray !== null) {
-      event.preventDefault();
-      window.hide();
+    if (isQuitting || config.quitOnClose || tray === null) {
+      return;
     }
+    if (allowCloseChecked) {
+      allowCloseChecked = false;
+      return;
+    }
+    // Check live daemon setting before hiding to tray (default: close cleanly to avoid idle crons).
+    event.preventDefault();
+    const daemonOrigin = daemonHandle?.daemonOrigin;
+    const rawToken = daemonHandle ? new URL(daemonHandle.bootstrapUrl).hash.replace(/^#token=/, "") : "";
+    const authHeader: Record<string, string> = rawToken
+      ? { Authorization: `Bearer ${decodeURIComponent(rawToken)}` }
+      : {};
+    if (!daemonOrigin) {
+      allowCloseChecked = true;
+      window.close();
+      return;
+    }
+    void fetch(`${daemonOrigin}/api/settings`, { headers: authHeader })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        const enabled = Boolean(
+          (data as { settings?: { backgroundCronWhenClosed?: boolean } } | null)?.settings
+            ?.backgroundCronWhenClosed,
+        );
+        if (enabled) {
+          tray?.setToolTip("batten: background schedules active");
+          window.hide();
+        } else {
+          tray?.setToolTip("batten");
+          isQuitting = true;
+          app.quit();
+        }
+      })
+      .catch(() => {
+        isQuitting = true;
+        app.quit();
+      });
   });
 
   window.on("closed", () => {

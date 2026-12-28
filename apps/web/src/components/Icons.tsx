@@ -474,6 +474,13 @@ export const PlayIcon = (props: IconProps) => (
   </svg>
 );
 
+export const PauseIcon = (props: IconProps) => (
+  <Svg class={props.class}>
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+  </Svg>
+);
+
 export const ServerIcon = (props: IconProps) => (
   <Svg class={props.class}>
     <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />

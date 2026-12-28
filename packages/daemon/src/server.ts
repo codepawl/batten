@@ -31,6 +31,7 @@ import {
 import {
   AlwaysAllowRuleNotFoundError,
   AutoApprovalEngine,
+  BackgroundTaskRegistry,
   buildContextBridgePacket,
   buildImmutableTier0Prompt,
   buildToolOverrideEnv,
@@ -87,6 +88,7 @@ import {
   runVerifyGate,
   saveSecretEnvKey,
   saveUserProviderProfile,
+  SchedulerEngine,
   setCanonicalMcpServerEnabled,
   setProjectHooksTrust,
   shouldTriggerBackgroundCompaction,
@@ -234,6 +236,8 @@ const PatchSettingsBodySchema = z.object({
   compactionModel: z.string().min(1).nullable().optional(),
   preventSleepWhileRunning: z.boolean().optional(),
   remoteAccessEnabled: z.boolean().optional(),
+  backgroundCronWhenClosed: z.boolean().optional(),
+  maxConcurrentBackgroundTasks: z.number().int().min(1).max(32).optional(),
 });
 
 const RemoteAccessBodySchema = z.object({
@@ -364,7 +368,9 @@ const StartTurnBodySchema = z.object({
 const RunGoalBodySchema = z.object({
   profileId: z.string().min(1).optional(),
   goal: z.string().min(1),
-  maxRounds: z.number().int().min(1).max(3).optional(),
+  maxRounds: z.number().int().min(1).max(20).optional(),
+  maxDurationMinutes: z.number().positive().max(1440).optional(),
+  maxBudgetUsd: z.number().positive().max(1000).optional(),
   replayFork: z.boolean().optional(),
   allowTestEdits: z.boolean().optional(),
   model: OptionalNonEmptyModelSchema,
@@ -2504,6 +2510,231 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     }
   };
 
+  const pendingWakeupsByScope = new Map<string, Array<{ sourceLabel: string; message: string }>>();
+
+  const listUnifiedBackgroundTasks = () => {
+    const managed = backgroundRegistry.list({ includeFinished: false }).map((entry) => ({
+      id: entry.id,
+      kind: entry.kind,
+      label: entry.label,
+      command: entry.command,
+      threadId: entry.threadId,
+      branchId: entry.branchId,
+      status: entry.status,
+      isDaemon: entry.isDaemon,
+      createdAt: entry.createdAt,
+      startedAt: entry.startedAt,
+      exitCode: entry.exitCode,
+      logPath: entry.logPath,
+      logTail: entry.logTail.slice(-20),
+    }));
+    const legacy: Array<{
+      id: string;
+      kind: "turn" | "terminal";
+      label: string;
+      threadId: string;
+      status: "running";
+    }> = [];
+    for (const turnKey of activeTurns) {
+      const [turnThreadId = ""] = turnKey.split(":");
+      const turnThread = store.getThread(turnThreadId);
+      legacy.push({
+        id: `turn:${turnKey}`,
+        kind: "turn",
+        label: turnThread?.title ?? turnThreadId,
+        threadId: turnThreadId,
+        status: "running",
+      });
+    }
+    for (const [execId, proc] of activeTerminals) {
+      legacy.push({
+        id: `terminal:${execId}`,
+        kind: "terminal",
+        label: `Terminal ${execId.slice(0, 8)}`,
+        threadId: proc.threadId,
+        status: "running",
+      });
+    }
+    return [...managed, ...legacy];
+  };
+
+  const runHiddenWakeupTurn = async (
+    threadId: string,
+    branchId: string,
+    combinedPrompt: string,
+  ): Promise<void> => {
+    const scopeKey = `${threadId}:${branchId}`;
+    if (activeTurns.has(scopeKey)) {
+      return;
+    }
+    const thread = store.getThread(threadId);
+    if (!thread) {
+      return;
+    }
+    const { profiles } = loadProviderSnapshot();
+    const chosenProfile =
+      (thread.lastProfileId
+        ? profiles.find((entry) => entry.id === thread.lastProfileId && entry.enabled)
+        : undefined) ??
+      (currentSettings.defaultProfileId
+        ? profiles.find((entry) => entry.id === currentSettings.defaultProfileId && entry.enabled)
+        : undefined) ??
+      profiles.find((entry) => entry.enabled);
+    if (!chosenProfile) {
+      return;
+    }
+    const chosenModel = thread.lastModel ?? chosenProfile.defaultModel;
+    activeTurns.add(scopeKey);
+    broadcast({
+      type: "wakeup_triggered",
+      threadId,
+      branchId,
+      promptPreview: combinedPrompt.slice(0, 140),
+    });
+    const noteNode = store.appendNode({
+      threadId,
+      branchId,
+      kind: "user_message",
+      profileId: chosenProfile.id,
+      model: chosenModel ?? null,
+      searchText: combinedPrompt,
+      payload: { text: combinedPrompt, hidden: true, source: "background_wakeup" },
+    });
+    broadcast({
+      type: "node_appended",
+      threadId,
+      branchId,
+      node: noteNode,
+    });
+    let assistantText = "";
+    try {
+      const instance = await getOrCreateInstance(
+        threadId,
+        branchId,
+        chosenProfile.id,
+        thread.workingDirectory,
+      );
+      const historyNodes = store.getBranchNodes(threadId, branchId).slice(0, -1);
+      const initialHistory = buildInitialHistoryFromBranchNodes(historyNodes);
+      await instance.startTurn(
+        {
+          threadId,
+          branchId,
+          prompt: combinedPrompt,
+          workingDirectory: thread.workingDirectory,
+          model: chosenModel,
+          reasoningEffort: thread.lastEffort ?? currentSettings.defaultEffort,
+          mode: currentSettings.defaultMode,
+          initialHistory,
+        },
+        (event) => {
+          if (event.type === "text_delta") {
+            assistantText += event.delta;
+          }
+          broadcast(event);
+        },
+      );
+      if (assistantText.trim().length > 0) {
+        const assistantNode = store.appendNode({
+          threadId,
+          branchId,
+          kind: "assistant_message",
+          profileId: chosenProfile.id,
+          model: chosenModel ?? null,
+          searchText: assistantText,
+          payload: { text: assistantText, source: "background_wakeup" },
+        });
+        broadcast({
+          type: "node_appended",
+          threadId,
+          branchId,
+          node: assistantNode,
+        });
+      }
+    } catch {
+      // Avoid crashing daemon on transient wakeup turn failure.
+    } finally {
+      activeTurns.delete(scopeKey);
+      drainPendingWakeups(threadId, branchId);
+    }
+  };
+
+  const drainPendingWakeups = (threadId: string, branchId: string): void => {
+    const scopeKey = `${threadId}:${branchId}`;
+    if (activeTurns.has(scopeKey)) {
+      return;
+    }
+    const queued = pendingWakeupsByScope.get(scopeKey);
+    if (!queued || queued.length === 0) {
+      return;
+    }
+    pendingWakeupsByScope.delete(scopeKey);
+    const combinedPrompt = queued
+      .map((item) => `[Background notification: ${item.sourceLabel}]\n${item.message}`)
+      .join("\n\n");
+    void runHiddenWakeupTurn(threadId, branchId, combinedPrompt);
+  };
+
+  const enqueueThreadWakeup = (
+    threadId: string,
+    branchId: string,
+    message: string,
+    sourceLabel: string,
+  ): void => {
+    scheduler.notifyMessageArrived(threadId, sourceLabel);
+    const scopeKey = `${threadId}:${branchId}`;
+    const queue = pendingWakeupsByScope.get(scopeKey) ?? [];
+    queue.push({ sourceLabel, message });
+    pendingWakeupsByScope.set(scopeKey, queue);
+    if (!activeTurns.has(scopeKey)) {
+      drainPendingWakeups(threadId, branchId);
+    }
+  };
+
+  const backgroundRegistry = new BackgroundTaskRegistry({
+    maxConcurrent: currentSettings.maxConcurrentBackgroundTasks,
+    logDirectory: join(dataDirectory, "task-logs"),
+    onEvent: (event) => {
+      broadcast({
+        type: "background_tasks_updated",
+        tasks: listUnifiedBackgroundTasks(),
+        maxConcurrent: backgroundRegistry.getMaxConcurrent(),
+      });
+      if (event.type === "timeout_notice") {
+        enqueueThreadWakeup(
+          event.task.threadId,
+          event.task.branchId,
+          event.message ?? `Task '${event.task.label}' is still running.`,
+          event.task.id,
+        );
+      } else if (event.type === "finished" && event.task.kind === "shell_bg") {
+        const tailText = event.task.logTail.slice(-15).join("\n");
+        const statusSummary = `Task '${event.task.label}' (${event.task.id}) ${event.task.status} (exit ${event.task.exitCode ?? "unknown"}).${tailText ? `\nLast output:\n${tailText}` : ""}`;
+        enqueueThreadWakeup(
+          event.task.threadId,
+          event.task.branchId,
+          statusSummary,
+          event.task.id,
+        );
+      }
+    },
+  });
+
+  const scheduler = new SchedulerEngine({
+    store,
+    onChanged: () => {
+      broadcast({
+        type: "schedules_updated",
+        schedules: scheduler.list(),
+      });
+    },
+    onFire: (record) => {
+      enqueueThreadWakeup(record.threadId, record.branchId, record.prompt, record.id);
+    },
+  });
+  scheduler.setAppOpenState(false, currentSettings.backgroundCronWhenClosed);
+  scheduler.start();
+
   driverRegistry.register(
     new NativeLlmDriver({
       approvalEngine,
@@ -2511,6 +2742,93 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
       getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
       getEnv: resolveEffectiveEnv,
+      startBackgroundCommand: async (bgInput) => {
+        const shellPrefix = resolveConfiguredShellPrefix(currentSettings.defaultShell);
+        const argv = [...shellPrefix, bgInput.command];
+        const snapshot = backgroundRegistry.enqueueShellTask({
+          label: bgInput.command.slice(0, 60),
+          command: bgInput.command,
+          argv,
+          cwd: bgInput.workingDirectory,
+          env: resolveEffectiveEnv(),
+          threadId: bgInput.threadId,
+          branchId: bgInput.branchId,
+          isDaemon: bgInput.isDaemon,
+          notificationTimeoutSeconds: bgInput.notificationTimeoutSeconds,
+        });
+        if (typeof bgInput.waitMsBeforeAsync === "number" && bgInput.waitMsBeforeAsync > 0) {
+          const deadline = Date.now() + bgInput.waitMsBeforeAsync;
+          while (Date.now() < deadline) {
+            const current = backgroundRegistry.get(snapshot.id);
+            if (
+              current &&
+              (current.status === "completed" ||
+                current.status === "failed" ||
+                current.status === "killed")
+            ) {
+              return {
+                finished: true,
+                output: backgroundRegistry.readLogTail(snapshot.id, 100).join("\n"),
+                exitCode: current.exitCode,
+                taskId: current.id,
+                status: current.status,
+                logPath: current.logPath,
+              };
+            }
+            await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+          }
+        }
+        const latest = backgroundRegistry.get(snapshot.id) ?? snapshot;
+        return {
+          finished: false,
+          taskId: latest.id,
+          status: latest.status,
+          logPath: latest.logPath,
+        };
+      },
+      manageTask: async (taskInput) => {
+        if (taskInput.action === "list") {
+          const items = backgroundRegistry.list({ threadId: taskInput.threadId, includeFinished: false });
+          if (items.length === 0) {
+            return "No active or queued background tasks.";
+          }
+          return items
+            .map((item) => `- ${item.id} [${item.status}] ${item.label}`)
+            .join("\n");
+        }
+        const targetId = taskInput.taskId?.trim() ?? "";
+        if (!targetId) {
+          return "Missing taskId.";
+        }
+        if (taskInput.action === "status") {
+          const item = backgroundRegistry.get(targetId);
+          if (!item) {
+            return `Task '${targetId}' not found.`;
+          }
+          const tail = backgroundRegistry.readLogTail(targetId, 30).join("\n");
+          return `Task ${item.id}: status=${item.status}, exit=${item.exitCode ?? "running"}${tail ? `\n${tail}` : ""}`;
+        }
+        if (taskInput.action === "send_input") {
+          const sendResult = backgroundRegistry.sendInput(targetId, taskInput.input ?? "");
+          return sendResult.ok ? `Sent input to ${targetId}.` : `Failed: ${sendResult.error}`;
+        }
+        const killed = backgroundRegistry.kill(targetId);
+        return killed.ok ? `Killed ${targetId}.` : `Failed: ${killed.error}`;
+      },
+      scheduleAction: async (schedInput) => {
+        const record = scheduler.createSchedule({
+          threadId: schedInput.threadId,
+          branchId: schedInput.branchId,
+          durationSeconds: schedInput.durationSeconds,
+          cronExpression: schedInput.cronExpression,
+          prompt: schedInput.prompt,
+          timerCondition: schedInput.timerCondition,
+          exactTiming: schedInput.exactTiming,
+          isDaemon: schedInput.isDaemon,
+          maxIterations: schedInput.maxIterations,
+        });
+        return `Scheduled ${record.kind} ${record.id} (next fire: ${record.nextFireAt ?? "none"}).`;
+      },
       getSecretValues: () =>
         collectRuntimeSecrets(resolveEffectiveEnv(), {
           ...loadedSecretEnv,
@@ -2967,6 +3285,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           connectedAt: socket.data.connectedAt,
         }),
       );
+      scheduler.setAppOpenState(true, currentSettings.backgroundCronWhenClosed);
     },
     message(socket, rawMessage) {
       const text =
@@ -3018,6 +3337,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     },
     close(socket) {
       connectedSockets.delete(socket);
+      scheduler.setAppOpenState(connectedSockets.size > 0, currentSettings.backgroundCronWhenClosed);
     },
   };
 
@@ -3381,6 +3701,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         saveAppSettings(settingsPath, currentSettings);
         approvalEngine.setDisabledGuardRules(currentSettings.disabledGuardRules);
         approvalEngine.setStrictness(currentSettings.autoApprovalStrictness);
+        backgroundRegistry.setMaxConcurrent(currentSettings.maxConcurrentBackgroundTasks);
+        scheduler.setAppOpenState(connectedSockets.size > 0, currentSettings.backgroundCronWhenClosed);
         if (
           currentSettings.autoApprovalStrictness !== previousJudgeCacheDeps.strictness ||
           currentSettings.autoJudgeBackend !== previousJudgeCacheDeps.backend ||
@@ -4452,40 +4774,115 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({ ok: removed });
       }
 
+      if (pathname === "/api/activity" && request.method === "GET") {
+        const activeGoals = store.listActiveGoalRuns().map((entry) => {
+          try {
+            return { threadId: entry.threadId, ledger: JSON.parse(entry.ledgerJson) };
+          } catch {
+            return { threadId: entry.threadId, ledger: { goal: entry.goal, status: entry.status, maxRounds: entry.maxRounds, roundsRun: 0, spentUsd: entry.spentUsd } };
+          }
+        });
+        return reply({
+          schedules: scheduler.list().filter((entry) => entry.status === "active" || entry.status === "paused"),
+          tasks: listUnifiedBackgroundTasks(),
+          maxConcurrent: backgroundRegistry.getMaxConcurrent(),
+          activeGoals,
+        });
+      }
+
+      if (pathname === "/api/schedules" && request.method === "GET") {
+        const threadFilter = requestUrl.searchParams.get("threadId") ?? undefined;
+        return reply({
+          schedules: scheduler.list({ threadId: threadFilter }),
+        });
+      }
+
+      if (pathname === "/api/schedules" && request.method === "POST") {
+        const bodyResult = await parseJsonBody(
+          request,
+          z.object({
+            threadId: z.string().min(1),
+            branchId: z.string().min(1).default("main"),
+            durationSeconds: z.number().positive().optional(),
+            cronExpression: z.string().min(1).optional(),
+            prompt: z.string().min(1),
+            timerCondition: z.string().optional(),
+            exactTiming: z.boolean().optional(),
+            isDaemon: z.boolean().optional(),
+            maxIterations: z.number().int().positive().optional(),
+          }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        try {
+          const schedule = scheduler.createSchedule({
+            ...bodyResult.data,
+            branchId: bodyResult.data.branchId ?? "main",
+          });
+          return reply({ schedule }, 201);
+        } catch (scheduleError) {
+          return reply(
+            { error: scheduleError instanceof Error ? scheduleError.message : String(scheduleError) },
+            400,
+          );
+        }
+      }
+
+      const scheduleActionMatch = /^\/api\/schedules\/([^/]+)\/(pause|resume)$/.exec(pathname);
+      if (scheduleActionMatch && request.method === "POST") {
+        const scheduleId = decodeURIComponent(scheduleActionMatch[1] ?? "");
+        const action = scheduleActionMatch[2];
+        const ok =
+          action === "pause"
+            ? scheduler.pauseSchedule(scheduleId)
+            : scheduler.resumeSchedule(scheduleId);
+        return reply({ ok }, ok ? 200 : 404);
+      }
+
+      const scheduleDeleteMatch = /^\/api\/schedules\/([^/]+)$/.exec(pathname);
+      if (scheduleDeleteMatch && request.method === "DELETE") {
+        const scheduleId = decodeURIComponent(scheduleDeleteMatch[1] ?? "");
+        const ok = scheduler.cancelSchedule(scheduleId);
+        return reply({ ok }, ok ? 200 : 404);
+      }
+
       if (pathname === "/api/background-tasks" && request.method === "GET") {
-        const items: Array<{
-          id: string;
-          kind: "turn" | "terminal";
-          label: string;
-          threadId: string;
-          status: "running";
-        }> = [];
-        for (const turnKey of activeTurns) {
-          const [threadId = ""] = turnKey.split(":");
-          const thread = store.getThread(threadId);
-          items.push({
-            id: `turn:${turnKey}`,
-            kind: "turn",
-            label: thread?.title ?? threadId,
-            threadId,
-            status: "running",
-          });
+        return reply({
+          tasks: listUnifiedBackgroundTasks(),
+          maxConcurrent: backgroundRegistry.getMaxConcurrent(),
+        });
+      }
+
+      const backgroundLogsMatch = /^\/api\/background-tasks\/([^/]+)\/logs$/.exec(pathname);
+      if (backgroundLogsMatch && request.method === "GET") {
+        const taskId = decodeURIComponent(backgroundLogsMatch[1] ?? "");
+        const maxLinesParam = Number(requestUrl.searchParams.get("lines") ?? "50");
+        const lines = backgroundRegistry.readLogTail(
+          taskId,
+          Number.isFinite(maxLinesParam) ? maxLinesParam : 50,
+        );
+        return reply({ taskId, lines });
+      }
+
+      const backgroundInputMatch = /^\/api\/background-tasks\/([^/]+)\/input$/.exec(pathname);
+      if (backgroundInputMatch && request.method === "POST") {
+        const taskId = decodeURIComponent(backgroundInputMatch[1] ?? "");
+        const bodyResult = await parseJsonBody(request, z.object({ input: z.string() }));
+        if (!bodyResult.ok) {
+          return reply({ ok: false, error: bodyResult.error }, 400);
         }
-        for (const [execId, proc] of activeTerminals) {
-          items.push({
-            id: `terminal:${execId}`,
-            kind: "terminal",
-            label: `Terminal ${execId.slice(0, 8)}`,
-            threadId: proc.threadId,
-            status: "running",
-          });
-        }
-        return reply({ tasks: items });
+        const sent = backgroundRegistry.sendInput(taskId, bodyResult.data.input);
+        return reply(sent, sent.ok ? 200 : 400);
       }
 
       const backgroundKillMatch = /^\/api\/background-tasks\/([^/]+)\/kill$/.exec(pathname);
       if (backgroundKillMatch && request.method === "POST") {
         const taskId = decodeURIComponent(backgroundKillMatch[1] ?? "");
+        const managedKill = backgroundRegistry.kill(taskId);
+        if (managedKill.ok) {
+          return reply({ ok: true, status: managedKill.status });
+        }
         if (taskId.startsWith("turn:")) {
           const scopeKey = taskId.slice("turn:".length);
           const [threadId = ""] = scopeKey.split(":");
@@ -6330,6 +6727,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             );
             activeTurns.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
+            drainPendingWakeups(threadId, branchId);
             void runLifecycleHooks(
               thread.workingDirectory,
               "turn_end",
@@ -6905,7 +7303,26 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         const maxRounds = bodyResult.data.maxRounds ?? 3;
         const useReplayFork = Boolean(bodyResult.data.replayFork);
 
+        const goalRunId = `goal-${randomUUID().slice(0, 8)}`;
+        const goalCreatedAt = new Date().toISOString();
+        const maxDurationMinutes = bodyResult.data.maxDurationMinutes ?? null;
+        const maxBudgetUsd = bodyResult.data.maxBudgetUsd ?? null;
+
         const persistLedger = (ledgerPayload: Record<string, unknown>) => {
+          store.upsertGoalRun({
+            id: goalRunId,
+            threadId,
+            branchId,
+            goal: goalText,
+            status: String(ledgerPayload["status"] ?? "running"),
+            maxRounds,
+            maxDurationMinutes,
+            maxBudgetUsd,
+            spentUsd: typeof ledgerPayload["spentUsd"] === "number" ? ledgerPayload["spentUsd"] : 0,
+            ledgerJson: JSON.stringify(ledgerPayload),
+            createdAt: goalCreatedAt,
+            updatedAt: new Date().toISOString(),
+          });
           const node = store.appendNode({
             threadId,
             branchId,
@@ -6998,6 +7415,26 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             goal: goalText,
             workingDirectory: targetDir,
             maxRounds,
+            maxDurationMinutes: maxDurationMinutes ?? undefined,
+            maxBudgetUsd: maxBudgetUsd ?? undefined,
+            onRoundComplete: (state) => {
+              persistLedger({
+                goal: goalText,
+                status: state.status,
+                maxRounds,
+                maxDurationMinutes,
+                maxBudgetUsd,
+                spentUsd: state.spentUsd,
+                replayFork: useReplayFork,
+                roundsRun: state.rounds.length,
+                rollbackCount: state.rounds.filter((entry) => entry.rolledBack).length,
+                tamperedTestFiles: [],
+                siblingGaps: [],
+                rounds: state.rounds,
+                reason: `Round ${state.round}/${maxRounds} (${state.status}).`,
+                updatedAt: new Date().toISOString(),
+              });
+            },
             allowTestEdits: bodyResult.data.allowTestEdits,
             pdrHints,
             runWorker: async (workerInput) => {
@@ -7342,6 +7779,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
     }
     activeTerminals.clear();
+    scheduler.dispose();
+    backgroundRegistry.dispose();
     ptyManager.disposeAll();
     for (const socket of connectedSockets) {
       socket.close();

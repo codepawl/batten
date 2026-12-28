@@ -24,6 +24,7 @@ export interface GoalWorkerResult {
   hadEdits: boolean;
   lastEditSeq?: number;
   tokensUsed?: number;
+  estimatedCostUsd?: number;
   abortedContradiction?: boolean;
   contradictionReason?: string;
 }
@@ -158,7 +159,10 @@ export type VerifiedGoalStatus =
   | "failed"
   | "stagnated"
   | "test_tampering"
-  | "contradiction_abort";
+  | "contradiction_abort"
+  | "budget_exceeded"
+  | "timeout"
+  | "paused";
 
 export interface VerifiedGoalRoundRecord {
   round: number;
@@ -185,12 +189,25 @@ export interface VerifiedGoalResult {
   siblingGaps: string[];
   rounds: VerifiedGoalRoundRecord[];
   reason: string;
+  spentUsd?: number;
 }
 
 export interface RunVerifiedGoalInput {
   goal: string;
   workingDirectory: string;
   maxRounds?: number;
+  maxDurationMinutes?: number;
+  maxBudgetUsd?: number;
+  startRound?: number;
+  initialSpentUsd?: number;
+  initialRounds?: VerifiedGoalRoundRecord[];
+  onRoundComplete?: (state: {
+    round: number;
+    spentUsd: number;
+    rounds: VerifiedGoalRoundRecord[];
+    status: VerifiedGoalStatus | "running";
+  }) => void | Promise<void>;
+  shouldPause?: () => boolean;
   allowTestEdits?: boolean;
   escalateAfterRound?: number;
   hasEscalationWorker?: boolean;
@@ -205,8 +222,26 @@ export interface RunVerifiedGoalInput {
 }
 
 export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<VerifiedGoalResult> {
-  const maxRounds = Math.max(1, Math.min(3, input.maxRounds ?? 3));
-  const rounds: VerifiedGoalRoundRecord[] = [];
+  const maxRounds = Math.max(1, Math.min(20, input.maxRounds ?? 3));
+  const startRound = Math.max(1, Math.trunc(input.startRound ?? 1));
+  const maxDurationMs =
+    typeof input.maxDurationMinutes === "number" &&
+    Number.isFinite(input.maxDurationMinutes) &&
+    input.maxDurationMinutes > 0
+      ? input.maxDurationMinutes * 60_000
+      : null;
+  const maxBudgetUsd =
+    typeof input.maxBudgetUsd === "number" &&
+    Number.isFinite(input.maxBudgetUsd) &&
+    input.maxBudgetUsd > 0
+      ? input.maxBudgetUsd
+      : null;
+  const startedAtMs = Date.now();
+  let spentUsd =
+    typeof input.initialSpentUsd === "number" && Number.isFinite(input.initialSpentUsd) && input.initialSpentUsd > 0
+      ? input.initialSpentUsd
+      : 0;
+  const rounds: VerifiedGoalRoundRecord[] = input.initialRounds ? [...input.initialRounds] : [];
   let rollbackCount = 0;
   let editSeq = 0;
   let verifyPassSeq = 0;
@@ -223,7 +258,56 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
     bestSnapshotId = await input.captureSnapshot(input.workingDirectory);
   }
 
-  for (let round = 1; round <= maxRounds; round += 1) {
+  for (let round = startRound; round <= maxRounds; round += 1) {
+    if (input.shouldPause?.()) {
+      await input.onRoundComplete?.({ round: round - 1, spentUsd, rounds, status: "paused" });
+      return {
+        status: "paused",
+        roundsRun: rounds.length,
+        escalated,
+        rollbackCount,
+        tamperedTestFiles: [],
+        lastVerify,
+        skeptic: lastSkeptic,
+        siblingGaps: lastSkeptic?.siblingGaps ?? [],
+        rounds,
+        reason: "Goal paused by user.",
+        spentUsd,
+      };
+    }
+    if (maxDurationMs !== null && Date.now() - startedAtMs >= maxDurationMs) {
+      await input.onRoundComplete?.({ round: round - 1, spentUsd, rounds, status: "timeout" });
+      return {
+        status: "timeout",
+        roundsRun: rounds.length,
+        escalated,
+        rollbackCount,
+        tamperedTestFiles: [],
+        lastVerify,
+        skeptic: lastSkeptic,
+        siblingGaps: lastSkeptic?.siblingGaps ?? [],
+        rounds,
+        reason: `Exceeded max goal duration (${input.maxDurationMinutes} min).`,
+        spentUsd,
+      };
+    }
+    if (maxBudgetUsd !== null && spentUsd >= maxBudgetUsd) {
+      await input.onRoundComplete?.({ round: round - 1, spentUsd, rounds, status: "budget_exceeded" });
+      return {
+        status: "budget_exceeded",
+        roundsRun: rounds.length,
+        escalated,
+        rollbackCount,
+        tamperedTestFiles: [],
+        lastVerify,
+        skeptic: lastSkeptic,
+        siblingGaps: lastSkeptic?.siblingGaps ?? [],
+        rounds,
+        reason: `Exceeded max goal budget ($${maxBudgetUsd.toFixed(4)}).`,
+        spentUsd,
+      };
+    }
+
     const shouldEscalate =
       Boolean(input.hasEscalationWorker) &&
       !escalated &&
@@ -247,6 +331,13 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
       lastErrorSummary: shouldEscalate ? null : pendingErrorSummary,
       pdrHints: input.pdrHints,
     });
+    if (
+      typeof workerResult.estimatedCostUsd === "number" &&
+      Number.isFinite(workerResult.estimatedCostUsd) &&
+      workerResult.estimatedCostUsd > 0
+    ) {
+      spentUsd += workerResult.estimatedCostUsd;
+    }
 
     if (workerResult.abortedContradiction) {
       return {
@@ -357,6 +448,7 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
       });
 
       if (!skepticVerdict || skepticVerdict.verdict === "APPROVE") {
+        await input.onRoundComplete?.({ round, spentUsd, rounds, status: "verified" });
         return {
           status: "verified",
           roundsRun: round,
@@ -368,6 +460,7 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
           siblingGaps: skepticVerdict?.siblingGaps ?? [],
           rounds,
           reason: "Verification passed and stop gate cleared.",
+          spentUsd,
         };
       }
 
@@ -395,6 +488,7 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
       skeptic: null,
       workerSummary: workerResult.summary,
     });
+    await input.onRoundComplete?.({ round, spentUsd, rounds, status: "running" });
 
     pendingRawVerifyOutput = verifyResult.output;
     pendingErrorSummary = `exit ${verifyResult.exitCode} (passed=${verifyResult.passedCount}, failed=${verifyResult.failedCount})`;
@@ -403,6 +497,7 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
       if (input.hasEscalationWorker && !escalated && round < maxRounds) {
         continue;
       }
+      await input.onRoundComplete?.({ round, spentUsd, rounds, status: "stagnated" });
       return {
         status: "stagnated",
         roundsRun: round,
@@ -414,11 +509,13 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
         siblingGaps: lastSkeptic?.siblingGaps ?? [],
         rounds,
         reason: "Identical failure signature repeated across consecutive rounds.",
+        spentUsd,
       };
     }
     previousFailureSig = failureSignature;
   }
 
+  await input.onRoundComplete?.({ round: maxRounds, spentUsd, rounds, status: "failed" });
   return {
     status: "failed",
     roundsRun: maxRounds,
@@ -430,6 +527,7 @@ export async function runVerifiedGoal(input: RunVerifiedGoalInput): Promise<Veri
     siblingGaps: lastSkeptic?.siblingGaps ?? [],
     rounds,
     reason: `Exceeded max verified goal rounds (${maxRounds}).`,
+    spentUsd,
   };
 }
 

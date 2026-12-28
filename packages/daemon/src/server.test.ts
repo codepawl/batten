@@ -4611,4 +4611,85 @@ for (const entry of events) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("manages schedules, background execution settings, and /api/activity snapshot", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-bg-activity-"));
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      isolated: true,
+      port: 0,
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const headers = { "content-type": "application/json", Cookie: cookie };
+
+      const patchSettings = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          backgroundCronWhenClosed: true,
+          maxConcurrentBackgroundTasks: 2,
+        }),
+      });
+      expect(patchSettings.status).toBe(200);
+      const patchedJson = (await patchSettings.json()) as {
+        settings: { backgroundCronWhenClosed: boolean; maxConcurrentBackgroundTasks: number };
+      };
+      expect(patchedJson.settings.backgroundCronWhenClosed).toBe(true);
+      expect(patchedJson.settings.maxConcurrentBackgroundTasks).toBe(2);
+
+      const createSched = await fetch(`${daemon.url}/api/schedules`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          threadId: "thread-sched",
+          branchId: "main",
+          cronExpression: "*/10 * * * *",
+          prompt: "Check CI",
+          exactTiming: true,
+        }),
+      });
+      expect(createSched.status).toBe(201);
+      const createdJson = (await createSched.json()) as { schedule: { id: string; status: string } };
+      expect(createdJson.schedule.status).toBe("active");
+
+      const pauseRes = await fetch(
+        `${daemon.url}/api/schedules/${encodeURIComponent(createdJson.schedule.id)}/pause`,
+        { method: "POST", headers },
+      );
+      expect(pauseRes.status).toBe(200);
+
+      const resumeRes = await fetch(
+        `${daemon.url}/api/schedules/${encodeURIComponent(createdJson.schedule.id)}/resume`,
+        { method: "POST", headers },
+      );
+      expect(resumeRes.status).toBe(200);
+
+      const activity = (await (
+        await fetch(`${daemon.url}/api/activity`, { headers: { Cookie: cookie } })
+      ).json()) as {
+        schedules: Array<{ id: string }>;
+        tasks: unknown[];
+        maxConcurrent: number;
+        activeGoals: unknown[];
+      };
+      expect(activity.maxConcurrent).toBe(2);
+      expect(activity.schedules.some((entry) => entry.id === createdJson.schedule.id)).toBe(true);
+
+      const deleteRes = await fetch(
+        `${daemon.url}/api/schedules/${encodeURIComponent(createdJson.schedule.id)}`,
+        { method: "DELETE", headers },
+      );
+      expect(deleteRes.status).toBe(200);
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

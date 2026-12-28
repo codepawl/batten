@@ -71,6 +71,7 @@ export {
   type BranchRecord,
   type CreateThreadInput,
   type ForkBranchInput,
+  type GoalRunRecord,
   type ModelUsageSummary,
   type ProviderUsageSummary,
   type RecentUsageEntry,
@@ -328,3 +329,22 @@ export {
   type JudgeTelemetrySummary,
   type RecentJudgeCallSummary,
 } from "./telemetry-summary";
+export {
+  BackgroundTaskRegistry,
+  type BackgroundTaskEvent,
+  type BackgroundTaskKind,
+  type BackgroundTaskRegistryOptions,
+  type BackgroundTaskSnapshot,
+  type BackgroundTaskStatus,
+  type EnqueueShellTaskInput,
+} from "./background-task-registry";
+export {
+  computeNextCronTime,
+  SchedulerEngine,
+  type CreateScheduleInput,
+  type ScheduleKind,
+  type SchedulerEngineOptions,
+  type ScheduleRecord,
+  type ScheduleStatus,
+  type ScheduleStoreAdapter,
+} from "./scheduler";

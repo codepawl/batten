@@ -52,9 +52,11 @@ export type NativeToolName =
   | "edit"
   | "glob"
   | "grep"
+  | "manage_task"
   | "mcp_call"
   | "read"
   | "read_widget_guide"
+  | "schedule"
   | "show_native_widget"
   | "show_widget"
   | "tool_search"
@@ -171,6 +173,39 @@ export interface NativeLlmDriverOptions {
     threadId: string;
     tasks: Array<{ title: string; status: ThreadTaskStatus; note?: string | null }>;
   }) => Promise<ThreadTask[]>;
+  startBackgroundCommand?: (input: {
+    threadId: string;
+    branchId: string;
+    command: string;
+    workingDirectory: string;
+    isDaemon?: boolean;
+    waitMsBeforeAsync?: number;
+    notificationTimeoutSeconds?: number;
+  }) => Promise<{
+    finished: boolean;
+    output?: string;
+    exitCode?: number | null;
+    taskId?: string;
+    status?: string;
+    logPath?: string | null;
+  }>;
+  manageTask?: (input: {
+    threadId: string;
+    action: "list" | "status" | "send_input" | "kill";
+    taskId?: string;
+    input?: string;
+  }) => Promise<string>;
+  scheduleAction?: (input: {
+    threadId: string;
+    branchId: string;
+    durationSeconds?: number;
+    cronExpression?: string;
+    prompt: string;
+    timerCondition?: string;
+    exactTiming?: boolean;
+    isDaemon?: boolean;
+    maxIterations?: number;
+  }) => Promise<string>;
   enablePostEditDiagnostics?: boolean;
   spillDirectory?: string;
   maskKeepRecent?: number;
@@ -285,6 +320,18 @@ const CORE_TOOLS: NativeToolDefinition[] = [
           type: "boolean",
           description: "Run detached in background and return a jobId immediately.",
         },
+        waitMsBeforeAsync: {
+          type: "integer",
+          description: "Wait up to this many ms before moving the command into the background queue.",
+        },
+        notificationTimeoutSeconds: {
+          type: "integer",
+          description: "Emit a reactive progress notification if still running after this many seconds.",
+        },
+        isDaemon: {
+          type: "boolean",
+          description: "Mark as a long-running daemon process (dev server/watcher).",
+        },
       },
       required: ["command"],
     },
@@ -358,6 +405,24 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "manage_task",
+    description:
+      "Inspect, send input to, or kill background tasks managed by the batten daemon (queued or running).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "status", "send_input", "kill"],
+          description: "Operation to perform.",
+        },
+        taskId: { type: "string", description: "Target task ID for status, send_input, or kill." },
+        input: { type: "string", description: "Text sent to stdin when action is send_input." },
+      },
+      required: ["action"],
+    },
+  },
+  {
     name: "mcp_call",
     description: "Invoke an MCP server tool discovered via tool_search.",
     inputSchema: {
@@ -396,6 +461,33 @@ const CORE_TOOLS: NativeToolDefinition[] = [
           description: "Widget rule section to load (default 'all').",
         },
       },
+    },
+  },
+  {
+    name: "schedule",
+    description:
+      "Schedule a reactive one-shot timer (durationSeconds) or recurring 5-field cron job (cronExpression) that wakes this thread without polling.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        durationSeconds: {
+          type: "number",
+          description: "Seconds to wait for a one-shot timer (mutually exclusive with cronExpression).",
+        },
+        cronExpression: {
+          type: "string",
+          description: "Standard 5-field cron expression (mutually exclusive with durationSeconds).",
+        },
+        prompt: { type: "string", description: "Message delivered when the timer or cron fires." },
+        timerCondition: {
+          type: "string",
+          description: "For timers: 'never' (default), 'any', or a task ID that cancels the timer early.",
+        },
+        exactTiming: { type: "boolean", description: "Disable default cron jitter when true." },
+        isDaemon: { type: "boolean", description: "Mark recurring schedule as a standing job." },
+        maxIterations: { type: "integer", description: "Optional max trigger count for cron." },
+      },
+      required: ["prompt"],
     },
   },
   {
@@ -1502,6 +1594,9 @@ export class NativeLlmInstance implements RuntimeInstance {
     threadId: string;
     tasks: Array<{ title: string; status: ThreadTaskStatus; note?: string | null }>;
   }) => Promise<ThreadTask[]>;
+  private readonly startBackgroundCommand?: NativeLlmDriverOptions["startBackgroundCommand"];
+  private readonly manageTask?: NativeLlmDriverOptions["manageTask"];
+  private readonly scheduleAction?: NativeLlmDriverOptions["scheduleAction"];
   private readonly enablePostEditDiagnostics: boolean;
   private readonly spillDirectory?: string;
   private readonly fetchImpl?: FetchLike;
@@ -1554,6 +1649,9 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.renderSpaHtml = options.renderSpaHtml;
     this.askUser = options.askUser;
     this.updateTasks = options.updateTasks;
+    this.startBackgroundCommand = options.startBackgroundCommand;
+    this.manageTask = options.manageTask;
+    this.scheduleAction = options.scheduleAction;
     this.enablePostEditDiagnostics = options.enablePostEditDiagnostics ?? true;
     this.spillDirectory = options.spillDirectory;
     this.fetchImpl = options.fetchImpl;
@@ -1955,6 +2053,65 @@ export class NativeLlmInstance implements RuntimeInstance {
         content: `Task checklist updated locally (${taskItems.length} items).`,
         summary: `updated ${taskItems.length} tasks`,
       };
+    }
+
+    if (call.name === "manage_task") {
+      const action = String(call.arguments["action"] ?? "list");
+      if (!["list", "status", "send_input", "kill"].includes(action)) {
+        return { status: "error", content: `Invalid manage_task action: ${action}`, summary: "invalid_args" };
+      }
+      if (!this.manageTask) {
+        return { status: "ok", content: "No daemon background task manager attached.", summary: "manage_task" };
+      }
+      const message = await this.manageTask({
+        threadId: input.threadId,
+        action: action as "list" | "status" | "send_input" | "kill",
+        taskId: typeof call.arguments["taskId"] === "string" ? call.arguments["taskId"] : undefined,
+        input: typeof call.arguments["input"] === "string" ? call.arguments["input"] : undefined,
+      });
+      return { status: "ok", content: message, summary: `manage_task ${action}` };
+    }
+
+    if (call.name === "schedule") {
+      const prompt = typeof call.arguments["prompt"] === "string" ? call.arguments["prompt"].trim() : "";
+      if (!prompt) {
+        return { status: "error", content: "Missing schedule prompt.", summary: "invalid_args" };
+      }
+      if (!this.scheduleAction) {
+        return { status: "error", content: "Scheduler is not available in this runtime.", summary: "unavailable" };
+      }
+      try {
+        const message = await this.scheduleAction({
+          threadId: input.threadId,
+          branchId: input.branchId,
+          durationSeconds:
+            typeof call.arguments["durationSeconds"] === "number"
+              ? call.arguments["durationSeconds"]
+              : undefined,
+          cronExpression:
+            typeof call.arguments["cronExpression"] === "string"
+              ? call.arguments["cronExpression"]
+              : undefined,
+          prompt,
+          timerCondition:
+            typeof call.arguments["timerCondition"] === "string"
+              ? call.arguments["timerCondition"]
+              : undefined,
+          exactTiming: Boolean(call.arguments["exactTiming"]),
+          isDaemon: Boolean(call.arguments["isDaemon"]),
+          maxIterations:
+            typeof call.arguments["maxIterations"] === "number"
+              ? Math.trunc(call.arguments["maxIterations"])
+              : undefined,
+        });
+        return { status: "ok", content: message, summary: "scheduled" };
+      } catch (scheduleError) {
+        return {
+          status: "error",
+          content: scheduleError instanceof Error ? scheduleError.message : String(scheduleError),
+          summary: "schedule_error",
+        };
+      }
     }
 
     if (call.name === "bash_output") {
@@ -2376,6 +2533,42 @@ export class NativeLlmInstance implements RuntimeInstance {
         return { status: "error", content: "Missing shell command", summary: "invalid_args" };
       }
       const runInBackground = Boolean(call.arguments["run_in_background"]);
+      const waitMsBeforeAsync =
+        typeof call.arguments["waitMsBeforeAsync"] === "number" &&
+        call.arguments["waitMsBeforeAsync"] >= 0
+          ? Math.min(60_000, Math.trunc(call.arguments["waitMsBeforeAsync"]))
+          : undefined;
+      const notificationTimeoutSeconds =
+        typeof call.arguments["notificationTimeoutSeconds"] === "number" &&
+        call.arguments["notificationTimeoutSeconds"] > 0
+          ? Math.trunc(call.arguments["notificationTimeoutSeconds"])
+          : undefined;
+      const isDaemon = Boolean(call.arguments["isDaemon"]);
+      if (this.startBackgroundCommand && (runInBackground || waitMsBeforeAsync !== undefined)) {
+        const started = await this.startBackgroundCommand({
+          threadId: input.threadId,
+          branchId: input.branchId,
+          command: commandText,
+          workingDirectory: input.workingDirectory,
+          isDaemon,
+          waitMsBeforeAsync,
+          notificationTimeoutSeconds,
+        });
+        if (started.finished) {
+          const exitCode = started.exitCode ?? 0;
+          return {
+            status: exitCode === 0 ? "ok" : "error",
+            content: started.output || `(exit ${exitCode})`,
+            summary: `exit ${exitCode}`,
+            exitCode,
+          };
+        }
+        return {
+          status: "ok",
+          content: `Started background task ${started.taskId} (${started.status ?? "running"})${started.logPath ? `, log: ${started.logPath}` : ""}.`,
+          summary: `bg ${started.taskId}`,
+        };
+      }
       const timeoutMs =
         typeof call.arguments["timeoutMs"] === "number" && call.arguments["timeoutMs"] > 0
           ? Math.min(300_000, Math.trunc(call.arguments["timeoutMs"]))

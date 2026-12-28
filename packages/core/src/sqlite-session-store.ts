@@ -13,6 +13,22 @@ import type {
   WorkspaceMode,
 } from "@batten/protocol";
 import { estimateTokenCostUsd } from "./model-pricing";
+import type { ScheduleRecord, ScheduleStatus } from "./scheduler";
+
+export interface GoalRunRecord {
+  id: string;
+  threadId: string;
+  branchId: string;
+  goal: string;
+  status: string;
+  maxRounds: number;
+  maxDurationMinutes: number | null;
+  maxBudgetUsd: number | null;
+  spentUsd: number;
+  ledgerJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 const ZSTD_THRESHOLD_BYTES = 4096;
 
@@ -476,6 +492,46 @@ export class SqliteSessionStore {
 
       CREATE INDEX IF NOT EXISTS index_turn_checkpoints_thread_branch
         ON turn_checkpoints(thread_id, branch_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        cron_expression TEXT,
+        duration_seconds REAL,
+        next_fire_at TEXT,
+        prompt TEXT NOT NULL,
+        timer_condition TEXT NOT NULL DEFAULT 'never',
+        exact_timing INTEGER NOT NULL DEFAULT 0,
+        is_daemon INTEGER NOT NULL DEFAULT 0,
+        max_iterations INTEGER,
+        fired_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_schedules_status
+        ON schedules(status, next_fire_at);
+
+      CREATE TABLE IF NOT EXISTS goal_runs (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        branch_id TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        status TEXT NOT NULL,
+        max_rounds INTEGER NOT NULL,
+        max_duration_minutes REAL,
+        max_budget_usd REAL,
+        spent_usd REAL NOT NULL DEFAULT 0,
+        ledger_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_goal_runs_thread
+        ON goal_runs(thread_id, updated_at);
     `);
 
     const threadColumns = this.database
@@ -2253,6 +2309,181 @@ export class SqliteSessionStore {
       }
     }
     return total;
+  }
+
+  private mapScheduleRow(row: {
+    id: string;
+    thread_id: string;
+    branch_id: string;
+    kind: string;
+    cron_expression: string | null;
+    duration_seconds: number | null;
+    next_fire_at: string | null;
+    prompt: string;
+    timer_condition: string;
+    exact_timing: number;
+    is_daemon: number;
+    max_iterations: number | null;
+    fired_count: number;
+    status: string;
+    created_at: string;
+    updated_at: string;
+  }): ScheduleRecord {
+    return {
+      id: row.id,
+      threadId: row.thread_id,
+      branchId: row.branch_id,
+      kind: row.kind === "cron" ? "cron" : "timer",
+      cronExpression: row.cron_expression,
+      durationSeconds: row.duration_seconds,
+      nextFireAt: row.next_fire_at,
+      prompt: row.prompt,
+      timerCondition: row.timer_condition,
+      exactTiming: row.exact_timing === 1,
+      isDaemon: row.is_daemon === 1,
+      maxIterations: row.max_iterations,
+      firedCount: row.fired_count,
+      status: row.status as ScheduleStatus,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsertSchedule(record: ScheduleRecord): void {
+    this.database
+      .query(
+        `INSERT INTO schedules (
+          id, thread_id, branch_id, kind, cron_expression, duration_seconds, next_fire_at,
+          prompt, timer_condition, exact_timing, is_daemon, max_iterations, fired_count,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          next_fire_at = excluded.next_fire_at,
+          fired_count = excluded.fired_count,
+          status = excluded.status,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        record.id,
+        record.threadId,
+        record.branchId,
+        record.kind,
+        record.cronExpression,
+        record.durationSeconds,
+        record.nextFireAt,
+        record.prompt,
+        record.timerCondition,
+        record.exactTiming ? 1 : 0,
+        record.isDaemon ? 1 : 0,
+        record.maxIterations,
+        record.firedCount,
+        record.status,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  getSchedule(id: string): ScheduleRecord | null {
+    const row = this.database
+      .query("SELECT * FROM schedules WHERE id = ?")
+      .get(id) as Parameters<SqliteSessionStore["mapScheduleRow"]>[0] | null;
+    return row ? this.mapScheduleRow(row) : null;
+  }
+
+  listSchedules(filter?: { threadId?: string; status?: ScheduleStatus }): ScheduleRecord[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter?.threadId) {
+      clauses.push("thread_id = ?");
+      params.push(filter.threadId);
+    }
+    if (filter?.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.database
+      .query(`SELECT * FROM schedules ${whereSql} ORDER BY created_at ASC`)
+      .all(...params) as Array<Parameters<SqliteSessionStore["mapScheduleRow"]>[0]>;
+    return rows.map((row) => this.mapScheduleRow(row));
+  }
+
+  deleteSchedule(id: string): boolean {
+    const result = this.database.query("DELETE FROM schedules WHERE id = ?").run(id);
+    return result.changes > 0;
+  }
+
+  private mapGoalRunRow(row: {
+    id: string;
+    thread_id: string;
+    branch_id: string;
+    goal: string;
+    status: string;
+    max_rounds: number;
+    max_duration_minutes: number | null;
+    max_budget_usd: number | null;
+    spent_usd: number;
+    ledger_json: string;
+    created_at: string;
+    updated_at: string;
+  }): GoalRunRecord {
+    return {
+      id: row.id,
+      threadId: row.thread_id,
+      branchId: row.branch_id,
+      goal: row.goal,
+      status: row.status,
+      maxRounds: row.max_rounds,
+      maxDurationMinutes: row.max_duration_minutes,
+      maxBudgetUsd: row.max_budget_usd,
+      spentUsd: row.spent_usd,
+      ledgerJson: row.ledger_json,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsertGoalRun(record: GoalRunRecord): void {
+    this.database
+      .query(
+        `INSERT INTO goal_runs (
+          id, thread_id, branch_id, goal, status, max_rounds, max_duration_minutes,
+          max_budget_usd, spent_usd, ledger_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          spent_usd = excluded.spent_usd,
+          ledger_json = excluded.ledger_json,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        record.id,
+        record.threadId,
+        record.branchId,
+        record.goal,
+        record.status,
+        record.maxRounds,
+        record.maxDurationMinutes,
+        record.maxBudgetUsd,
+        record.spentUsd,
+        record.ledgerJson,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  getLatestGoalRun(threadId: string): GoalRunRecord | null {
+    const row = this.database
+      .query("SELECT * FROM goal_runs WHERE thread_id = ? ORDER BY updated_at DESC LIMIT 1")
+      .get(threadId) as Parameters<SqliteSessionStore["mapGoalRunRow"]>[0] | null;
+    return row ? this.mapGoalRunRow(row) : null;
+  }
+
+  listActiveGoalRuns(): GoalRunRecord[] {
+    const rows = this.database
+      .query("SELECT * FROM goal_runs WHERE status = 'running' ORDER BY updated_at DESC")
+      .all() as Array<Parameters<SqliteSessionStore["mapGoalRunRow"]>[0]>;
+    return rows.map((row) => this.mapGoalRunRow(row));
   }
 
   compactStorage(): { beforeBytes: number; afterBytes: number } {

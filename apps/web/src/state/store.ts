@@ -81,7 +81,12 @@ import {
   fetchApprovals,
   createThreadTask,
   deleteThreadTask,
+  cancelScheduleApi,
+  fetchActivity,
+  fetchBackgroundTaskLogs,
   fetchBackgroundTasks,
+  pauseScheduleApi,
+  resumeScheduleApi,
   fetchHealth,
   fetchLiveDiff,
   fetchMcpDrift,
@@ -192,6 +197,7 @@ import {
   type QuotedReplyState,
   type ReasoningEffort,
   type RuntimeProfile,
+  type ScheduleRecord,
   type SessionNode,
   type SettingsTab,
   type SkillEntry,
@@ -276,6 +282,9 @@ export interface BattenState {
   threadTasks: ThreadTask[];
   tasksLoading: boolean;
   backgroundTasks: BackgroundTaskRecord[];
+  schedules: ScheduleRecord[];
+  activeGoalsByThread: Record<string, GoalLedgerState>;
+  maxConcurrentBackgroundTasks: number;
   activeFileView: WorkspaceFileView | null;
   fileViewLoading: boolean;
   activeArtifactView: ArtifactView | null;
@@ -380,6 +389,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   preventSleepWhileRunning: true,
   confirmMoveThreadBetweenProjects: true,
   remoteAccessEnabled: false,
+  backgroundCronWhenClosed: false,
+  maxConcurrentBackgroundTasks: 4,
 };
 
 let themeSwitchFrameOne: number | null = null;
@@ -606,6 +617,9 @@ function createBattenStore() {
     threadTasks: [],
     tasksLoading: false,
     backgroundTasks: [],
+    schedules: [],
+    activeGoalsByThread: {},
+    maxConcurrentBackgroundTasks: 4,
     activeFileView: null,
     fileViewLoading: false,
     activeArtifactView: null,
@@ -1412,10 +1426,63 @@ function createBattenStore() {
 
   const refreshBackgroundTasks = async (): Promise<void> => {
     try {
-      const { tasks } = await fetchBackgroundTasks();
+      const { tasks, maxConcurrent } = await fetchBackgroundTasks();
       setState("backgroundTasks", tasks);
+      if (typeof maxConcurrent === "number") {
+        setState("maxConcurrentBackgroundTasks", maxConcurrent);
+      }
     } catch {
       // Ignore transient failures.
+    }
+  };
+
+  const refreshActivity = async (): Promise<void> => {
+    try {
+      const snapshot = await fetchActivity();
+      setState("schedules", snapshot.schedules);
+      setState("backgroundTasks", snapshot.tasks);
+      setState("maxConcurrentBackgroundTasks", snapshot.maxConcurrent);
+      const nextGoals: Record<string, GoalLedgerState> = {};
+      for (const entry of snapshot.activeGoals) {
+        if (entry.ledger?.status === "running") {
+          nextGoals[entry.threadId] = entry.ledger;
+        }
+      }
+      setState("activeGoalsByThread", nextGoals);
+    } catch {
+      // Ignore transient failures.
+    }
+  };
+
+  const cancelSchedule = async (scheduleId: string): Promise<void> => {
+    try {
+      await cancelScheduleApi(scheduleId);
+      await refreshActivity();
+      showToast("Schedule cancelled");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to cancel schedule");
+    }
+  };
+
+  const togglePauseSchedule = async (scheduleId: string, currentlyPaused: boolean): Promise<void> => {
+    try {
+      if (currentlyPaused) {
+        await resumeScheduleApi(scheduleId);
+      } else {
+        await pauseScheduleApi(scheduleId);
+      }
+      await refreshActivity();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Failed to update schedule");
+    }
+  };
+
+  const loadBackgroundTaskLogs = async (taskId: string, lines = 25): Promise<string[]> => {
+    try {
+      const result = await fetchBackgroundTaskLogs(taskId, lines);
+      return result.lines;
+    } catch {
+      return [];
     }
   };
 
@@ -1452,7 +1519,7 @@ function createBattenStore() {
     } else if (kind === "tasks" && threadId) {
       void refreshThreadTasks(threadId);
     } else if (kind === "background") {
-      void refreshBackgroundTasks();
+      void refreshActivity();
     }
   };
 
@@ -1479,7 +1546,7 @@ function createBattenStore() {
     setState("openInspectorTabIds", next.openIds);
     setState("inspectorOpen", true);
     syncActiveTabState(next.activeId);
-    void refreshBackgroundTasks();
+    void refreshActivity();
   };
 
   const selectInspectorTab = (tabId: string): void => {
@@ -2843,6 +2910,7 @@ function createBattenStore() {
     syncUrlForState("thread", threadId, state.settingsTab);
 
     // Fetch approvals non-blockingly so critical-path chat prose never waits on it.
+    void refreshActivity();
     void fetchApprovals()
       .then((approvalsRes) => {
         if (requestId === activeThreadLoadId) {
@@ -3206,18 +3274,45 @@ function createBattenStore() {
       return;
     }
 
-    if (eventType === "goal_round_updated" && eventThreadId && eventThreadId === state.activeThreadId && event["ledger"]) {
+    if (eventType === "schedules_updated" && Array.isArray(event["schedules"])) {
+      const activeOnly = (event["schedules"] as ScheduleRecord[]).filter(
+        (entry) => entry.status === "active" || entry.status === "paused",
+      );
+      setState("schedules", activeOnly);
+      return;
+    }
+
+    if (eventType === "background_tasks_updated" && Array.isArray(event["tasks"])) {
+      setState("backgroundTasks", event["tasks"] as BackgroundTaskRecord[]);
+      if (typeof event["maxConcurrent"] === "number") {
+        setState("maxConcurrentBackgroundTasks", event["maxConcurrent"]);
+      }
+      return;
+    }
+
+    if (eventType === "goal_round_updated" && eventThreadId && event["ledger"]) {
       const ledger = event["ledger"] as GoalLedgerState;
-      setState("goalLedger", ledger);
-      setState("goalRunning", ledger.status === "running");
-      if (event["nodeId"]) {
-        void fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined)
-          .then((response) => {
-            if (state.activeThreadId === eventThreadId) {
-              setState("nodes", response.nodes);
-            }
-          })
-          .catch(() => {});
+      setState(
+        produce((draft) => {
+          if (ledger.status === "running") {
+            draft.activeGoalsByThread[eventThreadId] = ledger;
+          } else {
+            delete draft.activeGoalsByThread[eventThreadId];
+          }
+        }),
+      );
+      if (eventThreadId === state.activeThreadId) {
+        setState("goalLedger", ledger);
+        setState("goalRunning", ledger.status === "running");
+        if (event["nodeId"]) {
+          void fetchThreadNodes(eventThreadId, state.activeBranchId ?? undefined)
+            .then((response) => {
+              if (state.activeThreadId === eventThreadId) {
+                setState("nodes", response.nodes);
+              }
+            })
+            .catch(() => {});
+        }
       }
       return;
     }
@@ -3684,6 +3779,7 @@ function createBattenStore() {
       applyUiZoomPreference(settingsRes.settings.uiZoom);
       setState("providers", providersRes);
       pickDefaultProvider(providersRes, settingsRes.settings);
+      void refreshActivity();
       setState("threads", threadsRes.threads);
       setState("branchesByThread", threadsRes.branchesByThread);
       setState("pendingApprovals", approvalsRes.approvals);
@@ -5727,6 +5823,10 @@ function createBattenStore() {
     patchThreadTask,
     removeThreadTask,
     refreshBackgroundTasks,
+    refreshActivity,
+    cancelSchedule,
+    togglePauseSchedule,
+    loadBackgroundTaskLogs,
     stopBackgroundTask,
     appendComposerDraft,
     addDiffComment,

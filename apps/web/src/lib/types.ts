@@ -498,10 +498,44 @@ export type InspectorTab =
 
 export interface BackgroundTaskRecord {
   id: string;
-  kind: "turn" | "terminal";
+  kind: "shell_bg" | "subagent" | "turn" | "terminal";
   label: string;
+  command?: string;
   threadId: string;
-  status: "running";
+  branchId?: string;
+  status: "queued" | "running" | "completed" | "failed" | "killed";
+  isDaemon?: boolean;
+  createdAt?: string;
+  startedAt?: string | null;
+  exitCode?: number | null;
+  logPath?: string | null;
+  logTail?: string[];
+}
+
+export interface ScheduleRecord {
+  id: string;
+  threadId: string;
+  branchId: string;
+  kind: "timer" | "cron";
+  cronExpression: string | null;
+  durationSeconds: number | null;
+  nextFireAt: string | null;
+  prompt: string;
+  timerCondition: string;
+  exactTiming: boolean;
+  isDaemon: boolean;
+  maxIterations: number | null;
+  firedCount: number;
+  status: "active" | "paused" | "fired" | "cancelled";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActivitySnapshot {
+  schedules: ScheduleRecord[];
+  tasks: BackgroundTaskRecord[];
+  maxConcurrent: number;
+  activeGoals: Array<{ threadId: string; ledger: GoalLedgerState }>;
 }
 
 export interface WorkspaceFileView {

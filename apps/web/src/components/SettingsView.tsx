@@ -3739,6 +3739,42 @@ export function SettingsView() {
               />
             </SettingsRow>
             <SettingsRow
+              title="Keep schedules running when window is closed"
+              description="Off by default so background crons pause when you close batten. Turn on to keep standing schedules running in the tray."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.backgroundCronWhenClosed}
+                label="Keep schedules running when window is closed"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    backgroundCronWhenClosed: !battenStore.state.settings.backgroundCronWhenClosed,
+                  })
+                }
+              />
+            </SettingsRow>
+            <SettingsRow
+              title="Max concurrent background tasks"
+              description="Tasks above this limit wait in a FIFO queue and start automatically as slots free up. Also editable in settings.json."
+            >
+              <input
+                type="number"
+                min={1}
+                max={32}
+                aria-label="Max concurrent background tasks"
+                value={battenStore.state.settings.maxConcurrentBackgroundTasks}
+                onChange={(event) => {
+                  const parsed = Math.trunc(Number(event.currentTarget.value));
+                  if (Number.isFinite(parsed)) {
+                    const clamped = Math.max(1, Math.min(32, parsed));
+                    void battenStore.updateSettings({
+                      maxConcurrentBackgroundTasks: clamped,
+                    });
+                  }
+                }}
+                class="w-20 h-8 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono tabular-nums text-fg text-right focus:outline-none focus:border-accent"
+              />
+            </SettingsRow>
+            <SettingsRow
               title="Confirm moving sessions between projects"
               description="Ask before moving a session with messages to a different project folder."
             >

@@ -175,4 +175,50 @@ describe("verified-goal anti-slop gates", () => {
     expect(fork.winner?.branchIndex).toBe(2);
     expect(fork.pdrSummaries).toHaveLength(2);
   });
+
+  it("enforces maxBudgetUsd, pause hook, and checkpoint resume via startRound", async () => {
+    const checkpoints: Array<{ round: number; spentUsd: number; status: string }> = [];
+    const budgetResult = await runVerifiedGoal({
+      goal: "Expensive refactor",
+      workingDirectory: "/tmp/repo",
+      maxRounds: 5,
+      maxBudgetUsd: 0.25,
+      getChangedFiles: async () => ["src/a.ts"],
+      getGitDiff: async () => "",
+      onRoundComplete: (state) => {
+        checkpoints.push({ round: state.round, spentUsd: state.spentUsd, status: state.status });
+      },
+      runWorker: async (input) => ({
+        summary: `round ${input.round}`,
+        editedFiles: ["src/a.ts"],
+        hadEdits: true,
+        estimatedCostUsd: 0.3,
+      }),
+      runVerify: async () => ({
+        passed: false,
+        exitCode: 1,
+        passedCount: 0,
+        failedCount: 1,
+        output: "still failing",
+      }),
+    });
+    expect(budgetResult.status).toBe("budget_exceeded");
+    expect(budgetResult.spentUsd).toBeCloseTo(0.3, 6);
+    expect(checkpoints.length).toBeGreaterThanOrEqual(2);
+
+    const paused = await runVerifiedGoal({
+      goal: "Pause me",
+      workingDirectory: "/tmp/repo",
+      maxRounds: 5,
+      startRound: 2,
+      initialSpentUsd: 0.05,
+      shouldPause: () => true,
+      getChangedFiles: async () => [],
+      getGitDiff: async () => "",
+      runWorker: async () => ({ summary: "never", editedFiles: [], hadEdits: false }),
+      runVerify: async () => ({ passed: false, exitCode: 1, passedCount: 0, failedCount: 1, output: "" }),
+    });
+    expect(paused.status).toBe("paused");
+    expect(paused.spentUsd).toBeCloseTo(0.05, 6);
+  });
 });
