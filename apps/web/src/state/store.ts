@@ -3990,7 +3990,11 @@ function createBattenStore() {
 
   const submitPrompt = async (
     explicitText?: string,
-    options?: { retryFromUserNodeId?: string; midTurnBehavior?: FollowUpBehavior },
+    options?: {
+      retryFromUserNodeId?: string;
+      midTurnBehavior?: FollowUpBehavior;
+      hiddenUserPrompt?: boolean;
+    },
   ): Promise<void> => {
     const rawDraftText = (explicitText ?? state.composerDraft).trim();
     const pendingAttachments = explicitText ? [] : state.composerAttachments;
@@ -4273,14 +4277,16 @@ function createBattenStore() {
 
     const threadId = state.activeThreadId;
     const retryFromUserNodeId = options?.retryFromUserNodeId;
+    const isHiddenUserPrompt = Boolean(options?.hiddenUserPrompt);
     const previousNodesSnapshot = retryFromUserNodeId ? [...state.nodes] : null;
-    const optimisticId = retryFromUserNodeId ? "" : `optimistic-user-${Date.now()}`;
+    const optimisticId =
+      retryFromUserNodeId || isHiddenUserPrompt ? "" : `optimistic-user-${Date.now()}`;
     if (retryFromUserNodeId) {
       const anchorIndex = state.nodes.findIndex((entry) => entry.id === retryFromUserNodeId);
       if (anchorIndex >= 0) {
         setState("nodes", state.nodes.slice(0, anchorIndex + 1));
       }
-    } else {
+    } else if (!isHiddenUserPrompt) {
       setState("nodes", (previous) => [
         ...previous,
         {
@@ -4339,6 +4345,7 @@ function createBattenStore() {
         mode: state.selectedMode,
         branchId: state.activeBranchId ?? undefined,
         ...(retryFromUserNodeId ? { retryFromUserNodeId } : {}),
+        ...(isHiddenUserPrompt ? { hiddenUserPrompt: true } : {}),
       });
       const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
       setState("nodes", nodeResponse.nodes);
@@ -4361,7 +4368,9 @@ function createBattenStore() {
         }),
       );
       setState("streamingTurn", null);
-      setState("composerDraft", rawDraftText);
+      if (!isHiddenUserPrompt) {
+        setState("composerDraft", rawDraftText);
+      }
       if (pendingQuote) {
         setState("quotedReply", pendingQuote);
       }

@@ -599,6 +599,7 @@ export function startTurn(
     mode?: ExecutionMode;
     branchId?: string;
     retryFromUserNodeId?: string;
+    hiddenUserPrompt?: boolean;
   },
 ): Promise<{ ok: boolean; status: string; userNodeId: string }> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/turns`, {

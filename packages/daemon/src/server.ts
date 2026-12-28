@@ -356,6 +356,7 @@ const StartTurnBodySchema = z.object({
   vendorOptions: z.record(z.unknown()).optional(),
   branchId: z.string().min(1).optional(),
   retryFromUserNodeId: z.string().min(1).optional(),
+  hiddenUserPrompt: z.boolean().optional(),
 });
 
 const RunGoalBodySchema = z.object({
@@ -932,6 +933,9 @@ export function buildInitialHistoryFromBranchNodes(
       continue;
     }
     if (node.kind === "user_message") {
+      if (Boolean(node.payload["hidden"])) {
+        continue;
+      }
       flushPendingTools();
       const text = typeof node.payload["text"] === "string" ? node.payload["text"] : "";
       mergeHistoryMessage(messages, "user", text);
@@ -5633,7 +5637,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               kind: "user_message",
               profileId: bodyResult.data.profileId,
               model: bodyResult.data.model ?? null,
-              payload: { text: bodyResult.data.prompt },
+              ...(bodyResult.data.hiddenUserPrompt ? { searchText: "" } : {}),
+              payload: bodyResult.data.hiddenUserPrompt
+                ? { text: bodyResult.data.prompt, hidden: true }
+                : { text: bodyResult.data.prompt },
             });
           } catch (appendError) {
             activeTurns.delete(turnScopeKey);

@@ -4530,6 +4530,7 @@ for (const entry of events) {
       { kind: "tool_call", payload: { callId: "call-2", toolName: "ask_user" } },
       { kind: "tool_result", payload: { callId: "call-2", summary: "Interrupted", status: "error" } },
       { kind: "system_note", payload: { subtype: "turn_interrupted" } },
+      { kind: "user_message", payload: { text: "Continue seamlessly...", hidden: true } },
     ]);
 
     expect(history).toEqual([

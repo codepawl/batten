@@ -126,6 +126,9 @@ function summarizeToolTarget(args: Record<string, unknown>): string {
   return "";
 }
 
+const RESUME_CONTINUE_PROMPT =
+  "Continue seamlessly from where you were interrupted. Match the exact language, tone, and conventions of the user's prior messages in this conversation (do not switch languages because of this instruction).";
+
 function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   let pendingTools: TimelineToolEntry[] = [];
@@ -181,6 +184,9 @@ function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
     }
     if (node.kind === "user_message") {
       flushPendingGroup(null);
+      if (Boolean(node.payload["hidden"])) {
+        continue;
+      }
       items.push({ id: node.id, kind: "user", node });
       continue;
     }
@@ -833,7 +839,9 @@ export function ChatCanvas() {
 
   const userMessageCount = createMemo(
     () =>
-      battenStore.state.nodes.filter((entry) => entry.kind === "user_message").length,
+      battenStore.state.nodes.filter(
+        (entry) => entry.kind === "user_message" && !Boolean(entry.payload["hidden"]),
+      ).length,
   );
 
   // Follow virtualizer and streaming turn updates while pinned.
@@ -1244,13 +1252,19 @@ export function ChatCanvas() {
         const assistantIndex = nodes.findIndex((entry) => entry.id === assistant.id);
         if (assistantIndex > 0) {
           for (let index = assistantIndex - 1; index >= 0; index -= 1) {
-            if (nodes[index]?.kind === "user_message") {
-              return nodes[index]!;
+            const candidate = nodes[index];
+            if (candidate?.kind === "user_message" && !Boolean(candidate.payload["hidden"])) {
+              return candidate;
             }
           }
         }
       }
-      return [...nodes].reverse().find((entry) => entry.kind === "user_message") ?? null;
+      return (
+        [...nodes]
+          .reverse()
+          .find((entry) => entry.kind === "user_message" && !Boolean(entry.payload["hidden"])) ??
+        null
+      );
     };
     const totalAdds = item.diffs.reduce((sum, entry) => sum + Number(entry.payload["additions"] ?? 0), 0);
     const totalDels = item.diffs.reduce((sum, entry) => sum + Number(entry.payload["deletions"] ?? 0), 0);
@@ -2051,19 +2065,29 @@ export function ChatCanvas() {
                 ? "Response stopped"
                 : "Response interrupted when batten restarted";
             };
+            const canResume = () => {
+              const items = timelineItems();
+              return !isStreaming() && items[items.length - 1]?.id === item.id;
+            };
             return (
               <TimelineHairlineNotice
                 dataNoticeKind="turn_interrupted"
                 icon={<AlertTriangleIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
                 message={message()}
                 actions={
-                  <button
-                    type="button"
-                    onClick={() => void battenStore.submitPrompt("Continue from where you left off.")}
-                    class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Resume
-                  </button>
+                  <Show when={canResume()}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void battenStore.submitPrompt(RESUME_CONTINUE_PROMPT, {
+                          hiddenUserPrompt: true,
+                        })
+                      }
+                      class="rounded-pill bg-surface-2 hover:bg-surface-hover text-fg px-3 py-1 text-[11.5px] font-medium transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Resume
+                    </button>
+                  </Show>
                 }
               />
             );
@@ -2557,6 +2581,10 @@ export function ChatCanvas() {
         />
 
       <div
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-x-0 top-0 h-5 bg-gradient-to-b from-surface via-surface/85 to-transparent z-[5]"
+      />
+      <div
         ref={scrollElementRef}
         tabIndex={-1}
         onScroll={handleScroll}
@@ -2567,7 +2595,7 @@ export function ChatCanvas() {
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
         onPointerDown={handlePointerDown}
-        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-4 pb-3 batten-scroll-contain min-h-0"
+        class="flex-1 overflow-y-auto px-5 sm:px-12 pt-5 pb-3 batten-scroll-contain min-h-0"
       >
         <div ref={contentWrapperRef} class="w-full max-w-[var(--batten-chat-width,680px)] mx-auto select-text">
           <Show when={battenStore.state.threadLoading && timelineItems().length === 0 && !isStreaming()}>
