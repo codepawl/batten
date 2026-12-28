@@ -1,5 +1,6 @@
 import { formatProviderDisplayName } from "@batten/protocol";
-import { createMemo, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
+import { GUIDED_STARTER_PROMPTS } from "../lib/experience-profile";
 import { battenStore } from "../state/store";
 import { PlugIcon } from "./Icons";
 import { ProjectContextBar } from "./ProjectContextBar";
@@ -38,6 +39,38 @@ export function NewThreadView() {
               workingDirectory={() => battenStore.state.newThreadDirectory}
             />
           </div>
+
+          <Show when={battenStore.state.settings.experienceProfile === "guided"}>
+            <div class="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <For each={GUIDED_STARTER_PROMPTS}>
+                {(starter) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      battenStore.setState("composerDraft", starter.prompt);
+                      queueMicrotask(() => {
+                        document.querySelector<HTMLElement>('[aria-label="Message prompt"]')?.focus();
+                      });
+                    }}
+                    class="rounded-card border border-line bg-surface hover:bg-surface-hover px-3.5 py-3 text-left flex flex-col gap-1 transition-colors"
+                  >
+                    <span class="text-[13px] font-medium text-fg">{starter.title}</span>
+                    <span class="text-[12px] text-muted leading-snug">{starter.description}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+            <p class="text-[12px] text-muted text-center">
+              Guided mode is active.{" "}
+              <button
+                type="button"
+                onClick={() => battenStore.openSettings("general")}
+                class="inline-flex items-center min-h-[24px] px-0.5 text-fg hover:underline font-medium"
+              >
+                Change experience level
+              </button>
+            </p>
+          </Show>
 
           <Show when={readyCount() > 0 && activeLocalCliProvider()}>
             {(providerName) => (

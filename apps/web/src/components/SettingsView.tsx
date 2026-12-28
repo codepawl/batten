@@ -7,10 +7,17 @@ import {
   type AutoApprovalStrictness,
   type AutoJudgeBackend,
   type DefaultShell,
+  type ExperienceProfile,
   type ShortcutActionId,
   type WebSearchProvider,
 } from "@batten/protocol";
 import { createEffect, createMemo, createRoot, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import {
+  EXPERIENCE_PROFILE_ORDER,
+  getExperienceProfileMeta,
+  isAdvancedGeneralSettingVisible,
+} from "../lib/experience-profile";
+import { parseAlwaysAllowRuleDisplay } from "../lib/always-allow-display";
 import {
   ApiError,
   cancelSafetyJudgeDownload,
@@ -696,6 +703,9 @@ export function SettingsView() {
   const [newEnvKey, setNewEnvKey] = createSignal("");
   const [newEnvValue, setNewEnvValue] = createSignal("");
   const [compactionModelSaved, setCompactionModelSaved] = createSignal(false);
+  const [pendingExperienceProfile, setPendingExperienceProfile] = createSignal<ExperienceProfile | null>(null);
+  const [showAdvancedGeneral, setShowAdvancedGeneral] = createSignal(false);
+  const [expandedAllowRuleKeys, setExpandedAllowRuleKeys] = createSignal<Record<string, boolean>>({});
   const [newAllowRuleDraft, setNewAllowRuleDraft] = createSignal("");
   const [addingAllowRule, setAddingAllowRule] = createSignal(false);
   const [editingAllowRuleKey, setEditingAllowRuleKey] = createSignal<string | null>(null);
@@ -3714,9 +3724,107 @@ export function SettingsView() {
           <div class="flex flex-col gap-1">
             <h1 class="text-[22px] font-medium tracking-tight text-fg">General</h1>
             <p class="text-[13px] text-muted">
-              Set automated checks, reasoning defaults, and workspace preferences.
+              Choose your experience level, automated checks, and workspace preferences.
             </p>
           </div>
+
+          <SettingsSection id="settings-experience" title="Experience level">
+            <div class="p-3.5 flex flex-col gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <For each={EXPERIENCE_PROFILE_ORDER}>
+                  {(profileId) => {
+                    const meta = getExperienceProfileMeta(profileId);
+                    const isActive = () =>
+                      battenStore.state.settings.experienceProfile === profileId;
+                    const isPending = () => pendingExperienceProfile() === profileId;
+                    return (
+                      <button
+                        type="button"
+                        aria-pressed={isActive()}
+                        onClick={() => {
+                          if (isActive()) {
+                            setPendingExperienceProfile(null);
+                            return;
+                          }
+                          setPendingExperienceProfile(profileId);
+                        }}
+                        class={`rounded-card border p-3 text-left flex flex-col gap-1.5 transition-colors ${
+                          isPending()
+                            ? "border-fg bg-surface-2"
+                            : isActive()
+                              ? "border-fg/70 bg-surface-2/80"
+                              : "border-line bg-surface hover:bg-surface-hover"
+                        }`}
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-[13px] font-medium text-fg">{meta.label}</span>
+                          <Show when={isActive()}>
+                            <span class="text-[11px] font-medium text-muted">Active</span>
+                          </Show>
+                        </div>
+                        <span class="text-[11.5px] text-muted leading-snug">{meta.tagline}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+              <Show when={pendingExperienceProfile()}>
+                {(nextProfile) => {
+                  const nextMeta = () => getExperienceProfileMeta(nextProfile());
+                  return (
+                    <div class="rounded-control border border-line bg-surface-2/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <span class="text-[12px] text-fg">
+                        Switch to {nextMeta().label}? Keep your current safety and model settings, or apply recommended defaults.
+                      </span>
+                      <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = nextProfile();
+                            setPendingExperienceProfile(null);
+                            void battenStore.applyExperienceProfile(target, { applyDefaults: false });
+                          }}
+                          class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors"
+                        >
+                          Keep current settings
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = nextProfile();
+                            setPendingExperienceProfile(null);
+                            void battenStore.applyExperienceProfile(target, { applyDefaults: true });
+                          }}
+                          class="h-7 rounded-pill bg-action text-action-fg px-3 text-[11.5px] font-medium hover:opacity-90 transition-opacity"
+                        >
+                          Apply recommended defaults
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingExperienceProfile(null)}
+                          class="h-7 rounded-pill px-2.5 text-[11.5px] text-muted hover:text-fg transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }}
+              </Show>
+              <div class="flex items-center justify-between gap-2 pt-0.5">
+                <span class="text-[12px] text-muted">
+                  Switching never removes saved data or hides commands when you search for them.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => battenStore.setState("quickStartModalOpen", true)}
+                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
+                >
+                  Re-run Getting Started
+                </button>
+              </div>
+            </div>
+          </SettingsSection>
 
           <SettingsSection id="settings-automation" title="Automation">
             <SettingsRow
@@ -3747,7 +3855,15 @@ export function SettingsView() {
                 }
               />
             </SettingsRow>
-            <Show when={battenStore.state.settings.autoCompactEnabled}>
+            <Show
+              when={
+                battenStore.state.settings.autoCompactEnabled &&
+                isAdvancedGeneralSettingVisible(
+                  battenStore.state.settings.experienceProfile,
+                  showAdvancedGeneral(),
+                )
+              }
+            >
               <SettingsRow
                 title="Compaction model"
                 description="Defaults to the active chat model for direct API/local chats, delegates to Codex/Claude/ACP harnesses automatically, or lets you pin a model or deterministic mode."
@@ -3785,72 +3901,93 @@ export function SettingsView() {
                 }
               />
             </SettingsRow>
-            <SettingsRow
-              title="Keep schedules running when window is closed"
-              description="Off by default so background crons pause when you close batten. Turn on to keep standing schedules running in the tray."
+            <Show
+              when={isAdvancedGeneralSettingVisible(
+                battenStore.state.settings.experienceProfile,
+                showAdvancedGeneral(),
+              )}
             >
-              <SwitchPill
-                checked={battenStore.state.settings.backgroundCronWhenClosed}
-                label="Keep schedules running when window is closed"
-                onToggle={() =>
-                  void battenStore.updateSettings({
-                    backgroundCronWhenClosed: !battenStore.state.settings.backgroundCronWhenClosed,
-                  })
-                }
-              />
-            </SettingsRow>
-            <SettingsRow
-              title="Max concurrent background tasks"
-              description="Tasks above this limit wait in a FIFO queue and start automatically as slots free up. Also editable in settings.json."
-            >
-              <input
-                type="number"
-                min={1}
-                max={32}
-                aria-label="Max concurrent background tasks"
-                value={battenStore.state.settings.maxConcurrentBackgroundTasks}
-                onChange={(event) => {
-                  const parsed = Math.trunc(Number(event.currentTarget.value));
-                  if (Number.isFinite(parsed)) {
-                    const clamped = Math.max(1, Math.min(32, parsed));
+              <SettingsRow
+                title="Keep schedules running when window is closed"
+                description="Off by default so background crons pause when you close batten. Turn on to keep standing schedules running in the tray."
+              >
+                <SwitchPill
+                  checked={battenStore.state.settings.backgroundCronWhenClosed}
+                  label="Keep schedules running when window is closed"
+                  onToggle={() =>
                     void battenStore.updateSettings({
-                      maxConcurrentBackgroundTasks: clamped,
-                    });
+                      backgroundCronWhenClosed: !battenStore.state.settings.backgroundCronWhenClosed,
+                    })
                   }
-                }}
-                class="w-20 h-8 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono tabular-nums text-fg text-right focus:outline-none focus:border-accent"
-              />
-            </SettingsRow>
-            <SettingsRow
-              title="Background / utility model"
-              description="Optional cheaper model used for isolated background schedules. Defaults to the thread's active model."
-            >
-              <SelectControl
-                ariaLabel="Background / utility model"
-                value={selectedBackgroundModelValue()}
-                options={backgroundModelOptions()}
-                onChange={(nextValue) => {
-                  const trimmed = nextValue.trim();
-                  if (!trimmed) {
+                />
+              </SettingsRow>
+              <SettingsRow
+                title="Max concurrent background tasks"
+                description="Tasks above this limit wait in a FIFO queue and start automatically as slots free up. Also editable in settings.json."
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={32}
+                  aria-label="Max concurrent background tasks"
+                  value={battenStore.state.settings.maxConcurrentBackgroundTasks}
+                  onChange={(event) => {
+                    const parsed = Math.trunc(Number(event.currentTarget.value));
+                    if (Number.isFinite(parsed)) {
+                      const clamped = Math.max(1, Math.min(32, parsed));
+                      void battenStore.updateSettings({
+                        maxConcurrentBackgroundTasks: clamped,
+                      });
+                    }
+                  }}
+                  class="w-20 h-8 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono tabular-nums text-fg text-right focus:outline-none focus:border-accent"
+                />
+              </SettingsRow>
+              <SettingsRow
+                title="Background / utility model"
+                description="Optional cheaper model used for isolated background schedules. Defaults to the thread's active model."
+              >
+                <SelectControl
+                  ariaLabel="Background / utility model"
+                  value={selectedBackgroundModelValue()}
+                  options={backgroundModelOptions()}
+                  onChange={(nextValue) => {
+                    const trimmed = nextValue.trim();
+                    if (!trimmed) {
+                      void battenStore.updateSettings({
+                        backgroundModelProfileId: null,
+                        backgroundModel: null,
+                      });
+                      return;
+                    }
+                    const separatorIndex = trimmed.indexOf("::");
+                    if (separatorIndex <= 0) {
+                      return;
+                    }
+                    const profileId = trimmed.slice(0, separatorIndex);
+                    const model = trimmed.slice(separatorIndex + 2);
                     void battenStore.updateSettings({
-                      backgroundModelProfileId: null,
-                      backgroundModel: null,
+                      backgroundModelProfileId: profileId || null,
+                      backgroundModel: model || null,
                     });
-                    return;
-                  }
-                  const separatorIndex = trimmed.indexOf("::");
-                  if (separatorIndex <= 0) {
-                    return;
-                  }
-                  const profileId = trimmed.slice(0, separatorIndex);
-                  const model = trimmed.slice(separatorIndex + 2);
-                  void battenStore.updateSettings({
-                    backgroundModelProfileId: profileId || null,
-                    backgroundModel: model || null,
-                  });
-                }}
-              />
-            </SettingsRow>
+                  }}
+                />
+              </SettingsRow>
+            </Show>
+            <Show when={battenStore.state.settings.experienceProfile === "guided"}>
+              <div class="px-4 py-2.5 flex items-center justify-between gap-2">
+                <span class="text-[12px] text-muted">
+                  Background task limits, compaction model, and schedule runtime options.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedGeneral((previous) => !previous)}
+                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
+                >
+                  {showAdvancedGeneral() ? "Hide advanced options" : "Show advanced options"}
+                </button>
+              </div>
+            </Show>
             <SettingsRow
               title="Confirm moving sessions between projects"
               description="Ask before moving a session with messages to a different project folder."
@@ -4986,88 +5123,129 @@ export function SettingsView() {
                     }
                   >
                     <div class="flex flex-col gap-2">
-                      <For each={report().alwaysAllowRules}>
-                        {(entry) => {
-                          const isEditing = () => editingAllowRuleKey() === entry.key;
-                          return (
-                            <Show
-                              when={!isEditing()}
-                              fallback={
-                                <div class="py-2 flex flex-wrap sm:flex-nowrap items-center gap-2">
-                                  <input
-                                    type="text"
-                                    aria-label={`Edit rule ${entry.key}`}
-                                    value={editingAllowRuleDraft()}
-                                    onInput={(event) => setEditingAllowRuleDraft(event.currentTarget.value)}
-                                    onKeyDown={(event) => {
-                                      if (event.key === "Enter") {
-                                        event.preventDefault();
-                                        void handleSaveEditAlwaysAllowRule(entry.key);
-                                      } else if (event.key === "Escape") {
-                                        event.stopPropagation();
+                      <div class="flex flex-col gap-1.5">
+                        <For each={report().alwaysAllowRules}>
+                          {(entry) => {
+                            const isEditing = () => editingAllowRuleKey() === entry.key;
+                            const isExpanded = () => Boolean(expandedAllowRuleKeys()[entry.key]);
+                            const parsed = () => parseAlwaysAllowRuleDisplay(entry);
+                            return (
+                              <Show
+                                when={!isEditing()}
+                                fallback={
+                                  <div class="rounded-control bg-surface-2/45 p-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2">
+                                    <input
+                                      type="text"
+                                      aria-label={`Edit rule ${entry.key}`}
+                                      value={editingAllowRuleDraft()}
+                                      onInput={(event) => setEditingAllowRuleDraft(event.currentTarget.value)}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Enter") {
+                                          event.preventDefault();
+                                          void handleSaveEditAlwaysAllowRule(entry.key);
+                                        } else if (event.key === "Escape") {
+                                          event.stopPropagation();
+                                          setEditingAllowRuleKey(null);
+                                          setEditingAllowRuleDraft("");
+                                        }
+                                      }}
+                                      class="flex-1 min-w-[180px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        savingAllowRuleEdit() ||
+                                        editingAllowRuleDraft().trim().length === 0
+                                      }
+                                      onClick={() => void handleSaveEditAlwaysAllowRule(entry.key)}
+                                      class="h-7 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
+                                    >
+                                      {savingAllowRuleEdit() ? "Saving..." : "Save"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
                                         setEditingAllowRuleKey(null);
                                         setEditingAllowRuleDraft("");
-                                      }
-                                    }}
-                                    class="flex-1 min-w-[180px] h-8 rounded-control border border-line bg-surface px-3 font-mono text-[12px] text-fg focus:outline-none focus:border-fg"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      savingAllowRuleEdit() ||
-                                      editingAllowRuleDraft().trim().length === 0
-                                    }
-                                    onClick={() => void handleSaveEditAlwaysAllowRule(entry.key)}
-                                    class="h-7 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
-                                  >
-                                    {savingAllowRuleEdit() ? "Saving..." : "Save"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingAllowRuleKey(null);
-                                      setEditingAllowRuleDraft("");
-                                    }}
-                                    class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors shrink-0"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              }
-                            >
-                              <SettingsRow
-                                title={entry.label || entry.key}
-                                description={entry.key}
+                                      }}
+                                      class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors shrink-0"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                }
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingAllowRuleKey(entry.key);
-                                    setEditingAllowRuleDraft(entry.key);
-                                  }}
-                                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleRevokeAlwaysAllow(entry.key)}
-                                  class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12px] font-medium text-bad transition-colors"
-                                >
-                                  Revoke
-                                </button>
-                              </SettingsRow>
-                            </Show>
-                          );
-                        }}
-                      </For>
+                                <div class="rounded-control bg-surface-2/45 px-3 py-2 flex flex-col gap-2">
+                                  <div class="flex items-center justify-between gap-3 min-w-0">
+                                    <div class="flex-1 min-w-0 flex items-center gap-2">
+                                      <span class="rounded-chip bg-surface-2 border border-line px-1.5 py-0.5 text-[10.5px] font-mono text-muted shrink-0">
+                                        {parsed().scopeLabel}
+                                      </span>
+                                      <span
+                                        title={parsed().fullPattern}
+                                        class="font-mono text-[12px] text-fg truncate min-w-0"
+                                      >
+                                        {parsed().summaryText}
+                                      </span>
+                                      <Show when={parsed().isLong}>
+                                        <button
+                                          type="button"
+                                          aria-expanded={isExpanded()}
+                                          onClick={() =>
+                                            setExpandedAllowRuleKeys((previous) => ({
+                                              ...previous,
+                                              [entry.key]: !previous[entry.key],
+                                            }))
+                                          }
+                                          class="h-6 rounded-pill px-2 text-[11px] font-medium text-muted hover:text-fg hover:bg-surface-2 transition-colors shrink-0"
+                                        >
+                                          {isExpanded() ? "Less" : "More"}
+                                        </button>
+                                      </Show>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingAllowRuleKey(entry.key);
+                                          setEditingAllowRuleDraft(entry.key);
+                                        }}
+                                        class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleRevokeAlwaysAllow(entry.key)}
+                                        class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-2 px-3 text-[12px] font-medium text-bad transition-colors"
+                                      >
+                                        Revoke
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <Show when={isExpanded()}>
+                                    <div class="rounded-control bg-code-bg px-2.5 py-2 flex flex-col gap-1">
+                                      <code class="font-mono text-[11.5px] text-fg break-all leading-relaxed">
+                                        {parsed().fullPattern}
+                                      </code>
+                                      <span class="font-mono text-[10.5px] text-subtle break-all">
+                                        Raw key: {entry.key}
+                                      </span>
+                                    </div>
+                                  </Show>
+                                </div>
+                              </Show>
+                            );
+                          }}
+                        </For>
+                      </div>
                       <div class="flex justify-end pt-1">
                         <button
                           type="button"
                           onClick={() => void handleRevokeAlwaysAllow()}
                           class="h-8 rounded-pill bg-surface-2 hover:bg-surface-hover px-3.5 text-[12px] font-medium text-fg transition-colors"
                         >
-                          Clear all saved rules
+                          Clear all ({report().alwaysAllowRules.length})
                         </button>
                       </div>
                     </div>

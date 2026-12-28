@@ -128,6 +128,7 @@ import {
   DefaultShellSchema,
   ExecutionModeSchema,
   ExecutionStrategySchema,
+  ExperienceProfileSchema,
   FontSizeSchema,
   formatModelDisplayName,
   formatProviderDisplayName,
@@ -145,6 +146,7 @@ import {
   type ApprovalRequest,
   type AppSettings,
   type ContextBridgePacket,
+  type ExperienceProfile,
   type DriverKind,
   type ModelWidgetProfileInput,
   type ReasoningEffort,
@@ -206,6 +208,8 @@ const UpdateAlwaysAllowBodySchema = z
   .strict();
 
 const PatchSettingsBodySchema = z.object({
+  experienceProfile: ExperienceProfileSchema.optional(),
+  onboardingCompleted: z.boolean().optional(),
   autoVerifyAfterEdit: z.boolean().optional(),
   defaultMode: ExecutionModeSchema.optional(),
   defaultProfileId: z.string().min(1).nullable().optional(),
@@ -1068,10 +1072,20 @@ export function buildTurnSystemPromptAppend(input: {
   globalSkillsDir?: string;
   mode?: "auto" | "plan" | "ask" | "accept-edits";
   readRepoAgentsMd?: boolean;
+  experienceProfile?: ExperienceProfile;
 }): string {
   const dynamicNotes: string[] = [
     `Runtime context: running inside batten via driver "${input.driver}" (profile "${input.profileId}").`,
   ];
+  if (input.experienceProfile === "guided") {
+    dynamicNotes.push(
+      "User profile: Guided. Explain outcomes in plain everyday language without unexplained technical jargon, verify your work before finishing, and phrase any ask_user choices clearly for non-specialists.",
+    );
+  } else if (input.experienceProfile === "pro") {
+    dynamicNotes.push(
+      "User profile: Pro. Keep responses terse and technical with exact file paths, commands, diffs, and exit codes.",
+    );
+  }
   const resolvedSkills = resolvePromptSkillDirectives(input.prompt, input.workingDirectory, {
     driver: input.driver,
     globalSkillsDir: input.globalSkillsDir,
@@ -7663,6 +7677,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 readRepoAgentsMd: Boolean(
                   projectConfig?.readRepoAgentsMd || currentSettings.readRepoAgentsMd,
                 ),
+                experienceProfile: currentSettings.experienceProfile,
               }),
               additionalDirectories: (() => {
                 const mergedDirectories = Array.from(

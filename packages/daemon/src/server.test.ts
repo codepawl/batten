@@ -5607,4 +5607,68 @@ for await (const chunk of process.stdin) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("persists experienceProfile and onboardingCompleted and adjusts prompt tone", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-experience-profile-"));
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      isolated: true,
+      port: 0,
+    });
+    try {
+      const authHeaders = {
+        Authorization: `Bearer ${daemon.token}`,
+        "Content-Type": "application/json",
+      };
+      const initialResponse = await fetch(`${daemon.url}/api/settings`, { headers: authHeaders });
+      expect(initialResponse.status).toBe(200);
+      const initialJson = (await initialResponse.json()) as {
+        settings: { experienceProfile: string; onboardingCompleted: boolean };
+      };
+      expect(initialJson.settings.experienceProfile).toBe("builder");
+      expect(initialJson.settings.onboardingCompleted).toBe(false);
+
+      const patchResponse = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({ experienceProfile: "guided", onboardingCompleted: true }),
+      });
+      expect(patchResponse.status).toBe(200);
+      const patchJson = (await patchResponse.json()) as {
+        settings: { experienceProfile: string; onboardingCompleted: boolean };
+      };
+      expect(patchJson.settings.experienceProfile).toBe("guided");
+      expect(patchJson.settings.onboardingCompleted).toBe(true);
+
+      const guidedPrompt = buildTurnSystemPromptAppend({
+        profileId: "mock",
+        driver: "native-llm",
+        prompt: "hi",
+        workingDirectory: tempRoot,
+        experienceProfile: "guided",
+      });
+      expect(guidedPrompt).toContain("User profile: Guided.");
+
+      const builderPrompt = buildTurnSystemPromptAppend({
+        profileId: "mock",
+        driver: "native-llm",
+        prompt: "hi",
+        workingDirectory: tempRoot,
+        experienceProfile: "builder",
+      });
+      expect(builderPrompt).not.toContain("User profile:");
+
+      const proPrompt = buildTurnSystemPromptAppend({
+        profileId: "mock",
+        driver: "native-llm",
+        prompt: "hi",
+        workingDirectory: tempRoot,
+        experienceProfile: "pro",
+      });
+      expect(proPrompt).toContain("User profile: Pro.");
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

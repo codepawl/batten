@@ -22,6 +22,7 @@ import {
   type EditorSnapshot,
 } from "../lib/editor-history";
 import { getFileTokenSvgSpec } from "../lib/file-icons";
+import { isSlashActionDefaultVisible } from "../lib/experience-profile";
 import {
   buildHighlightParts,
   type PromptTokenKind,
@@ -530,7 +531,10 @@ export function PromptComposer(props: {
   });
 
   const placeholderText = () =>
-    props.placeholder ?? "Ask anything, @ to mention, / for actions";
+    props.placeholder ??
+    (battenStore.state.settings.experienceProfile === "guided"
+      ? "Describe what you want to build, fix, or check..."
+      : "Ask anything, @ to mention, / for actions");
 
   const activeProfile = createMemo(
     () =>
@@ -618,7 +622,10 @@ export function PromptComposer(props: {
       });
     }
     if (!query) {
-      return combined.slice(0, 24);
+      const profile = battenStore.state.settings.experienceProfile;
+      return combined
+        .filter((entry) => entry.source !== "Action" || isSlashActionDefaultVisible(entry.command, profile))
+        .slice(0, 24);
     }
     return combined
       .filter(

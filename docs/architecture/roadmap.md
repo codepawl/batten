@@ -1,0 +1,71 @@
+# batten Product Differentiation & Roadmap
+
+## Positioning
+
+`batten` is a verifiable, multi-model, local-first AI agent harness. It unites external coding subscriptions (`acp`, `codex-rpc`, `stream-cli`) and self-hosted or API models (`native-llm`) under one protocol, one SQLite WAL session DAG, real verification gates (`VerifyGate`, `TurnReceipt`, `CrossVendorCritic`), and a progressive 3-tier interface (`Guided`, `Builder`, `Pro`) so non-specialists, builders, and power engineers can all use the same core harness without friction.
+
+## Competitive Landscape
+
+| Tool | Primary strength | Gap `batten` targets |
+| --- | --- | --- |
+| Claude Code | Deep autonomous loop, hooks, tight Anthropic tuning | Anthropic-only, terminal-first |
+| Codex (App + CLI) | Fast Rust binary, OS kernel sandbox, default worktrees | OpenAI-only |
+| Antigravity | `/swarm` message board, `/browser`, MCP Apps, remote agents | Closed ecosystem, harder to bring open or local models |
+| t3code | Polished BYOS control plane across desktop, web, and mobile | Thin wrapper over CLIs without a native loop, `TurnReceipt`, or verification gates |
+| OpenCode | Broad provider catalog, TUI and desktop, automatic LSP | Limited cross-harness orchestration and tamper-proof verification gates |
+| Pi | Minimal 4-tool core, session tree, hot-reload TypeScript extensions | Terminal DIY without a full workbench, visual diff, scheduler, or receipts |
+
+What `batten` already owns today:
+- Hybrid multi-driver runtime (`acp`, `codex-rpc`, `stream-cli`, `native-llm`) with automatic `ContextBridge` handoffs when switching models mid-thread.
+- Verified `/goal` loops, `TurnReceipt` evidence, `VerifyGate`, `CrossVendorCritic`, and atomic Git-tree `/undo` and `/redo`.
+- Multi-layer safety funnel (`batten-exec`, `delete-inspector`, `secret-leak-gate`, `safety-judge`) with live telemetry.
+- `hashline` editing anchors for smaller or local models, zero-key web search routing, Background Runtime v2 (bimodal cron, `/loop` 72h TTL, utility model override), and cross-session drag-to-mention with CLI bridge.
+
+## 3-Tier Experience Architecture (Zero Lockout)
+
+Every feature ships on one unified engine and adapts presentation, wording, and recommended defaults based on `experienceProfile`. Switching levels never deletes data or locks capabilities.
+
+| Surface | Guided (`guided`) | Builder (`builder`) | Pro (`pro`) |
+| --- | --- | --- | --- |
+| Audience | Non-coders, founders, designers, students | Indie hackers, junior and mid developers | Senior engineers, harness builders, OSS maintainers |
+| Language & framing | Plain outcomes ("checks passed", "undo last step") | Balanced (`Diff`, `Checks`, `Worktree`, `/goal`) | Full telemetry (`Receipt`, `Trace`, `MCP`, `USD`, `exit code`) |
+| New thread view | 4 clickable starter cards plus plain placeholder | Clean project bar plus composer | Full model, effort, worktree, and quick-tool controls |
+| Slash menu (empty `/`) | `/undo`, `/checks`, `/new`, `/clear`, `/settings` | Core workflow actions | Full catalog (typing any command name still works in all modes) |
+| Safety defaults | Auto-verify on, Secret Leak Gate on, `balanced` approvals | Auto-verify on, `balanced` approvals | Full choice of `cautious`, `balanced`, `autonomous`, judge backend, guard rules |
+| Settings navigation | Essential tabs plus "Show all settings" escape hatch | Standard tabs plus "Show all settings" escape hatch | All 11 tabs visible immediately |
+| Agent prompt tone | Plain everyday wording, minimal jargon | Standard balanced tone | Terse and technical with exact paths, diffs, and exit codes |
+
+## 4-Wave Execution Roadmap
+
+### Wave 1: Experience Profiles, Getting Started Wizard & Progressive UI (current)
+- Add `experienceProfile` (`guided`, `builder`, `pro`) and `onboardingCompleted` to `AppSettings`.
+- Upgrade the first-run guide into a 3-step Getting Started wizard (level, provider check, workspace folder).
+- Apply progressive disclosure across `NewThreadView`, `PromptComposer`, `SettingsView`, `Sidebar`, and `ChatCanvas`.
+- Prompt users inline when switching profiles in Settings: keep current safety settings or apply recommended defaults.
+- **Done when:** fresh setups open the wizard, existing users are never interrupted, switching levels updates UI cleanly with zero lockout, and unit, build, lint, and live Chrome checks pass.
+
+### Wave 2: OS-Level Sandbox & Auto-LSP Code Intelligence
+- **OS Sandbox in `native/batten-exec`:** add `--sandbox workspace-write|read-only|network-off` using macOS `sandbox-exec`, Linux Landlock or `bwrap`, and Windows Restricted Token / AppContainer containment.
+  - Guided: enabled behind a single "Safe Mode (this folder only)" toggle to cut approval popups sharply.
+  - Builder: shows `Sandboxed` indicator and only prompts for network pushes or paths outside the repo.
+  - Pro: granular sandbox mode flags and audit log inspection.
+- **Auto-LSP (`LspHub` in `packages/core`):** lazy-start installed language servers (`typescript-language-server`, `basedpyright`/`pyright`, `rust-analyzer`, `gopls`), expose `lsp_definition`, `lsp_references`, and `lsp_diagnostics`, and inject instant post-edit diagnostics.
+  - Guided: runs invisibly so smaller/local models produce fewer broken edits.
+  - Builder: surfaces live type errors right after edits.
+  - Pro: exposes full LSP tools and server latency stats in `Settings > Environments`.
+- **Done when:** OS sandbox tests prove out-of-workspace writes are blocked by the kernel while workspace edits succeed without prompts, and LSP A/B tests show fewer search calls and post-edit type errors.
+
+### Wave 3: Cross-Vendor Swarm (`/swarm`)
+- Orchestrate Planner, parallel Git worktree Workers, and an independent Verifier across different providers on top of `DriverRegistry`, `WorkspaceManager`, `BackgroundTaskRegistry`, cross-session messaging, and `VerifyGate`.
+  - Guided: one "Deep check and build" preset that splits work and double-checks results before answering.
+  - Builder: curated presets (for example, strong planner plus fast workers plus cross-vendor verifier).
+  - Pro: explicit per-role model routing, parallel worktree caps, DAG board, and per-branch `TurnReceipt` merge gates.
+- **Done when:** a multi-file task completes across 2+ isolated worktrees using at least 2 distinct providers, and failing tests block automatic merge.
+
+### Wave 4: Public Harness Eval Suite, Extensions & Visual QA
+- **`batten bench` A/B + Trace Replay:** extend `benchmarks/harness-eval/run-phase1-ab.ts` with paired McNemar testing to compare pass rate, tokens, latency, and USD cost with harness layers toggled on or off (`hashline`, `LSP`, `VerifyGate`, `Compaction`).
+  - Guided: simple end-of-turn summary card with one-click Undo.
+  - Builder: per-turn cost and `TurnReceipt` overview to pick cost-effective models.
+  - Pro: reproducible CLI benchmarks, markdown report export, and step-by-step trace replay.
+- **Ecosystem parity:** native `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` discovery, hot-reload Bun TypeScript extensions (`.batten/extensions/*.ts`), built-in headless browser visual check tool, and Mobile PWA plus Tailscale auto-detection.
+- **Done when:** one command produces a statistically checked A/B benchmark report, a sample `.ts` extension hot-reloads a custom tool, and the browser check reports console errors and captures localhost screenshots.

@@ -622,9 +622,14 @@ export const WebSearchProviderSchema = z.enum([
 ]);
 export type WebSearchProvider = z.infer<typeof WebSearchProviderSchema>;
 
+export const ExperienceProfileSchema = z.enum(["guided", "builder", "pro"]);
+export type ExperienceProfile = z.infer<typeof ExperienceProfileSchema>;
+
 export const DETERMINISTIC_COMPACTION_MODEL = "deterministic" as const;
 
 export const AppSettingsSchema = z.object({
+  experienceProfile: ExperienceProfileSchema.default("builder"),
+  onboardingCompleted: z.boolean().default(false),
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
   defaultProfileId: z.string().min(1).nullable().default(null),

@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { attachDismissHandlers } from "../lib/dismiss";
+import { isSettingsTabVisible } from "../lib/experience-profile";
 import {
   BATTEN_THREAD_MIME,
   serializeDraggedSession,
@@ -1261,7 +1262,20 @@ export function Sidebar() {
         >
           <div class="flex-1 flex flex-col justify-between min-h-0">
             <div class="flex-1 flex flex-col justify-start gap-5 pt-0.5 overflow-y-auto">
-              <For each={settingsGroups}>
+              <For
+                each={settingsGroups
+                  .map((group) => ({
+                    ...group,
+                    items: group.items.filter((entry) =>
+                      isSettingsTabVisible(
+                        entry.tab,
+                        battenStore.state.settings.experienceProfile,
+                        battenStore.state.showAllSettingsTabs,
+                      ),
+                    ),
+                  }))
+                  .filter((group) => group.items.length > 0)}
+              >
                 {(group) => (
                   <div class="flex flex-col gap-0.5">
                     <div class="text-[12px] text-muted font-normal px-2.5 pb-1">{group.title}</div>
@@ -1269,6 +1283,19 @@ export function Sidebar() {
                   </div>
                 )}
               </For>
+              <Show when={battenStore.state.settings.experienceProfile !== "pro"}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    battenStore.setState("showAllSettingsTabs", (previous) => !previous)
+                  }
+                  class="w-full px-2.5 py-1.5 rounded-control text-left text-[12px] text-muted hover:text-fg hover:bg-surface-hover transition-colors"
+                >
+                  {battenStore.state.showAllSettingsTabs
+                    ? "Show fewer settings"
+                    : "Show all settings"}
+                </button>
+              </Show>
             </div>
           </div>
         </Show>

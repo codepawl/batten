@@ -7,6 +7,7 @@ import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createAutoScrollController, type ScrollMetrics } from "../lib/chat-autoscroll";
 import { attachDismissHandlers } from "../lib/dismiss";
+import { formatGuidedReceiptSummary } from "../lib/experience-profile";
 import { splitTextWithSessionMentions } from "../lib/session-dnd";
 import {
   buildTurnSteps,
@@ -2337,22 +2338,35 @@ export function ChatCanvas() {
             const summaryParts: string[] = [];
             let hasCommandFailure = false;
             if (rawReceipt && hasReceipt) {
-              if (rawReceipt.filesRead.length > 0) {
-                summaryParts.push(`${rawReceipt.filesRead.length} read`);
-              }
-              if (rawReceipt.filesEdited.length > 0) {
-                summaryParts.push(`${rawReceipt.filesEdited.length} edited`);
-              }
-              if (rawReceipt.commandsRun.length > 0) {
-                const failedCmd = rawReceipt.commandsRun.find(
+              if (battenStore.state.settings.experienceProfile === "guided") {
+                summaryParts.push(
+                  formatGuidedReceiptSummary({
+                    filesEdited: rawReceipt.filesEdited,
+                    verifyStatus: rawReceipt.verifyStatus,
+                    commandsRun: rawReceipt.commandsRun,
+                  }),
+                );
+                hasCommandFailure = rawReceipt.commandsRun.some(
                   (cmd) => !cmd.passed || (cmd.exitCode !== null && cmd.exitCode !== 0),
                 );
-                hasCommandFailure = Boolean(failedCmd);
-                const exitSuffix =
-                  failedCmd && failedCmd.exitCode !== null ? ` (exit ${failedCmd.exitCode})` : "";
-                summaryParts.push(
-                  `${rawReceipt.commandsRun.length} ${rawReceipt.commandsRun.length === 1 ? "cmd" : "cmds"}${exitSuffix}`,
-                );
+              } else {
+                if (rawReceipt.filesRead.length > 0) {
+                  summaryParts.push(`${rawReceipt.filesRead.length} read`);
+                }
+                if (rawReceipt.filesEdited.length > 0) {
+                  summaryParts.push(`${rawReceipt.filesEdited.length} edited`);
+                }
+                if (rawReceipt.commandsRun.length > 0) {
+                  const failedCmd = rawReceipt.commandsRun.find(
+                    (cmd) => !cmd.passed || (cmd.exitCode !== null && cmd.exitCode !== 0),
+                  );
+                  hasCommandFailure = Boolean(failedCmd);
+                  const exitSuffix =
+                    failedCmd && failedCmd.exitCode !== null ? ` (exit ${failedCmd.exitCode})` : "";
+                  summaryParts.push(
+                    `${rawReceipt.commandsRun.length} ${rawReceipt.commandsRun.length === 1 ? "cmd" : "cmds"}${exitSuffix}`,
+                  );
+                }
               }
             }
             const verifyLabel =

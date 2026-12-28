@@ -2,12 +2,14 @@ import {
   ChatWidgetPayloadSchema,
   clampEffortToSupported,
   resolveModelSupportedEfforts,
+  type ExperienceProfile,
   type FollowUpBehavior,
   type ShortcutActionId,
 } from "@batten/protocol";
 import { createRoot, onCleanup } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { playAgentSound } from "../lib/agent-sounds";
+import { getExperienceProfileMeta } from "../lib/experience-profile";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
 import type { DraggedSessionPayload } from "../lib/session-dnd";
 import {
@@ -341,6 +343,7 @@ export interface BattenState {
   appMenuOpen: boolean;
   browserConnectorModalOpen: boolean;
   quickStartModalOpen: boolean;
+  showAllSettingsTabs: boolean;
   createProjectModalOpen: boolean;
   renameModal: { threadId: string; currentTitle: string } | null;
   moveFolderModal: {
@@ -355,6 +358,8 @@ export interface BattenState {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  experienceProfile: "builder",
+  onboardingCompleted: false,
   autoVerifyAfterEdit: true,
   defaultMode: "auto",
   defaultProfileId: null,
@@ -747,6 +752,7 @@ function createBattenStore() {
     appMenuOpen: false,
     browserConnectorModalOpen: false,
     quickStartModalOpen: false,
+    showAllSettingsTabs: false,
     createProjectModalOpen: false,
     renameModal: null,
     moveFolderModal: null,
@@ -3995,6 +4001,9 @@ function createBattenStore() {
           syncUrlForState(state.view, state.activeThreadId, state.settingsTab);
         }
       }
+      if (!settingsRes.settings.onboardingCompleted && threadsRes.threads.length === 0) {
+        setState("quickStartModalOpen", true);
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setState("authRequired", true);
@@ -6065,6 +6074,26 @@ function createBattenStore() {
         return matched.title.trim();
       }
       return threadId.length > 16 ? `${threadId.slice(0, 13)}...` : threadId;
+    },
+    applyExperienceProfile: async (
+      profile: ExperienceProfile,
+      options?: { applyDefaults?: boolean; markOnboardingCompleted?: boolean; silent?: boolean },
+    ): Promise<void> => {
+      const meta = getExperienceProfileMeta(profile);
+      const patch: Partial<AppSettings> = {
+        experienceProfile: profile,
+        ...(options?.markOnboardingCompleted ? { onboardingCompleted: true } : {}),
+        ...(options?.applyDefaults ? meta.recommendedSettings : {}),
+      };
+      await updateSettings(patch);
+      setState("showAllSettingsTabs", false);
+      if (!options?.silent) {
+        showToast(
+          options?.applyDefaults
+            ? `Switched to ${meta.label} with recommended defaults`
+            : `Switched to ${meta.label} mode`,
+        );
+      }
     },
     refreshDiff,
     prefetchThread,

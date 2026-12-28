@@ -415,7 +415,7 @@ export function Topbar() {
         groups: [
           [
             {
-              label: "Quick start guide",
+              label: "Getting started setup",
               onSelect: () => {
                 closeAppMenu();
                 battenStore.setState("quickStartModalOpen", true);
