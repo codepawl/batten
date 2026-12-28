@@ -1,18 +1,20 @@
-//! Native repository glob and grep backed by `ignore` and `regex`.
+//! Native repository glob and grep backed by parallel `ignore` walks and `regex`.
 
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use regex::RegexBuilder;
 use serde::Serialize;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const SKIP_DIR_NAMES: &[&str] = &[".git", "node_modules", ".next", "dist", "target", ".worktrees"];
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const BINARY_PROBE_BYTES: usize = 4096;
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 2000;
+const MAX_SEARCH_THREADS: usize = 8;
 
 #[derive(Serialize)]
 struct GlobOutput {
@@ -24,6 +26,13 @@ struct GlobOutput {
 struct GrepOutput {
     matches: Vec<String>,
     truncated: bool,
+}
+
+fn search_thread_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|count| count.get().min(MAX_SEARCH_THREADS))
+        .unwrap_or(4)
+        .max(2)
 }
 
 fn normalize_relative(root: &Path, candidate: &Path) -> String {
@@ -88,42 +97,113 @@ fn build_walker(root: &Path) -> WalkBuilder {
     builder
 }
 
-fn is_probably_binary(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return true;
+fn scan_file_lines(
+    root: &Path,
+    file_path: &Path,
+    matcher: &regex::Regex,
+    remaining_budget: usize,
+) -> (Vec<String>, bool) {
+    if remaining_budget == 0 {
+        return (Vec::new(), false);
+    }
+    let Ok(metadata) = fs::metadata(file_path) else {
+        return (Vec::new(), false);
     };
-    let mut buffer = [0u8; BINARY_PROBE_BYTES];
-    let Ok(bytes_read) = file.read(&mut buffer) else {
-        return true;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return (Vec::new(), false);
+    }
+    let Ok(bytes) = fs::read(file_path) else {
+        return (Vec::new(), false);
     };
-    buffer[..bytes_read].contains(&0)
-}
+    let probe_len = bytes.len().min(BINARY_PROBE_BYTES);
+    if bytes[..probe_len].contains(&0) {
+        return (Vec::new(), false);
+    }
+    let Ok(content) = std::str::from_utf8(&bytes) else {
+        return (Vec::new(), false);
+    };
 
-pub fn collect_glob(root: &Path, pattern: &str, limit: usize) -> Result<(Vec<String>, bool), String> {
-    let matcher = glob_to_regex(pattern).map_err(|error| format!("invalid glob pattern: {error}"))?;
-    let capped_limit = limit.clamp(1, MAX_LIMIT);
-    let mut files = Vec::new();
-    let mut truncated = false;
+    let rel = normalize_relative(root, file_path);
+    let mut local_matches = Vec::new();
+    let mut hit_cap = false;
 
-    for result in build_walker(root).build() {
-        let Ok(entry) = result else {
-            continue;
-        };
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let rel = normalize_relative(root, entry.path());
-        if matcher.is_match(&rel) {
-            if files.len() >= capped_limit {
-                truncated = true;
+    for (line_index, line) in content.lines().enumerate() {
+        if matcher.is_match(line) {
+            if local_matches.len() >= remaining_budget {
+                hit_cap = true;
                 break;
             }
-            files.push(rel);
+            let trimmed_line = if line.len() > 240 {
+                let mut end = 240;
+                while end > 0 && !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}...", &line[..end])
+            } else {
+                line.to_string()
+            };
+            local_matches.push(format!("{rel}:{}:{trimmed_line}", line_index + 1));
         }
     }
 
-    files.sort();
-    Ok((files, truncated))
+    (local_matches, hit_cap)
+}
+
+pub fn collect_glob(root: &Path, pattern: &str, limit: usize) -> Result<(Vec<String>, bool), String> {
+    let matcher =
+        Arc::new(glob_to_regex(pattern).map_err(|error| format!("invalid glob pattern: {error}"))?);
+    let capped_limit = limit.clamp(1, MAX_LIMIT);
+    let root_owned = Arc::new(root.to_path_buf());
+    let files = Arc::new(Mutex::new(Vec::<String>::new()));
+    let hit_count = Arc::new(AtomicUsize::new(0));
+    let truncated = Arc::new(AtomicBool::new(false));
+
+    build_walker(root)
+        .threads(search_thread_count())
+        .build_parallel()
+        .run(|| {
+            let matcher_ref = Arc::clone(&matcher);
+            let root_ref = Arc::clone(&root_owned);
+            let files_ref = Arc::clone(&files);
+            let count_ref = Arc::clone(&hit_count);
+            let truncated_ref = Arc::clone(&truncated);
+            Box::new(move |entry_result| {
+                if count_ref.load(Ordering::Relaxed) >= capped_limit {
+                    truncated_ref.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+                let Ok(entry) = entry_result else {
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    return WalkState::Continue;
+                }
+                let rel = normalize_relative(&root_ref, entry.path());
+                if matcher_ref.is_match(&rel) {
+                    let prev = count_ref.fetch_add(1, Ordering::Relaxed);
+                    if prev >= capped_limit {
+                        truncated_ref.store(true, Ordering::Relaxed);
+                        return WalkState::Quit;
+                    }
+                    if let Ok(mut guard) = files_ref.lock() {
+                        guard.push(rel);
+                    }
+                }
+                WalkState::Continue
+            })
+        });
+
+    let mut collected = match files.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    };
+    collected.sort();
+    let mut was_truncated = truncated.load(Ordering::Relaxed);
+    if collected.len() > capped_limit {
+        collected.truncate(capped_limit);
+        was_truncated = true;
+    }
+    Ok((collected, was_truncated))
 }
 
 pub fn collect_grep(
@@ -133,70 +213,78 @@ pub fn collect_grep(
     case_sensitive: bool,
     limit: usize,
 ) -> Result<(Vec<String>, bool), String> {
-    let matcher = RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .build()
-        .map_err(|error| format!("invalid regex pattern: {error}"))?;
+    let matcher = Arc::new(
+        RegexBuilder::new(pattern)
+            .case_insensitive(!case_sensitive)
+            .build()
+            .map_err(|error| format!("invalid regex pattern: {error}"))?,
+    );
     let capped_limit = limit.clamp(1, MAX_LIMIT);
-    let mut matches = Vec::new();
-    let mut truncated = false;
-
-    let scan_single_file = |file_path: &Path, out: &mut Vec<String>, hit_limit: &mut bool| {
-        if *hit_limit {
-            return;
-        }
-        let Ok(metadata) = fs::metadata(file_path) else {
-            return;
-        };
-        if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
-            return;
-        }
-        if is_probably_binary(file_path) {
-            return;
-        }
-        let Ok(content) = fs::read_to_string(file_path) else {
-            return;
-        };
-        let rel = normalize_relative(root, file_path);
-        for (line_index, line) in content.lines().enumerate() {
-            if matcher.is_match(line) {
-                if out.len() >= capped_limit {
-                    *hit_limit = true;
-                    return;
-                }
-                let trimmed_line = if line.len() > 240 {
-                    let mut end = 240;
-                    while end > 0 && !line.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    format!("{}...", &line[..end])
-                } else {
-                    line.to_string()
-                };
-                out.push(format!("{rel}:{}:{trimmed_line}", line_index + 1));
-            }
-        }
-    };
 
     if target_path.is_file() {
-        scan_single_file(target_path, &mut matches, &mut truncated);
-        return Ok((matches, truncated));
+        let (matches, hit_cap) = scan_file_lines(root, target_path, &matcher, capped_limit);
+        return Ok((matches, hit_cap));
     }
 
-    for result in build_walker(target_path).build() {
-        if truncated {
-            break;
-        }
-        let Ok(entry) = result else {
-            continue;
-        };
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        scan_single_file(entry.path(), &mut matches, &mut truncated);
-    }
+    let root_owned = Arc::new(root.to_path_buf());
+    let matches = Arc::new(Mutex::new(Vec::<String>::new()));
+    let hit_count = Arc::new(AtomicUsize::new(0));
+    let truncated = Arc::new(AtomicBool::new(false));
 
-    Ok((matches, truncated))
+    build_walker(target_path)
+        .threads(search_thread_count())
+        .build_parallel()
+        .run(|| {
+            let matcher_ref = Arc::clone(&matcher);
+            let root_ref = Arc::clone(&root_owned);
+            let matches_ref = Arc::clone(&matches);
+            let count_ref = Arc::clone(&hit_count);
+            let truncated_ref = Arc::clone(&truncated);
+            Box::new(move |entry_result| {
+                let current_count = count_ref.load(Ordering::Relaxed);
+                if current_count >= capped_limit {
+                    truncated_ref.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+                let Ok(entry) = entry_result else {
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    return WalkState::Continue;
+                }
+                let remaining = capped_limit.saturating_sub(current_count);
+                let (file_matches, hit_cap) =
+                    scan_file_lines(&root_ref, entry.path(), &matcher_ref, remaining);
+                if hit_cap {
+                    truncated_ref.store(true, Ordering::Relaxed);
+                }
+                if !file_matches.is_empty() {
+                    let added = file_matches.len();
+                    count_ref.fetch_add(added, Ordering::Relaxed);
+                    if let Ok(mut guard) = matches_ref.lock() {
+                        guard.extend(file_matches);
+                    }
+                }
+                if count_ref.load(Ordering::Relaxed) >= capped_limit {
+                    if hit_cap {
+                        return WalkState::Quit;
+                    }
+                }
+                WalkState::Continue
+            })
+        });
+
+    let mut collected = match matches.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    };
+    collected.sort();
+    let mut was_truncated = truncated.load(Ordering::Relaxed);
+    if collected.len() > capped_limit {
+        collected.truncate(capped_limit);
+        was_truncated = true;
+    }
+    Ok((collected, was_truncated))
 }
 
 pub fn run_glob(args: &[String]) -> ExitCode {
@@ -405,6 +493,34 @@ mod tests {
         let (matches, truncated) = collect_grep(&root, &root, "hit", false, 2).expect("grep ok");
         assert!(truncated);
         assert_eq!(matches.len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parallel_grep_is_deterministic_across_subdirs() {
+        let root = make_temp_dir("parallel");
+        for folder_index in 0..8 {
+            let folder = root.join(format!("dir_{folder_index}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("item.txt"), "alpha parallel_hit\nbeta parallel_hit\n").unwrap();
+        }
+        let (first, first_truncated) =
+            collect_grep(&root, &root, "parallel_hit", false, 100).expect("first grep ok");
+        let (second, second_truncated) =
+            collect_grep(&root, &root, "parallel_hit", false, 100).expect("second grep ok");
+        assert!(!first_truncated);
+        assert!(!second_truncated);
+        assert_eq!(first.len(), 16);
+        assert_eq!(first, second);
+
+        let (capped, capped_truncated) =
+            collect_grep(&root, &root, "parallel_hit", false, 5).expect("capped grep ok");
+        assert!(capped_truncated);
+        assert_eq!(capped.len(), 5);
+        let mut sorted_capped = capped.clone();
+        sorted_capped.sort();
+        assert_eq!(capped, sorted_capped);
+        assert!(capped.iter().all(|entry| first.contains(entry)));
         let _ = fs::remove_dir_all(&root);
     }
 }
