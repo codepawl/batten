@@ -67,7 +67,7 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
   const activeGoals = createMemo<Array<{ threadId: string; ledger: GoalLedgerState }>>(() => {
     const map = battenStore.state.activeGoalsByThread;
     const entries = Object.entries(map)
-      .filter(([, ledger]) => ledger.status === "running")
+      .filter(([, ledger]) => ledger.status === "running" || ledger.status === "paused")
       .map(([threadId, ledger]) => ({ threadId, ledger }));
     if (!props.threadId) {
       return entries;
@@ -127,9 +127,14 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
       }
     }
 
-    const goalCount = activeGoals().length;
-    if (goalCount > 0) {
-      parts.push(goalCount === 1 ? "1 active goal" : `${goalCount} active goals`);
+    const goalList = activeGoals();
+    if (goalList.length > 0) {
+      const pausedCount = goalList.filter((entry) => entry.ledger.status === "paused").length;
+      if (pausedCount === goalList.length) {
+        parts.push(pausedCount === 1 ? "1 paused goal" : `${pausedCount} paused goals`);
+      } else {
+        parts.push(goalList.length === 1 ? "1 active goal" : `${goalList.length} active goals`);
+      }
     }
 
     return parts.join(", ");
@@ -262,35 +267,78 @@ export function LiveActivityBar(props: { threadId?: string | null }) {
 
             <Show when={activeGoals().length > 0}>
               <div class="flex flex-col gap-1.5">
-                <span class="text-[11px] font-medium text-muted">Active goal</span>
+                <span class="text-[11px] font-medium text-muted">Active goals</span>
                 <For each={activeGoals()}>
-                  {(item) => (
-                    <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
-                      <div class="flex flex-col min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setExpanded(false);
-                            battenStore.openInspectorTab("tasks");
-                          }}
-                          class="min-h-6 py-0.5 text-left text-fg truncate hover:opacity-80 transition-opacity"
-                        >
-                          {item.ledger.goal}
-                        </button>
-                        <span class="text-[11px] font-mono tabular-nums text-muted">
-                          Round {item.ledger.roundsRun}/{item.ledger.maxRounds}
-                        </span>
+                  {(item) => {
+                    const isPaused = () => item.ledger.status === "paused";
+                    const budgetLabel = () => {
+                      const spent = item.ledger.spentUsd ?? 0;
+                      const maxBudget = item.ledger.maxBudgetUsd;
+                      if (typeof maxBudget === "number" && maxBudget > 0) {
+                        return `$${spent.toFixed(3)} / $${maxBudget.toFixed(2)}`;
+                      }
+                      if (spent > 0) {
+                        return `$${spent.toFixed(3)}`;
+                      }
+                      return "";
+                    };
+                    return (
+                      <div class="rounded-control bg-surface-2/60 px-2.5 py-1.5 flex items-center justify-between gap-2 min-w-0">
+                        <div class="flex flex-col min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpanded(false);
+                              battenStore.openInspectorTab("tasks");
+                            }}
+                            class="min-h-6 py-0.5 text-left text-fg truncate hover:opacity-80 transition-opacity"
+                          >
+                            {item.ledger.goal}
+                          </button>
+                          <span class="text-[11px] font-mono tabular-nums text-muted">
+                            Round {item.ledger.roundsRun}/{item.ledger.maxRounds}
+                            {isPaused() ? " (paused)" : ""}
+                            {budgetLabel() ? ` | ${budgetLabel()}` : ""}
+                          </span>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <Show
+                            when={isPaused()}
+                            fallback={
+                              <button
+                                type="button"
+                                aria-label="Pause goal"
+                                onClick={() => void battenStore.pauseThreadGoal(item.threadId)}
+                                class="h-7 px-2 rounded-control text-[11px] text-fg bg-surface hover:bg-surface-hover inline-flex items-center gap-1 transition-colors"
+                              >
+                                <PauseIcon class="w-3 h-3" />
+                                <span>Pause</span>
+                              </button>
+                            }
+                          >
+                            <button
+                              type="button"
+                              aria-label="Resume goal"
+                              onClick={() => void battenStore.resumeThreadGoal(item.threadId)}
+                              class="h-7 px-2 rounded-control text-[11px] text-fg bg-surface hover:bg-surface-hover inline-flex items-center gap-1 transition-colors"
+                            >
+                              <PlayIcon class="w-3 h-3" />
+                              <span>Resume</span>
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            aria-label="Stop goal"
+                            onClick={() => void battenStore.stopGoal(item.threadId)}
+                            class="h-7 px-2 rounded-control text-[11px] text-muted hover:text-bad hover:bg-surface inline-flex items-center gap-1 transition-colors"
+                          >
+                            <StopCircleIcon class="w-3 h-3" />
+                            <span>Stop</span>
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void battenStore.stopGoal(item.threadId)}
-                        class="h-7 px-2.5 rounded-control text-[11px] text-fg bg-surface hover:bg-surface-hover inline-flex items-center gap-1 shrink-0 transition-colors"
-                      >
-                        <StopCircleIcon class="w-3 h-3" />
-                        <span>Stop</span>
-                      </button>
-                    </div>
-                  )}
+                    );
+                  }}
                 </For>
               </div>
             </Show>

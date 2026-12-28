@@ -21,13 +21,20 @@ export interface BackgroundTaskSnapshot {
   logPath: string | null;
   logTail: string[];
   notificationTimeoutSeconds: number | null;
+  watchPattern?: string | null;
+  watchCooldownSeconds?: number | null;
   error?: string | null;
 }
 
 export interface BackgroundTaskEvent {
-  type: "queued" | "started" | "output" | "timeout_notice" | "finished";
+  type: "queued" | "started" | "output" | "timeout_notice" | "pattern_match" | "finished";
   task: BackgroundTaskSnapshot;
   message?: string;
+  matchedLine?: string;
+}
+
+export interface BackgroundTaskStoreAdapter {
+  upsertBackgroundTask(snapshot: BackgroundTaskSnapshot): void;
 }
 
 export interface EnqueueShellTaskInput {
@@ -41,17 +48,38 @@ export interface EnqueueShellTaskInput {
   branchId: string;
   isDaemon?: boolean;
   notificationTimeoutSeconds?: number;
+  watchPattern?: string;
+  watchCooldownSeconds?: number;
+}
+
+export interface AcquireExternalSlotInput {
+  id?: string;
+  kind?: "subagent" | "turn";
+  label: string;
+  threadId: string;
+  branchId: string;
+}
+
+export interface ExternalTaskSlot {
+  taskId: string;
+  release: (status: "completed" | "failed" | "killed", error?: string) => void;
 }
 
 export interface BackgroundTaskRegistryOptions {
   maxConcurrent?: number;
   logDirectory?: string | null;
+  guardBinaryPath?: string | null;
+  store?: BackgroundTaskStoreAdapter | null;
   onEvent?: (event: BackgroundTaskEvent) => void;
 }
 
 interface InternalTaskEntry {
   snapshot: BackgroundTaskSnapshot;
   launchConfig: EnqueueShellTaskInput | null;
+  externalStarter: (() => void) | null;
+  externalCancel: (() => void) | null;
+  watchRegex: RegExp | null;
+  lastWatchNotifyMs: number;
   subprocess: Bun.Subprocess<"pipe", "pipe", "pipe"> | null;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
   killedByUser: boolean;
@@ -59,6 +87,8 @@ interface InternalTaskEntry {
 
 const MAX_LOG_RING_LINES = 200;
 const MAX_FINISHED_HISTORY = 50;
+const MAX_WATCH_PATTERN_LENGTH = 256;
+const DEFAULT_WATCH_COOLDOWN_SECONDS = 5;
 const MIN_CONCURRENT = 1;
 const MAX_CONCURRENT = 32;
 const DEFAULT_MAX_CONCURRENT = 4;
@@ -68,6 +98,56 @@ function clampMaxConcurrent(rawLimit: number): number {
     return DEFAULT_MAX_CONCURRENT;
   }
   return Math.max(MIN_CONCURRENT, Math.min(MAX_CONCURRENT, Math.trunc(rawLimit)));
+}
+
+function compileWatchPattern(rawPattern: string | undefined): RegExp | null {
+  if (typeof rawPattern !== "string") {
+    return null;
+  }
+  const trimmed = rawPattern.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length > MAX_WATCH_PATTERN_LENGTH) {
+    throw new Error(`watchPattern exceeds maximum length of ${MAX_WATCH_PATTERN_LENGTH} characters.`);
+  }
+  try {
+    return new RegExp(trimmed);
+  } catch (error) {
+    throw new Error(
+      `Invalid watchPattern regex '${trimmed}': ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+function killProcessTree(subprocess: Bun.Subprocess<"pipe", "pipe", "pipe"> | null): void {
+  if (!subprocess) {
+    return;
+  }
+  const processId = subprocess.pid;
+  if (typeof processId === "number" && processId > 0) {
+    if (process.platform === "win32") {
+      try {
+        Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(processId)], {
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+      } catch {
+        // Fall through to subprocess.kill().
+      }
+    } else {
+      try {
+        process.kill(-processId, "SIGTERM");
+      } catch {
+        // Process group may not exist or already exited.
+      }
+    }
+  }
+  try {
+    subprocess.kill();
+  } catch {
+    // Process may already have exited.
+  }
 }
 
 function cloneSnapshot(snapshot: BackgroundTaskSnapshot): BackgroundTaskSnapshot {
@@ -80,6 +160,8 @@ function cloneSnapshot(snapshot: BackgroundTaskSnapshot): BackgroundTaskSnapshot
 export class BackgroundTaskRegistry {
   private maxConcurrent: number;
   private readonly logDirectory: string | null;
+  private readonly guardBinaryPath: string | null;
+  private readonly store: BackgroundTaskStoreAdapter | null;
   private readonly onEvent: ((event: BackgroundTaskEvent) => void) | null;
   private readonly entries = new Map<string, InternalTaskEntry>();
   private readonly queue: string[] = [];
@@ -88,7 +170,20 @@ export class BackgroundTaskRegistry {
   constructor(options: BackgroundTaskRegistryOptions = {}) {
     this.maxConcurrent = clampMaxConcurrent(options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
     this.logDirectory = options.logDirectory ?? null;
+    this.guardBinaryPath = options.guardBinaryPath ?? null;
+    this.store = options.store ?? null;
     this.onEvent = options.onEvent ?? null;
+  }
+
+  private persistSnapshot(snapshot: BackgroundTaskSnapshot): void {
+    if (!this.store) {
+      return;
+    }
+    try {
+      this.store.upsertBackgroundTask(cloneSnapshot(snapshot));
+    } catch {
+      // Persistence errors must never disrupt live task execution.
+    }
   }
 
   getMaxConcurrent(): number {
@@ -145,6 +240,24 @@ export class BackgroundTaskRegistry {
       }
     }
     this.emit({ type: "output", task: entry.snapshot, message: chunkText });
+    if (entry.watchRegex && parts.length > 0 && entry.snapshot.status === "running") {
+      const cooldownSeconds =
+        entry.snapshot.watchCooldownSeconds ?? DEFAULT_WATCH_COOLDOWN_SECONDS;
+      const cooldownMs = Math.max(0, cooldownSeconds * 1000);
+      const nowMs = Date.now();
+      if (nowMs - entry.lastWatchNotifyMs >= cooldownMs) {
+        const matchedLine = parts.find((line) => entry.watchRegex!.test(line));
+        if (matchedLine) {
+          entry.lastWatchNotifyMs = nowMs;
+          this.emit({
+            type: "pattern_match",
+            task: entry.snapshot,
+            matchedLine: matchedLine.slice(0, 600),
+            message: `Task '${entry.snapshot.label}' matched pattern '${entry.snapshot.watchPattern ?? ""}'.`,
+          });
+        }
+      }
+    }
   }
 
   private async pumpStream(
@@ -220,7 +333,20 @@ export class BackgroundTaskRegistry {
 
     let subprocess: Bun.Subprocess<"pipe", "pipe", "pipe">;
     try {
-      subprocess = Bun.spawn(config.argv, {
+      const spawnArgv =
+        this.guardBinaryPath && existsSync(this.guardBinaryPath)
+          ? [
+              this.guardBinaryPath,
+              "run",
+              "--parent-pid",
+              String(process.pid),
+              "--priority",
+              "below-normal",
+              "--",
+              ...config.argv,
+            ]
+          : config.argv;
+      subprocess = Bun.spawn(spawnArgv, {
         cwd: config.cwd,
         env: config.env ?? (process.env as Record<string, string>),
         stdin: "pipe",
@@ -232,6 +358,7 @@ export class BackgroundTaskRegistry {
       entry.snapshot.finishedAt = new Date().toISOString();
       entry.snapshot.error =
         spawnError instanceof Error ? spawnError.message : String(spawnError);
+      this.persistSnapshot(entry.snapshot);
       this.emit({
         type: "finished",
         task: entry.snapshot,
@@ -243,6 +370,7 @@ export class BackgroundTaskRegistry {
     }
 
     entry.subprocess = subprocess;
+    this.persistSnapshot(entry.snapshot);
     if (
       !entry.snapshot.isDaemon &&
       typeof entry.snapshot.notificationTimeoutSeconds === "number" &&
@@ -284,6 +412,7 @@ export class BackgroundTaskRegistry {
         } else {
           entry.snapshot.status = "failed";
         }
+        this.persistSnapshot(entry.snapshot);
         this.emit({ type: "finished", task: entry.snapshot });
         this.pruneFinishedHistory();
         this.drainQueue();
@@ -295,6 +424,7 @@ export class BackgroundTaskRegistry {
         entry.snapshot.status = entry.killedByUser ? "killed" : "failed";
         entry.snapshot.error =
           exitError instanceof Error ? exitError.message : String(exitError);
+        this.persistSnapshot(entry.snapshot);
         this.emit({ type: "finished", task: entry.snapshot, message: entry.snapshot.error });
         this.pruneFinishedHistory();
         this.drainQueue();
@@ -311,11 +441,24 @@ export class BackgroundTaskRegistry {
       if (!entry || entry.snapshot.status !== "queued") {
         continue;
       }
-      this.startShellEntry(entry);
+      if (entry.externalStarter) {
+        entry.externalStarter();
+      } else {
+        this.startShellEntry(entry);
+      }
     }
   }
 
   enqueueShellTask(input: EnqueueShellTaskInput): BackgroundTaskSnapshot {
+    const watchRegex = compileWatchPattern(input.watchPattern);
+    const watchCooldownSeconds =
+      typeof input.watchCooldownSeconds === "number" &&
+      Number.isFinite(input.watchCooldownSeconds) &&
+      input.watchCooldownSeconds >= 0
+        ? Math.min(3600, input.watchCooldownSeconds)
+        : watchRegex
+          ? DEFAULT_WATCH_COOLDOWN_SECONDS
+          : null;
     const taskId = input.id?.trim() || `bg-${randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();
     const logPath = this.logDirectory ? join(this.logDirectory, `${taskId}.log`) : null;
@@ -341,9 +484,15 @@ export class BackgroundTaskRegistry {
           input.notificationTimeoutSeconds > 0
             ? input.notificationTimeoutSeconds
             : null,
+        watchPattern: watchRegex ? input.watchPattern!.trim() : null,
+        watchCooldownSeconds,
         error: null,
       },
       launchConfig: input,
+      externalStarter: null,
+      externalCancel: null,
+      watchRegex,
+      lastWatchNotifyMs: 0,
       subprocess: null,
       timeoutTimer: null,
       killedByUser: false,
@@ -354,9 +503,103 @@ export class BackgroundTaskRegistry {
       this.startShellEntry(entry);
     } else {
       this.queue.push(taskId);
+      this.persistSnapshot(entry.snapshot);
       this.emit({ type: "queued", task: entry.snapshot });
     }
     return cloneSnapshot(entry.snapshot);
+  }
+
+  acquireExternalSlot(input: AcquireExternalSlotInput): Promise<ExternalTaskSlot> {
+    const taskId = input.id?.trim() || `${input.kind ?? "subagent"}-${randomUUID().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    let released = false;
+
+    const releaseSlot = (
+      status: "completed" | "failed" | "killed",
+      error?: string,
+    ): void => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const entry = this.entries.get(taskId);
+      if (!entry) {
+        return;
+      }
+      if (
+        entry.snapshot.status === "completed" ||
+        entry.snapshot.status === "failed" ||
+        entry.snapshot.status === "killed"
+      ) {
+        return;
+      }
+      entry.snapshot.status = status;
+      entry.snapshot.finishedAt = new Date().toISOString();
+      if (error) {
+        entry.snapshot.error = error;
+      }
+      this.persistSnapshot(entry.snapshot);
+      this.emit({ type: "finished", task: entry.snapshot, message: error });
+      this.pruneFinishedHistory();
+      this.drainQueue();
+    };
+
+    return new Promise<ExternalTaskSlot>((resolveSlot) => {
+      const startExternal = () => {
+        if (this.disposed || entry.killedByUser) {
+          releaseSlot("killed", "Cancelled before start.");
+          resolveSlot({ taskId, release: releaseSlot });
+          return;
+        }
+        entry.snapshot.status = "running";
+        entry.snapshot.startedAt = new Date().toISOString();
+        this.persistSnapshot(entry.snapshot);
+        this.emit({ type: "started", task: entry.snapshot });
+        resolveSlot({ taskId, release: releaseSlot });
+      };
+
+      const entry: InternalTaskEntry = {
+        snapshot: {
+          id: taskId,
+          kind: input.kind ?? "subagent",
+          label: input.label,
+          threadId: input.threadId,
+          branchId: input.branchId,
+          status: "queued",
+          isDaemon: false,
+          createdAt: nowIso,
+          startedAt: null,
+          finishedAt: null,
+          exitCode: null,
+          logPath: null,
+          logTail: [],
+          notificationTimeoutSeconds: null,
+          watchPattern: null,
+          watchCooldownSeconds: null,
+          error: null,
+        },
+        launchConfig: null,
+        externalStarter: startExternal,
+        externalCancel: () => {
+          releaseSlot("killed", "Cancelled by user.");
+          resolveSlot({ taskId, release: releaseSlot });
+        },
+        watchRegex: null,
+        lastWatchNotifyMs: 0,
+        subprocess: null,
+        timeoutTimer: null,
+        killedByUser: false,
+      };
+
+      this.entries.set(taskId, entry);
+      if (this.countRunning() < this.maxConcurrent) {
+        startExternal();
+      } else {
+        this.queue.push(taskId);
+        this.persistSnapshot(entry.snapshot);
+        this.emit({ type: "queued", task: entry.snapshot });
+      }
+    });
   }
 
   list(filter?: { threadId?: string; includeFinished?: boolean }): BackgroundTaskSnapshot[] {
@@ -440,8 +683,13 @@ export class BackgroundTaskRegistry {
         this.queue.splice(queueIndex, 1);
       }
       entry.killedByUser = true;
+      if (entry.externalCancel) {
+        entry.externalCancel();
+        return { ok: true, status: "killed" };
+      }
       entry.snapshot.status = "killed";
       entry.snapshot.finishedAt = new Date().toISOString();
+      this.persistSnapshot(entry.snapshot);
       this.emit({ type: "finished", task: entry.snapshot, message: "Removed from queue." });
       this.pruneFinishedHistory();
       return { ok: true, status: "killed" };
@@ -451,11 +699,11 @@ export class BackgroundTaskRegistry {
     }
     entry.killedByUser = true;
     this.clearTimeoutTimer(entry);
-    try {
-      entry.subprocess?.kill();
-    } catch {
-      // Process may already have exited.
+    if (entry.externalCancel && !entry.subprocess) {
+      entry.externalCancel();
+      return { ok: true, status: "killed" };
     }
+    killProcessTree(entry.subprocess);
     return { ok: true, status: "running" };
   }
 
@@ -466,12 +714,11 @@ export class BackgroundTaskRegistry {
       this.clearTimeoutTimer(entry);
       if (entry.subprocess) {
         entry.killedByUser = true;
-        try {
-          entry.subprocess.kill();
-        } catch {
-          // Ignore kill errors during shutdown.
-        }
+        killProcessTree(entry.subprocess);
         entry.subprocess = null;
+      } else if (entry.externalCancel && (entry.snapshot.status === "queued" || entry.snapshot.status === "running")) {
+        entry.killedByUser = true;
+        entry.externalCancel();
       }
     }
   }

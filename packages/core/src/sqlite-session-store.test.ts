@@ -712,4 +712,82 @@ describe("loadProviderProfiles and catalog", () => {
       store.close();
     }
   });
+
+  test("persists pending_wakeups, background_tasks, and reconciles interrupted goals and tasks", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      store.enqueuePendingWakeup({
+        id: "wk-1",
+        threadId: "t-bg",
+        branchId: "main",
+        sourceLabel: "sched-1",
+        message: "check build",
+        createdAt: "2026-12-28T00:00:01.000Z",
+      });
+      store.enqueuePendingWakeup({
+        id: "wk-2",
+        threadId: "t-bg",
+        branchId: "main",
+        sourceLabel: "task-1",
+        message: "build done",
+        createdAt: "2026-12-28T00:00:02.000Z",
+      });
+      expect(store.listPendingWakeupScopes()).toEqual([
+        { threadId: "t-bg", branchId: "main" },
+      ]);
+      const taken = store.takePendingWakeups("t-bg", "main");
+      expect(taken.map((entry) => entry.id)).toEqual(["wk-1", "wk-2"]);
+      expect(store.takePendingWakeups("t-bg", "main")).toEqual([]);
+
+      store.upsertBackgroundTask({
+        id: "bg-1",
+        kind: "shell_bg",
+        label: "Long build",
+        command: "cargo build",
+        threadId: "t-bg",
+        branchId: "main",
+        status: "running",
+        isDaemon: false,
+        logPath: "/tmp/bg-1.log",
+        watchPattern: "error:",
+        exitCode: null,
+        error: null,
+        createdAt: "2026-12-28T00:00:00.000Z",
+        startedAt: "2026-12-28T00:00:01.000Z",
+        finishedAt: null,
+      });
+      expect(store.reconcileInterruptedBackgroundTasks()).toBe(1);
+      const allTasks = store.listBackgroundTasks({ threadId: "t-bg", includeFinished: true });
+      expect(allTasks[0]?.status).toBe("killed");
+      expect(allTasks[0]?.error).toBe("Interrupted when daemon restarted");
+
+      store.upsertGoalRun({
+        id: "goal-1",
+        threadId: "t-bg",
+        branchId: "main",
+        goal: "Ship feature",
+        status: "running",
+        maxRounds: 5,
+        maxDurationMinutes: 30,
+        maxBudgetUsd: 1.5,
+        spentUsd: 0.25,
+        ledgerJson: JSON.stringify({
+          goal: "Ship feature",
+          status: "running",
+          maxRounds: 5,
+          roundsRun: 1,
+          rounds: [],
+        }),
+        createdAt: "2026-12-28T00:00:00.000Z",
+        updatedAt: "2026-12-28T00:01:00.000Z",
+      });
+      expect(store.reconcileInterruptedGoalRuns()).toBe(1);
+      const paused = store.listRunningOrPausedGoalRuns();
+      expect(paused).toHaveLength(1);
+      expect(paused[0]?.status).toBe("paused");
+      expect(JSON.parse(paused[0]!.ledgerJson).status).toBe("paused");
+    } finally {
+      store.close();
+    }
+  });
 });

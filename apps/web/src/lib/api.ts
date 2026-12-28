@@ -300,6 +300,20 @@ export function cancelThreadGoal(threadId: string): Promise<{ ok: boolean; cance
   });
 }
 
+export function pauseThreadGoal(threadId: string): Promise<{ ok: boolean; status: string }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/goal/pause`, {
+    method: "POST",
+  });
+}
+
+export function resumeThreadGoal(
+  threadId: string,
+): Promise<{ ok: boolean; status: string; startRound?: number }> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/goal/resume`, {
+    method: "POST",
+  });
+}
+
 export function fetchPendingQuestions(
   threadId: string,
   branchId?: string,

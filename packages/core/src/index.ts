@@ -73,6 +73,8 @@ export {
   type ForkBranchInput,
   type GoalRunRecord,
   type ModelUsageSummary,
+  type PendingWakeupRecord,
+  type PersistedBackgroundTaskRecord,
   type ProviderUsageSummary,
   type RecentUsageEntry,
   type SearchHit,
@@ -331,12 +333,15 @@ export {
 } from "./telemetry-summary";
 export {
   BackgroundTaskRegistry,
+  type AcquireExternalSlotInput,
   type BackgroundTaskEvent,
   type BackgroundTaskKind,
   type BackgroundTaskRegistryOptions,
   type BackgroundTaskSnapshot,
   type BackgroundTaskStatus,
+  type BackgroundTaskStoreAdapter,
   type EnqueueShellTaskInput,
+  type ExternalTaskSlot,
 } from "./background-task-registry";
 export {
   computeNextCronTime,

@@ -510,6 +510,7 @@ export interface BackgroundTaskRecord {
   exitCode?: number | null;
   logPath?: string | null;
   logTail?: string[];
+  watchPattern?: string | null;
 }
 
 export interface ScheduleRecord {
@@ -773,8 +774,20 @@ export interface GoalLedgerRound {
 
 export interface GoalLedgerState {
   goal: string;
-  status: "running" | "verified" | "failed" | "stagnated" | "test_tampering" | "contradiction_abort";
+  status:
+    | "running"
+    | "paused"
+    | "verified"
+    | "failed"
+    | "stagnated"
+    | "test_tampering"
+    | "contradiction_abort"
+    | "budget_exceeded"
+    | "timeout";
   maxRounds: number;
+  maxDurationMinutes?: number | null;
+  maxBudgetUsd?: number | null;
+  spentUsd?: number;
   replayFork?: boolean;
   roundsRun: number;
   rollbackCount: number;

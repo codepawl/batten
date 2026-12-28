@@ -108,6 +108,7 @@ import {
   type ProviderQuotaSnapshot,
   type ProviderStatus,
   type TraceKind,
+  type VerifiedGoalRoundRecord,
 } from "@batten/core";
 import {
   AgentSoundPresetSchema,
@@ -138,9 +139,11 @@ import {
   type ContextBridgePacket,
   type DriverKind,
   type ModelWidgetProfileInput,
+  type ReasoningEffort,
   type RuntimeInstance,
   type RuntimeProfile,
   type ThreadEvent,
+  type TokenUsage,
   type TurnHistoryMessage,
 } from "@batten/protocol";
 import {
@@ -1900,6 +1903,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   if (reconciledOnBoot > 0) {
     process.stdout.write(`[batten] Reconciled ${reconciledOnBoot} interrupted turn(s) on boot.\n`);
   }
+  const reconciledBgTasks = store.reconcileInterruptedBackgroundTasks();
+  if (reconciledBgTasks > 0) {
+    process.stdout.write(`[batten] Marked ${reconciledBgTasks} interrupted background task(s) killed on boot.\n`);
+  }
+  const reconciledGoals = store.reconcileInterruptedGoalRuns();
+  if (reconciledGoals > 0) {
+    process.stdout.write(`[batten] Paused ${reconciledGoals} interrupted goal run(s) on boot.\n`);
+  }
   const traceBus =
     options.traceBus ??
     new TraceBus({
@@ -2525,7 +2536,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     }
   };
 
-  const pendingWakeupsByScope = new Map<string, Array<{ sourceLabel: string; message: string }>>();
+  const WAKEUP_CIRCUIT_WINDOW_MS = 120_000;
+  const WAKEUP_CIRCUIT_MAX_RUNS = 6;
+  const MAX_TOOL_OUTPUT_CHARS = 16_384;
+  const wakeupTimestampsByScope = new Map<string, number[]>();
 
   const listUnifiedBackgroundTasks = () => {
     const managed = backgroundRegistry.list({ includeFinished: false }).map((entry) => ({
@@ -2586,6 +2600,45 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     if (!thread) {
       return;
     }
+    const nowMs = Date.now();
+    const recentTimestamps = (wakeupTimestampsByScope.get(scopeKey) ?? []).filter(
+      (timestamp) => nowMs - timestamp < WAKEUP_CIRCUIT_WINDOW_MS,
+    );
+    if (recentTimestamps.length >= WAKEUP_CIRCUIT_MAX_RUNS) {
+      wakeupTimestampsByScope.set(scopeKey, recentTimestamps);
+      traceBus.emit({
+        kind: "driver_turn",
+        threadId,
+        branchId,
+        durationMs: 0,
+        outcome: "blocked",
+        detail: "wakeup_circuit_breaker",
+        error: "Paused automatic background wakeups after 6 consecutive triggers without user input.",
+      });
+      const pausedNote = store.appendNode({
+        threadId,
+        branchId,
+        kind: "system_note",
+        profileId: null,
+        model: null,
+        searchText: "Paused automatic background wakeups",
+        payload: {
+          subtype: "wakeup_paused",
+          message:
+            "Paused automatic background wakeups after 6 consecutive triggers without user input.",
+        },
+      });
+      broadcast({
+        type: "node_appended",
+        threadId,
+        branchId,
+        node: pausedNote,
+      });
+      return;
+    }
+    recentTimestamps.push(nowMs);
+    wakeupTimestampsByScope.set(scopeKey, recentTimestamps);
+
     const { profiles } = loadProviderSnapshot();
     const chosenProfile =
       (thread.lastProfileId
@@ -2599,6 +2652,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       return;
     }
     const chosenModel = thread.lastModel ?? chosenProfile.defaultModel;
+    const wakeupStartedAt = performance.now();
     activeTurns.add(scopeKey);
     broadcast({
       type: "wakeup_triggered",
@@ -2622,6 +2676,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       node: noteNode,
     });
     let assistantText = "";
+    let reasoningText = "";
+    let toolCallCount = 0;
+    let mutatedFilesInTurn = false;
+    let finalStatus: "completed" | "cancelled" | "failed" = "completed";
+    let finalUsage: TokenUsage | undefined;
+    let finalErrorMessage: string | undefined;
+    const toolOutputs = new Map<string, { text: string; truncated: boolean }>();
+    const receiptCollector = new TurnReceiptCollector();
     try {
       const instance = await getOrCreateInstance(
         threadId,
@@ -2645,11 +2707,132 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         (event) => {
           if (event.type === "text_delta") {
             assistantText += event.delta;
+          } else if (event.type === "reasoning_delta") {
+            reasoningText += event.delta;
+          } else if (event.type === "tool_started") {
+            toolCallCount += 1;
+            receiptCollector.recordToolStarted(event.callId, event.toolName, event.arguments);
+            store.appendNode({
+              threadId,
+              branchId,
+              kind: "tool_call",
+              profileId: chosenProfile.id,
+              model: chosenModel ?? null,
+              searchText: event.toolName,
+              payload: {
+                turnId: event.turnId,
+                callId: event.callId,
+                toolName: event.toolName,
+                arguments: event.arguments,
+              },
+            });
+          } else if (event.type === "tool_output") {
+            const previous = toolOutputs.get(event.callId) ?? { text: "", truncated: false };
+            const combined = previous.text + event.chunk;
+            if (combined.length > MAX_TOOL_OUTPUT_CHARS) {
+              toolOutputs.set(event.callId, {
+                text: combined.slice(-MAX_TOOL_OUTPUT_CHARS),
+                truncated: true,
+              });
+            } else {
+              toolOutputs.set(event.callId, {
+                text: combined,
+                truncated: previous.truncated,
+              });
+            }
+          } else if (event.type === "tool_finished") {
+            const buffered = toolOutputs.get(event.callId);
+            toolOutputs.delete(event.callId);
+            const resolvedOutput = event.output ?? buffered?.text;
+            const resolvedTruncated = event.outputTruncated ?? buffered?.truncated ?? false;
+            receiptCollector.recordToolFinished(
+              event.callId,
+              event.status === "ok" ? "ok" : "error",
+              event.exitCode,
+            );
+            const resultPayload: Record<string, unknown> = {
+              turnId: event.turnId,
+              callId: event.callId,
+              status: event.status,
+              exitCode: event.exitCode,
+              summary: event.summary,
+            };
+            if (resolvedOutput && resolvedOutput.length > 0) {
+              resultPayload["output"] = resolvedOutput;
+            }
+            if (resolvedTruncated) {
+              resultPayload["outputTruncated"] = true;
+            }
+            store.appendNode({
+              threadId,
+              branchId,
+              kind: "tool_result",
+              profileId: chosenProfile.id,
+              model: chosenModel ?? null,
+              searchText: event.summary,
+              payload: resultPayload,
+            });
+          } else if (event.type === "file_diff") {
+            mutatedFilesInTurn = true;
+            receiptCollector.recordFileDiff(event.filePath, event.additions, event.deletions);
+            store.appendNode({
+              threadId,
+              branchId,
+              kind: "file_diff",
+              profileId: chosenProfile.id,
+              model: chosenModel ?? null,
+              searchText: event.filePath,
+              payload: {
+                turnId: event.turnId,
+                filePath: event.filePath,
+                patch: event.patch,
+                additions: event.additions,
+                deletions: event.deletions,
+              },
+            });
+          } else if (event.type === "turn_completed") {
+            finalStatus = event.status;
+            finalUsage = event.usage;
+            finalErrorMessage = event.errorMessage;
           }
           broadcast(event);
         },
       );
-      if (assistantText.trim().length > 0) {
+      const trimmedReply = assistantText.trim();
+      const isSilentNoOp =
+        (trimmedReply === "NO_REPLY" || trimmedReply === "HEARTBEAT_OK") &&
+        !mutatedFilesInTurn &&
+        toolCallCount === 0 &&
+        !finalErrorMessage;
+      traceBus.emit({
+        kind: "driver_turn",
+        threadId,
+        branchId,
+        durationMs: Number((performance.now() - wakeupStartedAt).toFixed(3)),
+        outcome: isSilentNoOp ? "completed" : finalStatus,
+        detail: isSilentNoOp ? "background_wakeup:silent" : "background_wakeup",
+        error: finalErrorMessage,
+      });
+      if (!isSilentNoOp && (trimmedReply.length > 0 || reasoningText.length > 0 || finalErrorMessage)) {
+        const finalizedReceipt = receiptCollector.finalize();
+        const payload: Record<string, unknown> = {
+          text: trimmedReply,
+          status: finalStatus,
+          durationMs: Math.max(0, Math.round(performance.now() - wakeupStartedAt)),
+          source: "background_wakeup",
+        };
+        if (reasoningText.length > 0) {
+          payload["reasoning"] = reasoningText;
+        }
+        if (finalUsage) {
+          payload["usage"] = finalUsage;
+        }
+        if (finalErrorMessage) {
+          payload["errorMessage"] = finalErrorMessage;
+        }
+        if (finalizedReceipt.totalActions > 0) {
+          payload["receipt"] = finalizedReceipt;
+        }
         const assistantNode = store.appendNode({
           threadId,
           branchId,
@@ -2657,7 +2840,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           profileId: chosenProfile.id,
           model: chosenModel ?? null,
           searchText: assistantText,
-          payload: { text: assistantText, source: "background_wakeup" },
+          payload,
         });
         broadcast({
           type: "node_appended",
@@ -2665,9 +2848,52 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           branchId,
           node: assistantNode,
         });
+        if (finalizedReceipt.totalActions > 0) {
+          broadcast({
+            type: "turn_receipt",
+            threadId,
+            branchId,
+            nodeId: assistantNode.id,
+            receipt: finalizedReceipt,
+          });
+        }
       }
-    } catch {
-      // Avoid crashing daemon on transient wakeup turn failure.
+    } catch (wakeupError) {
+      const message = wakeupError instanceof Error ? wakeupError.message : String(wakeupError);
+      traceBus.emit({
+        kind: "driver_turn",
+        threadId,
+        branchId,
+        durationMs: Number((performance.now() - wakeupStartedAt).toFixed(3)),
+        outcome: "error",
+        detail: "background_wakeup",
+        error: message,
+      });
+      const failedNode = store.appendNode({
+        threadId,
+        branchId,
+        kind: "assistant_message",
+        profileId: chosenProfile.id,
+        model: chosenModel ?? null,
+        searchText: message,
+        payload: {
+          text: "",
+          status: "failed",
+          errorMessage: message,
+          source: "background_wakeup",
+        },
+      });
+      broadcast({
+        type: "node_appended",
+        threadId,
+        branchId,
+        node: failedNode,
+      });
+      broadcast({
+        type: "daemon_error",
+        threadId,
+        message,
+      });
     } finally {
       activeTurns.delete(scopeKey);
       drainPendingWakeups(threadId, branchId);
@@ -2679,11 +2905,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     if (activeTurns.has(scopeKey)) {
       return;
     }
-    const queued = pendingWakeupsByScope.get(scopeKey);
-    if (!queued || queued.length === 0) {
+    const queued = store.takePendingWakeups(threadId, branchId);
+    if (queued.length === 0) {
       return;
     }
-    pendingWakeupsByScope.delete(scopeKey);
     const combinedPrompt = queued
       .map((item) => `[Background notification: ${item.sourceLabel}]\n${item.message}`)
       .join("\n\n");
@@ -2698,9 +2923,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   ): void => {
     scheduler.notifyMessageArrived(threadId, sourceLabel);
     const scopeKey = `${threadId}:${branchId}`;
-    const queue = pendingWakeupsByScope.get(scopeKey) ?? [];
-    queue.push({ sourceLabel, message });
-    pendingWakeupsByScope.set(scopeKey, queue);
+    store.enqueuePendingWakeup({
+      id: `wk-${randomUUID().slice(0, 8)}`,
+      threadId,
+      branchId,
+      sourceLabel,
+      message,
+      createdAt: new Date().toISOString(),
+    });
     if (!activeTurns.has(scopeKey)) {
       drainPendingWakeups(threadId, branchId);
     }
@@ -2709,6 +2939,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const backgroundRegistry = new BackgroundTaskRegistry({
     maxConcurrent: currentSettings.maxConcurrentBackgroundTasks,
     logDirectory: join(dataDirectory, "task-logs"),
+    guardBinaryPath,
+    store: {
+      upsertBackgroundTask: (snapshot) => store.upsertBackgroundTask(snapshot),
+    },
     onEvent: (event) => {
       broadcast({
         type: "background_tasks_updated",
@@ -2721,6 +2955,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           event.task.branchId,
           event.message ?? `Task '${event.task.label}' is still running.`,
           event.task.id,
+        );
+      } else if (event.type === "pattern_match") {
+        enqueueThreadWakeup(
+          event.task.threadId,
+          event.task.branchId,
+          `Matched pattern '${event.task.watchPattern ?? ""}' in task ${event.task.id}:\n${event.matchedLine ?? ""}`,
+          `Monitor: ${event.task.label}`,
         );
       } else if (event.type === "finished" && event.task.kind === "shell_bg") {
         const tailText = event.task.logTail.slice(-15).join("\n");
@@ -2749,6 +2990,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   });
   scheduler.setAppOpenState(false, currentSettings.backgroundCronWhenClosed);
   scheduler.start();
+  for (const pendingScope of store.listPendingWakeupScopes()) {
+    drainPendingWakeups(pendingScope.threadId, pendingScope.branchId);
+  }
 
   driverRegistry.register(
     new NativeLlmDriver({
@@ -2757,6 +3001,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
       getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
       getEnv: resolveEffectiveEnv,
+      acquireSubagentSlot: (slotInput) =>
+        backgroundRegistry.acquireExternalSlot({
+          id: slotInput.id,
+          kind: "subagent",
+          label: slotInput.label,
+          threadId: slotInput.threadId,
+          branchId: slotInput.branchId,
+        }),
       startBackgroundCommand: async (bgInput) => {
         const shellPrefix = resolveConfiguredShellPrefix(currentSettings.defaultShell);
         const argv = [...shellPrefix, bgInput.command];
@@ -2770,6 +3022,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           branchId: bgInput.branchId,
           isDaemon: bgInput.isDaemon,
           notificationTimeoutSeconds: bgInput.notificationTimeoutSeconds,
+          watchPattern: bgInput.watchPattern,
+          watchCooldownSeconds: bgInput.watchCooldownSeconds,
         });
         if (typeof bgInput.waitMsBeforeAsync === "number" && bgInput.waitMsBeforeAsync > 0) {
           const deadline = Date.now() + bgInput.waitMsBeforeAsync;
@@ -2996,6 +3250,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const activeTurns = new Set<string>();
   const redirectCancelThreads = new Set<string>();
   const activeGoalControllers = new Map<string, AbortController>();
+  const pausedGoalThreads = new Set<string>();
   const activeGoalPromises = new Map<string, Promise<void>>();
   const activeCompactions = new Set<string>();
   const pendingQuestions = new Map<
@@ -4805,11 +5060,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/activity" && request.method === "GET") {
-        const activeGoals = store.listActiveGoalRuns().map((entry) => {
+        const activeGoals = store.listRunningOrPausedGoalRuns().map((entry) => {
           try {
             return { threadId: entry.threadId, ledger: JSON.parse(entry.ledgerJson) };
           } catch {
-            return { threadId: entry.threadId, ledger: { goal: entry.goal, status: entry.status, maxRounds: entry.maxRounds, roundsRun: 0, spentUsd: entry.spentUsd } };
+            return { threadId: entry.threadId, ledger: { goal: entry.goal, status: entry.status, maxRounds: entry.maxRounds, roundsRun: 0, spentUsd: entry.spentUsd, maxBudgetUsd: entry.maxBudgetUsd } };
           }
         });
         return reply({
@@ -6153,6 +6408,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (activeTurns.has(turnScopeKey)) {
           return reply({ error: "turn_already_running" }, 409);
         }
+        wakeupTimestampsByScope.delete(turnScopeKey);
         redirectCancelThreads.delete(threadId);
         activeTurns.add(turnScopeKey);
 
@@ -6326,7 +6582,6 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           string,
           { role: string; model?: string; effort?: string; startedAtMs: number; text: string }
         >();
-        const MAX_TOOL_OUTPUT_CHARS = 16_384;
 
         const flushNarrativeStep = (turnId: string): void => {
           const segment = currentTextSegment.trim();
@@ -7323,41 +7578,47 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({ ok: true, questionId });
       }
 
-      const goalRunMatch = /^\/api\/threads\/([^/]+)\/goal\/run$/.exec(pathname);
-      if (goalRunMatch && request.method === "POST") {
-        const threadId = decodeURIComponent(goalRunMatch[1] ?? "");
-        const thread = store.getThread(threadId);
-        if (!thread) {
-          return reply({ error: "thread_not_found" }, 404);
-        }
-        if (activeGoalControllers.has(threadId)) {
-          return reply({ error: "goal_already_running" }, 409);
-        }
-        const bodyResult = await parseJsonBody(request, RunGoalBodySchema);
-        if (!bodyResult.ok) {
-          return reply({ error: bodyResult.error }, 400);
-        }
-        const { profiles } = loadProviderSnapshot();
-        const chosenProfile =
-          (bodyResult.data.profileId
-            ? profiles.find((entry) => entry.id === bodyResult.data.profileId)
-            : undefined) ??
-          profiles.find((entry) => entry.id === currentSettings.defaultProfileId) ??
-          profiles.find((entry) => entry.enabled);
-        if (!chosenProfile) {
-          return reply({ error: "provider_not_found" }, 404);
-        }
-        const branchId = thread.activeBranchId;
+      const launchGoalRun = (params: {
+        threadId: string;
+        branchId: string;
+        workingDirectory: string;
+        chosenProfile: RuntimeProfile;
+        goalRunId: string;
+        goalCreatedAt: string;
+        goalText: string;
+        maxRounds: number;
+        maxDurationMinutes: number | null;
+        maxBudgetUsd: number | null;
+        useReplayFork: boolean;
+        model?: string;
+        reasoningEffort?: ReasoningEffort;
+        allowTestEdits?: boolean;
+        startRound?: number;
+        initialSpentUsd?: number;
+        initialRounds?: VerifiedGoalRoundRecord[];
+      }) => {
+        const {
+          threadId,
+          branchId,
+          workingDirectory,
+          chosenProfile,
+          goalRunId,
+          goalCreatedAt,
+          goalText,
+          maxRounds,
+          maxDurationMinutes,
+          maxBudgetUsd,
+          useReplayFork,
+          model,
+          reasoningEffort,
+          allowTestEdits,
+          startRound = 1,
+          initialSpentUsd = 0,
+          initialRounds = [],
+        } = params;
         const abortController = new AbortController();
         activeGoalControllers.set(threadId, abortController);
-        const goalText = bodyResult.data.goal;
-        const maxRounds = bodyResult.data.maxRounds ?? 3;
-        const useReplayFork = Boolean(bodyResult.data.replayFork);
-
-        const goalRunId = `goal-${randomUUID().slice(0, 8)}`;
-        const goalCreatedAt = new Date().toISOString();
-        const maxDurationMinutes = bodyResult.data.maxDurationMinutes ?? null;
-        const maxBudgetUsd = bodyResult.data.maxBudgetUsd ?? null;
+        pausedGoalThreads.delete(threadId);
 
         const persistLedger = (ledgerPayload: Record<string, unknown>) => {
           store.upsertGoalRun({
@@ -7369,7 +7630,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             maxRounds,
             maxDurationMinutes,
             maxBudgetUsd,
-            spentUsd: typeof ledgerPayload["spentUsd"] === "number" ? ledgerPayload["spentUsd"] : 0,
+            spentUsd: typeof ledgerPayload["spentUsd"] === "number" ? ledgerPayload["spentUsd"] : initialSpentUsd,
             ledgerJson: JSON.stringify(ledgerPayload),
             createdAt: goalCreatedAt,
             updatedAt: new Date().toISOString(),
@@ -7379,7 +7640,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             branchId,
             kind: "goal_ledger",
             profileId: chosenProfile.id,
-            model: bodyResult.data.model ?? chosenProfile.defaultModel ?? null,
+            model: model ?? chosenProfile.defaultModel ?? null,
             searchText: `${goalText} ${String(ledgerPayload["status"] ?? "")}`,
             payload: ledgerPayload,
           });
@@ -7396,24 +7657,34 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           goal: goalText,
           status: "running",
           maxRounds,
+          maxDurationMinutes,
+          maxBudgetUsd,
+          spentUsd: initialSpentUsd,
           replayFork: useReplayFork,
-          roundsRun: 0,
-          rollbackCount: 0,
+          roundsRun: initialRounds.length,
+          rollbackCount: initialRounds.filter((entry) => entry.rolledBack).length,
           tamperedTestFiles: [],
           siblingGaps: [],
-          rounds: [],
-          reason: useReplayFork ? "Running 2 parallel replay-fork branches." : "Starting verified goal loop.",
+          rounds: initialRounds,
+          reason:
+            startRound > 1
+              ? `Resuming verified goal loop from round ${startRound}.`
+              : useReplayFork
+                ? "Running 2 parallel replay-fork branches."
+                : "Starting verified goal loop.",
           updatedAt: new Date().toISOString(),
         });
 
         const executeGoalLoop = async (targetDir: string, pdrHints: string[] = []) => {
           const runWorkerTurn = async (promptText: string, workerModel?: string) => {
+            const resolvedWorkerModel = workerModel ?? model ?? chosenProfile.defaultModel;
             const instance = await driverRegistry.createInstance(chosenProfile, {
               workingDirectory: targetDir,
             });
             const editedFiles = new Set<string>();
             let summary = "";
             let editSeq = 0;
+            let turnUsage: TokenUsage | undefined;
             const onGoalAbort = () => {
               void instance.cancel().catch(() => {});
             };
@@ -7435,8 +7706,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   branchId,
                   prompt: promptText,
                   workingDirectory: targetDir,
-                  model: workerModel ?? bodyResult.data.model ?? chosenProfile.defaultModel,
-                  reasoningEffort: bodyResult.data.reasoningEffort,
+                  model: resolvedWorkerModel,
+                  reasoningEffort,
                   mode: "auto",
                 },
                 (event) => {
@@ -7445,6 +7716,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   } else if (event.type === "file_diff") {
                     editedFiles.add(event.filePath);
                     editSeq += 1;
+                  } else if (event.type === "turn_completed" && event.usage) {
+                    turnUsage = event.usage;
                   }
                   broadcast(event);
                 },
@@ -7453,11 +7726,27 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               abortController.signal.removeEventListener("abort", onGoalAbort);
               await instance.dispose().catch(() => {});
             }
+            let estimatedCostUsd = 0;
+            let tokensUsed = 0;
+            if (turnUsage) {
+              tokensUsed = turnUsage.inputTokens + turnUsage.outputTokens;
+              const estimate = estimateTokenCostUsd({
+                model: resolvedWorkerModel,
+                driver: chosenProfile.driver,
+                profileId: chosenProfile.id,
+                inputTokens: turnUsage.inputTokens,
+                outputTokens: turnUsage.outputTokens,
+                cachedTokens: turnUsage.cachedTokens,
+              });
+              estimatedCostUsd = estimate.costUsd ?? 0;
+            }
             return {
               summary: summary.trim().slice(0, 1200) || "Completed worker round.",
               editedFiles: Array.from(editedFiles),
               hadEdits: editedFiles.size > 0,
               lastEditSeq: editSeq,
+              tokensUsed,
+              estimatedCostUsd,
             };
           };
 
@@ -7468,6 +7757,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             maxRounds,
             maxDurationMinutes: maxDurationMinutes ?? undefined,
             maxBudgetUsd: maxBudgetUsd ?? undefined,
+            startRound,
+            initialSpentUsd,
+            initialRounds,
+            shouldPause: () => pausedGoalThreads.has(threadId),
             onRoundComplete: (state) => {
               persistLedger({
                 goal: goalText,
@@ -7486,7 +7779,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 updatedAt: new Date().toISOString(),
               });
             },
-            allowTestEdits: bodyResult.data.allowTestEdits,
+            allowTestEdits,
             pdrHints,
             runWorker: async (workerInput) => {
               if (abortController.signal.aborted) {
@@ -7601,30 +7894,34 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         };
 
         const goalPromise = (async () => {
+          let finalStatus = "failed";
+          let finalRoundsRun = initialRounds.length;
+          let finalSpentUsd = initialSpentUsd;
+          let finalReason = "";
           try {
             let finalResult;
-            if (useReplayFork && detectGitRepoRoot(thread.workingDirectory)) {
+            if (useReplayFork && startRound === 1 && detectGitRepoRoot(workingDirectory)) {
               const forkOutcome = await runReplayFork({
                 candidateCount: 2,
                 createWorkspace: async (branchIndex) => {
                   const forkLease = workspaceManager.acquire({
                     threadId: `${threadId}-goal-b${branchIndex}`,
-                    workingDirectory: thread.workingDirectory,
+                    workingDirectory,
                     requestedMode: "auto-worktree",
                   });
                   return forkLease.effectiveDirectory;
                 },
-                runBranch: async ({ workingDirectory, pdrHints }) => {
-                  const goalResult = await executeGoalLoop(workingDirectory, pdrHints);
-                  const diffBytes = collectLiveDiff(workingDirectory).files.reduce(
+                runBranch: async ({ workingDirectory: branchDir, pdrHints }) => {
+                  const goalResult = await executeGoalLoop(branchDir, pdrHints);
+                  const diffBytes = collectLiveDiff(branchDir).files.reduce(
                     (sum, entry) => sum + entry.patch.length,
                     0,
                   );
                   return { goalResult, diffBytes };
                 },
-                cleanupWorkspace: async (workingDirectory, isWinner) => {
+                cleanupWorkspace: async (branchDir, isWinner) => {
                   const matchEntry = Array.from({ length: 2 }, (_, index) => `${threadId}-goal-b${index + 1}`).find(
-                    (id) => workspaceManager.getLease(id)?.effectiveDirectory === workingDirectory,
+                    (id) => workspaceManager.getLease(id)?.effectiveDirectory === branchDir,
                   );
                   if (!matchEntry) {
                     return;
@@ -7644,45 +7941,180 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 const winnerLeaseId = `${threadId}-goal-b${forkOutcome.winner.branchIndex}`;
                 workspaceManager.release(winnerLeaseId);
               }
-              finalResult = forkOutcome.winner?.goalResult ?? (await executeGoalLoop(thread.workingDirectory));
+              finalResult = forkOutcome.winner?.goalResult ?? (await executeGoalLoop(workingDirectory));
             } else {
-              finalResult = await executeGoalLoop(thread.workingDirectory);
+              finalResult = await executeGoalLoop(workingDirectory);
             }
+            finalStatus = finalResult.status;
+            finalRoundsRun = finalResult.roundsRun;
+            finalSpentUsd = finalResult.spentUsd ?? initialSpentUsd;
+            finalReason = finalResult.reason;
             persistLedger({
               goal: goalText,
               maxRounds,
+              maxDurationMinutes,
+              maxBudgetUsd,
+              spentUsd: finalSpentUsd,
               replayFork: useReplayFork,
               ...finalResult,
               updatedAt: new Date().toISOString(),
             });
           } catch (goalError) {
+            finalReason = goalError instanceof Error ? goalError.message : String(goalError);
             persistLedger({
               goal: goalText,
               status: "failed",
               maxRounds,
+              maxDurationMinutes,
+              maxBudgetUsd,
+              spentUsd: finalSpentUsd,
               replayFork: useReplayFork,
-              roundsRun: 0,
+              roundsRun: finalRoundsRun,
               rollbackCount: 0,
               tamperedTestFiles: [],
               siblingGaps: [],
-              rounds: [],
-              reason: goalError instanceof Error ? goalError.message : String(goalError),
+              rounds: initialRounds,
+              reason: finalReason,
               updatedAt: new Date().toISOString(),
             });
           } finally {
             activeGoalControllers.delete(threadId);
+            pausedGoalThreads.delete(threadId);
             activeGoalPromises.delete(threadId);
+            broadcast({
+              type: "goal_completed",
+              threadId,
+              branchId,
+              goal: goalText,
+              status: finalStatus,
+              roundsRun: finalRoundsRun,
+              spentUsd: finalSpentUsd,
+              reason: finalReason,
+            });
           }
         })();
         activeGoalPromises.set(threadId, goalPromise);
         void goalPromise;
+      };
+
+      const goalRunMatch = /^\/api\/threads\/([^/]+)\/goal\/run$/.exec(pathname);
+      if (goalRunMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(goalRunMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        if (activeGoalControllers.has(threadId)) {
+          return reply({ error: "goal_already_running" }, 409);
+        }
+        const bodyResult = await parseJsonBody(request, RunGoalBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const { profiles } = loadProviderSnapshot();
+        const chosenProfile =
+          (bodyResult.data.profileId
+            ? profiles.find((entry) => entry.id === bodyResult.data.profileId)
+            : undefined) ??
+          profiles.find((entry) => entry.id === currentSettings.defaultProfileId) ??
+          profiles.find((entry) => entry.enabled);
+        if (!chosenProfile) {
+          return reply({ error: "provider_not_found" }, 404);
+        }
+        const goalText = bodyResult.data.goal;
+        const maxRounds = bodyResult.data.maxRounds ?? 3;
+        const useReplayFork = Boolean(bodyResult.data.replayFork);
+        launchGoalRun({
+          threadId,
+          branchId: thread.activeBranchId,
+          workingDirectory: thread.workingDirectory,
+          chosenProfile,
+          goalRunId: `goal-${randomUUID().slice(0, 8)}`,
+          goalCreatedAt: new Date().toISOString(),
+          goalText,
+          maxRounds,
+          maxDurationMinutes: bodyResult.data.maxDurationMinutes ?? null,
+          maxBudgetUsd: bodyResult.data.maxBudgetUsd ?? null,
+          useReplayFork,
+          model: bodyResult.data.model,
+          reasoningEffort: bodyResult.data.reasoningEffort,
+          allowTestEdits: bodyResult.data.allowTestEdits,
+        });
 
         return reply({ ok: true, status: "started", goal: goalText, maxRounds, replayFork: useReplayFork }, 202);
+      }
+
+      const goalPauseMatch = /^\/api\/threads\/([^/]+)\/goal\/pause$/.exec(pathname);
+      if (goalPauseMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(goalPauseMatch[1] ?? "");
+        if (!activeGoalControllers.has(threadId)) {
+          return reply({ error: "goal_not_running" }, 404);
+        }
+        pausedGoalThreads.add(threadId);
+        return reply({ ok: true, status: "pausing" });
+      }
+
+      const goalResumeMatch = /^\/api\/threads\/([^/]+)\/goal\/resume$/.exec(pathname);
+      if (goalResumeMatch && request.method === "POST") {
+        const threadId = decodeURIComponent(goalResumeMatch[1] ?? "");
+        if (activeGoalControllers.has(threadId)) {
+          return reply({ error: "goal_already_running" }, 409);
+        }
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const latestGoal = store.getLatestGoalRun(threadId);
+        if (!latestGoal || latestGoal.status !== "paused") {
+          return reply({ error: "goal_not_paused" }, 404);
+        }
+        const { profiles } = loadProviderSnapshot();
+        const chosenProfile =
+          (thread.lastProfileId
+            ? profiles.find((entry) => entry.id === thread.lastProfileId && entry.enabled)
+            : undefined) ??
+          profiles.find((entry) => entry.id === currentSettings.defaultProfileId) ??
+          profiles.find((entry) => entry.enabled);
+        if (!chosenProfile) {
+          return reply({ error: "provider_not_found" }, 404);
+        }
+        let parsedRounds: VerifiedGoalRoundRecord[] = [];
+        try {
+          const parsedLedger = JSON.parse(latestGoal.ledgerJson) as {
+            rounds?: VerifiedGoalRoundRecord[];
+          };
+          if (Array.isArray(parsedLedger.rounds)) {
+            parsedRounds = parsedLedger.rounds;
+          }
+        } catch {
+          parsedRounds = [];
+        }
+        const startRound = parsedRounds.length + 1;
+        launchGoalRun({
+          threadId,
+          branchId: latestGoal.branchId || thread.activeBranchId,
+          workingDirectory: thread.workingDirectory,
+          chosenProfile,
+          goalRunId: latestGoal.id,
+          goalCreatedAt: latestGoal.createdAt,
+          goalText: latestGoal.goal,
+          maxRounds: latestGoal.maxRounds,
+          maxDurationMinutes: latestGoal.maxDurationMinutes,
+          maxBudgetUsd: latestGoal.maxBudgetUsd,
+          useReplayFork: false,
+          model: thread.lastModel ?? undefined,
+          reasoningEffort: thread.lastEffort ?? undefined,
+          startRound,
+          initialSpentUsd: latestGoal.spentUsd,
+          initialRounds: parsedRounds,
+        });
+        return reply({ ok: true, status: "resumed", startRound }, 202);
       }
 
       const goalCancelMatch = /^\/api\/threads\/([^/]+)\/goal\/cancel$/.exec(pathname);
       if (goalCancelMatch && request.method === "POST") {
         const threadId = decodeURIComponent(goalCancelMatch[1] ?? "");
+        pausedGoalThreads.delete(threadId);
         const controller = activeGoalControllers.get(threadId);
         if (!controller) {
           return reply({ ok: true, cancelled: false });

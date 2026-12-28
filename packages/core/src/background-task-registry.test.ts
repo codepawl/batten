@@ -142,4 +142,94 @@ describe("BackgroundTaskRegistry", () => {
       rmSync(logDir, { recursive: true, force: true });
     }
   });
+
+  test("terminates child process tree, filters watchPattern with cooldown, and queues external slots", async () => {
+    const logDir = mkdtempSync(join(tmpdir(), "batten-bg-v2-"));
+    const events: BackgroundTaskEvent[] = [];
+    const registry = new BackgroundTaskRegistry({
+      maxConcurrent: 1,
+      logDirectory: logDir,
+      onEvent: (event) => events.push(event),
+    });
+
+    try {
+      // Spawn parent Bun process that spawns a long-lived child Bun process and prints CHILD_PID:<pid>.
+      const parentScript = [
+        "const child = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'ignore', 'ignore'] });",
+        "console.log('noise-line-1');",
+        "console.log('CHILD_PID:' + child.pid);",
+        "console.log('READY_MATCH:server-up');",
+        "console.log('READY_MATCH:duplicate-suppressed');",
+        "await child.exited;",
+      ].join(" ");
+      registry.enqueueShellTask({
+        id: "tree-task",
+        label: "Tree monitor task",
+        command: "tree-monitor",
+        argv: [process.execPath, "-e", parentScript],
+        cwd: logDir,
+        threadId: "thread-v2",
+        branchId: "main",
+        watchPattern: "READY_MATCH:",
+        watchCooldownSeconds: 60,
+      });
+
+      await waitUntil(() =>
+        registry.readLogTail("tree-task").some((line) => line.startsWith("CHILD_PID:")),
+      );
+      await waitUntil(() =>
+        events.some((event) => event.type === "pattern_match"),
+      );
+
+      const matchEvents = events.filter((event) => event.type === "pattern_match");
+      expect(matchEvents).toHaveLength(1);
+      expect(matchEvents[0]?.matchedLine).toContain("READY_MATCH:server-up");
+
+      const pidLine = registry
+        .readLogTail("tree-task")
+        .find((line) => line.startsWith("CHILD_PID:"));
+      const childPid = Number(pidLine?.slice("CHILD_PID:".length).trim());
+      expect(Number.isInteger(childPid) && childPid > 0).toBe(true);
+
+      // Enqueue an external subagent slot while maxConcurrent=1 is occupied.
+      let slotResolved = false;
+      const slotPromise = registry
+        .acquireExternalSlot({
+          id: "subagent-queued-1",
+          kind: "subagent",
+          label: "Queued subagent",
+          threadId: "thread-v2",
+          branchId: "main",
+        })
+        .then((slot) => {
+          slotResolved = true;
+          return slot;
+        });
+      expect(slotResolved).toBe(false);
+      expect(registry.get("subagent-queued-1")?.status).toBe("queued");
+
+      const killed = registry.kill("tree-task");
+      expect(killed.ok).toBe(true);
+      await waitUntil(() => registry.get("tree-task")?.status === "killed");
+
+      // Confirm child process is gone.
+      await waitUntil(() => {
+        try {
+          process.kill(childPid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      }, 3_000);
+
+      // Confirm queued subagent slot promoted automatically once parent exited.
+      const slot = await slotPromise;
+      expect(registry.get(slot.taskId)?.status).toBe("running");
+      slot.release("completed");
+      expect(registry.get(slot.taskId)?.status).toBe("completed");
+    } finally {
+      registry.dispose();
+      rmSync(logDir, { recursive: true, force: true });
+    }
+  });
 });

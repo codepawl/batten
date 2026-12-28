@@ -181,6 +181,8 @@ export interface NativeLlmDriverOptions {
     isDaemon?: boolean;
     waitMsBeforeAsync?: number;
     notificationTimeoutSeconds?: number;
+    watchPattern?: string;
+    watchCooldownSeconds?: number;
   }) => Promise<{
     finished: boolean;
     output?: string;
@@ -188,6 +190,15 @@ export interface NativeLlmDriverOptions {
     taskId?: string;
     status?: string;
     logPath?: string | null;
+  }>;
+  acquireSubagentSlot?: (input: {
+    id: string;
+    label: string;
+    threadId: string;
+    branchId: string;
+  }) => Promise<{
+    taskId: string;
+    release: (status: "completed" | "failed" | "killed", error?: string) => void;
   }>;
   manageTask?: (input: {
     threadId: string;
@@ -331,6 +342,14 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         isDaemon: {
           type: "boolean",
           description: "Mark as a long-running daemon process (dev server/watcher).",
+        },
+        watchPattern: {
+          type: "string",
+          description: "Optional regex pattern to monitor output lines and wake only on matches.",
+        },
+        watchCooldownSeconds: {
+          type: "integer",
+          description: "Minimum seconds between watchPattern wakeup notifications (default 5).",
         },
       },
       required: ["command"],
@@ -2585,6 +2604,16 @@ export class NativeLlmInstance implements RuntimeInstance {
           ? Math.trunc(call.arguments["notificationTimeoutSeconds"])
           : undefined;
       const isDaemon = Boolean(call.arguments["isDaemon"]);
+      const watchPattern =
+        typeof call.arguments["watchPattern"] === "string" &&
+        call.arguments["watchPattern"].trim().length > 0
+          ? call.arguments["watchPattern"].trim()
+          : undefined;
+      const watchCooldownSeconds =
+        typeof call.arguments["watchCooldownSeconds"] === "number" &&
+        call.arguments["watchCooldownSeconds"] >= 0
+          ? Math.min(3600, call.arguments["watchCooldownSeconds"])
+          : undefined;
       if (this.startBackgroundCommand && (runInBackground || waitMsBeforeAsync !== undefined)) {
         const started = await this.startBackgroundCommand({
           threadId: input.threadId,
@@ -2594,6 +2623,8 @@ export class NativeLlmInstance implements RuntimeInstance {
           isDaemon,
           waitMsBeforeAsync,
           notificationTimeoutSeconds,
+          watchPattern,
+          watchCooldownSeconds,
         });
         if (started.finished) {
           const exitCode = started.exitCode ?? 0;
@@ -3190,13 +3221,23 @@ export async function runIsolatedNativeSubagent(
   let status: IsolatedNativeSubagentResult["status"] = "completed";
   let errorMessage: string | undefined;
 
+  const subagentThreadId = `subagent-${randomUUID()}`;
+  const slot = input.driverOptions?.acquireSubagentSlot
+    ? await input.driverOptions.acquireSubagentSlot({
+        id: subagentThreadId,
+        label: input.prompt.slice(0, 60),
+        threadId: subagentThreadId,
+        branchId: "isolated",
+      })
+    : null;
+
   try {
     const allowedTools = input.allowBash
       ? ["bash", "glob", "grep", "read"]
       : ["glob", "grep", "read"];
     await instance.startTurn(
       {
-        threadId: `subagent-${randomUUID()}`,
+        threadId: subagentThreadId,
         branchId: "isolated",
         prompt: input.prompt,
         workingDirectory: input.workingDirectory,
@@ -3221,6 +3262,10 @@ export async function runIsolatedNativeSubagent(
       },
     );
   } finally {
+    slot?.release(
+      status === "completed" ? "completed" : status === "cancelled" ? "killed" : "failed",
+      errorMessage,
+    );
     await instance.dispose();
   }
 

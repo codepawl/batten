@@ -60,6 +60,8 @@ import {
   ApiError,
   cancelThreadGoal,
   cancelTurn,
+  pauseThreadGoal as pauseThreadGoalApi,
+  resumeThreadGoal as resumeThreadGoalApi,
   commitThreadGit,
   compactStorage as compactStorageApi,
   compactThread,
@@ -3351,7 +3353,7 @@ function createBattenStore() {
       const ledger = event["ledger"] as GoalLedgerState;
       setState(
         produce((draft) => {
-          if (ledger.status === "running") {
+          if (ledger.status === "running" || ledger.status === "paused") {
             draft.activeGoalsByThread[eventThreadId] = ledger;
           } else {
             delete draft.activeGoalsByThread[eventThreadId];
@@ -3370,6 +3372,29 @@ function createBattenStore() {
             })
             .catch(() => {});
         }
+      }
+      return;
+    }
+
+    if (eventType === "goal_completed" && eventThreadId) {
+      const status = String(event["status"] ?? "failed");
+      const spentUsd = typeof event["spentUsd"] === "number" ? event["spentUsd"] : 0;
+      const roundsRun = typeof event["roundsRun"] === "number" ? event["roundsRun"] : 0;
+      void refreshActivity();
+      if (
+        status !== "paused" &&
+        typeof document !== "undefined" &&
+        document.hidden
+      ) {
+        const goalLabel = String(event["goal"] ?? "Goal").slice(0, 90);
+        const costNote = spentUsd > 0 ? ` ($${spentUsd.toFixed(3)})` : "";
+        void dispatchSystemNotification({
+          id: `goal-${eventThreadId}-${Date.now()}`,
+          title: status === "verified" ? "Goal verified" : `Goal ${status.replace(/_/g, " ")}`,
+          body: `${goalLabel} (${roundsRun} rounds)${costNote}`,
+          kind: "turn_completed",
+          threadId: eventThreadId,
+        });
       }
       return;
     }
@@ -4124,6 +4149,29 @@ function createBattenStore() {
       showToast("Stopping /goal...");
     } catch (stopError) {
       showToast(stopError instanceof Error ? stopError.message : "Failed to stop /goal");
+    }
+  };
+
+  const pauseThreadGoal = async (threadId: string): Promise<void> => {
+    try {
+      await pauseThreadGoalApi(threadId);
+      showToast("Pausing /goal after current round...");
+      await refreshActivity();
+    } catch (pauseError) {
+      showToast(pauseError instanceof Error ? pauseError.message : "Failed to pause /goal");
+    }
+  };
+
+  const resumeThreadGoal = async (threadId: string): Promise<void> => {
+    try {
+      await resumeThreadGoalApi(threadId);
+      if (state.activeThreadId === threadId) {
+        setState("goalRunning", true);
+      }
+      showToast("Resuming /goal...");
+      await refreshActivity();
+    } catch (resumeError) {
+      showToast(resumeError instanceof Error ? resumeError.message : "Failed to resume /goal");
     }
   };
 
@@ -5931,6 +5979,8 @@ function createBattenStore() {
     handleCompactThread,
     startGoal,
     stopGoal,
+    pauseThreadGoal,
+    resumeThreadGoal,
     submitNativeQuestionAnswer,
     openFileViewer,
     openFileLink,

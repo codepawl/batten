@@ -4,6 +4,8 @@ import { battenStore } from "../state/store";
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
+  PauseIcon,
+  PlayIcon,
   PlusIcon,
   StopCircleIcon,
   TrashIcon,
@@ -34,6 +36,9 @@ export function GoalAndTasksPanel() {
     if (status === "running") {
       return "text-fg";
     }
+    if (status === "paused") {
+      return "text-warn";
+    }
     return "text-bad";
   };
 
@@ -43,6 +48,15 @@ export function GoalAndTasksPanel() {
     }
     if (status === "running") {
       return "Running";
+    }
+    if (status === "paused") {
+      return "Paused";
+    }
+    if (status === "budget_exceeded") {
+      return "Budget reached";
+    }
+    if (status === "timeout") {
+      return "Timed out";
     }
     if (status === "stagnated") {
       return "Stagnated";
@@ -114,9 +128,17 @@ export function GoalAndTasksPanel() {
                   <span class={`text-[11px] font-medium ${goalStatusTone(ledger().status)}`}>
                     {goalStatusLabel(ledger().status)}
                   </span>
-                  <span class="text-[11px] text-subtle tabular-nums">
+                  <span class="text-[11px] text-muted tabular-nums">
                     Round {ledger().roundsRun}/{ledger().maxRounds}
                   </span>
+                  <Show when={(ledger().spentUsd ?? 0) > 0 || (ledger().maxBudgetUsd ?? 0) > 0}>
+                    <span class="text-[11px] font-mono text-muted tabular-nums">
+                      ${(ledger().spentUsd ?? 0).toFixed(3)}
+                      {(ledger().maxBudgetUsd ?? 0) > 0
+                        ? ` / $${(ledger().maxBudgetUsd ?? 0).toFixed(2)}`
+                        : ""}
+                    </span>
+                  </Show>
                   <Show when={ledger().rollbackCount > 0}>
                     <span class="text-[11px] text-warn tabular-nums">
                       {ledger().rollbackCount} rollback
@@ -125,21 +147,51 @@ export function GoalAndTasksPanel() {
                 </div>
                 <p class="text-[12px] text-muted leading-snug line-clamp-2">{ledger().goal}</p>
               </div>
-              <Show when={ledger().status === "running" || battenStore.state.goalRunning}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const threadId = activeThreadId();
-                    if (threadId) {
-                      void battenStore.stopGoal(threadId);
-                    }
-                  }}
-                  class="h-6 px-2.5 rounded-pill border border-line bg-surface-2 hover:bg-surface-hover text-[11px] font-medium text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
-                >
-                  <StopCircleIcon class="w-3 h-3" />
-                  <span>Stop Goal</span>
-                </button>
-              </Show>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <Show when={ledger().status === "paused"}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const threadId = activeThreadId();
+                      if (threadId) {
+                        void battenStore.resumeThreadGoal(threadId);
+                      }
+                    }}
+                    class="h-7 px-2.5 rounded-pill border border-line bg-surface-2 hover:bg-surface-hover text-[11px] font-medium text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
+                  >
+                    <PlayIcon class="w-3 h-3" />
+                    <span>Resume</span>
+                  </button>
+                </Show>
+                <Show when={ledger().status === "running" || battenStore.state.goalRunning}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const threadId = activeThreadId();
+                      if (threadId) {
+                        void battenStore.pauseThreadGoal(threadId);
+                      }
+                    }}
+                    class="h-7 px-2.5 rounded-pill border border-line bg-surface-2 hover:bg-surface-hover text-[11px] font-medium text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
+                  >
+                    <PauseIcon class="w-3 h-3" />
+                    <span>Pause</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const threadId = activeThreadId();
+                      if (threadId) {
+                        void battenStore.stopGoal(threadId);
+                      }
+                    }}
+                    class="h-7 px-2.5 rounded-pill border border-line bg-surface-2 hover:bg-surface-hover text-[11px] font-medium text-fg inline-flex items-center gap-1 shrink-0 transition-colors"
+                  >
+                    <StopCircleIcon class="w-3 h-3" />
+                    <span>Stop</span>
+                  </button>
+                </Show>
+              </div>
             </div>
 
             <Show when={ledger().tamperedTestFiles && ledger().tamperedTestFiles.length > 0}>

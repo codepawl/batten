@@ -4941,6 +4941,188 @@ for await (const chunk of process.stdin) {
     }
   });
 
+  test("wakeup turns suppress NO_REPLY, trigger circuit breaker after 6 rapid triggers, and goal pause/resume + real spentUsd budget work", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-bg-v2-daemon-"));
+    const workDirectory = join(tempRoot, "workspace");
+    const providersDirectory = join(tempRoot, "providers");
+    mkdirSync(workDirectory, { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    let callIndex = 0;
+    const mockLlm = Bun.serve({
+      port: 0,
+      async fetch() {
+        callIndex += 1;
+        // Calls 1..6 return NO_REPLY (silent cron/heartbeat checks)
+        const payloadText = callIndex <= 6 ? "NO_REPLY" : "Round done";
+        const body = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: payloadText } }] })}`,
+          "",
+          `data: ${JSON.stringify({
+            choices: [{ finish_reason: "stop" }],
+            usage: { prompt_tokens: 100_000, completion_tokens: 10_000 },
+          })}`,
+          "",
+          "data: [DONE]",
+          "",
+          "",
+        ].join("\n");
+        return new Response(body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    writeFileSync(
+      join(providersDirectory, "mock-bg-llm.toml"),
+      [
+        'id = "mock-bg-llm"',
+        'label = "Mock BG LLM"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${mockLlm.port}/v1"`,
+        'defaultModel = "gpt-4o"',
+        'models = ["gpt-4o"]',
+        'envKeys = []',
+        'enabled = true',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      databasePath: ":memory:",
+      isolated: true,
+      port: 0,
+      providerDirectories: [providersDirectory],
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const headers = { "content-type": "application/json", Cookie: cookie };
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ title: "BG v2", workingDirectory: workDirectory }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+      const threadId = created.thread.id;
+      const branchId = created.thread.activeBranchId;
+
+      // Seed 7 rapid timers to verify NO_REPLY suppression (1..6) and circuit breaker (7).
+      for (let i = 1; i <= 7; i += 1) {
+        await fetch(`${daemon.url}/api/schedules`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            threadId,
+            branchId,
+            durationSeconds: 0.06 * i,
+            prompt: `Ping ${i}`,
+          }),
+        });
+        await Bun.sleep(160);
+      }
+
+      const deadlineMs = Date.now() + 5000;
+      while (Date.now() < deadlineMs) {
+        const nodes = daemon.store.getBranchNodes(threadId, branchId);
+        if (nodes.some((node) => node.kind === "system_note" && node.payload["subtype"] === "wakeup_paused")) {
+          break;
+        }
+        await Bun.sleep(40);
+      }
+
+      const nodesAfterWakeups = daemon.store.getBranchNodes(threadId, branchId);
+      expect(callIndex).toBe(6);
+      expect(
+        nodesAfterWakeups.filter((node) => node.kind === "assistant_message"),
+      ).toHaveLength(0);
+      expect(
+        nodesAfterWakeups.some(
+          (node) =>
+            node.kind === "system_note" && node.payload["subtype"] === "wakeup_paused",
+        ),
+      ).toBe(true);
+
+      // Verify goal resume from a paused SQLite record preserves rounds and hits budget_exceeded using real gpt-4o usage.
+      daemon.store.upsertGoalRun({
+        id: "goal-budget-test",
+        threadId,
+        branchId,
+        goal: "Improve tests",
+        status: "paused",
+        maxRounds: 5,
+        maxDurationMinutes: 30,
+        maxBudgetUsd: 0.25,
+        spentUsd: 0.1,
+        ledgerJson: JSON.stringify({
+          goal: "Improve tests",
+          status: "paused",
+          maxRounds: 5,
+          maxBudgetUsd: 0.25,
+          spentUsd: 0.1,
+          roundsRun: 1,
+          rounds: [
+            {
+              round: 1,
+              escalated: false,
+              editedFiles: [],
+              tamperedTests: [],
+              verifyPassed: false,
+              passedCount: 0,
+              failedCount: 1,
+              failureSignature: "sig-1",
+              rolledBack: false,
+              skeptic: null,
+              workerSummary: "Round 1",
+            },
+          ],
+          reason: "Paused after daemon restart",
+          updatedAt: new Date().toISOString(),
+        }),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+
+      const activityBefore = (await (
+        await fetch(`${daemon.url}/api/activity`, { headers: { Cookie: cookie } })
+      ).json()) as { activeGoals: Array<{ threadId: string; ledger: { status: string } }> };
+      expect(activityBefore.activeGoals.some((entry) => entry.threadId === threadId && entry.ledger.status === "paused")).toBe(true);
+
+      const resumeResponse = await fetch(`${daemon.url}/api/threads/${threadId}/goal/resume`, {
+        method: "POST",
+        headers,
+      });
+      expect(resumeResponse.status).toBe(202);
+      const resumeJson = (await resumeResponse.json()) as { startRound: number };
+      expect(resumeJson.startRound).toBe(2);
+
+      const goalDeadlineMs = Date.now() + 5000;
+      let latestGoal = daemon.store.getLatestGoalRun(threadId);
+      while (Date.now() < goalDeadlineMs && latestGoal?.status === "running") {
+        await Bun.sleep(40);
+        latestGoal = daemon.store.getLatestGoalRun(threadId);
+      }
+      expect(latestGoal?.spentUsd).toBeGreaterThan(0.25);
+      expect(["budget_exceeded", "verified", "failed"]).toContain(latestGoal?.status ?? "");
+    } finally {
+      mockLlm.stop(true);
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
+
   test("non-git diff endpoint omits deleted scratch files that were only added", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "batten-nongit-diff-"));
     const workDirectory = join(tempRoot, "workspace");
