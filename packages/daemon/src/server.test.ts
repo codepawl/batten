@@ -5344,4 +5344,267 @@ for await (const chunk of process.stdin) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("supports cross-session snapshot, message (note/waitForReply), operate, prompt injection, and CLI bridge", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-cross-daemon-"));
+    const providerDirectory = join(tempRoot, "providers");
+    const workDirectory = join(tempRoot, "workspace");
+    mkdirSync(providerDirectory, { recursive: true });
+    mkdirSync(workDirectory, { recursive: true });
+
+    const seenSystemPrompts: string[] = [];
+    const mockServer = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const payload = (await request.json()) as {
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+        const joinedUserText = (payload.messages ?? [])
+          .filter((entry) => entry.role === "user")
+          .map((entry) => String(entry.content ?? ""))
+          .join("\n");
+        seenSystemPrompts.push(joinedUserText);
+        const reply = joinedUserText.includes("Ping from session A")
+          ? "Pong from session B"
+          : "Context received.";
+        const sse = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}`,
+          "",
+          "data: [DONE]",
+          "",
+        ].join("\n");
+        return new Response(sse, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    writeFileSync(
+      join(providerDirectory, "mock-cross.toml"),
+      [
+        'id = "mock-cross"',
+        'label = "Mock Cross"',
+        'driver = "native-llm"',
+        'apiFormat = "openai"',
+        `baseUrl = "http://127.0.0.1:${mockServer.port}/v1"`,
+        'defaultModel = "mock-model"',
+        'envKeys = []',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      providerDirectories: [providerDirectory],
+      isolated: false,
+      port: 0,
+    });
+
+    try {
+      const infoPath = join(tempRoot, "daemon.info.json");
+      expect(existsSync(infoPath)).toBe(true);
+      const infoRaw = readFileSync(infoPath, "utf8");
+      expect(infoRaw).not.toContain(daemon.token);
+      const infoJson = JSON.parse(infoRaw) as { url: string; pid: number };
+      expect(infoJson.url).toBe(daemon.url);
+      expect(infoJson.pid).toBe(process.pid);
+
+      const authHeaders = {
+        Authorization: `Bearer ${daemon.token}`,
+        "Content-Type": "application/json",
+      };
+
+      const threadA = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            title: "Session Alpha",
+            workingDirectory: workDirectory,
+            lastProfileId: "mock-cross",
+            lastModel: "mock-model",
+          }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+
+      const threadB = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            title: "Session Beta",
+            workingDirectory: workDirectory,
+            lastProfileId: "mock-cross",
+            lastModel: "mock-model",
+          }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+
+      daemon.store.appendNode({
+        threadId: threadB.thread.id,
+        branchId: threadB.thread.activeBranchId,
+        kind: "assistant_message",
+        profileId: "mock-cross",
+        model: "mock-model",
+        payload: { text: "Beta discovered a bug in cache invalidation." },
+      });
+      daemon.store.createThreadTask({
+        threadId: threadB.thread.id,
+        title: "Fix cache TTL reset",
+      });
+
+      // 1. Mentioning @session:<B> in Session A injects [Referenced Sessions] block.
+      const turnResponse = await fetch(`${daemon.url}/api/threads/${threadA.thread.id}/turns`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          profileId: "mock-cross",
+          model: "mock-model",
+          prompt: `Summarize @session:${threadB.thread.id}`,
+        }),
+      });
+      expect(turnResponse.status).toBe(202);
+      const waitDeadline = Date.now() + 5_000;
+      while (Date.now() < waitDeadline && seenSystemPrompts.length === 0) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 40));
+      }
+      expect(seenSystemPrompts[0] ?? "").toContain("[Referenced Sessions]");
+      expect(seenSystemPrompts[0] ?? "").toContain("Session Beta");
+      expect(seenSystemPrompts[0] ?? "").toContain("cache invalidation");
+
+      // 2. Snapshot endpoint returns messages and tasks.
+      const snapshotResponse = await fetch(
+        `${daemon.url}/api/threads/${threadB.thread.id}/snapshot?include=all&limit=10`,
+        { headers: authHeaders },
+      );
+      expect(snapshotResponse.status).toBe(200);
+      const snapshotJson = (await snapshotResponse.json()) as { ok: boolean; text: string };
+      expect(snapshotJson.ok).toBe(true);
+      expect(snapshotJson.text).toContain("Fix cache TTL reset");
+
+      // 3. Cross-message passive note appends node with crossSession metadata.
+      const noteResponse = await fetch(
+        `${daemon.url}/api/threads/${threadB.thread.id}/cross-message`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            fromThreadId: threadA.thread.id,
+            message: "Heads up from Alpha",
+            mode: "note",
+          }),
+        },
+      );
+      expect(noteResponse.status).toBe(200);
+      const betaNodesAfterNote = daemon.store.getBranchNodes(
+        threadB.thread.id,
+        threadB.thread.activeBranchId,
+      );
+      const noteNode = betaNodesAfterNote.find(
+        (node) => node.payload["text"] === "Heads up from Alpha",
+      );
+      expect(noteNode?.payload["crossSession"]).toMatchObject({
+        fromThreadId: threadA.thread.id,
+        fromTitle: "Session Alpha",
+        mode: "note",
+      });
+
+      // 4. Cross-message send with waitForReply returns Session B's live reply.
+      const sendResponse = await fetch(
+        `${daemon.url}/api/threads/${threadB.thread.id}/cross-message`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            fromThreadId: threadA.thread.id,
+            message: "Ping from session A",
+            mode: "send",
+            waitForReply: true,
+            timeoutSeconds: 15,
+          }),
+        },
+      );
+      expect(sendResponse.status).toBe(200);
+      const sendJson = (await sendResponse.json()) as { ok: boolean; replyText?: string };
+      expect(sendJson.ok).toBe(true);
+      expect(sendJson.replyText).toContain("Pong from session B");
+
+      // 5. Cross-operate status, fork, sync_context, copy_tasks.
+      const statusResponse = await fetch(
+        `${daemon.url}/api/threads/${threadB.thread.id}/cross-operate`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ action: "status" }),
+        },
+      );
+      expect(statusResponse.status).toBe(200);
+      expect(((await statusResponse.json()) as { ok: boolean }).ok).toBe(true);
+
+      const copyResponse = await fetch(
+        `${daemon.url}/api/threads/${threadB.thread.id}/cross-operate`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            fromThreadId: threadA.thread.id,
+            action: "copy_tasks",
+            direction: "pull",
+          }),
+        },
+      );
+      expect(copyResponse.status).toBe(200);
+      expect(daemon.store.listThreadTasks(threadA.thread.id).map((task) => task.title)).toContain(
+        "Fix cache TTL reset",
+      );
+
+      const forkResponse = await fetch(
+        `${daemon.url}/api/threads/${threadB.thread.id}/cross-operate`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            fromThreadId: threadA.thread.id,
+            action: "fork",
+            label: "Alpha experiment",
+          }),
+        },
+      );
+      expect(forkResponse.status).toBe(200);
+      expect(((await forkResponse.json()) as { content: string }).content).toContain(
+        "Alpha experiment",
+      );
+
+      // 6. CLI bridge subcommand (`batten session read`) works against live daemon.
+      const cliProcess = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "../../../apps/cli/src/main.ts"),
+          "session",
+          "read",
+          threadB.thread.id,
+          "--data-dir",
+          tempRoot,
+          "--include",
+          "tasks",
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const [cliStdout, cliStderr, cliExit] = await Promise.all([
+        new Response(cliProcess.stdout).text(),
+        new Response(cliProcess.stderr).text(),
+        cliProcess.exited,
+      ]);
+      expect(cliExit).toBe(0);
+      expect(cliStderr).toBe("");
+      expect(cliStdout).toContain("Fix cache TTL reset");
+    } finally {
+      await daemon.close();
+      expect(existsSync(join(tempRoot, "daemon.info.json"))).toBe(false);
+      mockServer.stop(true);
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

@@ -27,6 +27,14 @@ import {
   type PromptTokenKind,
   tokenizePastedText,
 } from "../lib/prompt-tokens";
+import {
+  formatSessionMentionValue,
+  hasDraggedSession,
+  parseDraggedSession,
+  parseSessionMentionToken,
+  splitTextWithSessionMentions,
+  truncateSessionChipLabel,
+} from "../lib/session-dnd";
 import { resolveLowQuotaIndicator } from "../lib/quota-indicator";
 import { resolveProjectDisplayDirectory, type WorkspaceEntry } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
@@ -192,6 +200,7 @@ const TOKEN_ICON_PATHS: Record<PromptTokenKind, string> = {
   folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
   command: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m15 9-6 6"/>',
   mention: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+  session: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   url: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
 };
 
@@ -491,6 +500,8 @@ export function PromptComposer(props: {
   const [workspaceEntries, setWorkspaceEntries] = createSignal<WorkspaceEntry[]>([]);
   const [workspaceLoading, setWorkspaceLoading] = createSignal(false);
   const [isDraggingFiles, setIsDraggingFiles] = createSignal(false);
+  const [isDraggingSession, setIsDraggingSession] = createSignal(false);
+  let sessionDragDepth = 0;
   const [commentsPopoverOpen, setCommentsPopoverOpen] = createSignal(false);
 
   const isStreaming = () => Boolean(props.isStreaming?.());
@@ -647,6 +658,10 @@ export function PromptComposer(props: {
 
     const matchingThreads = battenStore.state.threads
       .filter((thread) => !thread.archived)
+      .filter(
+        (thread) =>
+          !(battenStore.state.view === "thread" && thread.id === battenStore.state.activeThreadId),
+      )
       .filter((thread) => !query || thread.title.toLowerCase().includes(query))
       .slice(0, 4);
     for (const thread of matchingThreads) {
@@ -656,8 +671,8 @@ export function PromptComposer(props: {
       items.push({
         key: `thread:${thread.id}`,
         group: "Conversations",
-        kind: "mention",
-        value: `@${thread.title}`,
+        kind: "session",
+        value: formatSessionMentionValue(thread.id),
         label: thread.title,
         subtitle: folderLabel,
       });
@@ -717,7 +732,21 @@ export function PromptComposer(props: {
     }
     editorRef.innerHTML = "";
     if (value) {
-      editorRef.appendChild(document.createTextNode(value));
+      const segments = splitTextWithSessionMentions(value);
+      for (const segment of segments) {
+        if (segment.type === "text") {
+          editorRef.appendChild(document.createTextNode(segment.text));
+        } else {
+          const resolvedTitle = battenStore.resolveThreadTitle(segment.threadId);
+          const chip = createTokenElement(
+            "session",
+            segment.raw,
+            truncateSessionChipLabel(resolvedTitle),
+          );
+          chip.title = resolvedTitle;
+          editorRef.appendChild(chip);
+        }
+      }
     }
     lastSyncedDraft = value;
     editorHistory.reset(captureEditorSnapshot(editorRef));
@@ -1012,7 +1041,11 @@ export function PromptComposer(props: {
 
   const applyMentionItem = (item: MentionMenuItem) => {
     const tokenLabel =
-      item.kind === "file" || item.kind === "folder" ? item.value : item.label;
+      item.kind === "file" || item.kind === "folder"
+        ? item.value
+        : item.kind === "session"
+          ? truncateSessionChipLabel(item.label)
+          : item.label;
     replaceTriggerWithToken(item.kind, item.value, tokenLabel);
   };
 
@@ -1052,7 +1085,15 @@ export function PromptComposer(props: {
           fragment.appendChild(textNode);
           lastNode = textNode;
         } else {
-          const chip = createTokenElement(segment.kind, segment.value, segment.label);
+          const sessionThreadId =
+            segment.kind === "session" ? parseSessionMentionToken(segment.value) : null;
+          const resolvedLabel = sessionThreadId
+            ? truncateSessionChipLabel(battenStore.resolveThreadTitle(sessionThreadId))
+            : segment.label;
+          const chip = createTokenElement(segment.kind, segment.value, resolvedLabel);
+          if (sessionThreadId) {
+            chip.title = battenStore.resolveThreadTitle(sessionThreadId);
+          }
           fragment.appendChild(chip);
           lastNode = chip;
         }
@@ -1172,22 +1213,85 @@ export function PromptComposer(props: {
       ? "top-[calc(100%+8px)]"
       : "bottom-[calc(100%+8px)]";
 
+  const isSelfSessionDrag = createMemo(() => {
+    const dragging = battenStore.state.draggingThread;
+    return Boolean(
+      dragging &&
+        battenStore.state.view === "thread" &&
+        dragging.threadId === battenStore.state.activeThreadId,
+    );
+  });
+
   return (
     <div
       ref={composerRef}
+      onDragEnter={(event) => {
+        if (hasDraggedSession(event.dataTransfer) || battenStore.state.draggingThread) {
+          event.preventDefault();
+          sessionDragDepth += 1;
+          setIsDraggingSession(true);
+        }
+      }}
       onDragOver={(event) => {
+        if (hasDraggedSession(event.dataTransfer) || battenStore.state.draggingThread) {
+          event.preventDefault();
+          if (event.dataTransfer) {
+            event.dataTransfer.dropEffect = "copy";
+          }
+          setIsDraggingSession(true);
+          return;
+        }
         if (event.dataTransfer?.types.includes("Files")) {
           event.preventDefault();
           setIsDraggingFiles(true);
         }
       }}
       onDragLeave={(event) => {
-        if (event.currentTarget === event.target) {
+        const nextTarget = event.relatedTarget as Node | null;
+        if (nextTarget && event.currentTarget.contains(nextTarget)) {
+          return;
+        }
+        if (event.currentTarget === event.target || !nextTarget) {
           setIsDraggingFiles(false);
+        }
+        sessionDragDepth = Math.max(0, sessionDragDepth - 1);
+        if (sessionDragDepth === 0 || !nextTarget) {
+          setIsDraggingSession(false);
         }
       }}
       onDrop={(event) => {
         setIsDraggingFiles(false);
+        sessionDragDepth = 0;
+        const droppedSession =
+          parseDraggedSession(event.dataTransfer) ?? battenStore.state.draggingThread;
+        if (droppedSession) {
+          event.preventDefault();
+          event.stopPropagation();
+          setIsDraggingSession(false);
+          battenStore.setState("draggingThread", null);
+          if (
+            battenStore.state.view === "thread" &&
+            droppedSession.threadId === battenStore.state.activeThreadId
+          ) {
+            battenStore.showToast("Already in this session");
+            return;
+          }
+          insertTokenAtCaret(
+            "session",
+            formatSessionMentionValue(droppedSession.threadId),
+            truncateSessionChipLabel(droppedSession.title),
+          );
+          if (editorRef) {
+            const latestChip = editorRef.querySelector<HTMLElement>(
+              `[data-token-value="${formatSessionMentionValue(droppedSession.threadId)}"]`,
+            );
+            if (latestChip) {
+              latestChip.title = droppedSession.title;
+            }
+          }
+          return;
+        }
+        setIsDraggingSession(false);
         const files = event.dataTransfer?.files;
         if (files && files.length > 0) {
           event.preventDefault();
@@ -1203,9 +1307,28 @@ export function PromptComposer(props: {
           ? props.placement === "bottom"
             ? "ring-2 ring-info"
             : "ring-2 ring-info border-info"
-          : ""
+          : isDraggingSession()
+            ? props.placement === "bottom"
+              ? "ring-1 ring-fg/35"
+              : "ring-1 ring-fg/35 border-fg/35"
+            : ""
       }`}
     >
+      <Show when={isDraggingSession()}>
+        <div
+          aria-live="polite"
+          class="pointer-events-none absolute inset-1.5 z-30 rounded-[14px] border border-dashed border-fg/35 bg-surface/90 backdrop-blur-[4px] flex items-center justify-center px-4"
+        >
+          <span class="inline-flex items-center gap-2 rounded-pill bg-surface-2 border border-line px-3 py-1 text-[12px] font-medium text-fg shadow-viewport">
+            <ChatIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+            <span class="truncate max-w-[320px]">
+              {isSelfSessionDrag()
+                ? "Already in this session"
+                : `Drop to mention ${battenStore.state.draggingThread?.title ?? "session"}`}
+            </span>
+          </span>
+        </div>
+      </Show>
       <input
         ref={fileInputRef}
         type="file"

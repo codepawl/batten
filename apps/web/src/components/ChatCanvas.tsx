@@ -7,6 +7,7 @@ import { createVirtualizer } from "@tanstack/solid-virtual";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createAutoScrollController, type ScrollMetrics } from "../lib/chat-autoscroll";
 import { attachDismissHandlers } from "../lib/dismiss";
+import { splitTextWithSessionMentions } from "../lib/session-dnd";
 import {
   buildTurnSteps,
   classifyToolCategory,
@@ -41,6 +42,7 @@ import {
   CloseIcon,
   CompactIcon,
   CopyIcon,
+  ChatIcon,
   CornerDownRightIcon,
   EditIcon,
   FileIcon,
@@ -115,6 +117,12 @@ function formatTimeShort(iso: string): string {
 }
 
 function summarizeToolTarget(args: Record<string, unknown>): string {
+  const targetThreadId = args["threadId"];
+  if (typeof targetThreadId === "string" && targetThreadId.trim().length > 0) {
+    const action = typeof args["action"] === "string" ? args["action"].trim() : "";
+    const resolvedTitle = battenStore.resolveThreadTitle(targetThreadId.trim());
+    return action ? `${action} ${resolvedTitle}` : resolvedTitle;
+  }
   const candidates = ["command", "CommandLine", "file_path", "path", "Path", "Target", "query", "url"];
   for (const key of candidates) {
     const value = args[key];
@@ -1152,8 +1160,31 @@ export function ChatCanvas() {
     const text = String(node.payload["text"] ?? "");
     const parsed = splitLeadingQuote(text);
     const extracted = extractAttachedImagesFromUserText(parsed.body);
+    const crossSessionMeta = node.payload["crossSession"] as
+      | { fromThreadId?: string | null; fromTitle?: string; mode?: string }
+      | undefined;
+    const textSegments = splitTextWithSessionMentions(extracted.cleanText);
     return (
       <div class="group self-end max-w-[min(78%,520px)] flex flex-col items-end gap-1.5 ml-auto">
+        <Show when={crossSessionMeta?.fromTitle}>
+          <button
+            type="button"
+            onClick={() => {
+              if (crossSessionMeta?.fromThreadId) {
+                void battenStore.openThread(crossSessionMeta.fromThreadId);
+              }
+            }}
+            class="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-subtle hover:text-fg transition-colors"
+            title={
+              crossSessionMeta?.fromThreadId
+                ? `Open session ${crossSessionMeta.fromTitle}`
+                : undefined
+            }
+          >
+            <ChatIcon class="w-3 h-3 shrink-0" />
+            <span class="truncate max-w-[260px]">From {crossSessionMeta?.fromTitle}</span>
+          </button>
+        </Show>
         <Show when={parsed.quote}>
           <div class="flex items-start gap-1.5 px-2.5 py-0.5 text-[12px] text-subtle max-w-full">
             <CornerDownRightIcon class="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -1192,7 +1223,23 @@ export function ChatCanvas() {
         </Show>
         <Show when={extracted.cleanText.length > 0}>
           <div class="rounded-plate bg-surface-2 px-4 py-2.5 text-[13.5px] leading-normal text-fg whitespace-pre-wrap break-words">
-            {extracted.cleanText}
+            <For each={textSegments}>
+              {(segment) =>
+                segment.type === "text" ? (
+                  segment.text
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void battenStore.openThread(segment.threadId)}
+                    title={`Open session ${battenStore.resolveThreadTitle(segment.threadId)}`}
+                    class="batten-token batten-token-session hover:border-fg/35 transition-colors cursor-pointer"
+                  >
+                    <ChatIcon class="w-3 h-3 shrink-0" />
+                    <span>{battenStore.resolveThreadTitle(segment.threadId)}</span>
+                  </button>
+                )
+              }
+            </For>
           </div>
         </Show>
         <div class="flex items-center gap-2 px-1 text-[11.5px] text-subtle opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">

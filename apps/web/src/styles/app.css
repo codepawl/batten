@@ -779,6 +779,12 @@ dialog::backdrop {
     border: 1px solid color-mix(in srgb, var(--info) 20%, transparent);
   }
 
+  .batten-token-session {
+    color: var(--fg);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+  }
+
   .batten-token-url {
     color: var(--info);
     background: color-mix(in srgb, var(--info) 9%, transparent);

@@ -2,6 +2,10 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import { Portal } from "solid-js/web";
 import { attachDismissHandlers } from "../lib/dismiss";
 import {
+  BATTEN_THREAD_MIME,
+  serializeDraggedSession,
+} from "../lib/session-dnd";
+import {
   countActiveSidebarFilters,
   DEFAULT_SIDEBAR_FILTER_STATE,
   filterAndSortThreads,
@@ -203,6 +207,7 @@ export function Sidebar() {
   const clearDragState = () => {
     setDragPayload(null);
     setDropIndicator(null);
+    battenStore.setState("draggingThread", null);
   };
 
   const computeInsertPosition = (event: DragEvent): DropInsertPosition => {
@@ -322,14 +327,25 @@ export function Sidebar() {
         <div
           draggable={true}
           onDragStart={(event) => {
+            const draggedSession = {
+              threadId: thread.id,
+              title: thread.title,
+              workingDirectory: thread.workingDirectory,
+              branchId: thread.activeBranchId,
+            };
             setDragPayload({
               kind: "thread",
               id: thread.id,
               groupKey: options.groupKey,
             });
+            battenStore.setState("draggingThread", draggedSession);
             event.dataTransfer?.setData("text/plain", thread.id);
+            event.dataTransfer?.setData(
+              BATTEN_THREAD_MIME,
+              serializeDraggedSession(draggedSession),
+            );
             if (event.dataTransfer) {
-              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.effectAllowed = "copyMove";
             }
           }}
           onDragEnd={clearDragState}

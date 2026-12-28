@@ -356,3 +356,21 @@ export {
   type ScheduleStatus,
   type ScheduleStoreAdapter,
 } from "./scheduler";
+export {
+  buildReferencedSessionsPromptBlock,
+  extractSessionMentions,
+  formatSessionTranscript,
+  MAX_CROSS_SESSION_DEPTH,
+  MAX_REFERENCED_SESSION_CHARS,
+  MAX_REFERENCED_SESSIONS_PER_TURN,
+  SESSION_MENTION_PATTERN,
+  validateCrossSessionHop,
+  type CrossSessionInclude,
+  type CrossSessionLiveStatus,
+  type CrossSessionMessageMode,
+  type CrossSessionOperation,
+  type FormatSessionTranscriptOptions,
+  type FormatSessionTranscriptResult,
+  type ReferencedSessionsPromptInput,
+  type ValidateCrossSessionHopInput,
+} from "./cross-session";

@@ -9,6 +9,7 @@ import { createRoot, onCleanup } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { playAgentSound } from "../lib/agent-sounds";
 import { releaseMarkdownWorkerCache } from "../lib/markdown-client";
+import type { DraggedSessionPayload } from "../lib/session-dnd";
 import {
   enqueueThreadPrompt,
   loadQueuedPromptsFromStorage,
@@ -309,6 +310,7 @@ export interface BattenState {
   terminalLines: TerminalLine[];
   activeTerminalExecId: string | null;
   composerDraft: string;
+  draggingThread: DraggedSessionPayload | null;
   quotedReply: QuotedReplyState | null;
   selectedProfileId: string;
   selectedModel: string;
@@ -648,6 +650,7 @@ function createBattenStore() {
     terminalLines: [],
     activeTerminalExecId: null,
     composerDraft: "",
+    draggingThread: null,
     quotedReply: null,
     selectedProfileId: "",
     selectedModel: "",
@@ -6056,6 +6059,13 @@ function createBattenStore() {
     removeImageAnnotation,
     clearImageAnnotations,
     isScratchDirectory,
+    resolveThreadTitle: (threadId: string): string => {
+      const matched = state.threads.find((entry) => entry.id === threadId);
+      if (matched?.title?.trim()) {
+        return matched.title.trim();
+      }
+      return threadId.length > 16 ? `${threadId.slice(0, 13)}...` : threadId;
+    },
     refreshDiff,
     prefetchThread,
     refreshTraces,

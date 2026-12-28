@@ -52,9 +52,13 @@ export type NativeToolName =
   | "edit"
   | "glob"
   | "grep"
+  | "list_sessions"
   | "manage_task"
   | "mcp_call"
+  | "message_session"
+  | "operate_session"
   | "read"
+  | "read_session"
   | "read_widget_guide"
   | "schedule"
   | "show_native_widget"
@@ -221,6 +225,46 @@ export interface NativeLlmDriverOptions {
     expiresInHours?: number;
   }) => Promise<string>;
   enablePostEditDiagnostics?: boolean;
+  listSessions?: (input: {
+    currentThreadId: string;
+    query?: string;
+    project?: string;
+    limit?: number;
+  }) => Promise<string>;
+  readSession?: (input: {
+    currentThreadId: string;
+    threadId: string;
+    branchId?: string;
+    include?: "messages" | "diffs" | "tasks" | "all";
+    limit?: number;
+    beforeIndex?: number;
+    search?: string;
+  }) => Promise<{ ok: boolean; content: string; title?: string }>;
+  messageSession?: (
+    input: {
+      sourceThreadId: string;
+      sourceBranchId: string;
+      targetThreadId: string;
+      message: string;
+      mode?: "send" | "interrupt" | "note";
+      waitForReply?: boolean;
+      notifyOnComplete?: boolean;
+      timeoutSeconds?: number;
+    },
+    signal: AbortSignal,
+  ) => Promise<{ ok: boolean; content: string; targetTitle?: string }>;
+  operateSession?: (input: {
+    sourceThreadId: string;
+    sourceBranchId: string;
+    targetThreadId: string;
+    action: "status" | "cancel" | "fork" | "sync_context" | "copy_tasks";
+    label?: string;
+    direction?: "pull" | "push";
+  }) => Promise<{ ok: boolean; content: string; targetTitle?: string }>;
+  getSessionApprovalContext?: (
+    sourceThreadId: string,
+    targetThreadId: string,
+  ) => { targetWorkingDirectory?: string; mentionedThreadIds?: string[] } | undefined;
   spillDirectory?: string;
   maskKeepRecent?: number;
 }
@@ -270,7 +314,9 @@ function buildToolStepSignature(toolCalls: readonly NativeToolCall[]): string {
 }
 const PARALLEL_SAFE_TOOLS = new Set([
   "bash_output",
+  "list_sessions",
   "read",
+  "read_session",
   "read_widget_guide",
   "glob",
   "grep",
@@ -427,6 +473,19 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "list_sessions",
+    description:
+      "List batten sessions (threads) so you can discover IDs, titles, projects, and active status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional title/keyword filter." },
+        project: { type: "string", description: "Optional project directory or folder name filter." },
+        limit: { type: "integer", description: "Maximum sessions to return (default 15, max 40)." },
+      },
+    },
+  },
+  {
     name: "manage_task",
     description:
       "Inspect, send input to, or kill background tasks managed by the batten daemon (queued or running).",
@@ -458,6 +517,59 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "message_session",
+    description:
+      "Send a message, instruction, or note to another batten session. Use waitForReply=true when you need the target session's answer back in this turn; use waitForReply=false with notifyOnComplete=true for delegated background work.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "Target session (thread) ID." },
+        message: { type: "string", description: "Message or instruction to deliver." },
+        mode: {
+          type: "string",
+          enum: ["send", "interrupt", "note"],
+          description: "send (default), interrupt running turn then run, or note (passive context only).",
+        },
+        waitForReply: {
+          type: "boolean",
+          description: "Wait for the target session's reply before returning (default false).",
+        },
+        notifyOnComplete: {
+          type: "boolean",
+          description: "When async, wake this session back up with the target's result when it finishes.",
+        },
+        timeoutSeconds: {
+          type: "integer",
+          description: "Max seconds to wait when waitForReply=true (default 120, max 300).",
+        },
+      },
+      required: ["threadId", "message"],
+    },
+  },
+  {
+    name: "operate_session",
+    description:
+      "Inspect or operate on another batten session: check live status, cancel an active turn, fork a branch, pull a context bridge packet, or copy tasks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "Target session (thread) ID." },
+        action: {
+          type: "string",
+          enum: ["status", "cancel", "fork", "sync_context", "copy_tasks"],
+          description: "Operation to perform on the target session.",
+        },
+        label: { type: "string", description: "Optional branch label when action is fork." },
+        direction: {
+          type: "string",
+          enum: ["pull", "push"],
+          description: "For copy_tasks: pull from target into current session (default) or push current tasks to target.",
+        },
+      },
+      required: ["threadId", "action"],
+    },
+  },
+  {
     name: "read",
     description: "Read a UTF-8 text file relative to the workspace root (optional line range, capped at 2000 lines / 50 KiB).",
     inputSchema: {
@@ -468,6 +580,27 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         endLine: { type: "integer", description: "1-based end line (inclusive)." },
       },
       required: ["path"],
+    },
+  },
+  {
+    name: "read_session",
+    description:
+      "Read transcript messages, recent diffs, and tasks from another batten session with optional pagination or keyword search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string", description: "Target session (thread) ID." },
+        branchId: { type: "string", description: "Optional branch ID (defaults to active branch)." },
+        include: {
+          type: "string",
+          enum: ["messages", "diffs", "tasks", "all"],
+          description: "Section to include (default all).",
+        },
+        limit: { type: "integer", description: "Max messages to return (default 20, max 60)." },
+        beforeIndex: { type: "integer", description: "Pagination cursor for older messages." },
+        search: { type: "string", description: "Optional keyword filter across messages." },
+      },
+      required: ["threadId"],
     },
   },
   {
@@ -705,6 +838,7 @@ export function getSortedCoreTools(options?: {
   allowedTools?: string[];
   includeToolSearch?: boolean;
   enableTier3Widgets?: boolean;
+  enableCrossSession?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.includeToolSearch === false) {
@@ -712,6 +846,15 @@ export function getSortedCoreTools(options?: {
   }
   if (options?.enableTier3Widgets === false) {
     pool = pool.filter((tool) => tool.name !== "read_widget_guide" && tool.name !== "show_widget");
+  }
+  if (options?.enableCrossSession === false) {
+    pool = pool.filter(
+      (tool) =>
+        tool.name !== "list_sessions" &&
+        tool.name !== "read_session" &&
+        tool.name !== "message_session" &&
+        tool.name !== "operate_session",
+    );
   }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
@@ -724,6 +867,8 @@ export function getSortedCoreTools(options?: {
         tool.name === "read" ||
         tool.name === "web_fetch" ||
         tool.name === "web_search" ||
+        (options.enableCrossSession !== false &&
+          (tool.name === "list_sessions" || tool.name === "read_session")) ||
         (options.includeToolSearch !== false && tool.name === "tool_search"),
     );
   }
@@ -1636,6 +1781,11 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly startBackgroundCommand?: NativeLlmDriverOptions["startBackgroundCommand"];
   private readonly manageTask?: NativeLlmDriverOptions["manageTask"];
   private readonly scheduleAction?: NativeLlmDriverOptions["scheduleAction"];
+  private readonly listSessions?: NativeLlmDriverOptions["listSessions"];
+  private readonly readSession?: NativeLlmDriverOptions["readSession"];
+  private readonly messageSession?: NativeLlmDriverOptions["messageSession"];
+  private readonly operateSession?: NativeLlmDriverOptions["operateSession"];
+  private readonly getSessionApprovalContext?: NativeLlmDriverOptions["getSessionApprovalContext"];
   private readonly enablePostEditDiagnostics: boolean;
   private readonly spillDirectory?: string;
   private readonly fetchImpl?: FetchLike;
@@ -1691,6 +1841,11 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.startBackgroundCommand = options.startBackgroundCommand;
     this.manageTask = options.manageTask;
     this.scheduleAction = options.scheduleAction;
+    this.listSessions = options.listSessions;
+    this.readSession = options.readSession;
+    this.messageSession = options.messageSession;
+    this.operateSession = options.operateSession;
+    this.getSessionApprovalContext = options.getSessionApprovalContext;
     this.enablePostEditDiagnostics = options.enablePostEditDiagnostics ?? true;
     this.spillDirectory = options.spillDirectory;
     this.fetchImpl = options.fetchImpl;
@@ -1848,6 +2003,28 @@ export class NativeLlmInstance implements RuntimeInstance {
     const targetPaths = resolvedPath ? [resolvedPath] : [];
 
     if (this.approvalEngine) {
+      const targetThreadId =
+        (call.name === "message_session" || call.name === "operate_session") &&
+        typeof call.arguments["threadId"] === "string"
+          ? call.arguments["threadId"].trim()
+          : undefined;
+      const crossAction =
+        call.name === "operate_session" && typeof call.arguments["action"] === "string"
+          ? call.arguments["action"].trim()
+          : undefined;
+      const resolvedSessionContext =
+        targetThreadId && this.getSessionApprovalContext
+          ? this.getSessionApprovalContext(input.threadId, targetThreadId)
+          : undefined;
+      const crossSessionContext =
+        call.name === "message_session" || call.name === "operate_session"
+          ? {
+              action: crossAction,
+              targetThreadId,
+              targetWorkingDirectory: resolvedSessionContext?.targetWorkingDirectory,
+              mentionedThreadIds: resolvedSessionContext?.mentionedThreadIds,
+            }
+          : undefined;
       const evaluated = await this.approvalEngine.evaluate({
         threadId: input.threadId,
         branchId: input.branchId,
@@ -1858,6 +2035,7 @@ export class NativeLlmInstance implements RuntimeInstance {
         workingDirectory: input.workingDirectory,
         mode: executionMode,
         additionalDirectories: input.additionalDirectories,
+        ...(crossSessionContext ? { crossSessionContext } : {}),
       });
 
       if (evaluated.outcome === "deny_and_continue") {
@@ -2357,6 +2535,151 @@ export class NativeLlmInstance implements RuntimeInstance {
       };
     }
 
+    if (call.name === "list_sessions") {
+      if (!this.listSessions) {
+        return {
+          status: "error",
+          content: "Cross-session listing is not available in this runtime.",
+          summary: "list_sessions unavailable",
+        };
+      }
+      const query = typeof call.arguments["query"] === "string" ? call.arguments["query"] : undefined;
+      const project = typeof call.arguments["project"] === "string" ? call.arguments["project"] : undefined;
+      const limit = typeof call.arguments["limit"] === "number" ? call.arguments["limit"] : undefined;
+      const output = await this.listSessions({
+        currentThreadId: input.threadId,
+        query,
+        project,
+        limit,
+      });
+      return {
+        status: "ok",
+        content: capLinesAndBytes(output),
+        summary: query ? `list_sessions ${query}` : "list_sessions",
+      };
+    }
+
+    if (call.name === "read_session") {
+      if (!this.readSession) {
+        return {
+          status: "error",
+          content: "Cross-session reading is not available in this runtime.",
+          summary: "read_session unavailable",
+        };
+      }
+      const targetThreadId =
+        typeof call.arguments["threadId"] === "string" ? call.arguments["threadId"].trim() : "";
+      if (!targetThreadId) {
+        return { status: "error", content: "Missing required argument: threadId.", summary: "invalid_args" };
+      }
+      const includeRaw = call.arguments["include"];
+      const include =
+        includeRaw === "messages" || includeRaw === "diffs" || includeRaw === "tasks" || includeRaw === "all"
+          ? includeRaw
+          : undefined;
+      const result = await this.readSession({
+        currentThreadId: input.threadId,
+        threadId: targetThreadId,
+        branchId: typeof call.arguments["branchId"] === "string" ? call.arguments["branchId"] : undefined,
+        include,
+        limit: typeof call.arguments["limit"] === "number" ? call.arguments["limit"] : undefined,
+        beforeIndex: typeof call.arguments["beforeIndex"] === "number" ? call.arguments["beforeIndex"] : undefined,
+        search: typeof call.arguments["search"] === "string" ? call.arguments["search"] : undefined,
+      });
+      return {
+        status: result.ok ? "ok" : "error",
+        content: capLinesAndBytes(result.content),
+        summary: `read_session ${result.title ?? targetThreadId}`,
+      };
+    }
+
+    if (call.name === "message_session") {
+      if (!this.messageSession) {
+        return {
+          status: "error",
+          content: "Cross-session messaging is not available in this runtime.",
+          summary: "message_session unavailable",
+        };
+      }
+      const targetThreadId =
+        typeof call.arguments["threadId"] === "string" ? call.arguments["threadId"].trim() : "";
+      const message =
+        typeof call.arguments["message"] === "string" ? call.arguments["message"] : "";
+      if (!targetThreadId || !message.trim()) {
+        return {
+          status: "error",
+          content: "Missing required arguments: threadId and message.",
+          summary: "invalid_args",
+        };
+      }
+      const modeRaw = call.arguments["mode"];
+      const mode =
+        modeRaw === "send" || modeRaw === "interrupt" || modeRaw === "note" ? modeRaw : undefined;
+      const result = await this.messageSession(
+        {
+          sourceThreadId: input.threadId,
+          sourceBranchId: input.branchId,
+          targetThreadId,
+          message,
+          mode,
+          waitForReply: Boolean(call.arguments["waitForReply"]),
+          notifyOnComplete: Boolean(call.arguments["notifyOnComplete"]),
+          timeoutSeconds:
+            typeof call.arguments["timeoutSeconds"] === "number"
+              ? call.arguments["timeoutSeconds"]
+              : undefined,
+        },
+        signal,
+      );
+      return {
+        status: result.ok ? "ok" : "error",
+        content: capLinesAndBytes(result.content),
+        summary: `message_session ${result.targetTitle ?? targetThreadId}`,
+      };
+    }
+
+    if (call.name === "operate_session") {
+      if (!this.operateSession) {
+        return {
+          status: "error",
+          content: "Cross-session operations are not available in this runtime.",
+          summary: "operate_session unavailable",
+        };
+      }
+      const targetThreadId =
+        typeof call.arguments["threadId"] === "string" ? call.arguments["threadId"].trim() : "";
+      const actionRaw = call.arguments["action"];
+      if (
+        !targetThreadId ||
+        (actionRaw !== "status" &&
+          actionRaw !== "cancel" &&
+          actionRaw !== "fork" &&
+          actionRaw !== "sync_context" &&
+          actionRaw !== "copy_tasks")
+      ) {
+        return {
+          status: "error",
+          content: "Missing or invalid arguments: threadId and action.",
+          summary: "invalid_args",
+        };
+      }
+      const directionRaw = call.arguments["direction"];
+      const direction = directionRaw === "push" || directionRaw === "pull" ? directionRaw : undefined;
+      const result = await this.operateSession({
+        sourceThreadId: input.threadId,
+        sourceBranchId: input.branchId,
+        targetThreadId,
+        action: actionRaw,
+        label: typeof call.arguments["label"] === "string" ? call.arguments["label"] : undefined,
+        direction,
+      });
+      return {
+        status: result.ok ? "ok" : "error",
+        content: capLinesAndBytes(result.content),
+        summary: `operate_session ${actionRaw} ${result.targetTitle ?? targetThreadId}`,
+      };
+    }
+
     if (call.name === "mcp_call") {
       if (!this.callMcpTool) {
         return {
@@ -2841,11 +3164,15 @@ export class NativeLlmInstance implements RuntimeInstance {
     const includeToolSearch =
       this.mcpToolCatalog.length > 0 || Boolean(this.hasMcpServers?.());
     const enableTier3Widgets = isFrontierWidgetCapable(this.profile, chosenModel);
+    const enableCrossSession = Boolean(
+      this.listSessions || this.readSession || this.messageSession || this.operateSession,
+    );
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
       allowedTools: input.allowedTools,
       includeToolSearch,
       enableTier3Widgets,
+      enableCrossSession,
     });
     if (
       this.messages.length === 0 &&

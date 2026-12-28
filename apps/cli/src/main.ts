@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -215,6 +215,13 @@ Preview or apply canonical <data-dir>/mcp.json entries to target MCP configs.`,
   trace: `Usage: batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
 
 Read structured trace events from <data-dir>/logs/trace.jsonl.`,
+  session: `Usage: batten session <list|read|message|operate> [...]
+
+Cross-session bridge for external CLI drivers and scripts:
+  batten session list [--query <q>] [--project <p>] [--limit <n>] [--data-dir <dir>] [--json]
+  batten session read <threadId> [--include messages|diffs|tasks|all] [--limit <n>] [--before <idx>] [--search <q>] [--branch <id>] [--data-dir <dir>] [--json]
+  batten session message <threadId> <message> [--from <threadId>] [--mode send|interrupt|note] [--wait] [--notify] [--timeout <sec>] [--data-dir <dir>] [--json]
+  batten session operate <threadId> <status|cancel|fork|sync_context|copy_tasks> [--from <threadId>] [--label <l>] [--direction pull|push] [--data-dir <dir>] [--json]`,
 };
 
 function printSubcommandHelp(subcommand: string): void {
@@ -235,6 +242,7 @@ Usage:
   batten daemon start [--port 4710] [--bind 127.0.0.1] [--data-dir ~/.batten]
   batten run --profile <id> [--cwd <dir>] [--model <id>] [--effort <low|medium|high|xhigh|max|ultra|persistent>] [--mode <auto|plan|ask|accept-edits>] [--system-append <text>] [--add-dir <path>] [--timeout <seconds>] [--data-dir <dir>] [--db <path>] [--no-save] [--thinking] [--events] [--non-interactive] "<prompt>"
   batten threads [--data-dir <dir>] [--db <path>] [--json]
+  batten session <list|read|message|operate> [...] [--data-dir <dir>] [--json]
   batten export <thread-id> [--format jsonl|md] [--data-dir <dir>] [--db <path>] [--branch <branch-id>]
   batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--data-dir <dir>] [--db <path>] [--json]
   batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
@@ -749,6 +757,40 @@ async function runPromptCommand(args: string[]): Promise<void> {
   }
 }
 
+function resolveDaemonConnection(
+  dataDirectory: string,
+): { ok: true; url: string; token: string } | { ok: false; error: string } {
+  const tokenPath = join(dataDirectory, "daemon.token");
+  if (!existsSync(tokenPath)) {
+    return {
+      ok: false,
+      error: `Daemon token not found at ${tokenPath}. Start batten daemon first.`,
+    };
+  }
+  const token = readFileSync(tokenPath, "utf8").trim();
+  if (!token) {
+    return { ok: false, error: `Daemon token file is empty: ${tokenPath}.` };
+  }
+  let baseUrl = process.env["BATTEN_DAEMON_URL"]?.trim() ?? "";
+  if (!baseUrl) {
+    const infoPath = join(dataDirectory, "daemon.info.json");
+    if (existsSync(infoPath)) {
+      try {
+        const parsedInfo = JSON.parse(readFileSync(infoPath, "utf8")) as { url?: string };
+        if (typeof parsedInfo.url === "string" && parsedInfo.url.trim().length > 0) {
+          baseUrl = parsedInfo.url.trim();
+        }
+      } catch {
+        // Fall back to default loopback URL.
+      }
+    }
+  }
+  if (!baseUrl) {
+    baseUrl = "http://127.0.0.1:4710";
+  }
+  return { ok: true, url: baseUrl.replace(/\/+$/, ""), token };
+}
+
 export async function runCli(
   args: string[] = process.argv.slice(2),
 ): Promise<void> {
@@ -802,6 +844,199 @@ export async function runCli(
 
   if (command === "run") {
     await runPromptCommand(args.slice(1));
+    return;
+  }
+
+  if (command === "session") {
+    const subArgs = args.slice(1);
+    const subcommand = subArgs[0];
+    if (!subcommand || hasHelpFlag(subArgs)) {
+      printSubcommandHelp("session");
+      return;
+    }
+    const actionArgs = subArgs.slice(1);
+    const asJson = actionArgs.includes("--json");
+    const dataDirResult = resolveDataDirFromArgs(actionArgs);
+    if (!dataDirResult.ok) {
+      console.error(asJson ? JSON.stringify({ error: dataDirResult.error }) : dataDirResult.error);
+      process.exitCode = 2;
+      return;
+    }
+    const connection = resolveDaemonConnection(dataDirResult.dataDirectory);
+    if (!connection.ok) {
+      console.error(asJson ? JSON.stringify({ error: connection.error }) : connection.error);
+      process.exitCode = 1;
+      return;
+    }
+    const authHeaders = {
+      authorization: `Bearer ${connection.token}`,
+      "content-type": "application/json",
+    };
+
+    if (subcommand === "list") {
+      const query = (readFlagValue(actionArgs, "--query") ?? "").trim().toLowerCase();
+      const project = (readFlagValue(actionArgs, "--project") ?? "").trim().toLowerCase();
+      const rawLimit = Number(readFlagValue(actionArgs, "--limit") ?? "20");
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.trunc(rawLimit))) : 20;
+      const response = await fetch(`${connection.url}/api/threads`, { headers: authHeaders });
+      const payload = (await response.json()) as {
+        threads?: Array<{ id: string; title: string; workingDirectory: string; updatedAt: string; archived?: boolean }>;
+        error?: string;
+      };
+      if (!response.ok) {
+        console.error(asJson ? JSON.stringify(payload) : payload.error ?? "Failed to list sessions.");
+        process.exitCode = 1;
+        return;
+      }
+      const filtered = (payload.threads ?? [])
+        .filter((thread) => !thread.archived)
+        .filter((thread) => !query || thread.title.toLowerCase().includes(query))
+        .filter((thread) => !project || thread.workingDirectory.toLowerCase().includes(project))
+        .slice(0, limit);
+      if (asJson) {
+        console.log(JSON.stringify({ count: filtered.length, threads: filtered }, null, 2));
+      } else if (filtered.length === 0) {
+        console.log("No matching sessions.");
+      } else {
+        for (const thread of filtered) {
+          console.log(`${thread.id}  ${thread.updatedAt.slice(0, 19)}  ${thread.title}  (${thread.workingDirectory})`);
+        }
+      }
+      return;
+    }
+
+    if (subcommand === "read") {
+      const positionalsResult = extractPositionalArgs(
+        actionArgs,
+        new Set(["--include", "--limit", "--before", "--search", "--branch", "--data-dir"]),
+        new Set(["--json"]),
+      );
+      if (!positionalsResult.ok || !positionalsResult.positionals[0]) {
+        const errorText = positionalsResult.ok
+          ? "Usage: batten session read <threadId>"
+          : positionalsResult.error;
+        console.error(asJson ? JSON.stringify({ error: errorText }) : errorText);
+        process.exitCode = 2;
+        return;
+      }
+      const targetThreadId = positionalsResult.positionals[0];
+      const searchParams = new URLSearchParams();
+      const include = readFlagValue(actionArgs, "--include");
+      const limit = readFlagValue(actionArgs, "--limit");
+      const before = readFlagValue(actionArgs, "--before");
+      const search = readFlagValue(actionArgs, "--search");
+      const branch = readFlagValue(actionArgs, "--branch");
+      if (include) searchParams.set("include", include);
+      if (limit) searchParams.set("limit", limit);
+      if (before) searchParams.set("beforeIndex", before);
+      if (search) searchParams.set("search", search);
+      if (branch) searchParams.set("branchId", branch);
+      const querySuffix = searchParams.toString() ? `?${searchParams.toString()}` : "";
+      const response = await fetch(
+        `${connection.url}/api/threads/${encodeURIComponent(targetThreadId)}/snapshot${querySuffix}`,
+        { headers: authHeaders },
+      );
+      const payload = (await response.json()) as { text?: string; error?: string };
+      if (!response.ok) {
+        console.error(asJson ? JSON.stringify(payload) : payload.error ?? "Failed to read session.");
+        process.exitCode = 1;
+        return;
+      }
+      console.log(asJson ? JSON.stringify(payload, null, 2) : payload.text ?? "");
+      return;
+    }
+
+    if (subcommand === "message") {
+      const positionalsResult = extractPositionalArgs(
+        actionArgs,
+        new Set(["--from", "--mode", "--timeout", "--data-dir"]),
+        new Set(["--wait", "--notify", "--json"]),
+      );
+      if (!positionalsResult.ok || positionalsResult.positionals.length < 2) {
+        const errorText = positionalsResult.ok
+          ? "Usage: batten session message <threadId> <message>"
+          : positionalsResult.error;
+        console.error(asJson ? JSON.stringify({ error: errorText }) : errorText);
+        process.exitCode = 2;
+        return;
+      }
+      const targetThreadId = positionalsResult.positionals[0]!;
+      const messageText = positionalsResult.positionals.slice(1).join(" ");
+      const fromThreadId = readFlagValue(actionArgs, "--from");
+      const mode = readFlagValue(actionArgs, "--mode") ?? "send";
+      const rawTimeout = Number(readFlagValue(actionArgs, "--timeout") ?? "120");
+      const timeoutSeconds = Number.isFinite(rawTimeout)
+        ? Math.max(5, Math.min(300, Math.trunc(rawTimeout)))
+        : 120;
+      const response = await fetch(
+        `${connection.url}/api/threads/${encodeURIComponent(targetThreadId)}/cross-message`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            ...(fromThreadId ? { fromThreadId } : {}),
+            message: messageText,
+            mode,
+            waitForReply: actionArgs.includes("--wait"),
+            notifyOnComplete: actionArgs.includes("--notify"),
+            timeoutSeconds,
+          }),
+        },
+      );
+      const payload = (await response.json()) as { content?: string; error?: string };
+      if (!response.ok) {
+        console.error(asJson ? JSON.stringify(payload) : payload.content ?? payload.error ?? "Failed to message session.");
+        process.exitCode = 1;
+        return;
+      }
+      console.log(asJson ? JSON.stringify(payload, null, 2) : payload.content ?? "");
+      return;
+    }
+
+    if (subcommand === "operate") {
+      const positionalsResult = extractPositionalArgs(
+        actionArgs,
+        new Set(["--from", "--label", "--direction", "--data-dir"]),
+        new Set(["--json"]),
+      );
+      if (!positionalsResult.ok || positionalsResult.positionals.length < 2) {
+        const errorText = positionalsResult.ok
+          ? "Usage: batten session operate <threadId> <status|cancel|fork|sync_context|copy_tasks>"
+          : positionalsResult.error;
+        console.error(asJson ? JSON.stringify({ error: errorText }) : errorText);
+        process.exitCode = 2;
+        return;
+      }
+      const targetThreadId = positionalsResult.positionals[0]!;
+      const operationAction = positionalsResult.positionals[1]!;
+      const fromThreadId = readFlagValue(actionArgs, "--from");
+      const label = readFlagValue(actionArgs, "--label");
+      const direction = readFlagValue(actionArgs, "--direction") ?? "pull";
+      const response = await fetch(
+        `${connection.url}/api/threads/${encodeURIComponent(targetThreadId)}/cross-operate`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            ...(fromThreadId ? { fromThreadId } : {}),
+            action: operationAction,
+            ...(label ? { label } : {}),
+            direction,
+          }),
+        },
+      );
+      const payload = (await response.json()) as { content?: string; error?: string };
+      if (!response.ok) {
+        console.error(asJson ? JSON.stringify(payload) : payload.content ?? payload.error ?? "Failed to operate session.");
+        process.exitCode = 1;
+        return;
+      }
+      console.log(asJson ? JSON.stringify(payload, null, 2) : payload.content ?? "");
+      return;
+    }
+
+    printSubcommandHelp("session");
+    process.exitCode = 2;
     return;
   }
 

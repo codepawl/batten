@@ -1,4 +1,4 @@
-export type PromptTokenKind = "file" | "folder" | "command" | "mention" | "url";
+export type PromptTokenKind = "file" | "folder" | "command" | "mention" | "session" | "url";
 
 export type PromptSegment =
   | { type: "text"; text: string }
@@ -136,17 +136,27 @@ export function tokenizePastedText(input: string): PromptSegment[] {
       if (stripped.length > 1 && !/[A-Za-z0-9._-]/.test(previous)) {
         consumedLength = stripped.length;
         const body = stripped.slice(1);
-        const kind: PromptTokenKind = body.endsWith("/")
-          ? "folder"
-          : body.includes("/") && FILE_EXTENSION_PATTERN.test(extractBasename(body))
-            ? "file"
-            : "mention";
-        token = {
-          type: "token",
-          kind,
-          value: stripped,
-          label: kind === "file" || kind === "folder" ? extractBasename(body) : body,
-        };
+        const sessionMatch = /^session:([A-Za-z0-9_-]+)$/.exec(body);
+        if (sessionMatch?.[1]) {
+          token = {
+            type: "token",
+            kind: "session",
+            value: stripped,
+            label: sessionMatch[1],
+          };
+        } else {
+          const kind: PromptTokenKind = body.endsWith("/")
+            ? "folder"
+            : body.includes("/") && FILE_EXTENSION_PATTERN.test(extractBasename(body))
+              ? "file"
+              : "mention";
+          token = {
+            type: "token",
+            kind,
+            value: stripped,
+            label: kind === "file" || kind === "folder" ? extractBasename(body) : body,
+          };
+        }
       }
     } else if (commandMatch) {
       const endIndex = startIndex + commandMatch.length;

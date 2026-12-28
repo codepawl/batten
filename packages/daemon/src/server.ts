@@ -9,6 +9,7 @@ import {
   readSync,
   realpathSync,
   statSync,
+  unlinkSync,
   watch,
   writeFileSync,
   type FSWatcher,
@@ -34,6 +35,7 @@ import {
   BackgroundTaskRegistry,
   buildContextBridgePacket,
   buildImmutableTier0Prompt,
+  buildReferencedSessionsPromptBlock,
   buildToolOverrideEnv,
   buildTurnReminder,
   captureTurnSnapshot,
@@ -52,9 +54,12 @@ import {
   discoverOpenAiModels,
   estimateNodesTokens,
   estimateTokenCostUsd,
+  extractSessionMentions,
   findCuratedJudgeModel,
   forkThreadWithBridge,
   formatAlwaysAllowRuleLabel,
+  formatBridgePrompt,
+  formatSessionTranscript,
   getGitShipStatus,
   getWebSearchConfiguredKeys,
   GUARD_RULE_CATALOG,
@@ -99,10 +104,12 @@ import {
   TraceBus,
   TurnReceiptCollector,
   upsertCanonicalMcpServer,
+  validateCrossSessionHop,
   WorkspaceManager,
   writeDefaultVerifyConfig,
   type BranchRecord,
   type CriticExecutionAdapter,
+  type CrossSessionLiveStatus,
   type FallbackClassifier,
   type McpTargetSpec,
   type ProviderQuotaSnapshot,
@@ -369,6 +376,25 @@ const StartTurnBodySchema = z.object({
   branchId: z.string().min(1).optional(),
   retryFromUserNodeId: z.string().min(1).optional(),
   hiddenUserPrompt: z.boolean().optional(),
+  mentionedThreadIds: z.array(z.string().min(1)).max(5).optional(),
+});
+
+const CrossMessageBodySchema = z.object({
+  fromThreadId: z.string().min(1).optional(),
+  fromBranchId: z.string().min(1).optional(),
+  message: z.string().min(1).max(32_000),
+  mode: z.enum(["send", "interrupt", "note"]).default("send"),
+  waitForReply: z.boolean().default(false),
+  notifyOnComplete: z.boolean().default(false),
+  timeoutSeconds: z.number().int().min(5).max(300).default(120),
+});
+
+const CrossOperateBodySchema = z.object({
+  fromThreadId: z.string().min(1).optional(),
+  fromBranchId: z.string().min(1).optional(),
+  action: z.enum(["status", "cancel", "fork", "sync_context", "copy_tasks"]),
+  label: z.string().max(120).optional(),
+  direction: z.enum(["pull", "push"]).default("pull"),
 });
 
 const RunGoalBodySchema = z.object({
@@ -3409,6 +3435,96 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         broadcast({ type: "tasks_updated", threadId: request.threadId, tasks });
         return tasks;
       },
+      listSessions: async (listInput) => {
+        const normalizedQuery = (listInput.query ?? "").trim().toLowerCase();
+        const normalizedProject = (listInput.project ?? "").trim().toLowerCase();
+        const limit = Math.max(1, Math.min(40, Math.trunc(listInput.limit ?? 15)));
+        const matches = store
+          .listThreads()
+          .filter((thread) => !thread.archived)
+          .filter((thread) => thread.id !== listInput.currentThreadId)
+          .filter((thread) => {
+            if (normalizedQuery && !thread.title.toLowerCase().includes(normalizedQuery)) {
+              return false;
+            }
+            if (
+              normalizedProject &&
+              !thread.workingDirectory.toLowerCase().includes(normalizedProject)
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .slice(0, limit);
+        if (matches.length === 0) {
+          return "No matching sessions found.";
+        }
+        return matches
+          .map((thread) => {
+            const liveStatus = getThreadLiveStatus(thread.id);
+            return `- ${thread.id} | ${thread.title} | ${liveStatus.state} | ${thread.workingDirectory}`;
+          })
+          .join("\n");
+      },
+      readSession: async (readInput) => {
+        const targetThread = store.getThread(readInput.threadId);
+        const outcome = formatSessionTranscript(store, readInput.threadId, {
+          branchId: readInput.branchId,
+          include: readInput.include,
+          limit: readInput.limit,
+          beforeIndex: readInput.beforeIndex,
+          search: readInput.search,
+          liveStatus: targetThread ? getThreadLiveStatus(targetThread.id) : undefined,
+        });
+        if (!outcome.ok) {
+          return { ok: false, content: outcome.error };
+        }
+        return { ok: true, content: outcome.text, title: outcome.thread.title };
+      },
+      messageSession: async (messageInput, signal) => {
+        const result = await dispatchCrossSessionMessage({
+          sourceThreadId: messageInput.sourceThreadId,
+          sourceBranchId: messageInput.sourceBranchId,
+          targetThreadId: messageInput.targetThreadId,
+          message: messageInput.message,
+          mode: messageInput.mode ?? "send",
+          waitForReply: Boolean(messageInput.waitForReply),
+          notifyOnComplete: Boolean(messageInput.notifyOnComplete),
+          timeoutSeconds: messageInput.timeoutSeconds ?? 120,
+          signal,
+        });
+        return {
+          ok: result.ok,
+          content: result.content,
+          targetTitle: result.targetTitle,
+        };
+      },
+      operateSession: async (operateInput) => {
+        const result = await executeCrossSessionOperation({
+          sourceThreadId: operateInput.sourceThreadId,
+          sourceBranchId: operateInput.sourceBranchId,
+          targetThreadId: operateInput.targetThreadId,
+          action: operateInput.action,
+          label: operateInput.label,
+          direction: operateInput.direction ?? "pull",
+        });
+        return {
+          ok: result.ok,
+          content: result.content,
+          targetTitle: result.targetTitle,
+        };
+      },
+      getSessionApprovalContext: (sourceThreadId, targetThreadId) => {
+        const sourceThread = store.getThread(sourceThreadId);
+        const targetThread = store.getThread(targetThreadId);
+        const meta = sourceThread
+          ? activeCrossSessionMeta.get(`${sourceThreadId}:${sourceThread.activeBranchId}`)
+          : undefined;
+        return {
+          targetWorkingDirectory: targetThread?.workingDirectory,
+          mentionedThreadIds: meta ? Array.from(meta.mentionedThreadIds) : [],
+        };
+      },
     }),
   );
 
@@ -3417,6 +3533,10 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const hibernatedSessionIds = new Map<string, string>();
   const inflightInstances = new Map<string, Promise<RuntimeInstance>>();
   const activeTurns = new Set<string>();
+  const activeCrossSessionMeta = new Map<
+    string,
+    { depth: number; callChain: string[]; mentionedThreadIds: Set<string> }
+  >();
   const redirectCancelThreads = new Set<string>();
   const activeGoalControllers = new Map<string, AbortController>();
   const pausedGoalThreads = new Set<string>();
@@ -3428,6 +3548,672 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   >();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
   const activeTerminals = new Map<string, ActiveTerminalProcess>();
+
+  const resolveCliBridgeCommand = (): string => {
+    const cliBinary = Bun.which("batten");
+    if (cliBinary) {
+      return "batten";
+    }
+    const scriptPath = join(import.meta.dir, "../../../apps/cli/src/main.ts");
+    const quotedPath = scriptPath.includes(" ") ? `"${scriptPath}"` : scriptPath;
+    return `bun ${quotedPath}`;
+  };
+
+  const getThreadLiveStatus = (targetThreadId: string): CrossSessionLiveStatus => {
+    const isRunning = Array.from(activeTurns).some((scopeKey) =>
+      scopeKey.startsWith(`${targetThreadId}:`),
+    );
+    let pendingApprovalCount = 0;
+    for (const entry of pendingApprovals.values()) {
+      if (entry.request.threadId === targetThreadId) {
+        pendingApprovalCount += 1;
+      }
+    }
+    const runningTaskCount = backgroundRegistry.list({
+      threadId: targetThreadId,
+      includeFinished: false,
+    }).length;
+    const latestGoal = store.getLatestGoalRun(targetThreadId);
+    const activeGoalStatus =
+      latestGoal && (latestGoal.status === "running" || latestGoal.status === "paused")
+        ? latestGoal.status
+        : null;
+    const state: CrossSessionLiveStatus["state"] =
+      pendingApprovalCount > 0 ? "waiting_approval" : isRunning ? "running" : "idle";
+    return {
+      state,
+      pendingApprovalCount,
+      runningTaskCount,
+      activeGoalStatus,
+    };
+  };
+
+  const cancelThreadTurnsInternal = async (
+    targetThreadId: string,
+    cancelReason: "user_stopped" | "redirect",
+  ): Promise<number> => {
+    if (cancelReason === "redirect") {
+      redirectCancelThreads.add(targetThreadId);
+    }
+    let cancelledCount = 0;
+    for (const [key, instance] of activeInstances) {
+      if (key.startsWith(`${targetThreadId}:`)) {
+        await instance.cancel();
+        cancelledCount += 1;
+      }
+    }
+    clearPendingApprovalsForScope(targetThreadId);
+    const isThreadTurnActive = (): boolean =>
+      Array.from(activeTurns).some((scopeKey) => scopeKey.startsWith(`${targetThreadId}:`));
+    if (isThreadTurnActive()) {
+      const waitDeadlineMs = Date.now() + 500;
+      while (Date.now() < waitDeadlineMs && isThreadTurnActive()) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+      }
+    }
+    if (!isThreadTurnActive()) {
+      store.reconcileInterruptedTurns(cancelReason, targetThreadId);
+      redirectCancelThreads.delete(targetThreadId);
+    }
+    return cancelledCount;
+  };
+
+  const executeCrossSessionTargetTurn = async (input: {
+    targetThreadId: string;
+    targetBranchId: string;
+    fromThreadId?: string;
+    fromBranchId?: string;
+    fromTitle: string;
+    message: string;
+    mode: "send" | "interrupt";
+    depth: number;
+    callChain: string[];
+    notifyOnComplete: boolean;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<{
+    ok: boolean;
+    status: "completed" | "cancelled" | "failed";
+    replyText: string;
+    errorMessage?: string;
+    nodeId?: string;
+  }> => {
+    const targetThread = store.getThread(input.targetThreadId);
+    if (!targetThread) {
+      return { ok: false, status: "failed", replyText: "", errorMessage: "Target session not found." };
+    }
+    const scopeKey = `${input.targetThreadId}:${input.targetBranchId}`;
+    const { profiles } = loadProviderSnapshot();
+    const chosenProfile =
+      (targetThread.lastProfileId
+        ? profiles.find((entry) => entry.id === targetThread.lastProfileId && entry.enabled)
+        : undefined) ??
+      (currentSettings.defaultProfileId
+        ? profiles.find((entry) => entry.id === currentSettings.defaultProfileId && entry.enabled)
+        : undefined) ??
+      profiles.find((entry) => entry.enabled);
+    if (!chosenProfile) {
+      return {
+        ok: false,
+        status: "failed",
+        replyText: "",
+        errorMessage: "No enabled provider available for target session.",
+      };
+    }
+    const chosenModel = targetThread.lastModel ?? chosenProfile.defaultModel;
+    const crossSessionPayload = {
+      fromThreadId: input.fromThreadId ?? null,
+      fromTitle: input.fromTitle,
+      mode: input.mode,
+      depth: input.depth,
+    };
+    const userNode = store.appendNode({
+      threadId: input.targetThreadId,
+      branchId: input.targetBranchId,
+      kind: "user_message",
+      profileId: chosenProfile.id,
+      model: chosenModel ?? null,
+      searchText: input.message,
+      payload: {
+        text: input.message,
+        crossSession: crossSessionPayload,
+      },
+    });
+    broadcast({
+      type: "node_appended",
+      threadId: input.targetThreadId,
+      branchId: input.targetBranchId,
+      node: userNode,
+    });
+
+    activeTurns.add(scopeKey);
+    activeCrossSessionMeta.set(scopeKey, {
+      depth: input.depth,
+      callChain: input.callChain,
+      mentionedThreadIds: new Set(input.fromThreadId ? [input.fromThreadId] : []),
+    });
+    const startedAt = performance.now();
+    let assistantText = "";
+    let reasoningText = "";
+    let finalStatus: "completed" | "cancelled" | "failed" = "completed";
+    let finalUsage: TokenUsage | undefined;
+    let finalErrorMessage: string | undefined;
+    let timedOut = false;
+    const receiptCollector = new TurnReceiptCollector();
+    const toolOutputs = new Map<string, { text: string; truncated: boolean }>();
+    let targetInstance: RuntimeInstance | null = null;
+    const abortCancel = () => {
+      void targetInstance?.cancel().catch(() => {});
+    };
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      abortCancel();
+    }, input.timeoutMs);
+    input.signal?.addEventListener("abort", abortCancel, { once: true });
+
+    try {
+      targetInstance = await getOrCreateInstance(
+        input.targetThreadId,
+        input.targetBranchId,
+        chosenProfile.id,
+        targetThread.workingDirectory,
+      );
+      const historyNodes = store.getBranchNodes(input.targetThreadId, input.targetBranchId).slice(0, -1);
+      const initialHistory =
+        targetInstance.profile.driver === "native-llm"
+          ? buildInitialHistoryFromBranchNodes(historyNodes)
+          : undefined;
+      await targetInstance.startTurn(
+        {
+          threadId: input.targetThreadId,
+          branchId: input.targetBranchId,
+          prompt: input.message,
+          workingDirectory: targetThread.workingDirectory,
+          model: chosenModel,
+          reasoningEffort: targetThread.lastEffort ?? currentSettings.defaultEffort,
+          mode: currentSettings.defaultMode,
+          initialHistory,
+          systemPromptAppend: `Cross-session context: This message was sent from session "${input.fromTitle}"${input.fromThreadId ? ` (${input.fromThreadId})` : ""}. Answer concisely and clearly.`,
+        },
+        (event) => {
+          if (event.type === "text_delta") {
+            assistantText += event.delta;
+          } else if (event.type === "reasoning_delta") {
+            reasoningText += event.delta;
+          } else if (event.type === "tool_started") {
+            receiptCollector.recordToolStarted(event.callId, event.toolName, event.arguments);
+            store.appendNode({
+              threadId: input.targetThreadId,
+              branchId: input.targetBranchId,
+              kind: "tool_call",
+              profileId: chosenProfile.id,
+              model: chosenModel ?? null,
+              searchText: event.toolName,
+              payload: {
+                turnId: event.turnId,
+                callId: event.callId,
+                toolName: event.toolName,
+                arguments: event.arguments,
+              },
+            });
+          } else if (event.type === "tool_output") {
+            const previous = toolOutputs.get(event.callId) ?? { text: "", truncated: false };
+            const combined = previous.text + event.chunk;
+            toolOutputs.set(event.callId, {
+              text: combined.length > MAX_TOOL_OUTPUT_CHARS ? combined.slice(-MAX_TOOL_OUTPUT_CHARS) : combined,
+              truncated: previous.truncated || combined.length > MAX_TOOL_OUTPUT_CHARS,
+            });
+          } else if (event.type === "tool_finished") {
+            const buffered = toolOutputs.get(event.callId);
+            toolOutputs.delete(event.callId);
+            receiptCollector.recordToolFinished(
+              event.callId,
+              event.status === "ok" ? "ok" : "error",
+              event.exitCode,
+            );
+            const resultPayload: Record<string, unknown> = {
+              turnId: event.turnId,
+              callId: event.callId,
+              status: event.status,
+              exitCode: event.exitCode,
+              summary: event.summary,
+            };
+            const resolvedOutput = event.output ?? buffered?.text;
+            if (resolvedOutput && resolvedOutput.length > 0) {
+              resultPayload["output"] = resolvedOutput;
+            }
+            if (event.outputTruncated ?? buffered?.truncated) {
+              resultPayload["outputTruncated"] = true;
+            }
+            store.appendNode({
+              threadId: input.targetThreadId,
+              branchId: input.targetBranchId,
+              kind: "tool_result",
+              profileId: chosenProfile.id,
+              model: chosenModel ?? null,
+              searchText: event.summary,
+              payload: resultPayload,
+            });
+          } else if (event.type === "file_diff") {
+            receiptCollector.recordFileDiff(event.filePath, event.additions, event.deletions);
+            store.appendNode({
+              threadId: input.targetThreadId,
+              branchId: input.targetBranchId,
+              kind: "file_diff",
+              profileId: chosenProfile.id,
+              model: chosenModel ?? null,
+              searchText: event.filePath,
+              payload: {
+                turnId: event.turnId,
+                filePath: event.filePath,
+                patch: event.patch,
+                additions: event.additions,
+                deletions: event.deletions,
+              },
+            });
+          } else if (event.type === "turn_completed") {
+            finalStatus = event.status;
+            finalUsage = event.usage;
+            finalErrorMessage = event.errorMessage;
+          }
+          broadcast(event);
+        },
+      );
+      if (timedOut) {
+        finalStatus = "failed";
+        finalErrorMessage = `Timed out waiting for session '${targetThread.title}' after ${Math.round(input.timeoutMs / 1000)}s.`;
+      }
+      const trimmedReply = assistantText.trim();
+      const finalizedReceipt = receiptCollector.finalize();
+      const assistantPayload: Record<string, unknown> = {
+        text: trimmedReply,
+        status: finalStatus,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        crossSession: crossSessionPayload,
+      };
+      if (reasoningText.length > 0) assistantPayload["reasoning"] = reasoningText;
+      if (finalUsage) assistantPayload["usage"] = finalUsage;
+      if (finalErrorMessage) assistantPayload["errorMessage"] = finalErrorMessage;
+      if (finalizedReceipt.totalActions > 0) assistantPayload["receipt"] = finalizedReceipt;
+      const assistantNode = store.appendNode({
+        threadId: input.targetThreadId,
+        branchId: input.targetBranchId,
+        kind: "assistant_message",
+        profileId: chosenProfile.id,
+        model: chosenModel ?? null,
+        searchText: trimmedReply,
+        payload: assistantPayload,
+      });
+      broadcast({
+        type: "node_appended",
+        threadId: input.targetThreadId,
+        branchId: input.targetBranchId,
+        node: assistantNode,
+      });
+      if (finalizedReceipt.totalActions > 0) {
+        broadcast({
+          type: "turn_receipt",
+          threadId: input.targetThreadId,
+          branchId: input.targetBranchId,
+          nodeId: assistantNode.id,
+          receipt: finalizedReceipt,
+        });
+      }
+      if (input.notifyOnComplete && input.fromThreadId && input.fromBranchId) {
+        const summaryText = finalErrorMessage
+          ? `Session '${targetThread.title}' failed: ${finalErrorMessage}`
+          : trimmedReply.slice(0, 1200) || "(completed with no text reply)";
+        enqueueThreadWakeup(
+          input.fromThreadId,
+          input.fromBranchId,
+          summaryText,
+          `session:${targetThread.id}`,
+        );
+      }
+      return {
+        ok: finalStatus === "completed" && !finalErrorMessage,
+        status: finalStatus,
+        replyText: trimmedReply,
+        errorMessage: finalErrorMessage,
+        nodeId: assistantNode.id,
+      };
+    } catch (turnError) {
+      const errorMessage = turnError instanceof Error ? turnError.message : String(turnError);
+      if (input.notifyOnComplete && input.fromThreadId && input.fromBranchId) {
+        enqueueThreadWakeup(
+          input.fromThreadId,
+          input.fromBranchId,
+          `Session '${targetThread.title}' failed: ${errorMessage}`,
+          `session:${targetThread.id}`,
+        );
+      }
+      return { ok: false, status: "failed", replyText: assistantText.trim(), errorMessage };
+    } finally {
+      clearTimeout(timeoutTimer);
+      input.signal?.removeEventListener("abort", abortCancel);
+      activeTurns.delete(scopeKey);
+      activeCrossSessionMeta.delete(scopeKey);
+      clearPendingApprovalsForScope(input.targetThreadId, input.targetBranchId);
+      drainPendingWakeups(input.targetThreadId, input.targetBranchId);
+    }
+  };
+
+  const dispatchCrossSessionMessage = async (input: {
+    sourceThreadId?: string;
+    sourceBranchId?: string;
+    targetThreadId: string;
+    message: string;
+    mode: "send" | "interrupt" | "note";
+    waitForReply: boolean;
+    notifyOnComplete: boolean;
+    timeoutSeconds: number;
+    signal?: AbortSignal;
+  }): Promise<{ ok: boolean; content: string; targetTitle?: string; replyText?: string; queued?: boolean; nodeId?: string }> => {
+    const targetThread = store.getThread(input.targetThreadId);
+    if (!targetThread) {
+      return { ok: false, content: `Target session '${input.targetThreadId}' not found.` };
+    }
+    const sourceThread = input.sourceThreadId ? store.getThread(input.sourceThreadId) : null;
+    const sourceBranchId = input.sourceBranchId ?? sourceThread?.activeBranchId;
+    const sourceMeta =
+      input.sourceThreadId && sourceBranchId
+        ? activeCrossSessionMeta.get(`${input.sourceThreadId}:${sourceBranchId}`)
+        : undefined;
+    const currentDepth = sourceMeta?.depth ?? 0;
+    const currentChain = sourceMeta?.callChain ?? (input.sourceThreadId ? [input.sourceThreadId] : []);
+
+    const hopCheck = validateCrossSessionHop({
+      sourceThreadId: input.sourceThreadId ?? "",
+      targetThreadId: targetThread.id,
+      depth: currentDepth,
+      callChain: currentChain,
+      waitForReply: input.waitForReply,
+    });
+    if (!hopCheck.ok) {
+      return { ok: false, content: hopCheck.error, targetTitle: targetThread.title };
+    }
+
+    const fromTitle = sourceThread?.title ?? (input.sourceThreadId || "external");
+    const targetBranchId = targetThread.activeBranchId;
+    const targetScopeKey = `${targetThread.id}:${targetBranchId}`;
+    const nextDepth = currentDepth + 1;
+    const nextCallChain = [...currentChain, targetThread.id];
+
+    if (input.mode === "note") {
+      const noteNode = store.appendNode({
+        threadId: targetThread.id,
+        branchId: targetBranchId,
+        kind: "user_message",
+        profileId: targetThread.lastProfileId,
+        model: targetThread.lastModel,
+        searchText: input.message,
+        payload: {
+          text: input.message,
+          crossSession: {
+            fromThreadId: input.sourceThreadId ?? null,
+            fromTitle,
+            mode: "note",
+            depth: nextDepth,
+          },
+        },
+      });
+      broadcast({
+        type: "node_appended",
+        threadId: targetThread.id,
+        branchId: targetBranchId,
+        node: noteNode,
+      });
+      return {
+        ok: true,
+        targetTitle: targetThread.title,
+        nodeId: noteNode.id,
+        content: `Added passive note to session '${targetThread.title}' (${targetThread.id}).`,
+      };
+    }
+
+    const timeoutMs = Math.max(5_000, Math.min(300_000, input.timeoutSeconds * 1000));
+    if (input.mode === "interrupt" && activeTurns.has(targetScopeKey)) {
+      await cancelThreadTurnsInternal(targetThread.id, "redirect");
+    }
+
+    if (activeTurns.has(targetScopeKey)) {
+      if (!input.waitForReply) {
+        enqueueThreadWakeup(
+          targetThread.id,
+          targetBranchId,
+          `[From session "${fromTitle}"${input.sourceThreadId ? ` (${input.sourceThreadId})` : ""}]\n${input.message}`,
+          input.sourceThreadId ? `session:${input.sourceThreadId}` : "cross_session",
+        );
+        return {
+          ok: true,
+          queued: true,
+          targetTitle: targetThread.title,
+          content: `Target session '${targetThread.title}' is busy; queued message for delivery when its current turn finishes.`,
+        };
+      }
+      const waitSlotDeadline = Date.now() + Math.min(timeoutMs, 30_000);
+      while (Date.now() < waitSlotDeadline && activeTurns.has(targetScopeKey)) {
+        if (input.signal?.aborted) {
+          return { ok: false, targetTitle: targetThread.title, content: "Cancelled while waiting for target session." };
+        }
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      if (activeTurns.has(targetScopeKey)) {
+        return {
+          ok: false,
+          targetTitle: targetThread.title,
+          content: `Target session '${targetThread.title}' is currently busy. Use mode='interrupt' or waitForReply=false.`,
+        };
+      }
+    }
+
+    if (input.waitForReply) {
+      const outcome = await executeCrossSessionTargetTurn({
+        targetThreadId: targetThread.id,
+        targetBranchId,
+        fromThreadId: input.sourceThreadId,
+        fromBranchId: sourceBranchId,
+        fromTitle,
+        message: input.message,
+        mode: input.mode,
+        depth: nextDepth,
+        callChain: nextCallChain,
+        notifyOnComplete: false,
+        timeoutMs,
+        signal: input.signal,
+      });
+      if (!outcome.ok) {
+        return {
+          ok: false,
+          targetTitle: targetThread.title,
+          replyText: outcome.replyText,
+          nodeId: outcome.nodeId,
+          content: `Session '${targetThread.title}' failed: ${outcome.errorMessage ?? outcome.status}${outcome.replyText ? `\nPartial reply:\n${outcome.replyText}` : ""}`,
+        };
+      }
+      return {
+        ok: true,
+        targetTitle: targetThread.title,
+        replyText: outcome.replyText,
+        nodeId: outcome.nodeId,
+        content: `Reply from session '${targetThread.title}' (${targetThread.id}):\n${outcome.replyText || "(no text reply)"}`,
+      };
+    }
+
+    void executeCrossSessionTargetTurn({
+      targetThreadId: targetThread.id,
+      targetBranchId,
+      fromThreadId: input.sourceThreadId,
+      fromBranchId: sourceBranchId,
+      fromTitle,
+      message: input.message,
+      mode: input.mode,
+      depth: nextDepth,
+      callChain: nextCallChain,
+      notifyOnComplete: input.notifyOnComplete,
+      timeoutMs,
+    });
+    return {
+      ok: true,
+      targetTitle: targetThread.title,
+      content: input.notifyOnComplete
+        ? `Dispatched message to session '${targetThread.title}' (${targetThread.id}). You will be woken up when it finishes.`
+        : `Dispatched message to session '${targetThread.title}' (${targetThread.id}).`,
+    };
+  };
+
+  const executeCrossSessionOperation = async (input: {
+    sourceThreadId?: string;
+    sourceBranchId?: string;
+    targetThreadId: string;
+    action: "status" | "cancel" | "fork" | "sync_context" | "copy_tasks";
+    label?: string;
+    direction: "pull" | "push";
+  }): Promise<{ ok: boolean; content: string; targetTitle?: string; data?: Record<string, unknown> }> => {
+    const targetThread = store.getThread(input.targetThreadId);
+    if (!targetThread) {
+      return { ok: false, content: `Target session '${input.targetThreadId}' not found.` };
+    }
+
+    if (input.action === "status") {
+      const live = getThreadLiveStatus(targetThread.id);
+      const pending = Array.from(pendingApprovals.values())
+        .filter((entry) => entry.request.threadId === targetThread.id)
+        .map((entry) => `${entry.request.approvalId}: ${entry.request.toolName} (${entry.request.reason})`);
+      const tasks = store.listThreadTasks(targetThread.id);
+      const lines = [
+        `Session: ${targetThread.title} (${targetThread.id})`,
+        `state: ${live.state}`,
+        `workingDirectory: ${targetThread.workingDirectory}`,
+        `branchId: ${targetThread.activeBranchId}`,
+        `runningTasks: ${live.runningTaskCount}`,
+        `pendingApprovals: ${live.pendingApprovalCount}`,
+        `trackedTasks: ${tasks.length}`,
+        `activeGoal: ${live.activeGoalStatus ?? "none"}`,
+        `updatedAt: ${targetThread.updatedAt}`,
+      ];
+      if (pending.length > 0) {
+        lines.push("approvalDetails:", ...pending.map((item) => `- ${item}`));
+      }
+      return {
+        ok: true,
+        targetTitle: targetThread.title,
+        content: lines.join("\n"),
+        data: { live, pendingApprovalCount: pending.length, taskCount: tasks.length },
+      };
+    }
+
+    if (input.action === "cancel") {
+      const cancelledCount = await cancelThreadTurnsInternal(targetThread.id, "user_stopped");
+      return {
+        ok: true,
+        targetTitle: targetThread.title,
+        content:
+          cancelledCount > 0
+            ? `Cancelled active turn in session '${targetThread.title}' (${targetThread.id}).`
+            : `Session '${targetThread.title}' had no active turn running.`,
+        data: { cancelledCount },
+      };
+    }
+
+    if (input.action === "fork") {
+      const targetNodes = store.getBranchNodes(targetThread.id, targetThread.activeBranchId);
+      const lastNode = targetNodes[targetNodes.length - 1];
+      if (!lastNode) {
+        return {
+          ok: false,
+          targetTitle: targetThread.title,
+          content: `Session '${targetThread.title}' has no turns to fork yet.`,
+        };
+      }
+      const branch = store.forkBranch({
+        threadId: targetThread.id,
+        fromNodeId: lastNode.id,
+        label: input.label?.trim() || `Fork from ${input.sourceThreadId ?? "session"}`,
+      });
+      broadcast({ type: "thread_updated", thread: store.getThread(targetThread.id) ?? targetThread });
+      return {
+        ok: true,
+        targetTitle: targetThread.title,
+        content: `Forked session '${targetThread.title}' into branch '${branch.label}' (${branch.id}).`,
+        data: { branch },
+      };
+    }
+
+    if (input.action === "sync_context") {
+      const targetNodes = store.getBranchNodes(targetThread.id, targetThread.activeBranchId);
+      const lastNode = targetNodes[targetNodes.length - 1];
+      if (!lastNode) {
+        return {
+          ok: true,
+          targetTitle: targetThread.title,
+          content: `Session '${targetThread.title}' has no messages yet.`,
+        };
+      }
+      const sourceThread = input.sourceThreadId ? store.getThread(input.sourceThreadId) : null;
+      const packet = buildContextBridgePacket({
+        store,
+        threadId: targetThread.id,
+        sourceBranchId: targetThread.activeBranchId,
+        sourceNodeId: lastNode.id,
+        sourceProfileId: lastNode.profileId ?? targetThread.lastProfileId ?? "unknown",
+        targetProfileId: sourceThread?.lastProfileId ?? targetThread.lastProfileId ?? "unknown",
+        workingDirectory: targetThread.workingDirectory,
+        includeGitDiff: false,
+      });
+      return {
+        ok: true,
+        targetTitle: targetThread.title,
+        content: formatBridgePrompt(packet),
+        data: { packet },
+      };
+    }
+
+    // copy_tasks
+    if (!input.sourceThreadId) {
+      return {
+        ok: false,
+        targetTitle: targetThread.title,
+        content: "Missing sourceThreadId for copy_tasks.",
+      };
+    }
+    const sourceThread = store.getThread(input.sourceThreadId);
+    if (!sourceThread) {
+      return {
+        ok: false,
+        targetTitle: targetThread.title,
+        content: `Source session '${input.sourceThreadId}' not found.`,
+      };
+    }
+    const fromThread = input.direction === "push" ? sourceThread : targetThread;
+    const toThread = input.direction === "push" ? targetThread : sourceThread;
+    const fromTasks = store.listThreadTasks(fromThread.id);
+    const existingTitles = new Set(
+      store.listThreadTasks(toThread.id).map((task) => task.title.trim().toLowerCase()),
+    );
+    let copiedCount = 0;
+    for (const task of fromTasks) {
+      const key = task.title.trim().toLowerCase();
+      if (existingTitles.has(key)) {
+        continue;
+      }
+      store.createThreadTask({
+        threadId: toThread.id,
+        title: task.title,
+        verifyCommand: task.verifyCommand,
+      });
+      existingTitles.add(key);
+      copiedCount += 1;
+    }
+    const updatedTasks = store.listThreadTasks(toThread.id);
+    broadcast({ type: "tasks_updated", threadId: toThread.id, tasks: updatedTasks });
+    return {
+      ok: true,
+      targetTitle: targetThread.title,
+      content: `Copied ${copiedCount} task(s) from '${fromThread.title}' to '${toThread.title}'.`,
+      data: { copiedCount, totalTasks: updatedTasks.length },
+    };
+  };
   const ptyManager = new PtySessionManager();
   const connectedSockets = new Set<Bun.ServerWebSocket<WsConnectionData>>();
   const lanForcedByCli = Boolean(options.allowLanOrigins) || hostname === "0.0.0.0";
@@ -6801,9 +7587,30 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           latestCompactionNode && typeof latestCompactionNode.payload["summary"] === "string"
             ? `[Compacted context checkpoint]\n${latestCompactionNode.payload["summary"]}`
             : "";
+        const mentionedIds = extractSessionMentions(
+          bodyResult.data.prompt,
+          bodyResult.data.mentionedThreadIds,
+        );
+        const referencedSessionsBlock =
+          mentionedIds.length > 0
+            ? buildReferencedSessionsPromptBlock({
+                store,
+                currentThreadId: threadId,
+                mentionedThreadIds: mentionedIds,
+                getLiveStatus: getThreadLiveStatus,
+                cliBridgeCommand: resolveCliBridgeCommand(),
+                includeCliBridgeHint: instance.profile.driver !== "native-llm",
+              })
+            : "";
+        activeCrossSessionMeta.set(turnScopeKey, {
+          depth: 0,
+          callChain: [threadId],
+          mentionedThreadIds: new Set(mentionedIds),
+        });
         const combinedUserSystemPrompt = [
           projectConfig?.instructions?.trim() ?? "",
           compactionSummary,
+          referencedSessionsBlock,
           bodyResult.data.systemPromptAppend?.trim() ?? "",
         ]
           .filter((entry) => entry.length > 0)
@@ -7220,6 +8027,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               Date.now(),
             );
             activeTurns.delete(turnScopeKey);
+            activeCrossSessionMeta.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
             drainPendingWakeups(threadId, branchId);
             void runLifecycleHooks(
@@ -8319,6 +9127,90 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({ ok: true, cancelled: true });
       }
 
+      const snapshotMatch = /^\/api\/threads\/([^/]+)\/snapshot$/.exec(pathname);
+      if (snapshotMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(snapshotMatch[1] ?? "");
+        const targetThread = store.getThread(threadId);
+        if (!targetThread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const includeParam = requestUrl.searchParams.get("include") ?? "all";
+        const include =
+          includeParam === "messages" ||
+          includeParam === "diffs" ||
+          includeParam === "tasks" ||
+          includeParam === "all"
+            ? includeParam
+            : "all";
+        const rawLimit = Number(requestUrl.searchParams.get("limit") ?? "20");
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 20;
+        const rawBefore = requestUrl.searchParams.get("beforeIndex");
+        const beforeIndex =
+          rawBefore !== null && Number.isFinite(Number(rawBefore)) ? Number(rawBefore) : undefined;
+        const search = requestUrl.searchParams.get("search") ?? undefined;
+        const branchId = requestUrl.searchParams.get("branchId") ?? undefined;
+        const liveStatus = getThreadLiveStatus(threadId);
+        const formatted = formatSessionTranscript(store, threadId, {
+          branchId,
+          include,
+          limit,
+          beforeIndex,
+          search,
+          liveStatus,
+        });
+        if (!formatted.ok) {
+          return reply({ error: formatted.error }, 404);
+        }
+        return reply({
+          ok: true,
+          thread: formatted.thread,
+          branchId: formatted.branchId,
+          liveStatus,
+          totalMessages: formatted.totalMessages,
+          returnedMessages: formatted.returnedMessages,
+          nextBeforeIndex: formatted.nextBeforeIndex,
+          text: formatted.text,
+        });
+      }
+
+      const crossMessageMatch = /^\/api\/threads\/([^/]+)\/cross-message$/.exec(pathname);
+      if (crossMessageMatch && request.method === "POST") {
+        const targetThreadId = decodeURIComponent(crossMessageMatch[1] ?? "");
+        const bodyResult = await parseJsonBody(request, CrossMessageBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const outcome = await dispatchCrossSessionMessage({
+          sourceThreadId: bodyResult.data.fromThreadId,
+          sourceBranchId: bodyResult.data.fromBranchId,
+          targetThreadId,
+          message: bodyResult.data.message,
+          mode: bodyResult.data.mode ?? "send",
+          waitForReply: bodyResult.data.waitForReply ?? false,
+          notifyOnComplete: bodyResult.data.notifyOnComplete ?? false,
+          timeoutSeconds: bodyResult.data.timeoutSeconds ?? 120,
+        });
+        return reply(outcome, outcome.ok ? 200 : 400);
+      }
+
+      const crossOperateMatch = /^\/api\/threads\/([^/]+)\/cross-operate$/.exec(pathname);
+      if (crossOperateMatch && request.method === "POST") {
+        const targetThreadId = decodeURIComponent(crossOperateMatch[1] ?? "");
+        const bodyResult = await parseJsonBody(request, CrossOperateBodySchema);
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
+        }
+        const outcome = await executeCrossSessionOperation({
+          sourceThreadId: bodyResult.data.fromThreadId,
+          sourceBranchId: bodyResult.data.fromBranchId,
+          targetThreadId,
+          action: bodyResult.data.action,
+          label: bodyResult.data.label,
+          direction: bodyResult.data.direction ?? "pull",
+        });
+        return reply(outcome, outcome.ok ? 200 : 400);
+      }
+
       const cancelMatch = /^\/api\/threads\/([^/]+)\/cancel$/.exec(pathname);
       if (cancelMatch && request.method === "POST") {
         const threadId = decodeURIComponent(cancelMatch[1] ?? "");
@@ -8334,29 +9226,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         } catch {
           // Ignore empty or malformed optional cancel body.
         }
-        if (cancelReason === "redirect") {
-          redirectCancelThreads.add(threadId);
-        }
-        let cancelledCount = 0;
-        for (const [key, instance] of activeInstances) {
-          if (key.startsWith(`${threadId}:`)) {
-            await instance.cancel();
-            cancelledCount += 1;
-          }
-        }
-        clearPendingApprovalsForScope(threadId);
-        const isThreadTurnActive = (): boolean =>
-          Array.from(activeTurns).some((scopeKey) => scopeKey.startsWith(`${threadId}:`));
-        if (isThreadTurnActive()) {
-          const waitDeadlineMs = Date.now() + 500;
-          while (Date.now() < waitDeadlineMs && isThreadTurnActive()) {
-            await new Promise((resolveWait) => setTimeout(resolveWait, 25));
-          }
-        }
-        if (!isThreadTurnActive()) {
-          store.reconcileInterruptedTurns(cancelReason, threadId);
-          redirectCancelThreads.delete(threadId);
-        }
+        const cancelledCount = await cancelThreadTurnsInternal(threadId, cancelReason);
         return reply({ ok: true, cancelledCount });
       }
 
@@ -8371,6 +9241,26 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   });
 
   activePort = server.port ?? requestedPort;
+  const daemonInfoPath = join(dataDirectory, "daemon.info.json");
+  try {
+    mkdirSync(dataDirectory, { recursive: true });
+    writeFileSync(
+      daemonInfoPath,
+      JSON.stringify(
+        {
+          url: `http://${hostname}:${activePort}`,
+          port: activePort,
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+  } catch {
+    // Non-fatal discovery metadata write failure.
+  }
 
   syncLanListeners = (enable: boolean) => {
     if (lanForcedByCli) {
@@ -8499,6 +9389,16 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     }
     lanServers.clear();
     server.stop(true);
+    try {
+      if (existsSync(daemonInfoPath)) {
+        const parsedInfo = JSON.parse(readFileSync(daemonInfoPath, "utf8")) as { pid?: number };
+        if (parsedInfo.pid === process.pid) {
+          unlinkSync(daemonInfoPath);
+        }
+      }
+    } catch {
+      // Ignore already-removed daemon info metadata.
+    }
     await judgeManager.dispose();
     await mcpRuntime.shutdownAll();
     if (guardWarmupPromise) {

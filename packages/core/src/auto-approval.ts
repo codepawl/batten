@@ -35,6 +35,12 @@ export interface AutoApprovalInput {
   workingDirectory: string;
   mode?: ExecutionMode;
   additionalDirectories?: string[];
+  crossSessionContext?: {
+    action?: string;
+    targetThreadId?: string;
+    targetWorkingDirectory?: string;
+    mentionedThreadIds?: readonly string[];
+  };
 }
 
 export interface AutoApprovalOutcome {
@@ -59,6 +65,8 @@ export interface ApprovalDecisionTrace {
 const READ_ONLY_TOOLS = new Set([
   "read",
   "read_file",
+  "read_session",
+  "list_sessions",
   "grep",
   "glob",
   "list",
@@ -257,6 +265,8 @@ const SAFE_SHELL_PREFIXES = [
   "gh repo view",
   "gh repo list",
   "gh auth status",
+  "batten session list",
+  "batten session read",
   "rg",
   "fd",
   "grep",
@@ -1268,6 +1278,13 @@ function isSafeScriptRunSegment(
     }
   }
   const lowered = rawSegment.trim().toLowerCase();
+  if (
+    /^batten\s+session\s+operate\s+\S+\s+(?:status|sync_context)(?:\s|$)/i.test(lowered) ||
+    /^bun\s+(?:run\s+)?["']?[^\s"']*apps[\\/]cli[\\/]src[\\/]main\.ts["']?\s+session\s+(?:list|read)(?:\s|$)/i.test(lowered) ||
+    /^bun\s+(?:run\s+)?["']?[^\s"']*apps[\\/]cli[\\/]src[\\/]main\.ts["']?\s+session\s+operate\s+\S+\s+(?:status|sync_context)(?:\s|$)/i.test(lowered)
+  ) {
+    return true;
+  }
   const uvMatch = /^uv\s+run\s+(?:--no-project\s+)?([a-z0-9_.-]+)(?:\s+(.*))?$/i.exec(lowered);
   if (uvMatch?.[1]) {
     const tool = uvMatch[1].toLowerCase();
@@ -2637,6 +2654,79 @@ export class AutoApprovalEngine {
         reason: UI_SAFE_TOOLS.has(normalizedTool)
           ? "UI widget render tool allowed silently."
           : "Read-only tool allowed silently.",
+        decidedBy: "guard",
+      };
+    }
+
+    if (normalizedTool === "message_session" || normalizedTool === "operate_session") {
+      const action = (input.crossSessionContext?.action ?? "").trim().toLowerCase();
+      const isReadOnlyOperation =
+        normalizedTool === "operate_session" &&
+        (action === "status" || action === "sync_context");
+      if (isReadOnlyOperation) {
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: null,
+          reason: "Read-only cross-session operation allowed silently.",
+          decidedBy: "guard",
+        };
+      }
+      if (executionMode === "plan") {
+        return {
+          layer: 3,
+          outcome: "deny_and_continue",
+          risk: "guarded",
+          rule: "plan_mode",
+          reason: "Cross-session writes are blocked in plan mode.",
+          decidedBy: "guard",
+        };
+      }
+      if (executionMode === "ask") {
+        return {
+          layer: 3,
+          outcome: "ask_user",
+          risk: "guarded",
+          rule: "ask_mode",
+          reason: `Ask mode requires explicit approval for '${normalizedTool}'.`,
+          decidedBy: "guard",
+        };
+      }
+      const targetThreadId = (input.crossSessionContext?.targetThreadId ?? "").trim();
+      const mentionedIds = input.crossSessionContext?.mentionedThreadIds ?? [];
+      const isMentioned = targetThreadId.length > 0 && mentionedIds.includes(targetThreadId);
+      const targetDirectory = (input.crossSessionContext?.targetWorkingDirectory ?? "").trim();
+      const sourceDirectory = input.workingDirectory.trim();
+      const normalizedTargetDir =
+        targetDirectory.length > 0
+          ? (process.platform === "win32" ? resolve(targetDirectory).toLowerCase() : resolve(targetDirectory))
+          : "";
+      const normalizedSourceDir =
+        sourceDirectory.length > 0
+          ? (process.platform === "win32" ? resolve(sourceDirectory).toLowerCase() : resolve(sourceDirectory))
+          : "";
+      const isSameProject =
+        normalizedTargetDir.length > 0 && normalizedTargetDir === normalizedSourceDir;
+      if (isMentioned || isSameProject) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: isMentioned ? "cross_session_mentioned" : "cross_session_same_project",
+          reason: isMentioned
+            ? "Cross-session action allowed for user-mentioned session."
+            : "Cross-session action allowed inside the same project.",
+          decidedBy: "guard",
+        };
+      }
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "guarded",
+        rule: "cross_session_unmentioned",
+        reason: "Messaging or modifying an unmentioned session in another project requires approval.",
         decidedBy: "guard",
       };
     }

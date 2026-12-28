@@ -404,7 +404,9 @@ describe("NativeLlmDriver", () => {
     expect(getSortedCoreTools({ readOnly: true }).map((tool) => tool.name)).toEqual([
       "glob",
       "grep",
+      "list_sessions",
       "read",
+      "read_session",
       "tool_search",
       "web_fetch",
       "web_search",

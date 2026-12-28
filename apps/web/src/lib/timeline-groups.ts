@@ -27,7 +27,7 @@ export type TurnStep =
 
 const COMMAND_TOOL_PATTERN = /^(bash|shell|exec|run_command|terminal|command)$/i;
 const EDIT_TOOL_PATTERN = /^(edit|edit_file|write|write_file|create_file|file_change|apply_patch|patch|str_replace)/i;
-const READ_TOOL_PATTERN = /^(read|read_file|view_file|list_dir|glob|grep|rg|ws_search|ws_glob)/i;
+const READ_TOOL_PATTERN = /^(read|read_file|read_session|list_sessions|view_file|list_dir|glob|grep|rg|ws_search|ws_glob)/i;
 const SEARCH_TOOL_PATTERN = /^(search_web|web_search|web_fetch|fetch_url)/i;
 
 export function classifyToolCategory(toolName: string): TimelineToolEntry["category"] {
