@@ -3129,11 +3129,25 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       : null;
 
   const clearPendingApprovalsForScope = (threadId: string, branchId?: string): void => {
+    const decidedAt = new Date().toISOString();
     for (const [approvalId, entry] of pendingApprovals) {
       const sameThread = entry.request.threadId === threadId;
       const sameBranch = branchId === undefined || entry.request.branchId === branchId;
       if (sameThread && sameBranch) {
         pendingApprovals.delete(approvalId);
+        broadcast({
+          type: "approval_resolved",
+          threadId: entry.request.threadId,
+          branchId: entry.request.branchId,
+          decision: {
+            approvalId,
+            action: "deny_stop",
+            decidedBy: "guard",
+            decidedAt,
+            note: "Turn cancelled",
+          },
+          timestamp: decidedAt,
+        });
       }
     }
   };
@@ -5283,6 +5297,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!liveDiff.isGitRepo && files.length === 0) {
           const nodes = store.getBranchNodes(threadId, thread.activeBranchId);
           const byFile = new Map<string, typeof files[number]>();
+          const totalDeletionsByFile = new Map<string, number>();
           for (const node of nodes) {
             if (node.kind !== "file_diff") {
               continue;
@@ -5291,16 +5306,31 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             const patch = String(node.payload["patch"] ?? "");
             const additions = Number(node.payload["additions"] ?? 0);
             const deletions = Number(node.payload["deletions"] ?? 0);
+            const safeAdditions = Number.isFinite(additions) ? additions : 0;
+            const safeDeletions = Number.isFinite(deletions) ? deletions : 0;
+            totalDeletionsByFile.set(
+              filePath,
+              (totalDeletionsByFile.get(filePath) ?? 0) + safeDeletions,
+            );
             byFile.set(filePath, {
               filePath,
               status: "modified",
-              additions: Number.isFinite(additions) ? additions : 0,
-              deletions: Number.isFinite(deletions) ? deletions : 0,
+              additions: safeAdditions,
+              deletions: safeDeletions,
               patch,
               truncated: false,
             });
           }
-          files = Array.from(byFile.values());
+          files = Array.from(byFile.values()).filter((entry) => {
+            const resolvedPath = isAbsolute(entry.filePath)
+              ? entry.filePath
+              : resolve(thread.workingDirectory, entry.filePath);
+            const recordedDeletions = totalDeletionsByFile.get(entry.filePath) ?? 0;
+            if (!existsSync(resolvedPath) && recordedDeletions === 0) {
+              return false;
+            }
+            return true;
+          });
           totalAdditions = files.reduce((sum, entry) => sum + entry.additions, 0);
           totalDeletions = files.reduce((sum, entry) => sum + entry.deletions, 0);
         }
@@ -7659,10 +7689,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           }
         }
         clearPendingApprovalsForScope(threadId);
-        const stillActive = Array.from(activeTurns).some((scopeKey) =>
-          scopeKey.startsWith(`${threadId}:`),
-        );
-        if (!stillActive) {
+        const isThreadTurnActive = (): boolean =>
+          Array.from(activeTurns).some((scopeKey) => scopeKey.startsWith(`${threadId}:`));
+        if (isThreadTurnActive()) {
+          const waitDeadlineMs = Date.now() + 500;
+          while (Date.now() < waitDeadlineMs && isThreadTurnActive()) {
+            await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+          }
+        }
+        if (!isThreadTurnActive()) {
           store.reconcileInterruptedTurns("user_stopped", threadId);
         }
         return reply({ ok: true, cancelledCount });

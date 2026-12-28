@@ -264,6 +264,10 @@ function parseUnifiedPatch(patch: string): RawParsedHunk[] {
     if (!current) {
       return;
     }
+    if (current.rawHeader === "") {
+      current.oldCount = current.lines.filter((line) => line.kind !== "add").length;
+      current.newCount = current.lines.filter((line) => line.kind !== "del").length;
+    }
     current.rawPatch = rawPatchBuffer.join("\n");
     hunks.push(current);
     current = null;
@@ -316,8 +320,25 @@ function parseUnifiedPatch(patch: string): RawParsedHunk[] {
           trailingHeading: "",
           lines: [{ kind: "context", oldLineNumber: null, newLineNumber: null, text: rawLine }],
         });
+        continue;
       }
-      continue;
+      if (rawLine.startsWith("+") || rawLine.startsWith("-")) {
+        oldCursor = 1;
+        newCursor = 1;
+        current = {
+          rawHeader: "",
+          rawPatch: "",
+          oldStart: 1,
+          oldCount: 0,
+          newStart: 1,
+          newCount: 0,
+          trailingHeading: "",
+          lines: [],
+        };
+        rawPatchBuffer = [];
+      } else {
+        continue;
+      }
     }
     if (rawLine === "\\ No newline at end of file") {
       rawPatchBuffer.push(rawLine);

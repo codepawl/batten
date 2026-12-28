@@ -257,6 +257,7 @@ export interface BattenState {
   nodes: SessionNode[];
   streamingTurn: StreamingTurnState | null;
   runningThreadIds: Record<string, boolean>;
+  interruptingThreadIds: Record<string, boolean>;
   threadStatusById: Record<string, "done" | "error">;
   queuedPromptsByThread: QueuedPromptsByThread;
   pendingApprovals: ApprovalRequest[];
@@ -590,6 +591,7 @@ function createBattenStore() {
     nodes: [],
     streamingTurn: null,
     runningThreadIds: {},
+    interruptingThreadIds: {},
     threadStatusById: {},
     queuedPromptsByThread: loadQueuedPromptsFromStorage(
       typeof sessionStorage !== "undefined" ? sessionStorage : null,
@@ -1048,6 +1050,13 @@ function createBattenStore() {
     }
   };
 
+  const isInterruptingThread = (threadId: string | null | undefined): boolean => {
+    if (!threadId) {
+      return false;
+    }
+    return Boolean(state.interruptingThreadIds[threadId]);
+  };
+
   const interruptAndSendPrompt = async (
     threadId: string,
     text: string,
@@ -1057,10 +1066,24 @@ function createBattenStore() {
     if (!threadId || !trimmed) {
       return;
     }
+    if (state.interruptingThreadIds[threadId] || localSubmittingThreadIds.has(threadId)) {
+      return;
+    }
     if (removeItemId) {
       removeQueuedPrompt(threadId, removeItemId);
     }
     localSubmittingThreadIds.add(threadId);
+    setState(
+      produce((draft) => {
+        draft.interruptingThreadIds[threadId] = true;
+        draft.pendingApprovals = draft.pendingApprovals.filter(
+          (entry) => entry.threadId !== threadId,
+        );
+        if (draft.streamingTurn?.threadId === threadId) {
+          draft.streamingTurn = null;
+        }
+      }),
+    );
     recordRecentSelection({
       profileId: state.selectedProfileId,
       model: state.selectedModel,
@@ -1074,7 +1097,7 @@ function createBattenStore() {
     );
     try {
       await cancelTurn(threadId).catch(() => {});
-      const deadlineMs = Date.now() + 1400;
+      const deadlineMs = Date.now() + 3000;
       while (Date.now() < deadlineMs) {
         try {
           const health = await fetchHealth();
@@ -1085,18 +1108,26 @@ function createBattenStore() {
         } catch {
           break;
         }
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
       setState(
         produce((draft) => {
           delete draft.runningThreadIds[threadId];
+          draft.pendingApprovals = draft.pendingApprovals.filter(
+            (entry) => entry.threadId !== threadId,
+          );
+          if (draft.streamingTurn?.threadId === threadId) {
+            draft.streamingTurn = null;
+          }
         }),
       );
-      if (state.streamingTurn?.threadId === threadId) {
-        setState("streamingTurn", null);
-      }
     } finally {
       localSubmittingThreadIds.delete(threadId);
+      setState(
+        produce((draft) => {
+          delete draft.interruptingThreadIds[threadId];
+        }),
+      );
     }
     if (state.activeThreadId === threadId && state.view === "thread") {
       await submitPrompt(trimmed, { midTurnBehavior: "queue" });
@@ -1117,7 +1148,11 @@ function createBattenStore() {
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        enqueueQueuedPrompt(threadId, trimmed);
+        const existingQueue = state.queuedPromptsByThread[threadId] ?? [];
+        const lastQueued = existingQueue[existingQueue.length - 1];
+        if (!lastQueued || lastQueued.text.trim() !== trimmed) {
+          enqueueQueuedPrompt(threadId, trimmed);
+        }
       } else {
         showToast(error instanceof Error ? error.message : "Failed to send prompt");
       }
@@ -2662,6 +2697,9 @@ function createBattenStore() {
     setState(
       produce((draft) => {
         delete draft.runningThreadIds[threadId];
+        draft.pendingApprovals = draft.pendingApprovals.filter(
+          (entry) => entry.threadId !== threadId,
+        );
         if (draft.streamingTurn?.threadId === threadId) {
           draft.streamingTurn = null;
         }
@@ -4458,7 +4496,14 @@ function createBattenStore() {
         );
       }
       if (error instanceof ApiError && error.status === 409) {
-        enqueueQueuedPrompt(threadId, promptText);
+        if (state.streamingTurn?.threadId === threadId && state.streamingTurn.turnId === "pending") {
+          setState("streamingTurn", null);
+        }
+        const existingQueue = state.queuedPromptsByThread[threadId] ?? [];
+        const lastQueued = existingQueue[existingQueue.length - 1];
+        if (!lastQueued || lastQueued.text.trim() !== promptText.trim()) {
+          enqueueQueuedPrompt(threadId, promptText);
+        }
         return;
       }
       setState(
@@ -4487,11 +4532,15 @@ function createBattenStore() {
   };
 
   const stopActiveTurn = async (): Promise<void> => {
-    if (!state.activeThreadId) {
+    const threadId = state.activeThreadId;
+    if (!threadId) {
       return;
     }
     try {
-      await cancelTurn(state.activeThreadId);
+      await cancelTurn(threadId);
+      setState("pendingApprovals", (previous) =>
+        previous.filter((entry) => entry.threadId !== threadId),
+      );
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Failed to cancel");
     }
@@ -4520,6 +4569,9 @@ function createBattenStore() {
     setState(
       produce((draft) => {
         delete draft.runningThreadIds[threadId];
+        draft.pendingApprovals = draft.pendingApprovals.filter(
+          (entry) => entry.threadId !== threadId,
+        );
         if (draft.streamingTurn?.threadId === threadId) {
           draft.streamingTurn = null;
         }
@@ -5877,6 +5929,7 @@ function createBattenStore() {
     submitPrompt,
     getQueuedPrompts,
     removeQueuedPrompt,
+    isInterruptingThread,
     interruptAndSendPrompt,
     stopActiveTurn,
     restartActiveTurnWithSelection,

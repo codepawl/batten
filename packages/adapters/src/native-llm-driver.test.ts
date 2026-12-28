@@ -1750,4 +1750,156 @@ describe("NativeLlmDriver", () => {
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });
+
+  test("emits unified @@ hunk headers in file_diff patches and unblocks pending approvals on cancel()", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-cancel-approval-"));
+    const guardClient = new GuardClient(defaultGuardBinaryPath());
+    const approvalEngine = new AutoApprovalEngine({
+      guardEvaluator: guardClient,
+    });
+    let step = 0;
+
+    const mockServer = Bun.serve({
+      port: 0,
+      async fetch() {
+        step += 1;
+        if (step === 1) {
+          return sseResponse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call-write-1",
+                        function: {
+                          name: "write",
+                          arguments: JSON.stringify({
+                            path: "created.txt",
+                            content: "alpha\nbeta\n",
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}`,
+            "",
+            `data: ${JSON.stringify({ choices: [{ finish_reason: "tool_calls" }] })}`,
+            "",
+            "data: [DONE]",
+          ]);
+        }
+        return sseResponse([
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call-bash-1",
+                      function: {
+                        name: "bash",
+                        arguments: JSON.stringify({ command: "git push origin main" }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}`,
+          "",
+          `data: ${JSON.stringify({ choices: [{ finish_reason: "tool_calls" }] })}`,
+          "",
+          "data: [DONE]",
+        ]);
+      },
+    });
+
+    try {
+      const driver = new NativeLlmDriver({
+        approvalEngine,
+        guardBinaryPath: defaultGuardBinaryPath(),
+      });
+      const instance = await driver.createInstance(
+        {
+          id: "mock-cancel",
+          label: "Mock Cancel",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: `http://127.0.0.1:${mockServer.port}/v1`,
+          envKeys: [],
+          models: ["mock-model"],
+          defaultModel: "mock-model",
+          supportedEfforts: ["low"],
+          defaultMode: "ask",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: true,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        { workingDirectory: workDirectory },
+      );
+
+      const events: ThreadEvent[] = [];
+      let cancelled = false;
+      let cancelPromise: Promise<void> | null = null;
+      await instance.startTurn(
+        {
+          threadId: "t-cancel",
+          branchId: "main",
+          prompt: "write and delete",
+          workingDirectory: workDirectory,
+        },
+        (event) => {
+          events.push(event);
+          if (event.type === "approval_requested") {
+            if (event.request.toolName === "write") {
+              void instance.resolveApproval({
+                approvalId: event.request.approvalId,
+                action: "allow_once",
+                decidedBy: "user",
+                decidedAt: new Date().toISOString(),
+              });
+            } else if (!cancelled) {
+              cancelled = true;
+              cancelPromise = instance.cancel();
+            }
+          }
+        },
+      );
+      if (cancelPromise) {
+        await cancelPromise;
+      }
+
+      const fileDiffEvent = events.find((event) => event.type === "file_diff");
+      expect(fileDiffEvent?.type).toBe("file_diff");
+      if (fileDiffEvent?.type === "file_diff") {
+        expect(fileDiffEvent.patch.startsWith("@@ -0,0 +")).toBe(true);
+      }
+
+      expect(cancelled).toBe(true);
+      const resolvedEvents = events.filter((event) => event.type === "approval_resolved");
+      const cancelledResolved = resolvedEvents.find(
+        (event) => event.type === "approval_resolved" && event.decision.action === "deny_stop",
+      );
+      expect(cancelledResolved).toBeDefined();
+      const completed = events.find((event) => event.type === "turn_completed");
+      expect(completed?.status).toBe("cancelled");
+      await instance.dispose();
+    } finally {
+      mockServer.stop(true);
+      await guardClient.dispose();
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
 });

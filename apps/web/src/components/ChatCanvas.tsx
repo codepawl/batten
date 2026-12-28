@@ -518,7 +518,6 @@ export function ChatCanvas() {
   let releasePointerListeners: (() => void) | null = null;
   let previousThreadId: string | null | undefined;
   let previousBranchId: string | null | undefined;
-  let previousTimelineCount = 0;
   let previousTurnId: string | null = null;
   let previousUserMessageCount = 0;
   let previousApprovalSignature = "";
@@ -869,7 +868,6 @@ export function ChatCanvas() {
 
     const threadChanged = activeThreadId !== previousThreadId;
     const branchChanged = activeBranchId !== previousBranchId;
-    const timelineShrank = currentTimelineCount < previousTimelineCount;
     const newStreamingTurn =
       streamingTurnId !== null && streamingTurnId !== previousTurnId;
     const newUserMessage = !threadChanged && currentUserCount > previousUserMessageCount;
@@ -884,23 +882,27 @@ export function ChatCanvas() {
 
     previousThreadId = activeThreadId;
     previousBranchId = activeBranchId;
-    previousTimelineCount = currentTimelineCount;
     previousTurnId = streamingTurnId;
     previousUserMessageCount = currentUserCount;
     previousApprovalSignature = currentApprovalSignature;
     previousQuestionKey = currentQuestionKey;
 
-    if (threadChanged || branchChanged || timelineShrank || currentTimelineCount === 0) {
+    if (threadChanged || branchChanged || currentTimelineCount === 0) {
       virtualizer.measure();
       if (currentTimelineCount > 0) {
-        queueMicrotask(() => {
+        const remeasureVisibleRows = () => {
           const rows = scrollElementRef?.querySelectorAll<HTMLElement>("[data-index]");
           rows?.forEach((row) => {
-            if (row.isConnected) {
-              virtualizer.measureElement(row);
+            if (!row.isConnected) {
+              return;
             }
+            virtualizer.measureElement(row);
           });
-        });
+        };
+        queueMicrotask(remeasureVisibleRows);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(remeasureVisibleRows);
+        }
       }
     }
 
@@ -2697,6 +2699,7 @@ export function ChatCanvas() {
           <For each={virtualizer.getVirtualItems()}>
             {(virtualRow) => {
               let rowElement: HTMLDivElement | undefined;
+              let rowResizeObserver: ResizeObserver | null = null;
               const item = createMemo(() => timelineItems()[virtualRow.index]);
               const rowKey = createMemo(() => {
                 const current = item();
@@ -2714,12 +2717,26 @@ export function ChatCanvas() {
                   });
                 }
               });
+              onCleanup(() => {
+                rowResizeObserver?.disconnect();
+                rowResizeObserver = null;
+                virtualizer.measureElement(null);
+              });
               return (
                 <div
                   data-index={virtualRow.index}
                   ref={(element) => {
                     rowElement = element;
                     virtualizer.measureElement(element);
+                    rowResizeObserver?.disconnect();
+                    if (typeof ResizeObserver !== "undefined") {
+                      rowResizeObserver = new ResizeObserver(() => {
+                        if (element.isConnected) {
+                          virtualizer.measureElement(element);
+                        }
+                      });
+                      rowResizeObserver.observe(element);
+                    }
                   }}
                   style={{
                     position: "absolute",
@@ -3339,6 +3356,7 @@ export function ChatCanvas() {
                         <div class="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            disabled={battenStore.isInterruptingThread(activeThread()?.id)}
                             onClick={() => {
                               const threadId = activeThread()?.id;
                               if (threadId) {
@@ -3349,7 +3367,7 @@ export function ChatCanvas() {
                                 );
                               }
                             }}
-                            class="rounded-pill bg-surface hover:bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-fg whitespace-nowrap transition-colors"
+                            class="rounded-pill bg-surface hover:bg-surface-hover px-2 py-0.5 text-[11px] font-medium text-fg whitespace-nowrap transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Send now
                           </button>

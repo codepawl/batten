@@ -4692,4 +4692,253 @@ for (const entry of events) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("cancel during pending approval broadcasts approval_resolved, clears pendingApprovals, and allows immediate follow-up turn", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-cancel-approval-"));
+    const workDirectory = join(tempRoot, "workspace");
+    const providersDirectory = join(tempRoot, "providers");
+    const mockScriptPath = join(tempRoot, "mock-acp-approval.ts");
+    mkdirSync(workDirectory, { recursive: true });
+    mkdirSync(providersDirectory, { recursive: true });
+
+    const mockAcpScript = `
+const decoder = new TextDecoder();
+let remainder = "";
+let turnNumber = 0;
+let activePromptId = null;
+function send(payload) {
+  process.stdout.write(JSON.stringify(payload) + "\\n");
+}
+for await (const chunk of process.stdin) {
+  remainder += decoder.decode(chunk, { stream: true });
+  let newlineIndex = remainder.indexOf("\\n");
+  while (newlineIndex >= 0) {
+    const line = remainder.slice(0, newlineIndex).trim();
+    remainder = remainder.slice(newlineIndex + 1);
+    if (line.length > 0) {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      } else if (message.method === "session/new") {
+        send({ id: message.id, result: { sessionId: "acp-cancel-session" } });
+      } else if (message.method === "session/prompt") {
+        turnNumber += 1;
+        if (turnNumber === 1) {
+          activePromptId = message.id;
+          send({
+            id: 901,
+            method: "session/request_permission",
+            params: {
+              sessionId: "acp-cancel-session",
+              toolCall: { toolCallId: "tc-rm-1", title: "rm -rf scratch", kind: "execute" },
+              options: [
+                { optionId: "allow", name: "Allow once", kind: "allow_once" },
+                { optionId: "reject", name: "Reject", kind: "reject_once" },
+              ],
+            },
+          });
+        } else {
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "acp-cancel-session",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "follow-up-ok" },
+              },
+            },
+          });
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        }
+      } else if (message.method === "session/cancel" && activePromptId !== null) {
+        const promptId = activePromptId;
+        activePromptId = null;
+        send({ id: promptId, result: { stopReason: "cancelled" } });
+      }
+    }
+    newlineIndex = remainder.indexOf("\\n");
+  }
+}
+`;
+    writeFileSync(mockScriptPath, mockAcpScript, "utf8");
+    writeFileSync(
+      join(providersDirectory, "mock-cancel-approval.toml"),
+      [
+        'id = "mock-cancel-approval"',
+        'label = "Mock Cancel Approval"',
+        'driver = "acp"',
+        `command = [${JSON.stringify(process.execPath)}, "run", ${JSON.stringify(mockScriptPath)}]`,
+        'auth_kind = "none"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      databasePath: ":memory:",
+      isolated: true,
+      port: 0,
+      providerDirectories: [providersDirectory],
+      quotaCollector: async () => [],
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const headers = { "content-type": "application/json", Cookie: cookie };
+
+      const ticket = (await (
+        await fetch(`${daemon.url}/api/auth/ws-ticket`, {
+          method: "POST",
+          headers: { Cookie: cookie, Origin: daemon.url },
+        })
+      ).json()) as { ticket: string };
+      const wsEvents: Array<Record<string, unknown>> = [];
+      const socket = new WebSocket(`${daemon.url.replace("http://", "ws://")}/ws?ticket=${ticket.ticket}`);
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        socket.onopen = () => resolveOpen();
+        socket.onerror = () => rejectOpen(new Error("ws failed"));
+      });
+      socket.onmessage = (event) => {
+        wsEvents.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+      };
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ title: "Cancel approval", workingDirectory: workDirectory }),
+        })
+      ).json()) as { thread: { id: string } };
+      const threadId = created.thread.id;
+
+      const firstTurn = await fetch(`${daemon.url}/api/threads/${threadId}/turns`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profileId: "mock-cancel-approval", prompt: "first" }),
+      });
+      expect(firstTurn.status).toBe(202);
+
+      const approvalDeadlineMs = Date.now() + 5000;
+      while (
+        Date.now() < approvalDeadlineMs &&
+        !wsEvents.some((entry) => entry["type"] === "approval_requested")
+      ) {
+        await Bun.sleep(20);
+      }
+      const approvalRequested = wsEvents.find((entry) => entry["type"] === "approval_requested");
+      expect(approvalRequested).toBeDefined();
+      const requestedId = (
+        approvalRequested?.["request"] as { approvalId?: string } | undefined
+      )?.approvalId;
+      expect(typeof requestedId).toBe("string");
+
+      const cancelResponse = await fetch(`${daemon.url}/api/threads/${threadId}/cancel`, {
+        method: "POST",
+        headers,
+      });
+      expect(cancelResponse.status).toBe(200);
+
+      const pendingAfter = (await (
+        await fetch(`${daemon.url}/api/approvals`, { headers: { Cookie: cookie } })
+      ).json()) as { approvals: unknown[] };
+      expect(pendingAfter.approvals).toHaveLength(0);
+      expect(
+        wsEvents.some(
+          (entry) =>
+            entry["type"] === "approval_resolved" &&
+            (entry["decision"] as { approvalId?: string } | undefined)?.approvalId === requestedId,
+        ),
+      ).toBe(true);
+
+      const followUpTurn = await fetch(`${daemon.url}/api/threads/${threadId}/turns`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profileId: "mock-cancel-approval", prompt: "send now" }),
+      });
+      expect(followUpTurn.status).toBe(202);
+
+      socket.close();
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
+
+  test("non-git diff endpoint omits deleted scratch files that were only added", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-nongit-diff-"));
+    const workDirectory = join(tempRoot, "workspace");
+    mkdirSync(workDirectory, { recursive: true });
+    writeFileSync(join(workDirectory, "kept.py"), "print('ok')\n", "utf8");
+
+    const daemon = await startBattenDaemon({
+      dataDirectory: tempRoot,
+      isolated: true,
+      port: 0,
+    });
+
+    try {
+      const authResponse = await fetch(`${daemon.url}/api/auth/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: daemon.token }),
+      });
+      const cookie = authResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const headers = { "content-type": "application/json", Cookie: cookie };
+
+      const created = (await (
+        await fetch(`${daemon.url}/api/threads`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ title: "Non-git diff", workingDirectory: workDirectory }),
+        })
+      ).json()) as { thread: { id: string; activeBranchId: string } };
+
+      daemon.store.appendNode({
+        threadId: created.thread.id,
+        branchId: created.thread.activeBranchId,
+        kind: "file_diff",
+        searchText: "_probe.py",
+        payload: {
+          filePath: "_probe.py",
+          patch: "@@ -0,0 +1,1 @@\n+print('temp')",
+          additions: 1,
+          deletions: 0,
+        },
+      });
+      daemon.store.appendNode({
+        threadId: created.thread.id,
+        branchId: created.thread.activeBranchId,
+        kind: "file_diff",
+        searchText: "kept.py",
+        payload: {
+          filePath: "kept.py",
+          patch: "@@ -0,0 +1,1 @@\n+print('ok')",
+          additions: 1,
+          deletions: 0,
+        },
+      });
+
+      const diffPayload = (await (
+        await fetch(`${daemon.url}/api/threads/${created.thread.id}/diff`, {
+          headers: { Cookie: cookie },
+        })
+      ).json()) as {
+        files: Array<{ filePath: string; additions: number; deletions: number }>;
+        totalAdditions: number;
+        totalDeletions: number;
+      };
+      expect(diffPayload.files.map((file) => file.filePath)).toEqual(["kept.py"]);
+      expect(diffPayload.totalAdditions).toBe(1);
+      expect(diffPayload.totalDeletions).toBe(0);
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

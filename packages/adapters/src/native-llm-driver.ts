@@ -856,8 +856,12 @@ function computeSimpleDiff(before: string, after: string): {
     ...removed.slice(0, 60).map((line) => `-${line}`),
     ...added.slice(0, 60).map((line) => `+${line}`),
   ];
+  const header =
+    patchLines.length > 0
+      ? `@@ -${removed.length > 0 ? 1 : 0},${removed.length} +${added.length > 0 ? 1 : 0},${added.length} @@`
+      : "";
   return {
-    patch: patchLines.join("\n"),
+    patch: header ? [header, ...patchLines].join("\n") : "",
     additions: added.length,
     deletions: removed.length,
   };
@@ -1677,6 +1681,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     reason: string,
     rule: string | null,
     onEvent: (event: ThreadEvent) => void,
+    signal?: AbortSignal,
   ): Promise<ApprovalDecision> {
     const approvalId = `apr-${randomUUID()}`;
     const request: ApprovalRequest = {
@@ -1701,6 +1706,17 @@ export class NativeLlmInstance implements RuntimeInstance {
     const taskKey = buildAllowTaskKey(approvalInput, rule);
     const alwaysAllowKeys = buildAlwaysAllowKeys(approvalInput, rule);
 
+    if (signal?.aborted) {
+      return {
+        approvalId,
+        action: "deny_stop",
+        decidedBy: "guard",
+        decidedAt: new Date().toISOString(),
+        note: "Turn cancelled",
+      };
+    }
+
+    let handleAbort: (() => void) | null = null;
     const decisionPromise = new Promise<ApprovalDecision>((resolveDecision) => {
       this.pendingApprovals.set(approvalId, {
         resolve: resolveDecision,
@@ -1709,6 +1725,23 @@ export class NativeLlmInstance implements RuntimeInstance {
         threadId: input.threadId,
         branchId: input.branchId,
       });
+      if (signal) {
+        handleAbort = () => {
+          const waiter = this.pendingApprovals.get(approvalId);
+          if (!waiter) {
+            return;
+          }
+          this.pendingApprovals.delete(approvalId);
+          waiter.resolve({
+            approvalId,
+            action: "deny_stop",
+            decidedBy: "guard",
+            decidedAt: new Date().toISOString(),
+            note: "Turn cancelled",
+          });
+        };
+        signal.addEventListener("abort", handleAbort, { once: true });
+      }
     });
 
     onEvent({
@@ -1719,7 +1752,14 @@ export class NativeLlmInstance implements RuntimeInstance {
       timestamp: new Date().toISOString(),
     });
 
-    const decision = await decisionPromise;
+    let decision: ApprovalDecision;
+    try {
+      decision = await decisionPromise;
+    } finally {
+      if (signal && handleAbort) {
+        signal.removeEventListener("abort", handleAbort);
+      }
+    }
     onEvent({
       type: "approval_resolved",
       threadId: input.threadId,
@@ -1802,6 +1842,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           evaluated.reason,
           evaluated.rule,
           onEvent,
+          signal,
         );
         if (decision.action === "deny_stop") {
           throw new Error(`Approval denied by user: ${evaluated.reason}`);
@@ -3019,8 +3060,23 @@ export class NativeLlmInstance implements RuntimeInstance {
     }
   }
 
+  private resolvePendingApprovalsAsCancelled(note: string): void {
+    const decidedAt = new Date().toISOString();
+    for (const [approvalId, waiter] of this.pendingApprovals) {
+      waiter.resolve({
+        approvalId,
+        action: "deny_stop",
+        decidedBy: "guard",
+        decidedAt,
+        note,
+      });
+    }
+    this.pendingApprovals.clear();
+  }
+
   async cancel(): Promise<void> {
     this.activeAbortController?.abort(new Error("Turn cancelled"));
+    this.resolvePendingApprovalsAsCancelled("Turn cancelled");
     try {
       this.activeSubprocess?.kill();
     } catch {
@@ -3052,15 +3108,7 @@ export class NativeLlmInstance implements RuntimeInstance {
       }
     }
     this.backgroundJobs.clear();
-    for (const [, waiter] of this.pendingApprovals) {
-      waiter.resolve({
-        approvalId: "disposed",
-        action: "deny_stop",
-        decidedBy: "guard",
-        decidedAt: new Date().toISOString(),
-      });
-    }
-    this.pendingApprovals.clear();
+    this.resolvePendingApprovalsAsCancelled("Driver disposed");
   }
 }
 

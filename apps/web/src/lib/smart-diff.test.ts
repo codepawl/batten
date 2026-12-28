@@ -321,3 +321,23 @@ describe("buildSplitRows", () => {
     expect(innerAddRow?.right?.text.trim()).toBe('title="Sidebar"');
   });
 });
+
+describe("headerless and simple patches", () => {
+  test("parses legacy headerless +/- patches into non-empty hunks", () => {
+    const [analyzed] = analyzeDiffFiles([
+      {
+        filePath: "scratch/_probe.py",
+        status: "modified",
+        additions: 2,
+        deletions: 1,
+        patch: ["-old_value = 1", "+new_value = 2", "+extra = 3"].join("\n"),
+        truncated: false,
+      },
+    ]);
+    expect(analyzed!.hunks).toHaveLength(1);
+    expect(analyzed!.hunks[0]!.rawHeader).toBe("");
+    expect(analyzed!.hunks[0]!.oldCount).toBe(1);
+    expect(analyzed!.hunks[0]!.newCount).toBe(2);
+    expect(analyzed!.hunks[0]!.segments).toHaveLength(3);
+  });
+});

@@ -894,6 +894,17 @@ export class AcpInstance implements RuntimeInstance {
   }
 
   async cancel(): Promise<void> {
+    const decidedAt = new Date().toISOString();
+    for (const [approvalId, waiter] of this.pendingApprovals) {
+      waiter.resolve({
+        approvalId,
+        action: "deny_stop",
+        decidedBy: "guard",
+        decidedAt,
+        note: "Turn cancelled",
+      });
+    }
+    this.pendingApprovals.clear();
     if (!this.vendorSessionId) {
       return;
     }

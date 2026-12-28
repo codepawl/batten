@@ -906,6 +906,7 @@ export function DiffViewer(props: DiffViewerProps) {
       <For each={analyzedFiles()}>
         {(file) => {
           const isCollapsed = () => Boolean(props.collapsedFiles[file.filePath]);
+          const hasHunks = () => file.hunks.length > 0;
           const displayPath = () => formatRelativeDiffPath(file.filePath, props.workingDirectory);
           return (
             <div
@@ -915,13 +916,13 @@ export function DiffViewer(props: DiffViewerProps) {
               <div class="px-3 py-2 bg-surface-2 flex items-center gap-2 select-none">
                 <button
                   type="button"
-                  aria-expanded={!isCollapsed()}
+                  aria-expanded={hasHunks() && !isCollapsed()}
                   title={isCollapsed() ? `Expand ${file.filePath}` : `Collapse ${file.filePath}`}
                   onClick={() => props.onToggleFileCollapse(file.filePath)}
                   class="flex-1 min-w-0 min-h-6 py-0.5 flex items-center gap-2 text-left"
                 >
                   <Show
-                    when={!isCollapsed()}
+                    when={!isCollapsed() && hasHunks()}
                     fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
                   >
                     <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
@@ -959,7 +960,7 @@ export function DiffViewer(props: DiffViewerProps) {
                 </div>
               </Show>
 
-              <Show when={!isCollapsed()}>
+              <Show when={!isCollapsed() && hasHunks()}>
                 <div class="font-mono text-[11px] bg-code-bg py-1 overflow-x-auto">
                   <For each={file.hunks}>
                     {(hunk) => renderHunkBody(file, hunk)}
