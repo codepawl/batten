@@ -32,6 +32,7 @@ interface DiffViewerProps {
   files: LiveDiffFile[];
   collapsedFiles: Record<string, boolean>;
   diffComments?: DiffCommentItem[];
+  workingDirectory?: string | null;
   onToggleFileCollapse: (filePath: string) => void;
   onExpandFile: (filePath: string) => void;
   onUndoFile: (filePath: string) => void;
@@ -150,6 +151,21 @@ function linePrefixForComment(line: DiffLineEntry): string {
     return `-${line.text}`;
   }
   return line.text;
+}
+
+function formatRelativeDiffPath(filePath: string, workingDirectory?: string | null): string {
+  const cleanedPath = filePath.trim().replaceAll("\\", "/");
+  const cleanedRoot = (workingDirectory ?? "").trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!cleanedRoot) {
+    return cleanedPath;
+  }
+  const isWindowsDrive = /^[a-zA-Z]:\//.test(cleanedRoot);
+  const comparePath = isWindowsDrive ? cleanedPath.toLowerCase() : cleanedPath;
+  const compareRoot = isWindowsDrive ? cleanedRoot.toLowerCase() : cleanedRoot;
+  if (comparePath.startsWith(`${compareRoot}/`)) {
+    return cleanedPath.slice(cleanedRoot.length + 1);
+  }
+  return cleanedPath;
 }
 
 export function DiffViewer(props: DiffViewerProps) {
@@ -890,44 +906,47 @@ export function DiffViewer(props: DiffViewerProps) {
       <For each={analyzedFiles()}>
         {(file) => {
           const isCollapsed = () => Boolean(props.collapsedFiles[file.filePath]);
+          const displayPath = () => formatRelativeDiffPath(file.filePath, props.workingDirectory);
           return (
             <div
               class="shrink-0 rounded-card border border-line bg-surface overflow-hidden"
               style={{ "content-visibility": "auto", "contain-intrinsic-size": "auto 180px" }}
             >
-              <div class="px-3 py-2 bg-surface-2 flex items-center justify-between gap-2 select-none">
+              <div class="px-3 py-2 bg-surface-2 flex items-center gap-2 select-none">
                 <button
                   type="button"
                   aria-expanded={!isCollapsed()}
                   title={isCollapsed() ? `Expand ${file.filePath}` : `Collapse ${file.filePath}`}
-                  data-revealed={!isCollapsed() ? "true" : "false"}
                   onClick={() => props.onToggleFileCollapse(file.filePath)}
-                  class="batten-reveal-host min-h-6 py-0.5 flex items-center gap-1.5 min-w-0 max-w-full text-left"
+                  class="flex-1 min-w-0 min-h-6 py-0.5 flex items-center gap-2 text-left"
                 >
-                  <FileTypeIcon path={file.filePath} class="w-3.5 h-3.5 shrink-0" />
-                  <span class="font-mono text-[11.5px] font-medium text-fg truncate">
-                    {file.filePath}
-                  </span>
                   <Show
                     when={!isCollapsed()}
-                    fallback={
-                      <ChevronRightIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
-                    }
+                    fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
                   >
-                    <ChevronDownIcon class="batten-hover-reveal w-3.5 h-3.5 text-subtle shrink-0" />
+                    <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
                   </Show>
+                  <FileTypeIcon path={file.filePath} class="w-3.5 h-3.5 shrink-0" />
+                  <span
+                    class="font-mono text-[11.5px] font-medium text-fg truncate"
+                    title={file.filePath}
+                  >
+                    {displayPath()}
+                  </span>
                 </button>
-                <div class="flex items-center gap-2 shrink-0">
-                  <span class="font-mono text-[11px] text-ok">+{file.additions}</span>
-                  <span class={`font-mono text-[11px] ${file.deletions > 0 ? "text-bad" : "text-muted"}`}>
-                    -{file.deletions}
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span class="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums pr-0.5">
+                    <span class="text-ok">+{file.additions}</span>
+                    <span class={file.deletions > 0 ? "text-bad" : "text-muted"}>
+                      -{file.deletions}
+                    </span>
                   </span>
                   <button
                     type="button"
                     aria-label={`Undo ${file.filePath}`}
                     title={`Revert all edits in ${file.filePath}`}
                     onClick={() => props.onUndoFile(file.filePath)}
-                    class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+                    class="w-6 h-6 -mr-1 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
                   >
                     <UndoIcon class="w-3.5 h-3.5" />
                   </button>

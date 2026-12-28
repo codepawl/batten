@@ -19,6 +19,11 @@ export {
   type ShellAnalysisResult,
 } from "./auto-approval";
 export {
+  inspectDeleteSegment,
+  RECONSTRUCTIBLE_CACHE_DIR_NAMES,
+  type DeleteInspectionResult,
+} from "./delete-inspector";
+export {
   formatSecretLeakMessage,
   isSecretEnvFilePath,
   scanGitCommandTargetsForSecretFiles,

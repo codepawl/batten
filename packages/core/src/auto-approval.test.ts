@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1136,6 +1136,64 @@ describe("AutoApprovalEngine", () => {
         });
         expect(outcome.outcome).not.toBe("allow");
       }
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("smart delete inspector allows __pycache__, nudges broad wildcards, and previews real impact", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-smart-del-"));
+    try {
+      mkdirSync(join(workDirectory, "__pycache__"), { recursive: true });
+      writeFileSync(join(workDirectory, "__pycache__", "sample.cpython-312.pyc"), "bin", "utf8");
+      mkdirSync(join(workDirectory, "src"), { recursive: true });
+      writeFileSync(join(workDirectory, "src", "main.py"), "print(1)", "utf8");
+      writeFileSync(join(workDirectory, "src", "util.py"), "print(2)", "utf8");
+
+      const engine = new AutoApprovalEngine({
+        strictness: "autonomous",
+        guardEvaluator: createFakeGuard(() => ({
+          action: "allow",
+          rule: null,
+          reason: null,
+        })),
+      });
+
+      const cacheResult = await engine.evaluate({
+        threadId: "t-smart-del",
+        branchId: "main",
+        toolName: "bash",
+        command:
+          "Remove-Item -Recurse -Force __pycache__ -ErrorAction SilentlyContinue; Get-ChildItem -Force | Select-Object Name,Length | Format-Table -AutoSize",
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(cacheResult.layer).toBe(1);
+      expect(cacheResult.outcome).toBe("allow");
+
+      const wildcardResult = await engine.evaluate({
+        threadId: "t-smart-del",
+        branchId: "main",
+        toolName: "bash",
+        command: "Remove-Item -Recurse -Force *",
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(wildcardResult.layer).toBe(2);
+      expect(wildcardResult.outcome).toBe("deny_and_continue");
+      expect(wildcardResult.rule).toBe("broad_wildcard_delete");
+
+      const sourceDeleteResult = await engine.evaluate({
+        threadId: "t-smart-del",
+        branchId: "main",
+        toolName: "bash",
+        command: "Remove-Item -Recurse -Force src",
+        workingDirectory: workDirectory,
+        mode: "auto",
+      });
+      expect(sourceDeleteResult.layer).toBe(3);
+      expect(sourceDeleteResult.outcome).toBe("ask_user");
+      expect(sourceDeleteResult.reason).toContain("Will permanently delete 2 file(s)");
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });
     }

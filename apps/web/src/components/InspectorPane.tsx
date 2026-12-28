@@ -882,6 +882,11 @@ export function InspectorPane() {
                   files={diff()?.files ?? []}
                   collapsedFiles={collapsedFiles()}
                   diffComments={battenStore.state.diffComments}
+                  workingDirectory={
+                    battenStore.state.threads.find(
+                      (entry) => entry.id === battenStore.state.activeThreadId,
+                    )?.workingDirectory ?? null
+                  }
                   onToggleFileCollapse={(filePath) =>
                     setCollapsedFiles((previous) => ({
                       ...previous,

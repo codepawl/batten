@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { ApprovalRisk, AutoApprovalStrictness, ExecutionMode } from "@batten/protocol";
+import { inspectDeleteSegment, type DeleteInspectionResult } from "./delete-inspector";
 import {
   formatSecretLeakMessage,
   scanGitCommandTargetsForSecretFiles,
@@ -1547,6 +1548,54 @@ function isSafeShellSegment(
   return matchesSafePrefix(lowered, strictness);
 }
 
+const NON_DELETE_DESTRUCTIVE_PATTERN =
+  /\b(?:git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f[a-z]*d|format\s+[a-z]:|mkfs(?:\.[a-z0-9]+)?|dd\s+if=)\b/i;
+
+function inspectDeleteCommandAcrossSegments(
+  command: string,
+  workingDirectory: string,
+  strictness: AutoApprovalStrictness,
+  additionalDirectories: string[] = [],
+): DeleteInspectionResult {
+  const sanitized = stripBenignRedirections(command.trim());
+  const segments = splitTopLevelShellSegments(sanitized);
+  if (segments.length === 0) {
+    return { kind: "not_delete" };
+  }
+  const workspaceContext: WorkspaceContainmentContext = {
+    workingDirectory,
+    additionalDirectories,
+    effectiveWorkingDirectory: workingDirectory,
+  };
+  let sawDelete = false;
+  let lastAllow: Extract<DeleteInspectionResult, { kind: "allow" }> | null = null;
+  for (const segment of segments) {
+    const cdTarget = tryResolveSafeCdTarget(segment, workspaceContext);
+    if (cdTarget !== null) {
+      workspaceContext.effectiveWorkingDirectory = cdTarget;
+      continue;
+    }
+    const inspected = inspectDeleteSegment(segment, {
+      workingDirectory,
+      effectiveWorkingDirectory: workspaceContext.effectiveWorkingDirectory,
+      additionalDirectories,
+      strictness,
+    });
+    if (inspected.kind === "not_delete") {
+      continue;
+    }
+    sawDelete = true;
+    if (inspected.kind === "deny_and_continue" || inspected.kind === "ask_user") {
+      return inspected;
+    }
+    lastAllow = inspected;
+  }
+  if (!sawDelete || !lastAllow) {
+    return { kind: "not_delete" };
+  }
+  return lastAllow;
+}
+
 export function analyzeShellCommand(
   command: string,
   workingDirectory = "",
@@ -1576,7 +1625,27 @@ export function analyzeShellCommand(
       ruleId: "one_way_external",
     };
   }
-  if (FALLBACK_DESTRUCTIVE_PATTERN.test(trimmed)) {
+  if (NON_DELETE_DESTRUCTIVE_PATTERN.test(trimmed)) {
+    return {
+      verdict: "risky",
+      reason: "Destructive reset or disk format requires explicit approval.",
+      ruleId: "destructive_command",
+    };
+  }
+  const deleteCheck = inspectDeleteCommandAcrossSegments(
+    trimmed,
+    workingDirectory,
+    strictness,
+    additionalDirectories,
+  );
+  if (deleteCheck.kind === "deny_and_continue" || deleteCheck.kind === "ask_user") {
+    return {
+      verdict: "risky",
+      reason: deleteCheck.reason,
+      ruleId: deleteCheck.rule,
+    };
+  }
+  if (deleteCheck.kind === "not_delete" && FALLBACK_DESTRUCTIVE_PATTERN.test(trimmed)) {
     return {
       verdict: "risky",
       reason: "Destructive delete, reset, or disk format requires explicit approval.",
@@ -1608,6 +1677,15 @@ export function analyzeShellCommand(
       continue;
     }
     if (!isSafeShellSegment(segment, strictness, workspaceContext)) {
+      const inspectedDelete = inspectDeleteSegment(segment, {
+        workingDirectory,
+        effectiveWorkingDirectory: workspaceContext.effectiveWorkingDirectory,
+        additionalDirectories,
+        strictness,
+      });
+      if (inspectedDelete.kind === "allow") {
+        continue;
+      }
       allSafe = false;
       break;
     }
@@ -2316,7 +2394,52 @@ export class AutoApprovalEngine {
       }
     }
 
-    if (!disabledRuleSet.has("destructive_command") && FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
+    const deleteInspection =
+      command.length > 0 && !disabledRuleSet.has("destructive_command")
+        ? inspectDeleteCommandAcrossSegments(
+            command,
+            input.workingDirectory,
+            this.strictness,
+            additionalDirectories,
+          )
+        : ({ kind: "not_delete" } as const);
+    if (deleteInspection.kind === "deny_and_continue") {
+      return {
+        layer: 2,
+        outcome: "deny_and_continue",
+        risk: "guarded",
+        rule: deleteInspection.rule,
+        reason: deleteInspection.reason,
+        decidedBy: "guard",
+      };
+    }
+    if (deleteInspection.kind === "ask_user") {
+      if (this.isExplicitlyAllowed(input, deleteInspection.rule)) {
+        this.consecutiveDenials.delete(scopeKey);
+        return {
+          layer: 1,
+          outcome: "allow",
+          risk: "reversible",
+          rule: deleteInspection.rule,
+          reason: "Command previously allowed.",
+          decidedBy: "guard",
+        };
+      }
+      return {
+        layer: 3,
+        outcome: "ask_user",
+        risk: "one_way",
+        rule: deleteInspection.rule,
+        reason: deleteInspection.reason,
+        decidedBy: "guard",
+      };
+    }
+
+    if (
+      deleteInspection.kind === "not_delete" &&
+      !disabledRuleSet.has("destructive_command") &&
+      FALLBACK_DESTRUCTIVE_PATTERN.test(command)
+    ) {
       if (this.isExplicitlyAllowed(input, "destructive_command")) {
         this.consecutiveDenials.delete(scopeKey);
         return {
@@ -2581,7 +2704,11 @@ export class AutoApprovalEngine {
       }
     }
 
-    if (!disabledRuleSet.has("destructive_command") && FALLBACK_DESTRUCTIVE_PATTERN.test(command)) {
+    if (
+      deleteInspection.kind === "not_delete" &&
+      !disabledRuleSet.has("destructive_command") &&
+      FALLBACK_DESTRUCTIVE_PATTERN.test(command)
+    ) {
       if (this.isExplicitlyAllowed(input, "destructive_command")) {
         this.consecutiveDenials.delete(scopeKey);
         return {
