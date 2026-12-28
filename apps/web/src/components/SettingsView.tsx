@@ -7,7 +7,6 @@ import {
   type AutoApprovalStrictness,
   type AutoJudgeBackend,
   type DefaultShell,
-  type ExperienceProfile,
   type ShortcutActionId,
   type WebSearchProvider,
 } from "@batten/protocol";
@@ -703,7 +702,6 @@ export function SettingsView() {
   const [newEnvKey, setNewEnvKey] = createSignal("");
   const [newEnvValue, setNewEnvValue] = createSignal("");
   const [compactionModelSaved, setCompactionModelSaved] = createSignal(false);
-  const [pendingExperienceProfile, setPendingExperienceProfile] = createSignal<ExperienceProfile | null>(null);
   const [showAdvancedGeneral, setShowAdvancedGeneral] = createSignal(false);
   const [expandedAllowRuleKeys, setExpandedAllowRuleKeys] = createSignal<Record<string, boolean>>({});
   const [newAllowRuleDraft, setNewAllowRuleDraft] = createSignal("");
@@ -3736,24 +3734,21 @@ export function SettingsView() {
                     const meta = getExperienceProfileMeta(profileId);
                     const isActive = () =>
                       battenStore.state.settings.experienceProfile === profileId;
-                    const isPending = () => pendingExperienceProfile() === profileId;
                     return (
                       <button
                         type="button"
                         aria-pressed={isActive()}
                         onClick={() => {
-                          if (isActive()) {
-                            setPendingExperienceProfile(null);
-                            return;
+                          if (!isActive()) {
+                            void battenStore.applyExperienceProfile(profileId, {
+                              applyDefaults: false,
+                            });
                           }
-                          setPendingExperienceProfile(profileId);
                         }}
                         class={`rounded-card border p-3 text-left flex flex-col gap-1.5 transition-colors ${
-                          isPending()
+                          isActive()
                             ? "border-fg bg-surface-2"
-                            : isActive()
-                              ? "border-fg/70 bg-surface-2/80"
-                              : "border-line bg-surface hover:bg-surface-hover"
+                            : "border-line bg-surface hover:bg-surface-hover"
                         }`}
                       >
                         <div class="flex items-center justify-between gap-2">
@@ -3768,60 +3763,31 @@ export function SettingsView() {
                   }}
                 </For>
               </div>
-              <Show when={pendingExperienceProfile()}>
-                {(nextProfile) => {
-                  const nextMeta = () => getExperienceProfileMeta(nextProfile());
-                  return (
-                    <div class="rounded-control border border-line bg-surface-2/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <span class="text-[12px] text-fg">
-                        Switch to {nextMeta().label}? Keep your current safety and model settings, or apply recommended defaults.
-                      </span>
-                      <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = nextProfile();
-                            setPendingExperienceProfile(null);
-                            void battenStore.applyExperienceProfile(target, { applyDefaults: false });
-                          }}
-                          class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors"
-                        >
-                          Keep current settings
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = nextProfile();
-                            setPendingExperienceProfile(null);
-                            void battenStore.applyExperienceProfile(target, { applyDefaults: true });
-                          }}
-                          class="h-7 rounded-pill bg-action text-action-fg px-3 text-[11.5px] font-medium hover:opacity-90 transition-opacity"
-                        >
-                          Apply recommended defaults
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingExperienceProfile(null)}
-                          class="h-7 rounded-pill px-2.5 text-[11.5px] text-muted hover:text-fg transition-colors"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }}
-              </Show>
-              <div class="flex items-center justify-between gap-2 pt-0.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <span class="text-[12px] text-muted">
-                  Switching never removes saved data or hides commands when you search for them.
+                  Switches layout and guidance immediately without changing your saved safety or model settings.
                 </span>
-                <button
-                  type="button"
-                  onClick={() => battenStore.setState("quickStartModalOpen", true)}
-                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
-                >
-                  Re-run Getting Started
-                </button>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void battenStore.applyExperienceProfile(
+                        battenStore.state.settings.experienceProfile,
+                        { applyDefaults: true },
+                      )
+                    }
+                    class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
+                  >
+                    Apply {getExperienceProfileMeta(battenStore.state.settings.experienceProfile).label} defaults
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => battenStore.setState("quickStartModalOpen", true)}
+                    class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
+                  >
+                    Re-run Getting Started
+                  </button>
+                </div>
               </div>
             </div>
           </SettingsSection>
