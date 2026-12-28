@@ -5409,6 +5409,38 @@ export function SettingsView() {
                 </SettingsSection>
 
                 <SettingsSection
+                  title="Language servers (Auto-LSP)"
+                  subtitle="Lazy-started automatically for instant post-edit diagnostics and code navigation."
+                >
+                  <For each={report().lspServers ?? []}>
+                    {(server) => (
+                      <SettingsRow
+                        title={server.label}
+                        description={
+                          server.available
+                            ? `${server.executablePath ?? "Detected"} (${server.extensions.join(", ")})`
+                            : `Install: ${server.installHint}`
+                        }
+                      >
+                        <span
+                          class={`text-[12px] font-medium whitespace-nowrap ${
+                            server.running || server.available
+                              ? "text-ok"
+                              : "text-muted"
+                          }`}
+                        >
+                          {server.running
+                            ? `Running (${server.avgLatencyMs} ms)`
+                            : server.available
+                              ? "Available"
+                              : "Not installed"}
+                        </span>
+                      </SettingsRow>
+                    )}
+                  </For>
+                </SettingsSection>
+
+                <SettingsSection
                   title="CLI tool paths"
                   subtitle="Override detected binary locations when multiple versions are installed."
                 >

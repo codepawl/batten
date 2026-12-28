@@ -13,6 +13,7 @@ import {
   scrubSecrets,
   type AutoApprovalEngine,
   type FetchLike,
+  type LspHub,
   type SecretEntry,
 } from "@batten/core";
 import {
@@ -54,6 +55,10 @@ export type NativeToolName =
   | "glob"
   | "grep"
   | "list_sessions"
+  | "lsp_definition"
+  | "lsp_diagnostics"
+  | "lsp_references"
+  | "lsp_symbols"
   | "manage_task"
   | "mcp_call"
   | "message_session"
@@ -140,6 +145,21 @@ export interface NativeLlmDriverOptions {
   approvalEngine?: AutoApprovalEngine | null;
   guardBinaryPath?: string;
   getGuardBinaryPath?: () => string | undefined;
+  nativeSearch?: {
+    glob: (input: {
+      root: string;
+      pattern: string;
+      limit?: number;
+    }) => Promise<{ available: boolean; files: string[]; truncated: boolean }>;
+    grep: (input: {
+      root: string;
+      path?: string;
+      pattern: string;
+      caseSensitive?: boolean;
+      limit?: number;
+    }) => Promise<{ available: boolean; matches: string[]; truncated: boolean }>;
+  };
+  lspHub?: LspHub | null;
   getSandboxMode?: () => EffectiveSandboxMode;
   getShellPrefix?: () => string[];
   getEnv?: () => Record<string, string>;
@@ -317,6 +337,10 @@ function buildToolStepSignature(toolCalls: readonly NativeToolCall[]): string {
 const PARALLEL_SAFE_TOOLS = new Set([
   "bash_output",
   "list_sessions",
+  "lsp_definition",
+  "lsp_diagnostics",
+  "lsp_references",
+  "lsp_symbols",
   "read",
   "read_session",
   "read_widget_guide",
@@ -484,6 +508,61 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         query: { type: "string", description: "Optional title/keyword filter." },
         project: { type: "string", description: "Optional project directory or folder name filter." },
         limit: { type: "integer", description: "Maximum sessions to return (default 15, max 40)." },
+      },
+    },
+  },
+  {
+    name: "lsp_definition",
+    description:
+      "Go to the symbol definition using the workspace language server (1-based line and character).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to workspace or absolute." },
+        line: { type: "integer", description: "1-based line number of the symbol." },
+        character: { type: "integer", description: "1-based column character of the symbol." },
+      },
+      required: ["path", "line", "character"],
+    },
+  },
+  {
+    name: "lsp_diagnostics",
+    description:
+      "Fetch type and compiler diagnostics for a file using the workspace language server (falls back to fast CLI checks when no LSP is installed).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to workspace or absolute." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "lsp_references",
+    description:
+      "Find all references to a symbol using the workspace language server (1-based line and character).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to workspace or absolute." },
+        line: { type: "integer", description: "1-based line number of the symbol." },
+        character: { type: "integer", description: "1-based column character of the symbol." },
+        includeDeclaration: { type: "boolean", description: "Include declaration site (default true)." },
+        limit: { type: "integer", description: "Max locations to return (default 40)." },
+      },
+      required: ["path", "line", "character"],
+    },
+  },
+  {
+    name: "lsp_symbols",
+    description:
+      "List document symbols for a file or search workspace symbols when path is omitted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Optional file path for document symbols." },
+        query: { type: "string", description: "Optional workspace symbol query string." },
+        limit: { type: "integer", description: "Max symbols to return (default 60)." },
       },
     },
   },
@@ -841,6 +920,7 @@ export function getSortedCoreTools(options?: {
   includeToolSearch?: boolean;
   enableTier3Widgets?: boolean;
   enableCrossSession?: boolean;
+  enableLsp?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.includeToolSearch === false) {
@@ -858,6 +938,15 @@ export function getSortedCoreTools(options?: {
         tool.name !== "operate_session",
     );
   }
+  if (options?.enableLsp === false) {
+    pool = pool.filter(
+      (tool) =>
+        tool.name !== "lsp_definition" &&
+        tool.name !== "lsp_diagnostics" &&
+        tool.name !== "lsp_references" &&
+        tool.name !== "lsp_symbols",
+    );
+  }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
     pool = pool.filter((tool) => allowedSet.has(tool.name));
@@ -869,6 +958,11 @@ export function getSortedCoreTools(options?: {
         tool.name === "read" ||
         tool.name === "web_fetch" ||
         tool.name === "web_search" ||
+        (options.enableLsp !== false &&
+          (tool.name === "lsp_definition" ||
+            tool.name === "lsp_diagnostics" ||
+            tool.name === "lsp_references" ||
+            tool.name === "lsp_symbols")) ||
         (options.enableCrossSession !== false &&
           (tool.name === "list_sessions" || tool.name === "read_session")) ||
         (options.includeToolSearch !== false && tool.name === "tool_search"),
@@ -1764,6 +1858,8 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly approvalEngine: AutoApprovalEngine | null;
   private readonly guardBinaryPath?: string;
   private readonly getGuardBinaryPath?: () => string | undefined;
+  private readonly nativeSearch?: NativeLlmDriverOptions["nativeSearch"];
+  private readonly lspHub: LspHub | null;
   private readonly getSandboxMode?: () => EffectiveSandboxMode;
   private readonly getShellPrefix?: () => string[];
   private readonly getEnv?: () => Record<string, string>;
@@ -1833,6 +1929,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.approvalEngine = options.approvalEngine ?? null;
     this.guardBinaryPath = options.guardBinaryPath;
     this.getGuardBinaryPath = options.getGuardBinaryPath;
+    this.nativeSearch = options.nativeSearch;
+    this.lspHub = options.lspHub ?? null;
     this.getSandboxMode = options.getSandboxMode;
     this.getShellPrefix = options.getShellPrefix;
     this.getEnv = options.getEnv;
@@ -2464,6 +2562,28 @@ export class NativeLlmInstance implements RuntimeInstance {
         typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
           ? Math.min(MAX_READ_LINES, Math.trunc(call.arguments["limit"]))
           : 200;
+      if (this.nativeSearch && !cwdArg) {
+        try {
+          const persistent = await this.nativeSearch.glob({
+            root: input.workingDirectory,
+            pattern,
+            limit,
+          });
+          if (persistent.available) {
+            const body =
+              persistent.files.length > 0
+                ? capLinesAndBytes(persistent.files.join("\n"))
+                : "(no matches)";
+            return {
+              status: "ok",
+              content: body,
+              summary: `glob ${pattern} (${persistent.files.length})`,
+            };
+          }
+        } catch {
+          // Fall back to one-shot native or TS glob walk.
+        }
+      }
       const activeGuardPath = this.getGuardBinaryPath ? this.getGuardBinaryPath() : this.guardBinaryPath;
       if (activeGuardPath && existsSync(activeGuardPath) && !cwdArg) {
         try {
@@ -2513,6 +2633,30 @@ export class NativeLlmInstance implements RuntimeInstance {
         typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
           ? Math.min(MAX_READ_LINES, Math.trunc(call.arguments["limit"]))
           : 200;
+      if (this.nativeSearch) {
+        try {
+          const persistent = await this.nativeSearch.grep({
+            root: input.workingDirectory,
+            path: pathArg || undefined,
+            pattern,
+            caseSensitive,
+            limit,
+          });
+          if (persistent.available) {
+            const body =
+              persistent.matches.length > 0
+                ? capLinesAndBytes(persistent.matches.join("\n"))
+                : "(no matches)";
+            return {
+              status: "ok",
+              content: body,
+              summary: `grep ${pattern} (${persistent.matches.length})`,
+            };
+          }
+        } catch {
+          // Fall back to one-shot native or TS grep scan.
+        }
+      }
       const activeGuardPath = this.getGuardBinaryPath ? this.getGuardBinaryPath() : this.guardBinaryPath;
       if (activeGuardPath && existsSync(activeGuardPath)) {
         try {
@@ -2612,6 +2756,132 @@ export class NativeLlmInstance implements RuntimeInstance {
         status: "ok",
         content: matches.length > 0 ? JSON.stringify(matches, null, 2) : "(no matching MCP tools)",
         summary: `tool_search ${query} (${matches.length})`,
+      };
+    }
+
+    if (call.name === "lsp_diagnostics") {
+      if (!rawPath || !resolvedPath || !existsSync(resolvedPath)) {
+        return {
+          status: "error",
+          content: `File not found: ${rawPath}`,
+          summary: "file_not_found",
+        };
+      }
+      if (this.lspHub) {
+        const result = await this.lspHub.getDiagnostics(input.workingDirectory, resolvedPath, {
+          waitMs: 1500,
+        });
+        if (result.available) {
+          return {
+            status: "ok",
+            content:
+              result.diagnostics.length > 0
+                ? capLinesAndBytes(result.formatted)
+                : `No diagnostics from ${result.serverId}.`,
+            summary: `lsp_diagnostics ${rawPath} (${result.diagnostics.length})`,
+          };
+        }
+      }
+      const fallback = await runFastPostEditDiagnostics(
+        input.workingDirectory,
+        resolvedPath,
+        this.getEnv ? this.getEnv() : undefined,
+      );
+      return {
+        status: "ok",
+        content: fallback ?? "No diagnostics (no LSP server installed for this language).",
+        summary: `lsp_diagnostics ${rawPath} (fallback)`,
+      };
+    }
+
+    if (call.name === "lsp_definition") {
+      if (!rawPath || !resolvedPath || !existsSync(resolvedPath)) {
+        return { status: "error", content: `File not found: ${rawPath}`, summary: "file_not_found" };
+      }
+      if (!this.lspHub) {
+        return { status: "error", content: "LSP hub is not available.", summary: "lsp_unavailable" };
+      }
+      const line = typeof call.arguments["line"] === "number" ? call.arguments["line"] : 1;
+      const character = typeof call.arguments["character"] === "number" ? call.arguments["character"] : 1;
+      const result = await this.lspHub.getDefinition(input.workingDirectory, resolvedPath, line, character);
+      if (!result.available) {
+        return {
+          status: "error",
+          content: `No language server installed for ${rawPath}.`,
+          summary: "lsp_unavailable",
+        };
+      }
+      return {
+        status: "ok",
+        content: capLinesAndBytes(result.formatted),
+        summary: `lsp_definition ${rawPath} (${result.locations.length})`,
+      };
+    }
+
+    if (call.name === "lsp_references") {
+      if (!rawPath || !resolvedPath || !existsSync(resolvedPath)) {
+        return { status: "error", content: `File not found: ${rawPath}`, summary: "file_not_found" };
+      }
+      if (!this.lspHub) {
+        return { status: "error", content: "LSP hub is not available.", summary: "lsp_unavailable" };
+      }
+      const line = typeof call.arguments["line"] === "number" ? call.arguments["line"] : 1;
+      const character = typeof call.arguments["character"] === "number" ? call.arguments["character"] : 1;
+      const includeDeclaration = call.arguments["includeDeclaration"] !== false;
+      const limit =
+        typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
+          ? Math.min(200, Math.trunc(call.arguments["limit"]))
+          : 40;
+      const result = await this.lspHub.getReferences(
+        input.workingDirectory,
+        resolvedPath,
+        line,
+        character,
+        includeDeclaration,
+        limit,
+      );
+      if (!result.available) {
+        return {
+          status: "error",
+          content: `No language server installed for ${rawPath}.`,
+          summary: "lsp_unavailable",
+        };
+      }
+      return {
+        status: "ok",
+        content: capLinesAndBytes(result.formatted),
+        summary: `lsp_references ${rawPath} (${result.locations.length})`,
+      };
+    }
+
+    if (call.name === "lsp_symbols") {
+      if (!this.lspHub) {
+        return { status: "error", content: "LSP hub is not available.", summary: "lsp_unavailable" };
+      }
+      const filePathArg =
+        typeof call.arguments["path"] === "string" ? call.arguments["path"].trim() : "";
+      const queryArg =
+        typeof call.arguments["query"] === "string" ? call.arguments["query"].trim() : "";
+      const limit =
+        typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
+          ? Math.min(200, Math.trunc(call.arguments["limit"]))
+          : 60;
+      const result = await this.lspHub.getSymbols(input.workingDirectory, {
+        filePath: filePathArg || undefined,
+        query: queryArg || undefined,
+        limit,
+      });
+      if (!result.available) {
+        return {
+          status: "error",
+          content: "No matching language server installed.",
+          summary: "lsp_unavailable",
+        };
+      }
+      return {
+        status: "ok",
+        content: capLinesAndBytes(result.formatted),
+        summary: `lsp_symbols (${result.symbols.length})`,
       };
     }
 
@@ -2928,14 +3198,35 @@ export class NativeLlmInstance implements RuntimeInstance {
         deletions: diff.deletions,
         timestamp: new Date().toISOString(),
       });
-      const diagnostics = this.enablePostEditDiagnostics
-        ? await runFastPostEditDiagnostics(
+      let diagnosticSuffix = "";
+      if (this.enablePostEditDiagnostics) {
+        if (this.lspHub) {
+          const lspDiag = await this.lspHub.getDiagnostics(input.workingDirectory, resolvedPath, {
+            syncContent: content,
+            waitMs: 1200,
+          });
+          if (lspDiag.available) {
+            diagnosticSuffix =
+              lspDiag.formatted.length > 0
+                ? `\n[LSP diagnostics (${lspDiag.serverId})]\n${lspDiag.formatted}`
+                : "";
+          } else {
+            const fallbackDiag = await runFastPostEditDiagnostics(
+              input.workingDirectory,
+              resolvedPath,
+              this.getEnv ? this.getEnv() : undefined,
+            );
+            diagnosticSuffix = fallbackDiag ? `\n[Post-edit diagnostics]\n${fallbackDiag}` : "";
+          }
+        } else {
+          const fallbackDiag = await runFastPostEditDiagnostics(
             input.workingDirectory,
             resolvedPath,
             this.getEnv ? this.getEnv() : undefined,
-          )
-        : null;
-      const diagnosticSuffix = diagnostics ? `\n[Post-edit diagnostics]\n${diagnostics}` : "";
+          );
+          diagnosticSuffix = fallbackDiag ? `\n[Post-edit diagnostics]\n${fallbackDiag}` : "";
+        }
+      }
       return {
         status: "ok",
         content: `Wrote ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}`,
@@ -2996,17 +3287,38 @@ export class NativeLlmInstance implements RuntimeInstance {
         deletions: diff.deletions,
         timestamp: new Date().toISOString(),
       });
-      const diagnostics = this.enablePostEditDiagnostics
-        ? await runFastPostEditDiagnostics(
+      let diagnosticSuffix = "";
+      if (this.enablePostEditDiagnostics) {
+        if (this.lspHub) {
+          const lspDiag = await this.lspHub.getDiagnostics(input.workingDirectory, resolvedPath, {
+            syncContent: after,
+            waitMs: 1200,
+          });
+          if (lspDiag.available) {
+            diagnosticSuffix =
+              lspDiag.formatted.length > 0
+                ? `\n[LSP diagnostics (${lspDiag.serverId})]\n${lspDiag.formatted}`
+                : "";
+          } else {
+            const fallbackDiag = await runFastPostEditDiagnostics(
+              input.workingDirectory,
+              resolvedPath,
+              this.getEnv ? this.getEnv() : undefined,
+            );
+            diagnosticSuffix = fallbackDiag ? `\n[Post-edit diagnostics]\n${fallbackDiag}` : "";
+          }
+        } else {
+          const fallbackDiag = await runFastPostEditDiagnostics(
             input.workingDirectory,
             resolvedPath,
             this.getEnv ? this.getEnv() : undefined,
-          )
-        : null;
+          );
+          diagnosticSuffix = fallbackDiag ? `\n[Post-edit diagnostics]\n${fallbackDiag}` : "";
+        }
+      }
       const hookResult = this.onPostEditHook
         ? await this.onPostEditHook(input.workingDirectory, resolvedPath)
         : null;
-      const diagnosticSuffix = diagnostics ? `\n[Post-edit diagnostics]\n${diagnostics}` : "";
       const hookSuffix =
         hookResult?.extraContext && hookResult.extraContext.length > 0
           ? `\n[post_edit hook]\n${hookResult.extraContext.join("\n")}`
@@ -3252,12 +3564,14 @@ export class NativeLlmInstance implements RuntimeInstance {
     const enableCrossSession = Boolean(
       this.listSessions || this.readSession || this.messageSession || this.operateSession,
     );
+    const enableLsp = Boolean(this.lspHub);
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
       allowedTools: input.allowedTools,
       includeToolSearch,
       enableTier3Widgets,
       enableCrossSession,
+      enableLsp,
     });
     if (
       this.messages.length === 0 &&

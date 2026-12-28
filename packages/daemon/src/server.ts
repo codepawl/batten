@@ -74,6 +74,7 @@ import {
   loadProviderProfiles,
   loadSecretEnvFile,
   LocalSafetyJudgeManager,
+  LspHub,
   measureContextBudget,
   parseSkepticJson,
   planContextCompaction,
@@ -1964,6 +1965,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     });
   const workspaceManager = new WorkspaceManager({ dataDirectory, traceBus });
   const guardClient = new GuardClient(guardBinaryPath, { traceBus });
+  const lspHub = new LspHub({ traceBus });
   const alwaysAllowPath = join(dataDirectory, "always-allow.json");
   const loadAlwaysAllowedKeys = (): string[] => {
     try {
@@ -3208,6 +3210,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       approvalEngine,
       guardBinaryPath,
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
+      nativeSearch: {
+        glob: (searchInput) => guardClient.glob(searchInput),
+        grep: (searchInput) => guardClient.grep(searchInput),
+      },
+      lspHub,
       getSandboxMode: () =>
         resolveEffectiveSandboxMode(
           currentSettings.sandboxMode,
@@ -5903,6 +5910,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           guardBinaryOverride: currentSettings.guardBinaryPath,
           activeProvidersCount: catalog.profiles.filter((entry) => entry.enabled).length,
           tools,
+          lspServers: lspHub.detectServers(requestUrl.searchParams.get("cwd") || undefined),
           customEnvVars: currentSettings.customEnvVars,
         });
       }
@@ -9460,6 +9468,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       guardWarmupPromise = null;
     }
     await guardClient.dispose();
+    await lspHub.dispose();
     store.checkpoint();
     store.close();
   };

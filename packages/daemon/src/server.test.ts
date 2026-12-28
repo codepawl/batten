@@ -556,6 +556,47 @@ for await (const chunk of process.stdin) {
     }
   });
 
+  test("GuardClient serves persistent stdio glob and grep via batten-exec", async () => {
+    const exeName = process.platform === "win32" ? "batten-exec.exe" : "batten-exec";
+    const nativeBinaryPath = join(
+      import.meta.dir,
+      "../../../native/batten-exec/target/release",
+      exeName,
+    );
+    const tempDirectory = mkdtempSync(join(tmpdir(), "batten-guard-search-"));
+    writeFileSync(join(tempDirectory, "alpha.ts"), "export const persistentNeedle = 123;\n", "utf8");
+    writeFileSync(join(tempDirectory, ".gitignore"), "ignored.ts\n", "utf8");
+    writeFileSync(join(tempDirectory, "ignored.ts"), "export const persistentNeedle = 999;\n", "utf8");
+
+    const guardClient = new GuardClient(nativeBinaryPath, { requestTimeoutMs: 5000 });
+    try {
+      const globResult = await guardClient.glob({
+        root: tempDirectory,
+        pattern: "**/*.ts",
+        limit: 50,
+      });
+      expect(globResult.available).toBe(true);
+      expect(globResult.files).toEqual(["alpha.ts"]);
+
+      const grepResult = await guardClient.grep({
+        root: tempDirectory,
+        pattern: "persistentNeedle",
+        limit: 50,
+      });
+      expect(grepResult.available).toBe(true);
+      expect(grepResult.matches).toHaveLength(1);
+      expect(grepResult.matches[0]).toContain("alpha.ts:1:");
+
+      // Guard check stays healthy over the same stdio subprocess.
+      const checkResult = await guardClient.check({ tool: "bash", command: "git status" });
+      expect(checkResult.available).toBe(true);
+      expect(checkResult.action).toBe("allow");
+    } finally {
+      await guardClient.dispose();
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
   test("supports auto-worktree, undo-snapshot, bridged fork injection, verify, and critic routes", async () => {
     const tempDirectory = mkdtempSync(join(tmpdir(), "batten-daemon-m3b-"));
     const repoDirectory = join(tempDirectory, "repo");

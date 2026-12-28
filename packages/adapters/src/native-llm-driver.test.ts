@@ -405,6 +405,10 @@ describe("NativeLlmDriver", () => {
       "glob",
       "grep",
       "list_sessions",
+      "lsp_definition",
+      "lsp_diagnostics",
+      "lsp_references",
+      "lsp_symbols",
       "read",
       "read_session",
       "tool_search",
@@ -1931,6 +1935,190 @@ describe("NativeLlmDriver", () => {
     } finally {
       mockServer.stop(true);
       await guardClient.dispose();
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("exposes lsp_* tools and injects post-edit LSP diagnostics automatically", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-lsp-"));
+    const targetFile = join(workDirectory, "widget.ts");
+    writeFileSync(targetFile, "export const value = 1;\n", "utf8");
+
+    const { LspHub } = await import("@batten/core");
+    const mockScriptPath = join(workDirectory, "mock-lsp.js");
+    writeFileSync(
+      mockScriptPath,
+      `
+const sep = Buffer.from("\\r\\n\\r\\n", "ascii");
+let buffer = Buffer.alloc(0);
+function send(payload) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  const header = Buffer.from("Content-Length: " + body.byteLength + "\\r\\n\\r\\n", "ascii");
+  process.stdout.write(Buffer.concat([header, body]));
+}
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+  while (true) {
+    const headerEnd = buffer.indexOf(sep);
+    if (headerEnd === -1) break;
+    const match = /content-length:\\s*(\\d+)/i.exec(buffer.subarray(0, headerEnd).toString("ascii"));
+    if (!match) { buffer = buffer.subarray(headerEnd + sep.byteLength); continue; }
+    const len = Number.parseInt(match[1], 10);
+    const start = headerEnd + sep.byteLength;
+    const end = start + len;
+    if (buffer.byteLength < end) break;
+    const requestMessage = JSON.parse(buffer.subarray(start, end).toString("utf8"));
+    buffer = buffer.subarray(end);
+    if (requestMessage.method === "initialize") {
+      send({ jsonrpc: "2.0", id: requestMessage.id, result: { capabilities: {} } });
+    } else if (requestMessage.method === "textDocument/didOpen" || requestMessage.method === "textDocument/didChange") {
+      const text = requestMessage.method === "textDocument/didOpen" ? requestMessage.params.textDocument.text : requestMessage.params.contentChanges[0].text;
+      send({
+        jsonrpc: "2.0",
+        method: "textDocument/publishDiagnostics",
+        params: {
+          uri: requestMessage.params.textDocument.uri,
+          diagnostics: text.includes("BAD_TYPE")
+            ? [{ range: { start: { line: 0, character: 13 }, end: { line: 0, character: 21 } }, severity: 1, message: "Cannot assign BAD_TYPE" }]
+            : [],
+        },
+      });
+    } else if (requestMessage.method === "textDocument/definition") {
+      send({ jsonrpc: "2.0", id: requestMessage.id, result: [{ uri: requestMessage.params.textDocument.uri, range: { start: { line: 0, character: 13 }, end: { line: 0, character: 18 } } }] });
+    } else if (requestMessage.method === "textDocument/references") {
+      send({ jsonrpc: "2.0", id: requestMessage.id, result: [{ uri: requestMessage.params.textDocument.uri, range: { start: { line: 0, character: 13 }, end: { line: 0, character: 18 } } }] });
+    } else if (requestMessage.method === "textDocument/documentSymbol") {
+      send({ jsonrpc: "2.0", id: requestMessage.id, result: [{ name: "value", kind: 14, range: { start: { line: 0, character: 13 }, end: { line: 0, character: 18 } }, selectionRange: { start: { line: 0, character: 13 }, end: { line: 0, character: 18 } } }] });
+    } else if (requestMessage.method === "shutdown") {
+      send({ jsonrpc: "2.0", id: requestMessage.id, result: null });
+    } else if (requestMessage.method === "exit") {
+      process.exit(0);
+    }
+  }
+});
+`,
+      "utf8",
+    );
+
+    const lspHub = new LspHub({
+      specs: [
+        {
+          id: "mock-ts",
+          label: "Mock TS",
+          extensions: [".ts"],
+          languageIdByExt: { ".ts": "typescript" },
+          candidates: [{ command: process.execPath, args: [mockScriptPath] }],
+          installHint: "mock",
+        },
+      ],
+    });
+
+    const recordedToolMessages: Array<{ toolName: string; content: string }> = [];
+    let step = 0;
+    const mockTransport = {
+      async complete(request: {
+        messages: Array<{ role: string; toolName?: string; content: string }>;
+        onTextDelta: (delta: string) => void;
+      }) {
+        for (const message of request.messages) {
+          if (message.role === "tool" && message.toolName) {
+            recordedToolMessages.push({ toolName: message.toolName, content: message.content });
+          }
+        }
+        step += 1;
+        if (step === 1) {
+          return {
+            text: "",
+            reasoning: "",
+            toolCalls: [
+              { id: "c-def", name: "lsp_definition", arguments: { path: "widget.ts", line: 1, character: 14 } },
+              { id: "c-ref", name: "lsp_references", arguments: { path: "widget.ts", line: 1, character: 14 } },
+              { id: "c-sym", name: "lsp_symbols", arguments: { path: "widget.ts" } },
+              { id: "c-diag", name: "lsp_diagnostics", arguments: { path: "widget.ts" } },
+            ],
+            usage: { inputTokens: 10, outputTokens: 10, cachedTokens: 0, cacheHitPercent: 0 },
+          };
+        }
+        if (step === 2) {
+          return {
+            text: "",
+            reasoning: "",
+            toolCalls: [
+              {
+                id: "c-edit",
+                name: "edit",
+                arguments: { path: "widget.ts", target: "1;", replacement: "BAD_TYPE;" },
+              },
+            ],
+            usage: { inputTokens: 10, outputTokens: 10, cachedTokens: 0, cacheHitPercent: 0 },
+          };
+        }
+        request.onTextDelta("Done checking LSP.");
+        return {
+          text: "Done checking LSP.",
+          reasoning: "",
+          toolCalls: [],
+          usage: { inputTokens: 10, outputTokens: 10, cachedTokens: 0, cacheHitPercent: 0 },
+        };
+      },
+    };
+
+    try {
+      const driver = new NativeLlmDriver({
+        transport: mockTransport,
+        lspHub,
+      });
+      const instance = await driver.createInstance(
+        {
+          id: "test-lsp",
+          label: "Test LSP",
+          driver: "native-llm",
+          apiFormat: "openai",
+          baseUrl: "http://127.0.0.1:1/v1",
+          envKeys: [],
+          defaultModel: "mock-model",
+          models: ["mock-model"],
+          supportedEfforts: ["low"],
+          defaultMode: "ask",
+          enabled: true,
+          capabilities: {
+            streaming: true,
+            fork: true,
+            hooks: true,
+            mcpHttp: false,
+            images: false,
+            reasoningEffort: false,
+            resume: true,
+          },
+        },
+        { workingDirectory: workDirectory },
+      );
+
+      let finalText = "";
+      await instance.startTurn(
+        {
+          threadId: "t-lsp",
+          branchId: "main",
+          prompt: "Inspect widget.ts and edit it",
+          workingDirectory: workDirectory,
+        },
+        (event) => {
+          if (event.type === "text_delta") {
+            finalText += event.delta;
+          }
+        },
+      );
+
+      expect(finalText).toBe("Done checking LSP.");
+      expect(recordedToolMessages.some((entry) => entry.toolName === "lsp_definition" && entry.content.includes("widget.ts:1:14"))).toBe(true);
+      expect(recordedToolMessages.some((entry) => entry.toolName === "lsp_references" && entry.content.includes("widget.ts:1:14"))).toBe(true);
+      expect(recordedToolMessages.some((entry) => entry.toolName === "lsp_symbols" && entry.content.includes("Constant value"))).toBe(true);
+      expect(recordedToolMessages.some((entry) => entry.toolName === "lsp_diagnostics" && entry.content.includes("No diagnostics from mock-ts"))).toBe(true);
+      expect(recordedToolMessages.some((entry) => entry.toolName === "edit" && entry.content.includes("[LSP diagnostics (mock-ts)]") && entry.content.includes("Cannot assign BAD_TYPE"))).toBe(true);
+
+      await instance.dispose();
+    } finally {
+      await lspHub.dispose();
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });

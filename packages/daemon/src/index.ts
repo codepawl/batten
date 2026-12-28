@@ -9,6 +9,10 @@ export {
   type GuardCheckInput,
   type GuardCheckResult,
   type GuardClientOptions,
+  type GuardGlobInput,
+  type GuardGlobResult,
+  type GuardGrepInput,
+  type GuardGrepResult,
   type GuardMetrics,
 } from "./guard-client";
 export {

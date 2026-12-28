@@ -18,6 +18,36 @@ export interface GuardCheckResult {
   roundTripMs: number;
 }
 
+export interface GuardGlobInput {
+  root: string;
+  pattern: string;
+  limit?: number;
+}
+
+export interface GuardGlobResult {
+  available: boolean;
+  files: string[];
+  truncated: boolean;
+  durationUs: number;
+  roundTripMs: number;
+}
+
+export interface GuardGrepInput {
+  root: string;
+  path?: string;
+  pattern: string;
+  caseSensitive?: boolean;
+  limit?: number;
+}
+
+export interface GuardGrepResult {
+  available: boolean;
+  matches: string[];
+  truncated: boolean;
+  durationUs: number;
+  roundTripMs: number;
+}
+
 export interface GuardClientOptions {
   traceBus?: TraceBus | null;
   requestTimeoutMs?: number;
@@ -38,24 +68,31 @@ export interface GuardMetrics {
 }
 
 interface PendingGuardRequest {
+  kind: "guard" | "glob" | "grep";
   startedAt: number;
   tool: string;
   timer: ReturnType<typeof setTimeout>;
-  resolve: (result: GuardCheckResult) => void;
+  resolve: (result: unknown) => void;
   reject: (error: Error) => void;
 }
 
 const DEFAULT_GUARD_REQUEST_TIMEOUT_MS = 3000;
+const DEFAULT_SEARCH_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RESPAWNS_PER_WINDOW = 5;
 const DEFAULT_RESPAWN_WINDOW_MS = 60_000;
 const MAX_LATENCY_SAMPLES = 512;
 
 interface WireGuardResponse {
   id: string;
-  action: "allow" | "deny" | "ask";
-  rule: string | null;
-  reason: string | null;
-  duration_us: number;
+  action?: "allow" | "deny" | "ask";
+  rule?: string | null;
+  reason?: string | null;
+  duration_us?: number;
+  ok?: boolean;
+  files?: string[];
+  matches?: string[];
+  truncated?: boolean;
+  error?: string;
 }
 
 function percentile(sorted: number[], ratio: number): number {
@@ -234,28 +271,107 @@ export class GuardClient {
     this.pending.delete(parsed.id);
     clearTimeout(waiter.timer);
     const roundTripMs = Number((performance.now() - waiter.startedAt).toFixed(3));
+    const durationUs = typeof parsed.duration_us === "number" ? parsed.duration_us : 0;
+
+    if (waiter.kind === "glob") {
+      this.emitTrace({
+        tool: waiter.tool,
+        durationMs: roundTripMs,
+        outcome: parsed.ok ? "ok" : "error",
+        error: parsed.ok ? undefined : parsed.error,
+      });
+      if (!parsed.ok) {
+        waiter.resolve({
+          available: false,
+          files: [],
+          truncated: false,
+          durationUs,
+          roundTripMs,
+        } satisfies GuardGlobResult);
+        return;
+      }
+      waiter.resolve({
+        available: true,
+        files: Array.isArray(parsed.files) ? parsed.files : [],
+        truncated: Boolean(parsed.truncated),
+        durationUs,
+        roundTripMs,
+      } satisfies GuardGlobResult);
+      return;
+    }
+
+    if (waiter.kind === "grep") {
+      this.emitTrace({
+        tool: waiter.tool,
+        durationMs: roundTripMs,
+        outcome: parsed.ok ? "ok" : "error",
+        error: parsed.ok ? undefined : parsed.error,
+      });
+      if (!parsed.ok) {
+        waiter.resolve({
+          available: false,
+          matches: [],
+          truncated: false,
+          durationUs,
+          roundTripMs,
+        } satisfies GuardGrepResult);
+        return;
+      }
+      waiter.resolve({
+        available: true,
+        matches: Array.isArray(parsed.matches) ? parsed.matches : [],
+        truncated: Boolean(parsed.truncated),
+        durationUs,
+        roundTripMs,
+      } satisfies GuardGrepResult);
+      return;
+    }
+
     this.recordLatency(roundTripMs);
+    const action = parsed.action ?? "allow";
+    const rule = parsed.rule ?? null;
+    const reason = parsed.reason ?? null;
     this.emitTrace({
       tool: waiter.tool,
       durationMs: roundTripMs,
-      outcome: parsed.action,
-      rule: parsed.rule,
+      outcome: action,
+      rule,
     });
     waiter.resolve({
       available: true,
-      action: parsed.action,
-      rule: parsed.rule,
-      reason: parsed.reason,
-      durationUs: parsed.duration_us,
+      action,
+      rule,
+      reason,
+      durationUs,
       roundTripMs,
-    });
+    } satisfies GuardCheckResult);
   }
 
   private failPending(error: Error): void {
     for (const [, waiter] of this.pending) {
       clearTimeout(waiter.timer);
-      this.errorCount += 1;
       const elapsedMs = Number((performance.now() - waiter.startedAt).toFixed(3));
+      if (waiter.kind === "glob") {
+        waiter.resolve({
+          available: false,
+          files: [],
+          truncated: false,
+          durationUs: 0,
+          roundTripMs: elapsedMs,
+        } satisfies GuardGlobResult);
+        continue;
+      }
+      if (waiter.kind === "grep") {
+        waiter.resolve({
+          available: false,
+          matches: [],
+          truncated: false,
+          durationUs: 0,
+          roundTripMs: elapsedMs,
+        } satisfies GuardGrepResult);
+        continue;
+      }
+      this.errorCount += 1;
       this.emitTrace({
         tool: waiter.tool,
         durationMs: elapsedMs,
@@ -323,10 +439,11 @@ export class GuardClient {
       }, this.requestTimeoutMs);
 
       this.pending.set(requestId, {
+        kind: "guard",
         startedAt,
         tool: input.tool,
         timer,
-        resolve,
+        resolve: resolve as (result: unknown) => void,
         reject,
       });
       try {
@@ -345,6 +462,128 @@ export class GuardClient {
           error: error.message,
         });
         reject(error);
+      }
+    });
+  }
+
+  async glob(input: GuardGlobInput): Promise<GuardGlobResult> {
+    const startState = this.ensureStarted();
+    if (startState !== "ready" || !this.subprocess) {
+      return {
+        available: false,
+        files: [],
+        truncated: false,
+        durationUs: 0,
+        roundTripMs: 0,
+      };
+    }
+
+    const requestId = randomUUID();
+    const timeoutMs = Math.max(this.requestTimeoutMs, DEFAULT_SEARCH_REQUEST_TIMEOUT_MS);
+    const wirePayload = `${JSON.stringify({
+      op: "glob",
+      id: requestId,
+      root: input.root,
+      pattern: input.pattern,
+      limit: input.limit ?? 200,
+    })}\n`;
+
+    return new Promise<GuardGlobResult>((resolve, reject) => {
+      const startedAt = performance.now();
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        resolve({
+          available: false,
+          files: [],
+          truncated: false,
+          durationUs: 0,
+          roundTripMs: Number((performance.now() - startedAt).toFixed(3)),
+        });
+      }, timeoutMs);
+
+      this.pending.set(requestId, {
+        kind: "glob",
+        startedAt,
+        tool: "glob",
+        timer,
+        resolve: resolve as (result: unknown) => void,
+        reject,
+      });
+      try {
+        this.subprocess?.stdin.write(wirePayload);
+        this.subprocess?.stdin.flush();
+      } catch {
+        clearTimeout(timer);
+        this.pending.delete(requestId);
+        resolve({
+          available: false,
+          files: [],
+          truncated: false,
+          durationUs: 0,
+          roundTripMs: Number((performance.now() - startedAt).toFixed(3)),
+        });
+      }
+    });
+  }
+
+  async grep(input: GuardGrepInput): Promise<GuardGrepResult> {
+    const startState = this.ensureStarted();
+    if (startState !== "ready" || !this.subprocess) {
+      return {
+        available: false,
+        matches: [],
+        truncated: false,
+        durationUs: 0,
+        roundTripMs: 0,
+      };
+    }
+
+    const requestId = randomUUID();
+    const timeoutMs = Math.max(this.requestTimeoutMs, DEFAULT_SEARCH_REQUEST_TIMEOUT_MS);
+    const wirePayload = `${JSON.stringify({
+      op: "grep",
+      id: requestId,
+      root: input.root,
+      ...(input.path ? { path: input.path } : {}),
+      pattern: input.pattern,
+      case_sensitive: Boolean(input.caseSensitive),
+      limit: input.limit ?? 200,
+    })}\n`;
+
+    return new Promise<GuardGrepResult>((resolve, reject) => {
+      const startedAt = performance.now();
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        resolve({
+          available: false,
+          matches: [],
+          truncated: false,
+          durationUs: 0,
+          roundTripMs: Number((performance.now() - startedAt).toFixed(3)),
+        });
+      }, timeoutMs);
+
+      this.pending.set(requestId, {
+        kind: "grep",
+        startedAt,
+        tool: "grep",
+        timer,
+        resolve: resolve as (result: unknown) => void,
+        reject,
+      });
+      try {
+        this.subprocess?.stdin.write(wirePayload);
+        this.subprocess?.stdin.flush();
+      } catch {
+        clearTimeout(timer);
+        this.pending.delete(requestId);
+        resolve({
+          available: false,
+          matches: [],
+          truncated: false,
+          durationUs: 0,
+          roundTripMs: Number((performance.now() - startedAt).toFixed(3)),
+        });
       }
     });
   }

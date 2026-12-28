@@ -37,14 +37,14 @@ Every feature ships on one unified engine and adapts presentation, wording, and 
 
 ## 4-Wave Execution Roadmap
 
-### Wave 1: Experience Profiles, Getting Started Wizard & Progressive UI (current)
+### Wave 1: Experience Profiles, Getting Started Wizard & Progressive UI (shipped `9b6deff`, `abd7107`)
 - Add `experienceProfile` (`guided`, `builder`, `pro`) and `onboardingCompleted` to `AppSettings`.
 - Upgrade the first-run guide into a 3-step Getting Started wizard (level, provider check, workspace folder).
 - Apply progressive disclosure across `NewThreadView`, `PromptComposer`, `SettingsView`, `Sidebar`, and `ChatCanvas`.
 - Prompt users inline when switching profiles in Settings: keep current safety settings or apply recommended defaults.
 - **Done when:** fresh setups open the wizard, existing users are never interrupted, switching levels updates UI cleanly with zero lockout, and unit, build, lint, and live Chrome checks pass.
 
-### Wave 2: OS-Level Sandbox & Auto-LSP Code Intelligence
+### Wave 2: OS-Level Sandbox, Persistent Search & Auto-LSP Code Intelligence (shipped `3faa659` + Wave 2B)
 - **OS Sandbox in `native/batten-exec`:** add `--sandbox workspace-write|read-only|network-off` using macOS `sandbox-exec`, Linux Landlock or `bwrap`, and Windows Restricted Token / AppContainer containment.
   - Guided: enabled behind a single "Safe Mode (this folder only)" toggle to cut approval popups sharply.
   - Builder: shows `Sandboxed` indicator and only prompts for network pushes or paths outside the repo.

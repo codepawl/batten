@@ -576,6 +576,21 @@ export interface EnvironmentShellOption {
   available: boolean;
 }
 
+export interface LspServerStatus {
+  id: string;
+  label: string;
+  extensions: string[];
+  available: boolean;
+  executablePath: string | null;
+  installHint: string;
+  running: boolean;
+  workspaceRoot: string | null;
+  requestCount: number;
+  avgLatencyMs: number;
+  lastLatencyMs: number | null;
+  lastError: string | null;
+}
+
 export interface EnvironmentReport {
   platform: string;
   arch: string;
@@ -594,6 +609,7 @@ export interface EnvironmentReport {
     overridePath: string | null;
     available: boolean;
   }>;
+  lspServers?: LspServerStatus[];
   customEnvVars: Record<string, string>;
 }
 

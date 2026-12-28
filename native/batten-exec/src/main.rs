@@ -6,12 +6,13 @@ mod search;
 use guards::{evaluate_request, GuardRequest, GUARD_NAMES};
 use job::{prepare_command, wait_for_parent_exit, JobObject, PriorityClass};
 use sandbox::{detect_sandbox_capability, prepare_sandboxed_command, SandboxMode};
-use search::{run_glob, run_grep};
+use search::{collect_glob, collect_grep, run_glob, run_grep};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+use std::time::Instant;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,20 +48,138 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_guard_server() -> ExitCode {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut writer = io::BufWriter::new(stdout.lock());
-
-    for line_result in stdin.lock().lines() {
-        let Ok(line) = line_result else {
-            break;
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+fn dispatch_server_line(trimmed: &str) -> String {
+    let parsed: serde_json::Value = match serde_json::from_str(trimmed) {
+        Ok(value) => value,
+        Err(parse_error) => {
+            return serde_json::json!({
+                "id": "",
+                "action": "deny",
+                "rule": "protocol_error",
+                "reason": parse_error.to_string(),
+                "duration_us": 0
+            })
+            .to_string();
         }
-        let response_json = match serde_json::from_str::<GuardRequest>(trimmed) {
+    };
+
+    let op = parsed.get("op").and_then(|value| value.as_str());
+    match op {
+        Some("glob") => {
+            let started = Instant::now();
+            let id = parsed
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let root = parsed
+                .get("root")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let pattern = parsed
+                .get("pattern")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let limit = parsed
+                .get("limit")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as usize)
+                .unwrap_or(200);
+            if root.is_empty() || pattern.is_empty() {
+                return serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": "missing root or pattern",
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string();
+            }
+            match collect_glob(Path::new(root), pattern, limit) {
+                Ok((files, truncated)) => serde_json::json!({
+                    "id": id,
+                    "ok": true,
+                    "files": files,
+                    "truncated": truncated,
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string(),
+                Err(error_message) => serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": error_message,
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string(),
+            }
+        }
+        Some("grep") => {
+            let started = Instant::now();
+            let id = parsed
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let root = parsed
+                .get("root")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let pattern = parsed
+                .get("pattern")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            let subpath = parsed
+                .get("path")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty());
+            let case_sensitive = parsed
+                .get("case_sensitive")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let limit = parsed
+                .get("limit")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as usize)
+                .unwrap_or(200);
+            if root.is_empty() || pattern.is_empty() {
+                return serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": "missing root or pattern",
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string();
+            }
+            let root_path = Path::new(root);
+            let target_path = match subpath {
+                Some(rel_or_abs) => {
+                    let candidate = Path::new(rel_or_abs);
+                    if candidate.is_absolute() {
+                        candidate.to_path_buf()
+                    } else {
+                        root_path.join(candidate)
+                    }
+                }
+                None => root_path.to_path_buf(),
+            };
+            match collect_grep(root_path, &target_path, pattern, case_sensitive, limit) {
+                Ok((matches, truncated)) => serde_json::json!({
+                    "id": id,
+                    "ok": true,
+                    "matches": matches,
+                    "truncated": truncated,
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string(),
+                Err(error_message) => serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": error_message,
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string(),
+            }
+        }
+        None | Some("guard") => match serde_json::from_value::<GuardRequest>(parsed) {
             Ok(request) => {
                 let decision = evaluate_request(&request);
                 serde_json::to_string(&decision).unwrap_or_else(|_| {
@@ -76,7 +195,37 @@ fn run_guard_server() -> ExitCode {
                 "duration_us": 0
             })
             .to_string(),
+        },
+        Some(other_op) => {
+            let id = parsed
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            serde_json::json!({
+                "id": id,
+                "ok": false,
+                "error": format!("unknown op: {other_op}"),
+                "duration_us": 0
+            })
+            .to_string()
+        }
+    }
+}
+
+fn run_guard_server() -> ExitCode {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut writer = io::BufWriter::new(stdout.lock());
+
+    for line_result in stdin.lock().lines() {
+        let Ok(line) = line_result else {
+            break;
         };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let response_json = dispatch_server_line(trimmed);
 
         if writeln!(writer, "{response_json}").is_err() || writer.flush().is_err() {
             break;
@@ -218,5 +367,85 @@ fn run_contained(args: &[String]) -> ExitCode {
             eprintln!("failed waiting for child: {wait_error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("batten-server-{label}-{nanos}"));
+        fs::create_dir_all(&path).expect("create temp dir");
+        path
+    }
+
+    #[test]
+    fn dispatch_handles_guard_glob_grep_and_invalid_json() {
+        let invalid: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line("{not-json")).expect("parse invalid");
+        assert_eq!(invalid["action"], "deny");
+        assert_eq!(invalid["rule"], "protocol_error");
+
+        let guard_line = serde_json::json!({
+            "id": "g-1",
+            "tool": "bash",
+            "command": "git status",
+            "paths": [],
+            "disabled_rules": []
+        })
+        .to_string();
+        let guard_reply: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line(&guard_line)).expect("parse guard");
+        assert_eq!(guard_reply["id"], "g-1");
+        assert_eq!(guard_reply["action"], "allow");
+
+        let root = make_temp_dir("dispatch");
+        fs::write(root.join("alpha.ts"), "export const token = 7;\n").unwrap();
+        let root_str = root.to_string_lossy().to_string();
+
+        let glob_line = serde_json::json!({
+            "op": "glob",
+            "id": "gl-1",
+            "root": root_str,
+            "pattern": "**/*.ts",
+            "limit": 50
+        })
+        .to_string();
+        let glob_reply: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line(&glob_line)).expect("parse glob");
+        assert_eq!(glob_reply["id"], "gl-1");
+        assert_eq!(glob_reply["ok"], true);
+        assert_eq!(glob_reply["files"], serde_json::json!(["alpha.ts"]));
+
+        let grep_line = serde_json::json!({
+            "op": "grep",
+            "id": "gr-1",
+            "root": root_str,
+            "pattern": "TOKEN",
+            "case_sensitive": false,
+            "limit": 50
+        })
+        .to_string();
+        let grep_reply: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line(&grep_line)).expect("parse grep");
+        assert_eq!(grep_reply["id"], "gr-1");
+        assert_eq!(grep_reply["ok"], true);
+        assert_eq!(grep_reply["matches"].as_array().map(|items| items.len()), Some(1));
+
+        let unknown_reply: serde_json::Value = serde_json::from_str(&dispatch_server_line(
+            r#"{"op":"bogus","id":"u-1"}"#,
+        ))
+        .expect("parse unknown");
+        assert_eq!(unknown_reply["ok"], false);
+        assert_eq!(unknown_reply["id"], "u-1");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

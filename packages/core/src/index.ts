@@ -374,3 +374,17 @@ export {
   type ReferencedSessionsPromptInput,
   type ValidateCrossSessionHopInput,
 } from "./cross-session";
+export {
+  BUILTIN_LSP_SPECS,
+  LspHub,
+  type LspDiagnosticItem,
+  type LspDiagnosticsResult,
+  type LspHubOptions,
+  type LspLocationItem,
+  type LspLocationsResult,
+  type LspServerCandidate,
+  type LspServerSpec,
+  type LspServerStatus,
+  type LspSymbolItem,
+  type LspSymbolsResult,
+} from "./lsp-hub";
