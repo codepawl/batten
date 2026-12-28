@@ -135,7 +135,9 @@ import {
   isFrontierWidgetCapable,
   NodeKindSchema,
   ReasoningEffortSchema,
+  resolveEffectiveSandboxMode,
   RuntimeProfileSchema,
+  SandboxModeSchema,
   SendShortcutSchema,
   FollowUpBehaviorSchema,
   ThemePreferenceSchema,
@@ -210,6 +212,7 @@ const UpdateAlwaysAllowBodySchema = z
 const PatchSettingsBodySchema = z.object({
   experienceProfile: ExperienceProfileSchema.optional(),
   onboardingCompleted: z.boolean().optional(),
+  sandboxMode: SandboxModeSchema.optional(),
   autoVerifyAfterEdit: z.boolean().optional(),
   defaultMode: ExecutionModeSchema.optional(),
   defaultProfileId: z.string().min(1).nullable().optional(),
@@ -3205,6 +3208,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       approvalEngine,
       guardBinaryPath,
       getGuardBinaryPath: resolveEffectiveGuardBinaryPath,
+      getSandboxMode: () =>
+        resolveEffectiveSandboxMode(
+          currentSettings.sandboxMode,
+          currentSettings.experienceProfile,
+        ),
       getShellPrefix: () => resolveConfiguredShellPrefix(currentSettings.defaultShell),
       getEnv: resolveEffectiveEnv,
       acquireSubagentSlot: (slotInput) =>
@@ -5619,10 +5627,38 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           key: ruleKey,
           label: formatAlwaysAllowRuleLabel(ruleKey),
         }));
+        const effectiveGuardPath = resolveEffectiveGuardBinaryPath();
+        let sandboxStatus = {
+          backend: process.platform === "win32" ? "windows-job-guarded" : "env-only",
+          kernelEnforced: false,
+          supportsNetworkOff: false,
+        };
+        if (effectiveGuardPath && existsSync(effectiveGuardPath)) {
+          try {
+            const probe = Bun.spawnSync([effectiveGuardPath, "sandbox-status"]);
+            if (probe.exitCode === 0) {
+              const parsedProbe = JSON.parse(new TextDecoder().decode(probe.stdout)) as {
+                backend?: string;
+                kernelEnforced?: boolean;
+                supportsNetworkOff?: boolean;
+              };
+              if (parsedProbe.backend) {
+                sandboxStatus = {
+                  backend: parsedProbe.backend,
+                  kernelEnforced: Boolean(parsedProbe.kernelEnforced),
+                  supportsNetworkOff: Boolean(parsedProbe.supportsNetworkOff),
+                };
+              }
+            }
+          } catch {
+            // Fall back to default reported backend.
+          }
+        }
         return reply({
           guardRules: GUARD_RULE_CATALOG,
           alwaysAllowRules,
           disabledGuardRules: currentSettings.disabledGuardRules,
+          sandboxStatus,
         });
       }
 

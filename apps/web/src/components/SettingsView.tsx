@@ -7,6 +7,7 @@ import {
   type AutoApprovalStrictness,
   type AutoJudgeBackend,
   type DefaultShell,
+  type SandboxMode,
   type ShortcutActionId,
   type WebSearchProvider,
 } from "@batten/protocol";
@@ -4599,6 +4600,54 @@ export function SettingsView() {
                   title="Session defaults"
                   subtitle="Applied to new turns unless overridden per project or thread."
                 >
+                  <Show
+                    when={battenStore.state.settings.experienceProfile === "guided"}
+                    fallback={
+                      <SettingsRow
+                        title="Workspace sandbox"
+                        description={
+                          report().sandboxStatus
+                            ? `Contains shell commands inside the workspace (backend: ${report().sandboxStatus!.backend}${report().sandboxStatus!.kernelEnforced ? ", kernel enforced" : ", guarded process containment"}).`
+                            : "Contains shell commands inside the workspace and reduces approval prompts."
+                        }
+                      >
+                        <SelectControl
+                          ariaLabel="Workspace sandbox"
+                          value={battenStore.state.settings.sandboxMode}
+                          onChange={(value) =>
+                            void battenStore.updateSettings({
+                              sandboxMode: value as SandboxMode,
+                            })
+                          }
+                          options={[
+                            { value: "auto", label: "Auto (Guided & Builder)" },
+                            { value: "workspace-write", label: "Workspace write" },
+                            { value: "read-only", label: "Read-only" },
+                            { value: "network-off", label: "Network off" },
+                            { value: "off", label: "Off" },
+                          ]}
+                        />
+                      </SettingsRow>
+                    }
+                  >
+                    <SettingsRow
+                      title="Safe Mode (this folder only)"
+                      description="Keeps commands inside your project folder so batten asks for permission far less often."
+                    >
+                      <SwitchPill
+                        checked={battenStore.state.settings.sandboxMode !== "off"}
+                        label="Safe Mode (this folder only)"
+                        onToggle={() =>
+                          void battenStore.updateSettings({
+                            sandboxMode:
+                              battenStore.state.settings.sandboxMode === "off"
+                                ? "workspace-write"
+                                : "off",
+                          })
+                        }
+                      />
+                    </SettingsRow>
+                  </Show>
                   <SettingsRow
                     title="Default permissions"
                     description={selectedPermissionMeta().description}

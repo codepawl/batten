@@ -30,6 +30,7 @@ import {
   type ApprovalRequest,
   type ChatWidgetPayload,
   type DriverKind,
+  type EffectiveSandboxMode,
   type ExecutionMode,
   type ReasoningEffort,
   type RuntimeDriver,
@@ -139,6 +140,7 @@ export interface NativeLlmDriverOptions {
   approvalEngine?: AutoApprovalEngine | null;
   guardBinaryPath?: string;
   getGuardBinaryPath?: () => string | undefined;
+  getSandboxMode?: () => EffectiveSandboxMode;
   getShellPrefix?: () => string[];
   getEnv?: () => Record<string, string>;
   getSecretValues?: () => SecretEntry[];
@@ -1051,6 +1053,11 @@ function buildShellCommand(
   command: string,
   guardBinaryPath?: string,
   shellPrefix?: string[],
+  sandbox?: {
+    mode: EffectiveSandboxMode;
+    workspace: string;
+    additionalDirectories?: string[];
+  },
 ): string[] {
   const baseShell =
     shellPrefix && shellPrefix.length > 0
@@ -1059,7 +1066,15 @@ function buildShellCommand(
         ? ["powershell.exe", "-NoProfile", "-Command", command]
         : ["sh", "-c", command];
   if (guardBinaryPath && existsSync(guardBinaryPath)) {
-    return [guardBinaryPath, "run", "--parent-pid", String(process.pid), "--", ...baseShell];
+    const wrapped = [guardBinaryPath, "run", "--parent-pid", String(process.pid)];
+    if (sandbox && sandbox.mode !== "off") {
+      wrapped.push("--sandbox", sandbox.mode, "--workspace", sandbox.workspace);
+      for (const extraDirectory of sandbox.additionalDirectories ?? []) {
+        wrapped.push("--allow-dir", extraDirectory);
+      }
+    }
+    wrapped.push("--", ...baseShell);
+    return wrapped;
   }
   return baseShell;
 }
@@ -1749,6 +1764,7 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly approvalEngine: AutoApprovalEngine | null;
   private readonly guardBinaryPath?: string;
   private readonly getGuardBinaryPath?: () => string | undefined;
+  private readonly getSandboxMode?: () => EffectiveSandboxMode;
   private readonly getShellPrefix?: () => string[];
   private readonly getEnv?: () => Record<string, string>;
   private readonly getSecretValues?: () => SecretEntry[];
@@ -1817,6 +1833,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.approvalEngine = options.approvalEngine ?? null;
     this.guardBinaryPath = options.guardBinaryPath;
     this.getGuardBinaryPath = options.getGuardBinaryPath;
+    this.getSandboxMode = options.getSandboxMode;
     this.getShellPrefix = options.getShellPrefix;
     this.getEnv = options.getEnv;
     this.getSecretValues = options.getSecretValues;
@@ -2025,6 +2042,7 @@ export class NativeLlmInstance implements RuntimeInstance {
               mentionedThreadIds: resolvedSessionContext?.mentionedThreadIds,
             }
           : undefined;
+      const activeSandboxMode = this.getSandboxMode?.() ?? "off";
       const evaluated = await this.approvalEngine.evaluate({
         threadId: input.threadId,
         branchId: input.branchId,
@@ -2034,6 +2052,7 @@ export class NativeLlmInstance implements RuntimeInstance {
         targetPaths,
         workingDirectory: input.workingDirectory,
         mode: executionMode,
+        sandboxMode: activeSandboxMode,
         additionalDirectories: input.additionalDirectories,
         ...(crossSessionContext ? { crossSessionContext } : {}),
       });
@@ -2445,6 +2464,32 @@ export class NativeLlmInstance implements RuntimeInstance {
         typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
           ? Math.min(MAX_READ_LINES, Math.trunc(call.arguments["limit"]))
           : 200;
+      const activeGuardPath = this.getGuardBinaryPath ? this.getGuardBinaryPath() : this.guardBinaryPath;
+      if (activeGuardPath && existsSync(activeGuardPath) && !cwdArg) {
+        try {
+          const nativeOutput = Bun.spawnSync([
+            activeGuardPath,
+            "glob",
+            "--root",
+            input.workingDirectory,
+            "--pattern",
+            pattern,
+            "--limit",
+            String(limit),
+          ]);
+          if (nativeOutput.exitCode === 0) {
+            const parsed = JSON.parse(decoder.decode(nativeOutput.stdout)) as {
+              files?: string[];
+            };
+            const nativeFiles = Array.isArray(parsed.files) ? parsed.files : [];
+            const body =
+              nativeFiles.length > 0 ? capLinesAndBytes(nativeFiles.join("\n")) : "(no matches)";
+            return { status: "ok", content: body, summary: `glob ${pattern} (${nativeFiles.length})` };
+          }
+        } catch {
+          // Fall back cleanly to TypeScript glob walk.
+        }
+      }
       const matcher = globToRegExp(pattern);
       const candidates: string[] = [];
       walkWorkspaceFiles(input.workingDirectory, searchRoot, candidates, 10_000);
@@ -2468,6 +2513,41 @@ export class NativeLlmInstance implements RuntimeInstance {
         typeof call.arguments["limit"] === "number" && call.arguments["limit"] > 0
           ? Math.min(MAX_READ_LINES, Math.trunc(call.arguments["limit"]))
           : 200;
+      const activeGuardPath = this.getGuardBinaryPath ? this.getGuardBinaryPath() : this.guardBinaryPath;
+      if (activeGuardPath && existsSync(activeGuardPath)) {
+        try {
+          const grepArgs = [
+            activeGuardPath,
+            "grep",
+            "--root",
+            input.workingDirectory,
+            "--pattern",
+            pattern,
+            "--limit",
+            String(limit),
+          ];
+          if (pathArg) {
+            grepArgs.push("--path", pathArg);
+          }
+          if (caseSensitive) {
+            grepArgs.push("--case-sensitive");
+          }
+          const nativeOutput = Bun.spawnSync(grepArgs);
+          if (nativeOutput.exitCode === 0) {
+            const parsed = JSON.parse(decoder.decode(nativeOutput.stdout)) as {
+              matches?: string[];
+            };
+            const nativeMatches = Array.isArray(parsed.matches) ? parsed.matches : [];
+            const body =
+              nativeMatches.length > 0
+                ? capLinesAndBytes(nativeMatches.join("\n"))
+                : "(no matches)";
+            return { status: "ok", content: body, summary: `grep ${pattern} (${nativeMatches.length})` };
+          }
+        } catch {
+          // Fall back cleanly to TypeScript grep scan.
+        }
+      }
       let regex: RegExp;
       try {
         regex = new RegExp(pattern, caseSensitive ? "" : "i");
@@ -2996,9 +3076,14 @@ export class NativeLlmInstance implements RuntimeInstance {
           ? Math.min(300_000, Math.trunc(call.arguments["timeoutMs"]))
           : 60_000;
       const activeGuardPath = this.getGuardBinaryPath ? this.getGuardBinaryPath() : this.guardBinaryPath;
+      const activeSandboxMode = this.getSandboxMode?.() ?? "off";
       const activeShellPrefix = this.getShellPrefix ? this.getShellPrefix() : undefined;
       const activeEnv = this.getEnv ? this.getEnv() : undefined;
-      const argv = buildShellCommand(commandText, activeGuardPath, activeShellPrefix);
+      const argv = buildShellCommand(commandText, activeGuardPath, activeShellPrefix, {
+        mode: activeSandboxMode,
+        workspace: input.workingDirectory,
+        additionalDirectories: input.additionalDirectories,
+      });
       const subprocess = Bun.spawn(argv, {
         cwd: input.workingDirectory,
         env: activeEnv,

@@ -625,11 +625,32 @@ export type WebSearchProvider = z.infer<typeof WebSearchProviderSchema>;
 export const ExperienceProfileSchema = z.enum(["guided", "builder", "pro"]);
 export type ExperienceProfile = z.infer<typeof ExperienceProfileSchema>;
 
+export const SandboxModeSchema = z.enum([
+  "auto",
+  "off",
+  "read-only",
+  "workspace-write",
+  "network-off",
+]);
+export type SandboxMode = z.infer<typeof SandboxModeSchema>;
+export type EffectiveSandboxMode = Exclude<SandboxMode, "auto">;
+
+export function resolveEffectiveSandboxMode(
+  configured: SandboxMode,
+  profile: ExperienceProfile,
+): EffectiveSandboxMode {
+  if (configured !== "auto") {
+    return configured;
+  }
+  return profile === "pro" ? "off" : "workspace-write";
+}
+
 export const DETERMINISTIC_COMPACTION_MODEL = "deterministic" as const;
 
 export const AppSettingsSchema = z.object({
   experienceProfile: ExperienceProfileSchema.default("builder"),
   onboardingCompleted: z.boolean().default(false),
+  sandboxMode: SandboxModeSchema.default("auto"),
   autoVerifyAfterEdit: z.boolean().default(true),
   defaultMode: ExecutionModeSchema.default("auto"),
   defaultProfileId: z.string().min(1).nullable().default(null),

@@ -667,6 +667,11 @@ export interface PermissionRulesReport {
     createdAt?: string;
   }>;
   disabledGuardRules: string[];
+  sandboxStatus?: {
+    backend: string;
+    kernelEnforced: boolean;
+    supportsNetworkOff: boolean;
+  };
 }
 
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";

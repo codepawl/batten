@@ -1,6 +1,11 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import type { ApprovalRisk, AutoApprovalStrictness, ExecutionMode } from "@batten/protocol";
+import type {
+  ApprovalRisk,
+  AutoApprovalStrictness,
+  EffectiveSandboxMode,
+  ExecutionMode,
+} from "@batten/protocol";
 import { inspectDeleteSegment, type DeleteInspectionResult } from "./delete-inspector";
 import {
   formatSecretLeakMessage,
@@ -34,6 +39,7 @@ export interface AutoApprovalInput {
   targetPaths?: string[];
   workingDirectory: string;
   mode?: ExecutionMode;
+  sandboxMode?: EffectiveSandboxMode;
   additionalDirectories?: string[];
   crossSessionContext?: {
     action?: string;
@@ -2820,6 +2826,27 @@ export class AutoApprovalEngine {
         risk: "reversible",
         rule: null,
         reason: "Matches a saved always-allow rule.",
+        decidedBy: "guard",
+      };
+    }
+
+    if (
+      command.length > 0 &&
+      (input.sandboxMode === "workspace-write" || input.sandboxMode === "network-off") &&
+      analyzeShellCommand(
+        command,
+        input.workingDirectory,
+        this.strictness,
+        additionalDirectories,
+      ).verdict !== "risky"
+    ) {
+      this.consecutiveDenials.delete(scopeKey);
+      return {
+        layer: 1,
+        outcome: "allow",
+        risk: "reversible",
+        rule: "sandbox_contained",
+        reason: `Allowed inside ${input.sandboxMode} workspace sandbox.`,
         decidedBy: "guard",
       };
     }

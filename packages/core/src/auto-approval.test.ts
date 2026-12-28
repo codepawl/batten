@@ -1265,4 +1265,59 @@ describe("AutoApprovalEngine", () => {
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });
+
+  test("sandbox_contained allows non-risky gray commands inside workspace while keeping risky/plan gates", async () => {
+    const engine = new AutoApprovalEngine({
+      guardEvaluator: createFakeGuard(() => ({ action: "allow", rule: null, reason: null })),
+    });
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-sandbox-aa-"));
+    try {
+      const allowed = await engine.evaluate({
+        threadId: "t-sb",
+        branchId: "main",
+        toolName: "bash",
+        command: "custom-codegen --out ./src/gen.ts",
+        workingDirectory: workDirectory,
+        mode: "auto",
+        sandboxMode: "workspace-write",
+      });
+      expect(allowed.outcome).toBe("allow");
+      expect(allowed.rule).toBe("sandbox_contained");
+
+      const withoutSandbox = await engine.evaluate({
+        threadId: "t-sb",
+        branchId: "main",
+        toolName: "bash",
+        command: "custom-codegen --out ./src/gen.ts",
+        workingDirectory: workDirectory,
+        mode: "auto",
+        sandboxMode: "off",
+      });
+      expect(withoutSandbox.outcome).toBe("ask_user");
+
+      const blockedPlan = await engine.evaluate({
+        threadId: "t-sb",
+        branchId: "main",
+        toolName: "bash",
+        command: "custom-codegen --out ./src/gen.ts",
+        workingDirectory: workDirectory,
+        mode: "plan",
+        sandboxMode: "workspace-write",
+      });
+      expect(blockedPlan.outcome).toBe("ask_user");
+
+      const riskyPush = await engine.evaluate({
+        threadId: "t-sb",
+        branchId: "main",
+        toolName: "bash",
+        command: "git push origin main",
+        workingDirectory: workDirectory,
+        mode: "auto",
+        sandboxMode: "workspace-write",
+      });
+      expect(riskyPush.outcome).toBe("ask_user");
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
 });

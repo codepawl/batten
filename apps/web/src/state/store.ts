@@ -360,6 +360,7 @@ export interface BattenState {
 const DEFAULT_SETTINGS: AppSettings = {
   experienceProfile: "builder",
   onboardingCompleted: false,
+  sandboxMode: "auto",
   autoVerifyAfterEdit: true,
   defaultMode: "auto",
   defaultProfileId: null,

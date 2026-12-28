@@ -1,17 +1,22 @@
 mod guards;
 mod job;
+mod sandbox;
+mod search;
 
 use guards::{evaluate_request, GuardRequest, GUARD_NAMES};
 use job::{prepare_command, wait_for_parent_exit, JobObject, PriorityClass};
+use sandbox::{detect_sandbox_capability, prepare_sandboxed_command, SandboxMode};
+use search::{run_glob, run_grep};
 use std::io::{self, BufRead, Write};
-use std::process::{Command, ExitCode};
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcommand) = args.first() else {
-        eprintln!("usage: batten-exec <--version|guards|guard-server|run ...>");
+        eprintln!("usage: batten-exec <--version|guards|guard-server|sandbox-status|glob|grep|run ...>");
         return ExitCode::from(2);
     };
 
@@ -24,6 +29,15 @@ fn main() -> ExitCode {
             println!("{}", serde_json::to_string(GUARD_NAMES).unwrap_or_default());
             ExitCode::SUCCESS
         }
+        "sandbox-status" => {
+            println!(
+                "{}",
+                serde_json::to_string(&detect_sandbox_capability()).unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        "glob" => run_glob(&args[1..]),
+        "grep" => run_grep(&args[1..]),
         "guard-server" => run_guard_server(),
         "run" => run_contained(&args[1..]),
         other => {
@@ -75,6 +89,9 @@ fn run_guard_server() -> ExitCode {
 fn run_contained(args: &[String]) -> ExitCode {
     let mut priority = PriorityClass::Normal;
     let mut parent_pid: Option<u32> = None;
+    let mut sandbox_mode = SandboxMode::Off;
+    let mut workspace: Option<PathBuf> = None;
+    let mut allow_dirs: Vec<PathBuf> = Vec::new();
     let mut cursor = 0;
 
     while cursor < args.len() {
@@ -111,6 +128,36 @@ fn run_contained(args: &[String]) -> ExitCode {
                 }
                 cursor += 2;
             }
+            "--sandbox" => {
+                let Some(value) = args.get(cursor + 1) else {
+                    eprintln!("missing value for --sandbox");
+                    return ExitCode::from(2);
+                };
+                match SandboxMode::parse(value) {
+                    Ok(parsed) => sandbox_mode = parsed,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        return ExitCode::from(2);
+                    }
+                }
+                cursor += 2;
+            }
+            "--workspace" => {
+                let Some(value) = args.get(cursor + 1) else {
+                    eprintln!("missing value for --workspace");
+                    return ExitCode::from(2);
+                };
+                workspace = Some(PathBuf::from(value));
+                cursor += 2;
+            }
+            "--allow-dir" => {
+                let Some(value) = args.get(cursor + 1) else {
+                    eprintln!("missing value for --allow-dir");
+                    return ExitCode::from(2);
+                };
+                allow_dirs.push(PathBuf::from(value));
+                cursor += 2;
+            }
             flag => {
                 eprintln!("unknown option for run: {flag}");
                 return ExitCode::from(2);
@@ -132,11 +179,16 @@ fn run_contained(args: &[String]) -> ExitCode {
         }
     };
 
-    let mut command = Command::new(program);
-    command.args(program_args);
-    prepare_command(&mut command, priority);
+    let mut prepared = prepare_sandboxed_command(
+        program,
+        program_args,
+        sandbox_mode,
+        workspace.as_deref(),
+        &allow_dirs,
+    );
+    prepare_command(&mut prepared.command, priority);
 
-    let mut child = match command.spawn() {
+    let mut child = match prepared.command.spawn() {
         Ok(spawned) => spawned,
         Err(spawn_error) => {
             eprintln!("failed to spawn '{program}': {spawn_error}");
