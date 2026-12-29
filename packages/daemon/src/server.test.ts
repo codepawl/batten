@@ -569,28 +569,37 @@ for await (const chunk of process.stdin) {
     writeFileSync(join(tempDirectory, "ignored.ts"), "export const persistentNeedle = 999;\n", "utf8");
 
     const guardClient = new GuardClient(nativeBinaryPath, { requestTimeoutMs: 5000 });
+    const binaryExists = existsSync(nativeBinaryPath);
     try {
       const globResult = await guardClient.glob({
         root: tempDirectory,
         pattern: "**/*.ts",
         limit: 50,
       });
-      expect(globResult.available).toBe(true);
-      expect(globResult.files).toEqual(["alpha.ts"]);
-
       const grepResult = await guardClient.grep({
         root: tempDirectory,
         pattern: "persistentNeedle",
         limit: 50,
       });
-      expect(grepResult.available).toBe(true);
-      expect(grepResult.matches).toHaveLength(1);
-      expect(grepResult.matches[0]).toContain("alpha.ts:1:");
-
-      // Guard check stays healthy over the same stdio subprocess.
       const checkResult = await guardClient.check({ tool: "bash", command: "git status" });
-      expect(checkResult.available).toBe(true);
-      expect(checkResult.action).toBe("allow");
+
+      if (binaryExists) {
+        expect(globResult.available).toBe(true);
+        expect(globResult.files).toEqual(["alpha.ts"]);
+        expect(grepResult.available).toBe(true);
+        expect(grepResult.matches).toHaveLength(1);
+        expect(grepResult.matches[0]).toContain("alpha.ts:1:");
+        // Guard check stays healthy over the same stdio subprocess.
+        expect(checkResult.available).toBe(true);
+        expect(checkResult.action).toBe("allow");
+      } else {
+        // CI bun-checks jobs without a compiled Rust binary must fall back cleanly.
+        expect(globResult.available).toBe(false);
+        expect(globResult.files).toEqual([]);
+        expect(grepResult.available).toBe(false);
+        expect(grepResult.matches).toEqual([]);
+        expect(checkResult.available).toBe(false);
+      }
     } finally {
       await guardClient.dispose();
       rmSync(tempDirectory, { recursive: true, force: true });

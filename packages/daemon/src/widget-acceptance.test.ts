@@ -435,7 +435,13 @@ describe("R2 frontier vs small/local gating & two-step lazy loading", () => {
     expect(readOnlyNames).toEqual([
       "glob",
       "grep",
+      "list_sessions",
+      "lsp_definition",
+      "lsp_diagnostics",
+      "lsp_references",
+      "lsp_symbols",
       "read",
+      "read_session",
       "tool_search",
       "web_fetch",
       "web_search",

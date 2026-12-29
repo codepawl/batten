@@ -2,6 +2,21 @@
 
 All notable changes to `batten` are documented in this file.
 
+## Unreleased
+
+### Added
+- **3-tier experience profiles (`Guided`, `Builder`, `Pro`)**: 3-step Getting Started setup wizard, one-click profile switching in Settings, progressive UI disclosure across composer/sidebar/settings/chat, and compact single-line `Always-allow approvals` labels.
+- **Background Runtime v2**: Process-tree management, durable wakeups, goal pause/resume, bimodal cron schedules, auto-expiring `/loop` checks (72h default TTL), utility model override, and live control center UI.
+- **Cross-session drag-to-mention and CLI bridge**: Drag sessions into the composer to reference them, cross-session `list_sessions`/`read_session`/`message_session`/`operate_session` tools, `daemon.info.json` discovery, and `batten session list|read|message|operate`.
+- **Workspace OS sandbox and parallel Rust search (`batten-exec`)**: Added `sandbox-status` and `--sandbox off|read-only|workspace-write|network-off` (`macos-seatbelt`, `linux-bwrap`, `windows-job-guarded`), plus multi-threaded single-open `glob` and `grep` inside the persistent stdio `guard-server` with transparent TS fallback.
+- **Auto-LSP (`LspHub`)**: Lazy-starts installed language servers (`typescript-language-server`, `basedpyright`/`pyright`, `rust-analyzer`, `gopls`) with UTF-8 byte-accurate JSON-RPC framing, monotonic diagnostic sequencing, 4 read-only `lsp_*` tools, automatic post-edit diagnostics, and `Settings > Environments` status reporting.
+- **Cross-Vendor Swarm (`/swarm`)**: Parallel isolated Git worktree workers orchestrated by Planner -> Workers -> `VerifyGate` -> Cross-Vendor Verifier with hard merge gates, daemon `/api/threads/:id/swarm/*` routes, WS `swarm_update` broadcasts, and the 3-tier `SwarmBoardCard` UI.
+- **Repo `AGENTS.md`**: Added concise architecture overview, decision tie-breakers, and exact verification commands per subsystem.
+
+### Fixed
+- **Smart Split diff for one-sided files**: Pure added or deleted files automatically render full-width 1-column even in Split mode with subtle `New file`/`Deleted` labels, empty split cells show a subtle diagonal hatch, and the center divider stays continuous across empty rows.
+- **Cross-OS CI tests**: Updated `widget-acceptance.test.ts` read-only tool assertions to match the current sorted `CORE_TOOLS` list, and made `GuardClient` persistent search tests verify graceful fallback when `batten-exec` release binary is not built in CI.
+
 ## v0.1.0
 
 First public release of `batten`, a local-first AI agent harness unifying existing coding CLIs and native LLM APIs under one protocol, SQLite WAL session DAG, Rust guard server, web UI, and Electron desktop shell.
