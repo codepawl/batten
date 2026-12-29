@@ -69,10 +69,9 @@ Verified directly from `NousResearch/hermes-agent` (`tools/memory_tool.py`, `too
 - **Explicit stable prompt cache boundaries:** register large static scaffolds (skills, cron headers) via an LRU prefix boundary table instead of fragile delimiter re-parsing.
 - **What to skip:** Hermes scatters 200+ modules across `tools/` and `agent/` with sprawling gateways, UI bloat, and unverified auto-edits. Keep `batten` focused on strict verification gates, clean 3-tier UX, and bounded Rust + Bun primitives.
 
-### Wave 4: Public Harness Eval Suite, Extensions & Visual QA
-- **`batten bench` A/B + Trace Replay:** extend `benchmarks/harness-eval/run-phase1-ab.ts` with paired McNemar testing to compare pass rate, tokens, latency, and USD cost with harness layers toggled on or off (`hashline`, `LSP`, `VerifyGate`, `Compaction`).
-  - Guided: simple end-of-turn summary card with one-click Undo.
-  - Builder: per-turn cost and `TurnReceipt` overview to pick cost-effective models.
-  - Pro: reproducible CLI benchmarks, markdown report export, and step-by-step trace replay.
-- **Ecosystem parity:** native `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` discovery, hot-reload Bun TypeScript extensions (`.batten/extensions/*.ts`), built-in headless browser visual check tool, and Mobile PWA plus Tailscale auto-detection.
+### Wave 4: Public Harness Eval Suite, Frozen Memory, Extensions & Visual QA (shipped `796ac0b`, `b24d2ab`, `6deba10`, `42b21ba`, `5857940`)
+- **Wave 4A (Frozen memory & cache boundaries):** `FrozenMemoryStore` (`MEMORY.md` 2200 chars, `USER.md` 1375 chars, secret/injection guard, immutable session snapshot), `PromptCacheBoundaryRegistry` (LRU 32 / 4 MiB, Anthropic `cache_control: { type: "ephemeral" }`), `memory` tool, and `GET/PUT /api/memory`.
+- **Wave 4B (`batten bench` & McNemar stats):** `bench-stats.ts` paired McNemar testing (exact binomial `<= 25` discordant pairs, continuity-corrected chi-square `> 25`) and `batten bench` CLI (`--suite`, `--layers`, `--out`, `--json`, `--dry-run`).
+- **Wave 4C (`CLAUDE.md`/`SKILL.md` & hot-reload TS extensions):** `CLAUDE.md`/`.claude/CLAUDE.md` and `.claude/skills` discovery plus `ExtensionManager` (content-hashed hot-reload via `Bun.Transpiler` + `data:` module URLs, gated by project trust, wired into `tool_search`/`mcp_call` and `GET /api/extensions`).
+- **Wave 4D (`browser_check`, Mobile PWA & Tailscale):** zero-dep loopback CDP `browser_check` tool (title, console/page errors, desktop/mobile overflow), `manifest.webmanifest` + theme-color meta, and RFC 6598 (`100.64.0.0/10`) `tailscaleUrl` detection.
 - **Done when:** one command produces a statistically checked A/B benchmark report, a sample `.ts` extension hot-reloads a custom tool, and the browser check reports console errors and captures localhost screenshots.

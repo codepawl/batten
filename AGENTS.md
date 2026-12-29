@@ -5,12 +5,12 @@ Local-first AI agent harness built by CodePawl. Connects external coding runtime
 ## Layout
 
 - `packages/protocol`: Zod schemas and TypeScript contracts (`RuntimeProfile`, `ThreadEvent`, `SessionNode`, `AppSettings`, `SandboxMode`, `SwarmRunRecord`).
-- `packages/core`: pure runtime engines (`AutoApprovalEngine`, `LspHub`, `WorkspaceManager`, `SqliteSessionStore`, `SchedulerEngine`, `BackgroundTaskRegistry`, `VerifyGate`, `TurnReceiptCollector`, `runCrossVendorSwarm`, `runVerifiedGoal`, `runCrossVendorCritic`, `delete-inspector`, `secret-leak-gate`, `secret-scrubber`, `web-tools`, `hooks-engine`, `TraceBus`).
+- `packages/core`: pure runtime engines (`AutoApprovalEngine`, `LspHub`, `FrozenMemoryStore`, `PromptCacheBoundaryRegistry`, `ExtensionManager`, `runBrowserCheck`, `bench-stats`, `WorkspaceManager`, `SqliteSessionStore`, `SchedulerEngine`, `BackgroundTaskRegistry`, `VerifyGate`, `TurnReceiptCollector`, `runCrossVendorSwarm`, `runVerifiedGoal`, `runCrossVendorCritic`, `delete-inspector`, `secret-leak-gate`, `secret-scrubber`, `web-tools`, `hooks-engine`, `TraceBus`).
 - `packages/adapters`: `DriverRegistry`, `AcpDriver`, `CodexRpcDriver`, `StreamCliDriver`, `NativeLlmDriver`, and `McpRuntimeManager`.
 - `packages/daemon`: `Bun.serve` HTTP and WebSocket daemon, `GuardClient` (persistent stdio pipe to `batten-exec`), auth/origin/cookie/ticket gates, judge runner, and static SPA serving.
 - `native/batten-exec`: Rust binary for Win32 Job Object containment, OS sandbox flags (`sandbox-status`, `--sandbox`), parallel single-open `glob`/`grep`, and persistent stdio NDJSON `guard-server`.
-- `apps/cli`: `batten` CLI (`up`, `doctor`, `daemon`, `run`, `fork`, `verify`, `critic`, `session`, `mcp`, `trace`, `export`).
-- `apps/web`: SolidJS, Vite, and Tailwind v4 frontend (`ChatCanvas`, `InspectorPane`, `DiffViewer`, `SwarmBoardCard`, `PromptComposer`, `AskingPanel`, `SettingsView`, `TerminalDrawer`).
+- `apps/cli`: `batten` CLI (`up`, `doctor`, `daemon`, `run`, `fork`, `verify`, `critic`, `bench`, `session`, `mcp`, `trace`, `export`).
+- `apps/web`: SolidJS, Vite, and Tailwind v4 frontend (`ChatCanvas`, `InspectorPane`, `DiffViewer`, `DiffToolbar`, `DiffHunkView`, `SwarmBoardCard`, `PromptComposer`, `AskingPanel`, `SettingsView`, `TerminalDrawer`).
 - `apps/desktop`: single-renderer Electron shell with tray flush, V8 compile cache, `powerSaveBlocker`, sandboxed preload, and Windows/macOS packaging.
 - `benchmarks`: critic eval fixtures and A/B harness evaluation scripts.
 
