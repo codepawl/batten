@@ -60,6 +60,7 @@ import {
   formatAlwaysAllowRuleLabel,
   formatBridgePrompt,
   formatSessionTranscript,
+  FrozenMemoryStore,
   getGitShipStatus,
   getWebSearchConfiguredKeys,
   GUARD_RULE_CATALOG,
@@ -79,6 +80,7 @@ import {
   parseSkepticJson,
   parseSwarmVerifierJson,
   planContextCompaction,
+  PromptCacheBoundaryRegistry,
   pushAndCreatePullRequest,
   readOptInRepoInstructions,
   resolveActiveWebSearchProvider,
@@ -1970,6 +1972,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const workspaceManager = new WorkspaceManager({ dataDirectory, traceBus });
   const guardClient = new GuardClient(guardBinaryPath, { traceBus });
   const lspHub = new LspHub({ traceBus });
+  const memoryStore = new FrozenMemoryStore({ dataDirectory });
+  const cacheBoundaries = new PromptCacheBoundaryRegistry();
   const alwaysAllowPath = join(dataDirectory, "always-allow.json");
   const loadAlwaysAllowedKeys = (): string[] => {
     try {
@@ -3219,6 +3223,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         grep: (searchInput) => guardClient.grep(searchInput),
       },
       lspHub,
+      memoryStore,
+      cacheBoundaries,
       getSandboxMode: () =>
         resolveEffectiveSandboxMode(
           currentSettings.sandboxMode,
@@ -5887,6 +5893,25 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           broadcast({ type: "settings_updated", settings: currentSettings });
         }
         return reply({ ok: true, deleted, status: buildJudgeStatusReport(), settings: currentSettings });
+      }
+
+      if (pathname === "/api/memory" && request.method === "GET") {
+        return reply(memoryStore.getState());
+      }
+
+      if (pathname === "/api/memory" && request.method === "PUT") {
+        const parsedBody = await parseJsonBody(
+          request,
+          z.object({
+            target: z.enum(["memory", "user"]),
+            content: z.string(),
+          }),
+        );
+        if (!parsedBody.ok) {
+          return reply({ error: parsedBody.error }, 400);
+        }
+        const saved = memoryStore.replaceAll(parsedBody.data.target, parsedBody.data.content);
+        return reply(saved, saved.ok ? 200 : 400);
       }
 
       if (pathname === "/api/environments" && request.method === "GET") {

@@ -2122,4 +2122,95 @@ process.stdin.on("data", (chunk) => {
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });
+
+  test("freezes memory snapshot across turns while mid-session memory tool writes hit disk", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-frozen-driver-"));
+    const dataDirectory = mkdtempSync(join(tmpdir(), "batten-frozen-data-"));
+    const { FrozenMemoryStore, PromptCacheBoundaryRegistry } = await import("@batten/core");
+    const memoryStore = new FrozenMemoryStore({ dataDirectory });
+    memoryStore.applyOperation({ target: "memory", action: "add", text: "Initial project fact." });
+    const cacheBoundaries = new PromptCacheBoundaryRegistry();
+    cacheBoundaries.registerStablePrefix("## Static\n");
+
+    const seenSystemPrompts: string[] = [];
+    let callStep = 0;
+    const driver = new NativeLlmDriver({
+      memoryStore,
+      cacheBoundaries,
+      transport: {
+        async complete(request) {
+          seenSystemPrompts.push(request.systemPrompt ?? "");
+          callStep += 1;
+          if (callStep === 1) {
+            return {
+              text: "",
+              reasoning: "",
+              toolCalls: [
+                {
+                  id: "mem-1",
+                  name: "memory",
+                  arguments: { target: "memory", action: "add", text: "New mid-session note." },
+                },
+              ],
+              usage: { inputTokens: 10, outputTokens: 10, cachedTokens: 0 },
+            };
+          }
+          request.onTextDelta("Saved.");
+          return {
+            text: "Saved.",
+            reasoning: "",
+            toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 10, cachedTokens: 0 },
+          };
+        },
+      },
+    });
+
+    try {
+      const profile = {
+        id: "test-mem",
+        label: "Test Mem",
+        driver: "native-llm" as const,
+        apiFormat: "openai" as const,
+        baseUrl: "http://127.0.0.1:1/v1",
+        envKeys: [],
+        defaultModel: "mock-model",
+        models: ["mock-model"],
+        supportedEfforts: ["low" as const],
+        defaultMode: "ask" as const,
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: false,
+          resume: true,
+        },
+      };
+      const session1 = await driver.createInstance(profile, { workingDirectory: workDirectory });
+      await session1.startTurn(
+        { threadId: "t-mem", branchId: "main", prompt: "remember note", workingDirectory: workDirectory },
+        () => {},
+      );
+      expect(seenSystemPrompts[0]).toContain("Initial project fact.");
+      expect(seenSystemPrompts[1]).toBe(seenSystemPrompts[0]);
+      expect(seenSystemPrompts[1]).not.toContain("New mid-session note.");
+      expect(memoryStore.readRaw("memory")).toContain("New mid-session note.");
+      await session1.dispose();
+
+      // Next session loads updated disk memory.
+      const session2 = await driver.createInstance(profile, { workingDirectory: workDirectory });
+      await session2.startTurn(
+        { threadId: "t-mem-2", branchId: "main", prompt: "check", workingDirectory: workDirectory },
+        () => {},
+      );
+      expect(seenSystemPrompts[2]).toContain("New mid-session note.");
+      await session2.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+      rmSync(dataDirectory, { recursive: true, force: true });
+    }
+  });
 });

@@ -93,6 +93,7 @@ const READ_ONLY_TOOLS = new Set([
 const UI_SAFE_TOOLS = new Set([
   "ask_user",
   "manage_task",
+  "memory",
   "schedule",
   "show_native_widget",
   "show_widget",

@@ -399,3 +399,28 @@ export {
   type SwarmWorkerDiffSummary,
   type SwarmWorktreeHandle,
 } from "./swarm-orchestrator";
+export {
+  DEFAULT_MEMORY_CHAR_LIMIT,
+  DEFAULT_USER_CHAR_LIMIT,
+  FrozenMemoryStore,
+  PromptCacheBoundaryRegistry,
+  type CacheableContentBlock,
+  type FrozenMemorySnapshot,
+  type FrozenMemoryStoreOptions,
+  type MemoryAction,
+  type MemoryOperationInput,
+  type MemoryOperationResult,
+  type MemoryTarget,
+} from "./frozen-memory";
+export {
+  buildDryRunBenchReport,
+  computePairedMcNemar,
+  renderHarnessBenchMarkdown,
+  summarizeBenchArm,
+  type BenchArmSummary,
+  type BenchSampleMetrics,
+  type HarnessBenchComparison,
+  type HarnessBenchReport,
+  type McNemarResult,
+  type PairedOutcome,
+} from "./bench-stats";

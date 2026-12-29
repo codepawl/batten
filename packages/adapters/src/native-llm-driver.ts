@@ -13,7 +13,9 @@ import {
   scrubSecrets,
   type AutoApprovalEngine,
   type FetchLike,
+  type FrozenMemoryStore,
   type LspHub,
+  type PromptCacheBoundaryRegistry,
   type SecretEntry,
 } from "@batten/core";
 import {
@@ -61,6 +63,7 @@ export type NativeToolName =
   | "lsp_symbols"
   | "manage_task"
   | "mcp_call"
+  | "memory"
   | "message_session"
   | "operate_session"
   | "read"
@@ -125,6 +128,7 @@ export interface NativeTransportRequest {
   messages: NativeMessage[];
   tools: NativeToolDefinition[];
   effort?: string;
+  cacheBoundaries?: PromptCacheBoundaryRegistry | null;
   signal: AbortSignal;
   onTextDelta: (delta: string) => void;
   onReasoningDelta: (delta: string) => void;
@@ -160,6 +164,8 @@ export interface NativeLlmDriverOptions {
     }) => Promise<{ available: boolean; matches: string[]; truncated: boolean }>;
   };
   lspHub?: LspHub | null;
+  memoryStore?: FrozenMemoryStore | null;
+  cacheBoundaries?: PromptCacheBoundaryRegistry | null;
   getSandboxMode?: () => EffectiveSandboxMode;
   getShellPrefix?: () => string[];
   getEnv?: () => Record<string, string>;
@@ -598,6 +604,21 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "memory",
+    description:
+      "Persist durable notes to MEMORY.md (environment facts and conventions) or USER.md (user preferences). Writes take effect on the next session to preserve KV prefix caching.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string", enum: ["memory", "user"], description: "Target file: memory (MEMORY.md) or user (USER.md)." },
+        action: { type: "string", enum: ["add", "patch", "remove"], description: "Operation to perform." },
+        text: { type: "string", description: "Text to add or replacement text for patch." },
+        oldText: { type: "string", description: "Exact existing snippet to match for patch or remove." },
+      },
+      required: ["target", "action"],
+    },
+  },
+  {
     name: "message_session",
     description:
       "Send a message, instruction, or note to another batten session. Use waitForReply=true when you need the target session's answer back in this turn; use waitForReply=false with notifyOnComplete=true for delegated background work.",
@@ -921,6 +942,7 @@ export function getSortedCoreTools(options?: {
   enableTier3Widgets?: boolean;
   enableCrossSession?: boolean;
   enableLsp?: boolean;
+  enableMemory?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.includeToolSearch === false) {
@@ -946,6 +968,9 @@ export function getSortedCoreTools(options?: {
         tool.name !== "lsp_references" &&
         tool.name !== "lsp_symbols",
     );
+  }
+  if (options?.enableMemory === false) {
+    pool = pool.filter((tool) => tool.name !== "memory");
   }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
@@ -1255,11 +1280,18 @@ function formatOpenAiMessages(
   return formatted;
 }
 
-function formatAnthropicMessages(messages: NativeMessage[]): Array<Record<string, unknown>> {
+function formatAnthropicMessages(
+  messages: NativeMessage[],
+  cacheBoundaries?: PromptCacheBoundaryRegistry | null,
+): Array<Record<string, unknown>> {
   const formatted: Array<Record<string, unknown>> = [];
   for (const message of messages) {
     if (message.role === "user") {
-      formatted.push({ role: "user", content: message.content });
+      const splitBlocks = cacheBoundaries?.splitAnthropicCacheBlocks(message.content) ?? null;
+      formatted.push({
+        role: "user",
+        content: splitBlocks ?? message.content,
+      });
     } else if (message.role === "assistant") {
       const blocks: Array<Record<string, unknown>> = [];
       if (message.content) {
@@ -1574,7 +1606,7 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       model: request.model,
       max_tokens: 4096,
       stream: true,
-      messages: formatAnthropicMessages(request.messages),
+      messages: formatAnthropicMessages(request.messages, request.cacheBoundaries),
       tools: request.tools.map((tool) => ({
         name: tool.name,
         description: tool.description,
@@ -1582,7 +1614,13 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       })),
     };
     if (request.systemPrompt && request.systemPrompt.trim().length > 0) {
-      body["system"] = request.systemPrompt;
+      body["system"] = [
+        {
+          type: "text",
+          text: request.systemPrompt,
+          cache_control: { type: "ephemeral" },
+        },
+      ];
     }
 
     const supportedEfforts = resolveModelSupportedEfforts(request.profile, request.model);
@@ -1860,6 +1898,9 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly getGuardBinaryPath?: () => string | undefined;
   private readonly nativeSearch?: NativeLlmDriverOptions["nativeSearch"];
   private readonly lspHub: LspHub | null;
+  private readonly memoryStore: FrozenMemoryStore | null;
+  private readonly cacheBoundaries: PromptCacheBoundaryRegistry | null;
+  private readonly frozenMemoryBlock: string;
   private readonly getSandboxMode?: () => EffectiveSandboxMode;
   private readonly getShellPrefix?: () => string[];
   private readonly getEnv?: () => Record<string, string>;
@@ -1931,6 +1972,11 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.getGuardBinaryPath = options.getGuardBinaryPath;
     this.nativeSearch = options.nativeSearch;
     this.lspHub = options.lspHub ?? null;
+    this.memoryStore = options.memoryStore ?? null;
+    this.cacheBoundaries = options.cacheBoundaries ?? null;
+    this.frozenMemoryBlock = this.memoryStore
+      ? this.memoryStore.captureFrozenSnapshot().promptBlock
+      : "";
     this.getSandboxMode = options.getSandboxMode;
     this.getShellPrefix = options.getShellPrefix;
     this.getEnv = options.getEnv;
@@ -3030,6 +3076,28 @@ export class NativeLlmInstance implements RuntimeInstance {
       };
     }
 
+    if (call.name === "memory") {
+      if (!this.memoryStore) {
+        return { status: "error", content: "Frozen memory store is not enabled.", summary: "memory_unavailable" };
+      }
+      const target = call.arguments["target"] === "user" ? "user" : "memory";
+      const rawAction = String(call.arguments["action"] ?? "");
+      if (rawAction !== "add" && rawAction !== "patch" && rawAction !== "remove") {
+        return { status: "error", content: `Invalid memory action: ${rawAction}`, summary: "invalid_args" };
+      }
+      const result = this.memoryStore.applyOperation({
+        target,
+        action: rawAction,
+        text: typeof call.arguments["text"] === "string" ? call.arguments["text"] : undefined,
+        oldText: typeof call.arguments["oldText"] === "string" ? call.arguments["oldText"] : undefined,
+      });
+      return {
+        status: result.ok ? "ok" : "error",
+        content: result.message,
+        summary: result.ok ? `memory ${rawAction} ${target}` : `memory rejected`,
+      };
+    }
+
     if (call.name === "mcp_call") {
       if (!this.callMcpTool) {
         return {
@@ -3557,7 +3625,11 @@ export class NativeLlmInstance implements RuntimeInstance {
     const effectivePrompt = input.systemPromptAppend
       ? `<batten-reminder>\n${input.systemPromptAppend.trim()}\n</batten-reminder>\n\n${basePrompt}`
       : basePrompt;
-    const immutableSystemPrompt = input.systemPromptOverride ?? buildImmutableTier0Prompt();
+    const baseTier0 = input.systemPromptOverride ?? buildImmutableTier0Prompt();
+    const immutableSystemPrompt =
+      !input.systemPromptOverride && this.frozenMemoryBlock.length > 0
+        ? `${baseTier0}\n\n${this.frozenMemoryBlock}`
+        : baseTier0;
     const includeToolSearch =
       this.mcpToolCatalog.length > 0 || Boolean(this.hasMcpServers?.());
     const enableTier3Widgets = isFrontierWidgetCapable(this.profile, chosenModel);
@@ -3565,6 +3637,7 @@ export class NativeLlmInstance implements RuntimeInstance {
       this.listSessions || this.readSession || this.messageSession || this.operateSession,
     );
     const enableLsp = Boolean(this.lspHub);
+    const enableMemory = Boolean(this.memoryStore);
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
       allowedTools: input.allowedTools,
@@ -3572,6 +3645,7 @@ export class NativeLlmInstance implements RuntimeInstance {
       enableTier3Widgets,
       enableCrossSession,
       enableLsp,
+      enableMemory,
     });
     if (
       this.messages.length === 0 &&
@@ -3632,6 +3706,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           messages: effectiveMessages,
           tools: sortedTools,
           effort: input.reasoningEffort,
+          cacheBoundaries: this.cacheBoundaries,
           signal: abortController.signal,
           onTextDelta: (delta) => {
             onEvent({
