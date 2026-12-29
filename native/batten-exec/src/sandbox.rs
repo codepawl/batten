@@ -79,7 +79,7 @@ pub fn detect_sandbox_capability() -> SandboxCapability {
     #[cfg(windows)]
     {
         SandboxCapability {
-            backend: "windows-job-guarded",
+            backend: "windows-restricted-job",
             kernel_enforced: false,
             supports_network_off: true,
         }

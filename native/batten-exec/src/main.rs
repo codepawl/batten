@@ -321,7 +321,14 @@ fn run_contained(args: &[String]) -> ExitCode {
     let program_args = &args[cursor + 1..];
 
     let job = match JobObject::new() {
-        Ok(created) => Arc::new(created),
+        Ok(created) => {
+            if sandbox_mode != SandboxMode::Off {
+                if let Err(ui_error) = created.apply_ui_restrictions() {
+                    eprintln!("warning: could not apply job UI restrictions: {ui_error}");
+                }
+            }
+            Arc::new(created)
+        }
         Err(create_error) => {
             eprintln!("failed to create job object: {create_error}");
             return ExitCode::from(1);

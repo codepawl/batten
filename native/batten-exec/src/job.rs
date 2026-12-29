@@ -32,8 +32,19 @@ mod platform_impl {
 
     type Handle = *mut c_void;
 
+    const JOB_OBJECT_BASIC_UI_RESTRICTIONS_CLASS: u32 = 4;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    pub const JOB_OBJECT_UILIMIT_READCLIPBOARD: u32 = 0x0000_0002;
+    pub const JOB_OBJECT_UILIMIT_WRITECLIPBOARD: u32 = 0x0000_0004;
+    pub const JOB_OBJECT_UILIMIT_GLOBALATOMS: u32 = 0x0000_0020;
+    pub const JOB_OBJECT_UILIMIT_DESKTOP: u32 = 0x0000_0040;
+    pub const JOB_OBJECT_UILIMIT_EXITWINDOWS: u32 = 0x0000_0080;
+    pub const SANDBOX_UI_RESTRICTION_FLAGS: u32 = JOB_OBJECT_UILIMIT_DESKTOP
+        | JOB_OBJECT_UILIMIT_READCLIPBOARD
+        | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+        | JOB_OBJECT_UILIMIT_EXITWINDOWS
+        | JOB_OBJECT_UILIMIT_GLOBALATOMS;
     const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
     const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
     const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -64,6 +75,12 @@ mod platform_impl {
         read_transfer_count: u64,
         write_transfer_count: u64,
         other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct JobObjectBasicUiRestrictions {
+        pub ui_restrictions_class: u32,
     }
 
     #[repr(C)]
@@ -134,6 +151,25 @@ mod platform_impl {
             }
         }
 
+        pub fn apply_ui_restrictions(&self) -> io::Result<()> {
+            let restrictions = JobObjectBasicUiRestrictions {
+                ui_restrictions_class: SANDBOX_UI_RESTRICTION_FLAGS,
+            };
+            let status = unsafe {
+                SetInformationJobObject(
+                    self.handle,
+                    JOB_OBJECT_BASIC_UI_RESTRICTIONS_CLASS,
+                    (&restrictions as *const JobObjectBasicUiRestrictions).cast(),
+                    std::mem::size_of::<JobObjectBasicUiRestrictions>() as u32,
+                )
+            };
+            if status == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+
         pub fn terminate(&self, exit_code: u32) -> bool {
             !self.handle.is_null() && unsafe { TerminateJobObject(self.handle, exit_code) } != 0
         }
@@ -179,6 +215,11 @@ mod platform_impl {
     pub fn extended_limit_info_size() -> usize {
         std::mem::size_of::<JobObjectExtendedLimitInformation>()
     }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub fn basic_ui_restrictions_info_size() -> usize {
+        std::mem::size_of::<JobObjectBasicUiRestrictions>()
+    }
 }
 
 #[cfg(unix)]
@@ -203,6 +244,10 @@ mod platform_impl {
 
         pub fn assign(&self, child: &Child) -> io::Result<()> {
             self.group_pid.store(child.id(), Ordering::SeqCst);
+            Ok(())
+        }
+
+        pub fn apply_ui_restrictions(&self) -> io::Result<()> {
             Ok(())
         }
 
@@ -273,10 +318,22 @@ pub use platform_impl::{prepare_command, wait_for_parent_exit, JobObject};
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests {
-    use super::platform_impl::extended_limit_info_size;
+    use super::platform_impl::{
+        basic_ui_restrictions_info_size, extended_limit_info_size, SANDBOX_UI_RESTRICTION_FLAGS,
+    };
+    use super::JobObject;
 
     #[test]
     fn job_object_extended_limit_struct_size_matches_win64() {
         assert_eq!(extended_limit_info_size(), 144);
+    }
+
+    #[test]
+    fn job_object_ui_restrictions_match_win64_and_apply_cleanly() {
+        assert_eq!(basic_ui_restrictions_info_size(), 4);
+        assert_eq!(SANDBOX_UI_RESTRICTION_FLAGS, 0x0000_00E6);
+        let job = JobObject::new().expect("create job object");
+        job.apply_ui_restrictions()
+            .expect("apply basic UI restrictions to fresh job object");
     }
 }
