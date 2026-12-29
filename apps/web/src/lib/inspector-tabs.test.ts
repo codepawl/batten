@@ -14,6 +14,7 @@ import {
   orderInspectorTabs,
   pushClosedTabHistory,
   reconcileCanonicalFileTab,
+  reorderInspectorTabsByDrag,
   tabKindFromId,
 } from "./inspector-tabs";
 
@@ -175,5 +176,70 @@ describe("inspector-tabs helpers", () => {
     expect(deduped.openIds).toEqual(["diff", canonicalId]);
     expect(deduped.activeId).toBe(canonicalId);
     expect(deduped.openFileViews[secondRelativeId]).toBeUndefined();
+  });
+
+  test("reorders inspector tabs horizontally within pinned or unpinned groups", () => {
+    const moveAfter = reorderInspectorTabsByDrag(
+      ["diff", "trace", "tasks", NEW_TAB_ID],
+      "diff",
+      "tasks",
+      [],
+      "after",
+    );
+    expect(moveAfter).toEqual({
+      order: ["trace", "tasks", "diff", NEW_TAB_ID],
+      moved: true,
+    });
+
+    const moveBefore = reorderInspectorTabsByDrag(
+      ["diff", "trace", "tasks"],
+      "tasks",
+      "diff",
+      [],
+      "before",
+    );
+    expect(moveBefore).toEqual({
+      order: ["tasks", "diff", "trace"],
+      moved: true,
+    });
+
+    const crossPinned = reorderInspectorTabsByDrag(
+      ["diff", "trace", "tasks"],
+      "trace",
+      "diff",
+      ["diff"],
+      "before",
+    );
+    expect(crossPinned.moved).toBe(false);
+
+    const ontoNewTab = reorderInspectorTabsByDrag(
+      ["diff", "trace", NEW_TAB_ID],
+      "diff",
+      NEW_TAB_ID,
+      [],
+      "after",
+    );
+    expect(ontoNewTab.moved).toBe(false);
+
+    const noOp = reorderInspectorTabsByDrag(
+      ["diff", "trace", "tasks"],
+      "diff",
+      "trace",
+      [],
+      "before",
+    );
+    expect(noOp.moved).toBe(false);
+
+    const pinnedSwap = reorderInspectorTabsByDrag(
+      ["diff", "trace", "tasks"],
+      "diff",
+      "trace",
+      ["diff", "trace"],
+      "after",
+    );
+    expect(pinnedSwap).toEqual({
+      order: ["trace", "diff", "tasks"],
+      moved: true,
+    });
   });
 });

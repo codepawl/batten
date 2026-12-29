@@ -169,6 +169,7 @@ import {
   isFileTabId,
   MAX_OPEN_FILE_TABS,
   moveTabInOrder,
+  reorderInspectorTabsByDrag,
   NEW_TAB_ID,
   openNewTabEntry,
   openOrReplaceNewTab,
@@ -1853,6 +1854,32 @@ function createBattenStore() {
       return;
     }
     setState("openInspectorTabIds", moved.order);
+  };
+
+  const reorderInspectorTab = (
+    draggedId: string,
+    targetId: string,
+    position: "before" | "after",
+    visibleOrder?: string[],
+  ): void => {
+    const ordered = getOrderedInspectorIds(visibleOrder);
+    const moved = reorderInspectorTabsByDrag(
+      ordered,
+      draggedId,
+      targetId,
+      state.pinnedInspectorTabIds,
+      position,
+    );
+    if (!moved.moved) {
+      return;
+    }
+    setState("openInspectorTabIds", moved.order);
+    if (state.pinnedInspectorTabIds.includes(draggedId)) {
+      const pinnedSet = new Set(state.pinnedInspectorTabIds);
+      const nextPinned = moved.order.filter((id) => pinnedSet.has(id));
+      setState("pinnedInspectorTabIds", nextPinned);
+      writeStoredPinnedInspectorTabs(nextPinned);
+    }
   };
 
   const reopenClosedInspectorTab = (): void => {
@@ -6311,6 +6338,7 @@ function createBattenStore() {
     closeInspectorTabsToRight,
     togglePinInspectorTab,
     moveInspectorTab,
+    reorderInspectorTab,
     reopenClosedInspectorTab,
     resetInspectorTabs,
     reloadInspectorTab,

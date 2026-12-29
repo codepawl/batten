@@ -255,6 +255,48 @@ export function canMoveTab(
   return moveTabInOrder(orderedIds, targetId, pinnedIds, delta).moved;
 }
 
+export function reorderInspectorTabsByDrag(
+  orderedIds: readonly string[],
+  draggedId: string,
+  targetId: string,
+  pinnedIds: readonly string[],
+  position: "before" | "after",
+): { order: string[]; moved: boolean } {
+  if (
+    draggedId === targetId ||
+    draggedId === NEW_TAB_ID ||
+    targetId === NEW_TAB_ID ||
+    !orderedIds.includes(draggedId) ||
+    !orderedIds.includes(targetId)
+  ) {
+    return { order: [...orderedIds], moved: false };
+  }
+  const pinnedSet = new Set(pinnedIds);
+  const draggedPinned = pinnedSet.has(draggedId);
+  if (draggedPinned !== pinnedSet.has(targetId)) {
+    return { order: [...orderedIds], moved: false };
+  }
+
+  const group = orderedIds.filter((id) => pinnedSet.has(id) === draggedPinned);
+  const otherGroup = orderedIds.filter((id) => pinnedSet.has(id) !== draggedPinned);
+  const withoutDragged = group.filter((id) => id !== draggedId);
+  const targetIndex = withoutDragged.indexOf(targetId);
+  if (targetIndex < 0) {
+    return { order: [...orderedIds], moved: false };
+  }
+  const insertIndex = position === "before" ? targetIndex : targetIndex + 1;
+  const reorderedGroup = [
+    ...withoutDragged.slice(0, insertIndex),
+    draggedId,
+    ...withoutDragged.slice(insertIndex),
+  ];
+  const nextOrder = draggedPinned
+    ? [...reorderedGroup, ...otherGroup]
+    : [...otherGroup, ...reorderedGroup];
+  const moved = nextOrder.some((id, index) => id !== orderedIds[index]);
+  return { order: nextOrder, moved };
+}
+
 export interface ReconcileCanonicalFileTabResult<T> {
   openIds: string[];
   pinnedIds: string[];

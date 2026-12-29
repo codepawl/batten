@@ -84,6 +84,21 @@ export function InspectorPane() {
   let tabStripRef: HTMLDivElement | undefined;
   const [stripFadeLeft, setStripFadeLeft] = createSignal(false);
   const [stripFadeRight, setStripFadeRight] = createSignal(false);
+  const [draggingTabId, setDraggingTabId] = createSignal<string | null>(null);
+  const [tabDropIndicator, setTabDropIndicator] = createSignal<{
+    tabId: string;
+    position: "before" | "after";
+  } | null>(null);
+
+  const clearTabDragState = () => {
+    setDraggingTabId(null);
+    setTabDropIndicator(null);
+  };
+
+  const computeHorizontalInsertPosition = (event: DragEvent): "before" | "after" => {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    return event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+  };
 
   const updateTabStripFades = () => {
     const strip = tabStripRef;
@@ -638,6 +653,13 @@ export function InspectorPane() {
                   });
                 };
 
+                const isDragging = () => draggingTabId() === tabId;
+                const dropSide = () => {
+                  const indicator = tabDropIndicator();
+                  return indicator && indicator.tabId === tabId ? indicator.position : null;
+                };
+                const canDragTab = tabId !== NEW_TAB_ID;
+
                 return (
                   <div
                     role="tab"
@@ -645,7 +667,62 @@ export function InspectorPane() {
                     aria-selected={isActive()}
                     data-inspector-tab-id={tabId}
                     data-inspector-tab-pinned={meta().pinned ? "true" : "false"}
+                    draggable={canDragTab}
                     title={meta().title}
+                    onDragStart={(event) => {
+                      if (!canDragTab) {
+                        event.preventDefault();
+                        return;
+                      }
+                      setDraggingTabId(tabId);
+                      event.dataTransfer?.setData("text/plain", tabId);
+                      if (event.dataTransfer) {
+                        event.dataTransfer.effectAllowed = "move";
+                      }
+                    }}
+                    onDragEnd={clearTabDragState}
+                    onDragOver={(event) => {
+                      const sourceId = draggingTabId();
+                      if (!sourceId || sourceId === tabId || !canDragTab) {
+                        return;
+                      }
+                      const pinnedSet = new Set(battenStore.state.pinnedInspectorTabIds);
+                      if (pinnedSet.has(sourceId) !== pinnedSet.has(tabId)) {
+                        return;
+                      }
+                      event.preventDefault();
+                      if (event.dataTransfer) {
+                        event.dataTransfer.dropEffect = "move";
+                      }
+                      setTabDropIndicator({
+                        tabId,
+                        position: computeHorizontalInsertPosition(event),
+                      });
+                    }}
+                    onDragLeave={(event) => {
+                      const related = event.relatedTarget as Node | null;
+                      if (related && event.currentTarget.contains(related)) {
+                        return;
+                      }
+                      const indicator = tabDropIndicator();
+                      if (indicator?.tabId === tabId) {
+                        setTabDropIndicator(null);
+                      }
+                    }}
+                    onDrop={(event) => {
+                      const sourceId = draggingTabId();
+                      if (!sourceId || sourceId === tabId || !canDragTab) {
+                        clearTabDragState();
+                        return;
+                      }
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const position = computeHorizontalInsertPosition(event);
+                      const ordered = visibleInspectorTabIds();
+                      clearTabDragState();
+                      battenStore.reorderInspectorTab(sourceId, tabId, position, ordered);
+                      queueMicrotask(updateTabStripFades);
+                    }}
                     onClick={() => battenStore.selectInspectorTab(tabId)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
@@ -666,12 +743,26 @@ export function InspectorPane() {
                       }
                     }}
                     onContextMenu={handleContextMenu}
-                    class={`group px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer select-none ${
+                    class={`group relative px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer select-none ${
+                      isDragging() ? "opacity-40" : ""
+                    } ${
                       isActive()
                         ? "border-fg font-medium text-fg"
                         : "border-transparent text-muted hover:text-fg"
                     }`}
                   >
+                    <Show when={dropSide() === "before"}>
+                      <span
+                        aria-hidden="true"
+                        class="pointer-events-none absolute inset-y-1.5 left-0 w-[2px] rounded-pill bg-fg/70 z-10"
+                      />
+                    </Show>
+                    <Show when={dropSide() === "after"}>
+                      <span
+                        aria-hidden="true"
+                        class="pointer-events-none absolute inset-y-1.5 right-0 w-[2px] rounded-pill bg-fg/70 z-10"
+                      />
+                    </Show>
                     <Show when={meta().kind === "diff"}>
                       <DiffIcon class="w-3.5 h-3.5 shrink-0" />
                     </Show>
