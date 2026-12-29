@@ -1,6 +1,7 @@
 import { Marked } from "marked";
 import { createCssVariablesTheme, createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { isRunnableCodeBlock } from "../lib/code-block-run";
 import {
   parseCodeSpanFileTarget,
   parseFileLinkHref,
@@ -146,6 +147,20 @@ markedInstance.use({
   },
 });
 
+function buildCodeBlockHtml(preHtml: string, rawText: string, rawLang?: string | null): string {
+  const normalizedLang = (rawLang ?? "").trim().toLowerCase();
+  const runnable = isRunnableCodeBlock(rawText, rawLang);
+  const runIcon =
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3l8 5-8 5V3z"/></svg>';
+  const copyIcon =
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7" height="7" rx="1.5"/><path d="M3.5 10.5V4a1 1 0 0 1 1-1h6.5"/></svg>';
+  const runButton = runnable
+    ? `<button type="button" class="batten-code-action-btn" data-code-action="run" title="Run in terminal (Shift+click to paste)" aria-label="Run command in terminal">${runIcon}<span>Run</span></button>`
+    : "";
+  const copyButton = `<button type="button" class="batten-code-action-btn" data-code-action="copy" title="Copy code" aria-label="Copy code">${copyIcon}<span>Copy</span></button>`;
+  return `<div class="batten-code-block" data-code-lang="${escapeAttr(normalizedLang)}" data-code-runnable="${runnable ? "true" : "false"}"><div class="batten-code-actions">${runButton}${copyButton}</div>${preHtml}</div>`;
+}
+
 async function renderBlock(
   blockMarkdown: string,
   highlighter: HighlighterCore | null,
@@ -163,13 +178,14 @@ async function renderBlock(
             lang,
             theme: "batten-css-vars",
           });
-          parts.push(highlighted);
+          parts.push(buildCodeBlockHtml(highlighted, token.text, token.lang));
           continue;
         } catch {
           // Fallback to plain pre/code below.
         }
       }
-      parts.push(`<pre><code>${escapeHtml(token.text)}</code></pre>`);
+      const plainPre = `<pre><code>${escapeHtml(token.text)}</code></pre>`;
+      parts.push(buildCodeBlockHtml(plainPre, token.text, token.lang));
       continue;
     }
     if (token.type === "table") {

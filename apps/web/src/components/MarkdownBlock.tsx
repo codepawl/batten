@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { normalizeRunnableCommand } from "../lib/code-block-run";
 import { fileNameFromPath } from "../lib/image-annotations";
 import { getCachedRenderedMarkdown, renderMarkdownInWorker } from "../lib/markdown-client";
 import { safeSetHTML } from "../lib/sanitize";
@@ -102,6 +103,46 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
         ref={containerRef}
         onClick={(event) => {
           const target = event.target as HTMLElement | null;
+          const actionButton = target?.closest<HTMLButtonElement>("button[data-code-action]");
+          if (actionButton) {
+            event.preventDefault();
+            event.stopPropagation();
+            const action = actionButton.getAttribute("data-code-action");
+            const wrapper = actionButton.closest<HTMLElement>(".batten-code-block");
+            const rawCode =
+              wrapper?.querySelector("pre code")?.textContent ??
+              wrapper?.querySelector("pre")?.textContent ??
+              "";
+            const labelEl = actionButton.querySelector("span");
+            const flashLabel = (nextText: string, resetText: string, durationMs = 1400) => {
+              if (!labelEl) {
+                return;
+              }
+              labelEl.textContent = nextText;
+              window.setTimeout(() => {
+                if (labelEl.isConnected) {
+                  labelEl.textContent = resetText;
+                }
+              }, durationMs);
+            };
+            if (action === "copy") {
+              if (navigator.clipboard?.writeText) {
+                void navigator.clipboard
+                  .writeText(rawCode)
+                  .then(() => flashLabel("Copied", "Copy"))
+                  .catch(() => battenStore.showToast("Failed to copy code"));
+              }
+              return;
+            }
+            if (action === "run") {
+              const command = normalizeRunnableCommand(rawCode);
+              if (command) {
+                battenStore.runCommandInTerminal(command, { stageOnly: event.shiftKey });
+                flashLabel(event.shiftKey ? "Pasted" : "Sent", "Run", 1200);
+              }
+              return;
+            }
+          }
           const fileAnchor = target?.closest<HTMLElement>("a.batten-file-link[data-file-path]");
           if (fileAnchor) {
             event.preventDefault();

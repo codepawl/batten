@@ -430,15 +430,6 @@ export function App() {
               <Show when={battenStore.state.view === "settings"}>
                 <SettingsView />
               </Show>
-              <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
-                <div
-                  data-app-notice-anchor="bottom-right"
-                  data-lift-narrow={battenStore.state.view === "thread" ? "true" : "false"}
-                  class="batten-notice-anchor"
-                >
-                  <AppNoticeStack floating align="end" />
-                </div>
-              </Show>
             </div>
             <Show
               when={
@@ -460,20 +451,12 @@ export function App() {
           <MoveFolderModal />
           <ConfirmModal />
           <ContextMenus />
-          <Show
-            when={
-              (battenStore.state.sidebarOpen ||
-                (battenStore.state.inspectorOpen &&
-                  battenStore.state.view === "thread" &&
-                  Boolean(battenStore.state.activeThreadId))) &&
-              (battenStore.state.toast || battenStore.state.updateAvailable)
-            }
-          >
+          <Show when={battenStore.state.toast || battenStore.state.updateAvailable}>
             <div
-              data-app-notice-anchor="mobile"
-              class="md:hidden fixed top-[52px] left-1/2 -translate-x-1/2 z-50 w-[min(360px,calc(100vw-24px))] pointer-events-none flex justify-center"
+              data-app-notice-anchor="bottom-right"
+              class="fixed bottom-4 right-4 z-[60] max-w-[min(420px,calc(100vw-32px))] pointer-events-none flex justify-end"
             >
-              <AppNoticeStack floating />
+              <AppNoticeStack floating align="end" />
             </div>
           </Show>
         </div>

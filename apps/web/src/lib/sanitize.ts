@@ -9,6 +9,9 @@ const ALLOWED_DATA_ATTRS = new Set([
   "data-file-line-end",
   "data-file-icon",
   "data-file-kind",
+  "data-code-action",
+  "data-code-lang",
+  "data-code-runnable",
 ]);
 
 function loadDomPurify(): Promise<DomPurifyModule> {
@@ -48,6 +51,7 @@ const ALLOWED_ELEMENTS = [
   "em",
   "blockquote",
   "a",
+  "button",
   "table",
   "thead",
   "tbody",
@@ -71,12 +75,14 @@ const ALLOWED_ELEMENTS = [
 const ALLOWED_ATTRIBUTES = [
   "class",
   "href",
+  "type",
   "target",
   "rel",
   "style",
   "src",
   "alt",
   "title",
+  "aria-label",
   "aria-hidden",
   "focusable",
   "viewBox",
@@ -109,6 +115,9 @@ const ALLOWED_ATTRIBUTES = [
   "data-file-line-end",
   "data-file-icon",
   "data-file-kind",
+  "data-code-action",
+  "data-code-lang",
+  "data-code-runnable",
 ];
 
 interface NativeSanitizerElement extends Element {
@@ -128,7 +137,8 @@ export async function safeSetHTML(element: HTMLElement, rawHtml: string): Promis
   // safely across Chromium versions where native Element.setHTML may drop SVG or data attrs.
   const hasKatexMarkup = rawHtml.includes('class="katex"') || rawHtml.includes("batten-math-display");
   const hasFileLinkMarkup = rawHtml.includes("batten-file-link");
-  const needsRichSanitize = hasKatexMarkup || hasFileLinkMarkup;
+  const hasCodeBlockMarkup = rawHtml.includes("batten-code-block");
+  const needsRichSanitize = hasKatexMarkup || hasFileLinkMarkup || hasCodeBlockMarkup;
   const target = element as NativeSanitizerElement;
   if (!needsRichSanitize && "setHTML" in Element.prototype && typeof target.setHTML === "function") {
     target.setHTML(rawHtml, {

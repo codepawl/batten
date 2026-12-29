@@ -4678,6 +4678,19 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
     return creationPromise;
   };
 
+  const socketPtyIds = new Map<Bun.ServerWebSocket<WsConnectionData>, Set<string>>();
+
+  const releaseSocketPty = (socket: Bun.ServerWebSocket<WsConnectionData>, ptyId: string): void => {
+    const owned = socketPtyIds.get(socket);
+    if (!owned) {
+      return;
+    }
+    owned.delete(ptyId);
+    if (owned.size === 0) {
+      socketPtyIds.delete(socket);
+    }
+  };
+
   const websocketHandlers: Bun.WebSocketHandler<WsConnectionData> = {
     open(socket) {
       connectedSockets.add(socket);
@@ -4706,31 +4719,85 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             const threadId = String(frame["threadId"] ?? "general");
             const thread = store.getThread(threadId);
             const cwd = thread?.workingDirectory ?? defaultScratchDirectory;
-            const record = ptyManager.open(threadId, {
-              cwd,
-              cols: typeof frame["cols"] === "number" ? frame["cols"] : 100,
-              rows: typeof frame["rows"] === "number" ? frame["rows"] : 28,
-              env: resolveEffectiveEnv(),
-              onData: (chunk) => {
-                broadcast({ type: "terminal_pty_data", threadId, ptyId: record.ptyId, chunk });
-              },
-              onExit: (exitCode) => {
-                broadcast({ type: "terminal_pty_exit", threadId, ptyId: record.ptyId, exitCode });
-              },
-            });
-            socket.send(JSON.stringify({ type: "terminal_pty_opened", ...record }));
+            try {
+              let openedPtyId = "";
+              const record = ptyManager.open(threadId, {
+                cwd,
+                cols: typeof frame["cols"] === "number" ? frame["cols"] : 100,
+                rows: typeof frame["rows"] === "number" ? frame["rows"] : 28,
+                env: resolveEffectiveEnv(),
+                onData: (chunk) => {
+                  if (!openedPtyId) {
+                    return;
+                  }
+                  try {
+                    socket.send(
+                      JSON.stringify({
+                        type: "terminal_pty_data",
+                        threadId,
+                        ptyId: openedPtyId,
+                        chunk,
+                      }),
+                    );
+                  } catch {
+                    // Socket closed while chunk was in flight.
+                  }
+                },
+                onExit: (exitCode) => {
+                  if (openedPtyId) {
+                    releaseSocketPty(socket, openedPtyId);
+                  }
+                  try {
+                    socket.send(
+                      JSON.stringify({
+                        type: "terminal_pty_exit",
+                        threadId,
+                        ptyId: openedPtyId,
+                        exitCode,
+                      }),
+                    );
+                  } catch {
+                    // Socket already closed.
+                  }
+                },
+              });
+              openedPtyId = record.ptyId;
+              let owned = socketPtyIds.get(socket);
+              if (!owned) {
+                owned = new Set<string>();
+                socketPtyIds.set(socket, owned);
+              }
+              owned.add(record.ptyId);
+              socket.send(JSON.stringify({ type: "terminal_pty_opened", ...record }));
+            } catch (error) {
+              const message = error instanceof Error ? error.message : "Failed to open terminal";
+              socket.send(JSON.stringify({ type: "terminal_pty_error", threadId, error: message }));
+            }
           } else if (frameType === "terminal_pty_input") {
-            ptyManager.write(String(frame["ptyId"] ?? ""), String(frame["data"] ?? ""));
+            const ptyId = String(frame["ptyId"] ?? "");
+            if (socketPtyIds.get(socket)?.has(ptyId)) {
+              ptyManager.write(ptyId, String(frame["data"] ?? ""));
+            }
           } else if (frameType === "terminal_pty_interrupt") {
-            ptyManager.sendInterrupt(String(frame["ptyId"] ?? ""));
+            const ptyId = String(frame["ptyId"] ?? "");
+            if (socketPtyIds.get(socket)?.has(ptyId)) {
+              ptyManager.sendInterrupt(ptyId);
+            }
           } else if (frameType === "terminal_pty_resize") {
-            ptyManager.resize(
-              String(frame["ptyId"] ?? ""),
-              Number(frame["cols"] ?? 100),
-              Number(frame["rows"] ?? 28),
-            );
+            const ptyId = String(frame["ptyId"] ?? "");
+            if (socketPtyIds.get(socket)?.has(ptyId)) {
+              ptyManager.resize(
+                ptyId,
+                Number(frame["cols"] ?? 100),
+                Number(frame["rows"] ?? 28),
+              );
+            }
           } else if (frameType === "terminal_pty_close") {
-            ptyManager.close(String(frame["ptyId"] ?? ""));
+            const ptyId = String(frame["ptyId"] ?? "");
+            if (socketPtyIds.get(socket)?.has(ptyId)) {
+              releaseSocketPty(socket, ptyId);
+              ptyManager.close(ptyId);
+            }
           }
         } catch {
           // Ignore malformed client WS frame.
@@ -4738,6 +4805,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
     },
     close(socket) {
+      const owned = socketPtyIds.get(socket);
+      if (owned) {
+        socketPtyIds.delete(socket);
+        for (const ptyId of owned) {
+          ptyManager.close(ptyId);
+        }
+      }
       connectedSockets.delete(socket);
       scheduler.setAppOpenState(connectedSockets.size > 0, currentSettings.backgroundCronWhenClosed);
     },

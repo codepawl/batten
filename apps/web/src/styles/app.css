@@ -323,6 +323,98 @@ dialog::backdrop {
   margin: 0.95em 0;
 }
 
+.batten-prose .batten-code-block {
+  position: relative;
+  margin: 0.95em 0;
+}
+
+.batten-prose .batten-code-block > pre {
+  margin: 0;
+  padding-right: 68px;
+}
+
+.batten-prose .batten-code-block[data-code-runnable="true"] > pre {
+  padding-right: 118px;
+}
+
+.batten-prose .batten-code-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.batten-prose .batten-code-block:hover .batten-code-actions,
+.batten-prose .batten-code-block:focus-within .batten-code-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .batten-prose .batten-code-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.batten-prose .batten-code-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: transparent;
+  color: color-mix(in srgb, var(--fg) 82%, var(--muted));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.batten-prose .batten-code-action-btn:hover {
+  color: var(--fg);
+  background: var(--surface-hover);
+}
+
+.batten-xterm-host .xterm {
+  height: 100%;
+  padding: 0;
+  background-color: var(--surface);
+}
+
+.batten-xterm-host .xterm .xterm-viewport {
+  background-color: var(--surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.batten-xterm-host .xterm .xterm-viewport::-webkit-scrollbar {
+  width: 6px;
+}
+
+.batten-xterm-host .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: var(--radius-pill);
+}
+
+.batten-xterm-host .xterm .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 .batten-prose .katex {
   font-size: 1.03em;
   color: inherit;
@@ -1223,23 +1315,6 @@ html[data-chat-width="wide"] {
 
 .batten-center-pane {
   container-type: inline-size;
-}
-
-.batten-notice-anchor {
-  position: absolute;
-  bottom: 14px;
-  right: 16px;
-  z-index: 40;
-  width: min(320px, calc(100% - 24px));
-  display: flex;
-  justify-content: flex-end;
-  pointer-events: none;
-}
-
-@container (max-width: 980px) {
-  .batten-notice-anchor[data-lift-narrow="true"] {
-    bottom: 102px;
-  }
 }
 
 .batten-truncate-baseline {

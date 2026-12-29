@@ -328,6 +328,12 @@ export interface BattenState {
   settings: AppSettings;
   terminalLines: TerminalLine[];
   activeTerminalExecId: string | null;
+  pendingTerminalCommand: {
+    id: number;
+    command: string;
+    stageOnly: boolean;
+    threadId: string | null;
+  } | null;
   composerDraft: string;
   draggingThread: DraggedSessionPayload | null;
   quotedReply: QuotedReplyState | null;
@@ -676,6 +682,7 @@ function createBattenStore() {
     settings: DEFAULT_SETTINGS,
     terminalLines: [],
     activeTerminalExecId: null,
+    pendingTerminalCommand: null,
     composerDraft: "",
     draggingThread: null,
     quotedReply: null,
@@ -5615,6 +5622,32 @@ function createBattenStore() {
     showToast("Shortcuts reset to defaults");
   };
 
+  let nextTerminalCommandId = 1;
+
+  const runCommandInTerminal = (
+    rawCommand: string,
+    options?: { stageOnly?: boolean },
+  ): void => {
+    const command = rawCommand.replace(/\r?\n+$/g, "");
+    if (!command.trim()) {
+      return;
+    }
+    const id = nextTerminalCommandId++;
+    setState("terminalOpen", true);
+    setState("pendingTerminalCommand", {
+      id,
+      command,
+      stageOnly: Boolean(options?.stageOnly),
+      threadId: state.activeThreadId,
+    });
+  };
+
+  const consumePendingTerminalCommand = (id: number): void => {
+    if (state.pendingTerminalCommand?.id === id) {
+      setState("pendingTerminalCommand", null);
+    }
+  };
+
   const runTerminal = async (command: string): Promise<void> => {
     const threadId = state.activeThreadId;
     if (!threadId || !command.trim()) {
@@ -6389,6 +6422,8 @@ function createBattenStore() {
     openManualFolderModal,
     runTerminal,
     killTerminal,
+    runCommandInTerminal,
+    consumePendingTerminalCommand,
     pickWorkspaceFolder,
     pickFolderPath,
     pickFolderPaths,
