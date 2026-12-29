@@ -10,6 +10,7 @@ import {
   executeWebSearch,
   formatBridgePrompt,
   getWidgetGuide,
+  runBrowserCheck,
   scrubSecrets,
   type AutoApprovalEngine,
   type FetchLike,
@@ -53,6 +54,7 @@ export type NativeToolName =
   | "bash"
   | "bash_kill"
   | "bash_output"
+  | "browser_check"
   | "edit"
   | "glob"
   | "grep"
@@ -345,6 +347,7 @@ function buildToolStepSignature(toolCalls: readonly NativeToolCall[]): string {
 }
 const PARALLEL_SAFE_TOOLS = new Set([
   "bash_output",
+  "browser_check",
   "list_sessions",
   "lsp_definition",
   "lsp_diagnostics",
@@ -461,6 +464,22 @@ const CORE_TOOLS: NativeToolDefinition[] = [
         limit: { type: "integer", description: "Max characters to return (default 8000)." },
       },
       required: ["jobId"],
+    },
+  },
+  {
+    name: "browser_check",
+    description:
+      "Inspect a loopback URL (localhost, 127.0.0.1, ::1) in headless Chrome/Edge via CDP. Reports page title, console errors, page errors, and desktop/mobile horizontal overflow.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Loopback HTTP/HTTPS URL to inspect." },
+        mobileCheck: { type: "boolean", description: "Also measure overflow at 390x844 mobile viewport (default true)." },
+        width: { type: "integer", description: "Desktop viewport width in pixels (default 1280)." },
+        height: { type: "integer", description: "Desktop viewport height in pixels (default 800)." },
+        timeoutMs: { type: "integer", description: "Timeout in milliseconds (default 12000)." },
+      },
+      required: ["url"],
     },
   },
   {
@@ -981,6 +1000,7 @@ export function getSortedCoreTools(options?: {
   } else if (options?.readOnly) {
     pool = pool.filter(
       (tool) =>
+        tool.name === "browser_check" ||
         tool.name === "glob" ||
         tool.name === "grep" ||
         tool.name === "read" ||
@@ -3167,6 +3187,44 @@ export class NativeLlmInstance implements RuntimeInstance {
           summary: `mcp_error ${serverName}/${toolName}`,
         };
       }
+    }
+
+    if (call.name === "browser_check") {
+      const targetUrl = typeof call.arguments["url"] === "string" ? call.arguments["url"].trim() : "";
+      if (!targetUrl) {
+        return { status: "error", content: "Missing required argument: url", summary: "invalid_args" };
+      }
+      const mobileCheck =
+        typeof call.arguments["mobileCheck"] === "boolean" ? call.arguments["mobileCheck"] : true;
+      const width = typeof call.arguments["width"] === "number" ? call.arguments["width"] : undefined;
+      const height = typeof call.arguments["height"] === "number" ? call.arguments["height"] : undefined;
+      const timeoutMs =
+        typeof call.arguments["timeoutMs"] === "number" ? call.arguments["timeoutMs"] : undefined;
+      const checkResult = await runBrowserCheck({
+        url: targetUrl,
+        mobileCheck,
+        width,
+        height,
+        timeoutMs,
+        includeScreenshotBase64: false,
+      });
+      const payload = {
+        ok: checkResult.ok,
+        url: checkResult.url,
+        title: checkResult.title,
+        consoleErrors: checkResult.consoleErrors,
+        pageErrors: checkResult.pageErrors,
+        desktopOverflowPx: checkResult.desktopOverflowPx,
+        mobileOverflowPx: checkResult.mobileOverflowPx,
+        ...(checkResult.error ? { error: checkResult.error } : {}),
+      };
+      return {
+        status: checkResult.ok ? "ok" : "error",
+        content: JSON.stringify(payload, null, 2),
+        summary: checkResult.ok
+          ? `browser_check ok (${checkResult.desktopOverflowPx}px/${checkResult.mobileOverflowPx ?? "-"}px)`
+          : `browser_check failed`,
+      };
     }
 
     if (call.name === "web_search") {

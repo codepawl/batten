@@ -1,0 +1,17 @@
+{
+  "name": "batten",
+  "short_name": "batten",
+  "description": "Local-first multi-model AI agent harness",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e0e11",
+  "theme_color": "#0e0e11",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

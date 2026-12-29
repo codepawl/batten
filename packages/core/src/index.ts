@@ -432,3 +432,11 @@ export {
   type ExtensionToolDefinition,
   type LoadedExtensionToolMeta,
 } from "./extensions-loader";
+export {
+  buildChromiumHeadlessArgs,
+  detectChromiumExecutable,
+  isLoopbackUrl,
+  runBrowserCheck,
+  type BrowserCheckInput,
+  type BrowserCheckResult,
+} from "./browser-check";

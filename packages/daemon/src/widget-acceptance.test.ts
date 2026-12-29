@@ -433,6 +433,7 @@ describe("R2 frontier vs small/local gating & two-step lazy loading", () => {
   test("NativeLlmDriver preserves readOnly plan tools, gates Tier 3 tools by model tier, and enforces two-step lazy read_widget_guide -> show_widget", async () => {
     const readOnlyNames = getSortedCoreTools({ readOnly: true }).map((tool) => tool.name);
     expect(readOnlyNames).toEqual([
+      "browser_check",
       "glob",
       "grep",
       "list_sessions",

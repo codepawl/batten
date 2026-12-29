@@ -185,6 +185,7 @@ describe("NativeLlmDriver", () => {
         "bash",
         "bash_kill",
         "bash_output",
+        "browser_check",
         "edit",
         "glob",
         "grep",
@@ -402,6 +403,7 @@ describe("NativeLlmDriver", () => {
     writeFileSync(join(workDir, "beta.md"), "no match here\n", "utf8");
 
     expect(getSortedCoreTools({ readOnly: true }).map((tool) => tool.name)).toEqual([
+      "browser_check",
       "glob",
       "grep",
       "list_sessions",

@@ -4335,6 +4335,31 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   let lanRuntimeEnabled = lanForcedByCli;
   const lanServers = new Map<string, Bun.Server<WsConnectionData>>();
 
+  const detectTailscaleIpv4 = (): string | null => {
+    const interfaces = networkInterfaces();
+    for (const entries of Object.values(interfaces)) {
+      if (!entries) {
+        continue;
+      }
+      for (const info of entries) {
+        if (info.family !== "IPv4" || info.internal) {
+          continue;
+        }
+        const octets = info.address.split(".").map((part) => Number(part));
+        if (
+          octets.length === 4 &&
+          octets[0] === 100 &&
+          typeof octets[1] === "number" &&
+          octets[1] >= 64 &&
+          octets[1] <= 127
+        ) {
+          return info.address;
+        }
+      }
+    }
+    return null;
+  };
+
   const detectLanAddresses = (): string[] => {
     const addresses = new Set<string>();
     const interfaces = networkInterfaces();
@@ -4349,8 +4374,22 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
     }
     return Array.from(addresses).sort((left, right) => {
-      const leftTailscale = left.startsWith("100.") ? 0 : 1;
-      const rightTailscale = right.startsWith("100.") ? 0 : 1;
+      const leftOctets = left.split(".").map((part) => Number(part));
+      const rightOctets = right.split(".").map((part) => Number(part));
+      const leftTailscale =
+        leftOctets[0] === 100 &&
+        typeof leftOctets[1] === "number" &&
+        leftOctets[1] >= 64 &&
+        leftOctets[1] <= 127
+          ? 0
+          : 1;
+      const rightTailscale =
+        rightOctets[0] === 100 &&
+        typeof rightOctets[1] === "number" &&
+        rightOctets[1] >= 64 &&
+        rightOctets[1] <= 127
+          ? 0
+          : 1;
       return leftTailscale - rightTailscale;
     });
   };
@@ -4364,11 +4403,13 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       lanRuntimeEnabled && !lanForcedByCli
         ? Array.from(lanServers.keys()).map((address) => `http://${address}:${activePort}`)
         : detectLanUrls(activePort);
+    const tailscaleIp = detectTailscaleIpv4();
     return {
       bindHost: lanRuntimeEnabled && !lanForcedByCli ? "127.0.0.1 + LAN" : hostname,
       port: activePort,
       lanEnabled: lanRuntimeEnabled,
       lanLockedByCli: lanForcedByCli,
+      tailscaleUrl: tailscaleIp ? `http://${tailscaleIp}:${activePort}` : null,
       urls: activeLanUrls,
     };
   };
