@@ -86,6 +86,7 @@ describe("@batten/cli", () => {
       { args: ["mcp", "drift", "--help"], expectedUsage: "Usage: batten mcp drift" },
       { args: ["mcp", "sync", "--help"], expectedUsage: "Usage: batten mcp sync" },
       { args: ["trace", "--help"], expectedUsage: "Usage: batten trace" },
+      { args: ["bench", "--help"], expectedUsage: "Usage: batten bench" },
       { args: ["verify", "-h"], expectedUsage: "Usage: batten verify" },
     ];
 
@@ -406,4 +407,20 @@ describe("@batten/cli", () => {
     },
     { timeout: 15_000 },
   );
+
+  test("batten bench writes paired McNemar markdown report in dry-run mode", () => {
+    const tempDir = makeTempDir();
+    const outFile = join(tempDir, "bench-report.md");
+    const cliEntry = resolve(import.meta.dir, "main.ts");
+    const proc = Bun.spawnSync(
+      ["bun", "run", cliEntry, "bench", "--suite", "harness", "--layers", "hashline,lsp", "--dry-run", "--out", outFile],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(proc.exitCode).toBe(0);
+    const stdoutText = proc.stdout.toString("utf8");
+    expect(stdoutText).toContain("# batten bench report (harness)");
+    expect(stdoutText).toContain("| hashline |");
+    expect(stdoutText).toContain("| lsp |");
+    expect(existsSync(outFile)).toBe(true);
+  });
 });

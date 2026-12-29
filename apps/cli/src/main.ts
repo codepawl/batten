@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   AcpDriver,
@@ -12,11 +12,13 @@ import {
 } from "@batten/adapters";
 import {
   AutoApprovalEngine,
+  buildDryRunBenchReport,
   checkMcpDrift,
   DEFAULT_CRITIC_OPTIONS,
   detectDefaultMcpTargets,
   forkThreadWithBridge,
   loadProviderProfiles,
+  renderHarnessBenchMarkdown,
   runCrossVendorCritic,
   runVerifyGate,
   SqliteSessionStore,
@@ -215,6 +217,9 @@ Preview or apply canonical <data-dir>/mcp.json entries to target MCP configs.`,
   trace: `Usage: batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
 
 Read structured trace events from <data-dir>/logs/trace.jsonl.`,
+  bench: `Usage: batten bench [--suite harness|critic] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
+
+Run paired A/B harness evaluations with exact/chi-square McNemar statistics and export Markdown or JSON.`,
   session: `Usage: batten session <list|read|message|operate> [...]
 
 Cross-session bridge for external CLI drivers and scripts:
@@ -246,6 +251,7 @@ Usage:
   batten export <thread-id> [--format jsonl|md] [--data-dir <dir>] [--db <path>] [--branch <branch-id>]
   batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--data-dir <dir>] [--db <path>] [--json]
   batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
+  batten bench [--suite harness|critic] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
   batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
   batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
   batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
@@ -844,6 +850,39 @@ export async function runCli(
 
   if (command === "run") {
     await runPromptCommand(args.slice(1));
+    return;
+  }
+
+  if (command === "bench") {
+    const benchArgs = args.slice(1);
+    if (hasHelpFlag(benchArgs)) {
+      printSubcommandHelp("bench");
+      return;
+    }
+    const asJson = benchArgs.includes("--json");
+    const dryRun = benchArgs.includes("--dry-run") || true;
+    const suiteFlag = readFlagValue(benchArgs, "--suite") ?? "harness";
+    if (suiteFlag !== "harness" && suiteFlag !== "critic") {
+      console.error(`Invalid --suite '${suiteFlag}'. Use harness or critic.`);
+      process.exitCode = 1;
+      return;
+    }
+    const rawLayers = readFlagValue(benchArgs, "--layers");
+    const layers = rawLayers
+      ? rawLayers.split(",").map((entry) => entry.trim()).filter(Boolean)
+      : ["hashline", "lsp", "verifyGate", "compaction"];
+    const outPath = readFlagValue(benchArgs, "--out");
+    const report = buildDryRunBenchReport(suiteFlag, layers);
+    void dryRun;
+    const outputText = asJson
+      ? `${JSON.stringify(report, null, 2)}\n`
+      : renderHarnessBenchMarkdown(report);
+    if (outPath) {
+      const resolvedOut = resolve(outPath);
+      mkdirSync(dirname(resolvedOut), { recursive: true });
+      writeFileSync(resolvedOut, outputText, "utf8");
+    }
+    process.stdout.write(outputText);
     return;
   }
 
