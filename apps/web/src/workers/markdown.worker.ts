@@ -8,6 +8,7 @@ import {
   renderFileLinkHtml,
 } from "../lib/file-links";
 import { preprocessMarkdownMath } from "../lib/markdown-math";
+import { highlightShellCommandHtml, shouldUseCliHighlighter } from "../lib/shell-highlight";
 
 type WorkerRequest =
   | {
@@ -263,6 +264,11 @@ async function renderBlock(
       const lang = normalizeLang(token.lang);
       const runnable = isRunnableCodeBlock(token.text, token.lang);
       const highlightLang = lang === "text" && runnable ? "bash" : lang;
+      if (shouldUseCliHighlighter(token.text, highlightLang)) {
+        const highlighted = highlightShellCommandHtml(token.text);
+        parts.push(buildCodeBlockHtml(highlighted, token.text, token.lang));
+        continue;
+      }
       if (highlighter && highlightLang !== "text") {
         try {
           const highlighted = highlighter.codeToHtml(token.text, {
