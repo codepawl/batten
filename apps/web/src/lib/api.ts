@@ -1260,3 +1260,34 @@ export function connectDaemonSocket(handlers: {
     },
   };
 }
+
+export function fetchThreadPromptSuggestion(threadId: string): Promise<{
+  suggestion: string | null;
+  branchId: string | null;
+  turnId: string | null;
+}> {
+  return requestJson(`/api/threads/${encodeURIComponent(threadId)}/prompt-suggestion`);
+}
+
+export function fetchPromptHistory(params: {
+  prefix?: string;
+  threadId?: string | null;
+  cwd?: string | null;
+  limit?: number;
+}): Promise<{ items: string[] }> {
+  const search = new URLSearchParams();
+  if (params.prefix) {
+    search.set("prefix", params.prefix);
+  }
+  if (params.threadId) {
+    search.set("threadId", params.threadId);
+  }
+  if (params.cwd) {
+    search.set("cwd", params.cwd);
+  }
+  if (typeof params.limit === "number") {
+    search.set("limit", String(params.limit));
+  }
+  const query = search.toString();
+  return requestJson(`/api/prompt-history${query ? `?${query}` : ""}`);
+}

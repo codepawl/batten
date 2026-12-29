@@ -3956,6 +3956,21 @@ export function SettingsView() {
               </div>
             </Show>
             <SettingsRow
+              title="Suggest next prompt"
+              description="Predict a short follow-up prompt in the empty composer after each completed turn using your session's warm cache."
+            >
+              <SwitchPill
+                checked={battenStore.state.settings.promptSuggestionsEnabled}
+                label="Suggest next prompt"
+                onToggle={() =>
+                  void battenStore.updateSettings({
+                    promptSuggestionsEnabled:
+                      !battenStore.state.settings.promptSuggestionsEnabled,
+                  })
+                }
+              />
+            </SettingsRow>
+            <SettingsRow
               title="Confirm moving sessions between projects"
               description="Ask before moving a session with messages to a different project folder."
             >

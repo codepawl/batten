@@ -358,6 +358,82 @@ describe("SqliteSessionStore", () => {
       store.close();
     }
   });
+
+  test("listRecentUserPrompts prioritizes thread then project then global and filters slash/undone/prefix", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const threadA = store.createThread({ title: "A", workingDirectory: "/repo-a" });
+      const threadB = store.createThread({ title: "B", workingDirectory: "/repo-a" });
+      const threadC = store.createThread({ title: "C", workingDirectory: "/repo-b" });
+
+      store.appendNode({
+        threadId: threadC.id,
+        branchId: threadC.activeBranchId,
+        kind: "user_message",
+        searchText: "run full test suite globally",
+        payload: { text: "run full test suite globally" },
+      });
+      store.appendNode({
+        threadId: threadB.id,
+        branchId: threadB.activeBranchId,
+        kind: "user_message",
+        searchText: "run unit tests in repo A",
+        payload: { text: "run unit tests in repo A" },
+      });
+      store.appendNode({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        kind: "user_message",
+        searchText: "run quick smoke check",
+        payload: { text: "run quick smoke check" },
+      });
+      store.appendNode({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        kind: "user_message",
+        searchText: "/compact",
+        payload: { text: "/compact" },
+      });
+
+      store.createTurnCheckpoint({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        turnId: "turn-undo",
+        userNodeId: store.appendNode({
+          threadId: threadA.id,
+          branchId: threadA.activeBranchId,
+          kind: "user_message",
+          searchText: "run undone prompt",
+          payload: { text: "run undone prompt" },
+        }).id,
+        preSnapshotRef: null,
+        promptText: "run undone prompt",
+      });
+      store.undoLatestTurnCheckpoint(threadA.id, threadA.activeBranchId);
+
+      const prefixed = store.listRecentUserPrompts({
+        threadId: threadA.id,
+        workingDirectory: "/repo-a",
+        prefix: "run ",
+        limit: 5,
+      });
+      expect(prefixed).toEqual([
+        "run quick smoke check",
+        "run unit tests in repo A",
+        "run full test suite globally",
+      ]);
+
+      const exactSkipped = store.listRecentUserPrompts({
+        threadId: threadA.id,
+        workingDirectory: "/repo-a",
+        prefix: "run quick smoke check",
+        limit: 5,
+      });
+      expect(exactSkipped).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("loadProviderProfiles and catalog", () => {

@@ -130,6 +130,7 @@ export interface NativeTransportRequest {
   messages: NativeMessage[];
   tools: NativeToolDefinition[];
   effort?: string;
+  maxTokens?: number;
   cacheBoundaries?: PromptCacheBoundaryRegistry | null;
   signal: AbortSignal;
   onTextDelta: (delta: string) => void;
@@ -1494,6 +1495,9 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
         },
       })),
     };
+    if (typeof request.maxTokens === "number" && request.maxTokens > 0) {
+      body["max_tokens"] = Math.max(16, Math.trunc(request.maxTokens));
+    }
     const supportedEfforts = resolveModelSupportedEfforts(request.profile, request.model);
     const parsedEffort = request.effort
       ? ReasoningEffortSchema.safeParse(request.effort)
@@ -1625,9 +1629,13 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       headers["x-api-key"] = apiKey;
     }
 
+    const baseMaxTokens =
+      typeof request.maxTokens === "number" && request.maxTokens > 0
+        ? Math.max(16, Math.trunc(request.maxTokens))
+        : 4096;
     const body: Record<string, unknown> = {
       model: request.model,
-      max_tokens: 4096,
+      max_tokens: baseMaxTokens,
       stream: true,
       messages: formatAnthropicMessages(request.messages, request.cacheBoundaries),
       tools: request.tools.map((tool) => ({
@@ -1668,7 +1676,10 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
     if (effectiveEffort) {
       const budgetTokens = budgetByEffort[effectiveEffort];
       body["thinking"] = { type: "enabled", budget_tokens: budgetTokens };
-      body["max_tokens"] = Math.max(4096, budgetTokens + 4096);
+      body["max_tokens"] =
+        typeof request.maxTokens === "number" && request.maxTokens > 0
+          ? budgetTokens + Math.max(64, Math.trunc(request.maxTokens))
+          : Math.max(4096, budgetTokens + 4096);
       sentThinking = true;
     }
 
@@ -1984,6 +1995,12 @@ export class NativeLlmInstance implements RuntimeInstance {
   private activeAbortController: AbortController | null = null;
   private activeSubprocess: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
   private widgetGuideReadAtStep: number | null = null;
+  private lastTurnCacheSnapshot: {
+    model: string;
+    systemPrompt: string;
+    tools: NativeToolDefinition[];
+    effort?: string;
+  } | null = null;
 
   constructor(
     profile: RuntimeProfile,
@@ -3812,6 +3829,12 @@ export class NativeLlmInstance implements RuntimeInstance {
         });
 
         if (result.toolCalls.length === 0) {
+          this.lastTurnCacheSnapshot = {
+            model: chosenModel,
+            systemPrompt: immutableSystemPrompt,
+            tools: sortedTools,
+            effort: input.reasoningEffort,
+          };
           onEvent({
             type: "turn_completed",
             threadId: input.threadId,
@@ -4052,6 +4075,42 @@ export class NativeLlmInstance implements RuntimeInstance {
       this.approvalEngine.allowTaskRule(waiter.threadId, waiter.branchId, waiter.taskKey);
     }
     waiter.resolve(decision);
+  }
+
+  async samplePromptSuggestion(input: {
+    instruction: string;
+    signal?: AbortSignal;
+  }): Promise<string | null> {
+    const snapshot = this.lastTurnCacheSnapshot;
+    if (!snapshot || this.messages.length === 0 || input.signal?.aborted) {
+      return null;
+    }
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await this.transport.complete({
+        profile: this.profile,
+        model: snapshot.model,
+        systemPrompt: snapshot.systemPrompt,
+        messages: [...this.messages, { role: "user", content: input.instruction }],
+        tools: snapshot.tools,
+        effort: snapshot.effort,
+        maxTokens: 64,
+        cacheBoundaries: this.cacheBoundaries,
+        signal: controller.signal,
+        onTextDelta: () => {},
+        onReasoningDelta: () => {},
+      });
+      if (controller.signal.aborted) {
+        return null;
+      }
+      return response.text.trim() || null;
+    } catch {
+      return null;
+    } finally {
+      input.signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   async dispose(): Promise<void> {

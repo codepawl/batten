@@ -742,6 +742,10 @@ dialog::backdrop {
     pointer-events: none;
   }
 
+  .batten-prompt-editor[data-has-suggestion="true"]:empty::before {
+    content: none;
+  }
+
   .batten-token {
     display: inline-block;
     padding: 1px 6px;

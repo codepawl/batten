@@ -265,6 +265,12 @@ export class AcpInstance implements RuntimeInstance {
     }
   >();
   private activeTurn: ActiveTurnState | null = null;
+  private lastTurnMeta: {
+    threadId: string;
+    branchId: string;
+    turnId: string;
+    onEvent: (event: ThreadEvent) => void;
+  } | null = null;
   private currentModelId: string | null = null;
   private lastSystemPromptAppend = "";
   private readonly unsubscribeNotifications: () => void;
@@ -292,7 +298,7 @@ export class AcpInstance implements RuntimeInstance {
       {
         protocolVersion: 1,
         clientInfo: { name: "batten", version: "0.1.0" },
-        clientCapabilities: {},
+        clientCapabilities: { session: { promptSuggestions: true } },
       },
       15000,
     );
@@ -356,6 +362,13 @@ export class AcpInstance implements RuntimeInstance {
     const turnId = `turn-${randomUUID()}`;
     const executionMode: ExecutionMode = input.mode ?? "auto";
     const additionalDirectories = input.additionalDirectories ?? [];
+    const currentTurnMeta = {
+      threadId: input.threadId,
+      branchId: input.branchId,
+      turnId,
+      onEvent,
+    };
+    this.lastTurnMeta = currentTurnMeta;
     this.activeTurn = {
       threadId: input.threadId,
       branchId: input.branchId,
@@ -572,8 +585,7 @@ export class AcpInstance implements RuntimeInstance {
   }
 
   private handleNotification(notification: JsonRpcNotification): void {
-    const turn = this.activeTurn;
-    if (!turn || notification.method !== "session/update") {
+    if (notification.method !== "session/update") {
       return;
     }
     const params = asRecord(notification.params);
@@ -581,6 +593,42 @@ export class AcpInstance implements RuntimeInstance {
     const updateType =
       typeof update["sessionUpdate"] === "string" ? update["sessionUpdate"] : "";
     const timestamp = new Date().toISOString();
+
+    if (updateType === "prompt_suggestions_update") {
+      const target = this.activeTurn ?? this.lastTurnMeta;
+      if (!target) {
+        return;
+      }
+      const rawList = Array.isArray(update["suggestions"]) ? update["suggestions"] : [];
+      let suggestionText = "";
+      for (const entry of rawList) {
+        const record = asRecord(entry);
+        const promptBlocks = Array.isArray(record["prompt"]) ? record["prompt"] : [];
+        const textBlock = promptBlocks
+          .map((block) => asRecord(block))
+          .find((block) => block["type"] === "text" && typeof block["text"] === "string");
+        if (textBlock && typeof textBlock["text"] === "string") {
+          suggestionText = textBlock["text"].trim();
+          if (suggestionText.length > 0) {
+            break;
+          }
+        }
+      }
+      target.onEvent({
+        type: "prompt_suggestion",
+        threadId: target.threadId,
+        branchId: target.branchId,
+        turnId: target.turnId,
+        suggestion: suggestionText,
+        timestamp,
+      });
+      return;
+    }
+
+    const turn = this.activeTurn;
+    if (!turn) {
+      return;
+    }
 
     if (updateType === "agent_message_chunk") {
       const delta = extractTextContent(update["content"]);

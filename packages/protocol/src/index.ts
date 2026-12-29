@@ -396,6 +396,12 @@ export const ThreadEventSchema = z.discriminatedUnion("type", [
     usage: TokenUsageSchema.optional(),
     errorMessage: z.string().optional(),
   }),
+  z.object({
+    ...BaseThreadEventFields,
+    type: z.literal("prompt_suggestion"),
+    turnId: z.string().min(1),
+    suggestion: z.string(),
+  }),
 ]);
 
 export type ThreadEvent = z.infer<typeof ThreadEventSchema>;
@@ -698,6 +704,7 @@ export const AppSettingsSchema = z.object({
   maxConcurrentBackgroundTasks: z.number().int().min(1).max(32).default(4),
   backgroundModelProfileId: z.string().nullable().default(null),
   backgroundModel: z.string().nullable().default(null),
+  promptSuggestionsEnabled: z.boolean().default(true),
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -824,6 +831,10 @@ export interface RuntimeInstance {
   cancel(): Promise<void>;
   resolveApproval(decision: ApprovalDecision): Promise<void>;
   compactThread?(): Promise<{ compacted: boolean; summary?: string }>;
+  samplePromptSuggestion?(input: {
+    instruction: string;
+    signal?: AbortSignal;
+  }): Promise<string | null>;
   dispose(): Promise<void>;
 }
 

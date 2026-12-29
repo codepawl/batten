@@ -440,3 +440,12 @@ export {
   type BrowserCheckInput,
   type BrowserCheckResult,
 } from "./browser-check";
+export {
+  canSuggestPrompt,
+  filterPromptSuggestion,
+  PROMPT_SUGGESTION_INSTRUCTION,
+  PromptSuggestionCoordinator,
+  type CanSuggestPromptInput,
+  type FilterPromptSuggestionContext,
+  type StoredPromptSuggestion,
+} from "./prompt-suggestion";

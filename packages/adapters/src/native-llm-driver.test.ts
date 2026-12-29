@@ -2215,4 +2215,105 @@ process.stdin.on("data", (chunk) => {
       rmSync(dataDirectory, { recursive: true, force: true });
     }
   });
+
+  test("samplePromptSuggestion reuses exact cache snapshot, leaves history intact, and skips tools", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-native-suggest-"));
+    const recordedRequests: Array<{
+      model: string;
+      systemPrompt: string;
+      toolNames: string[];
+      effort?: string;
+      maxTokens?: number;
+      messageCount: number;
+    }> = [];
+    let callCount = 0;
+
+    try {
+      const driver = new NativeLlmDriver({
+        approvalEngine: null,
+        enablePostEditDiagnostics: false,
+        transport: {
+          async complete(request) {
+            callCount += 1;
+            recordedRequests.push({
+              model: request.model,
+              systemPrompt: request.systemPrompt ?? "",
+              toolNames: request.tools.map((tool) => tool.name),
+              effort: request.effort,
+              maxTokens: request.maxTokens,
+              messageCount: request.messages.length,
+            });
+            if (callCount === 1) {
+              request.onTextDelta("Updated the test helper.");
+              return {
+                text: "Updated the test helper.",
+                reasoning: "",
+                toolCalls: [],
+                usage: { inputTokens: 100, outputTokens: 10, cachedTokens: 0 },
+              };
+            }
+            return {
+              text: "Run bun test now",
+              reasoning: "",
+              toolCalls: [{ id: "ignored", name: "bash", arguments: { command: "echo hi" } }],
+              usage: { inputTokens: 110, outputTokens: 5, cachedTokens: 100 },
+            };
+          },
+        },
+      });
+      const profile = {
+        id: "suggest-test",
+        label: "Suggest Test",
+        driver: "native-llm" as const,
+        apiFormat: "openai" as const,
+        baseUrl: "http://127.0.0.1:9999/v1",
+        envKeys: [],
+        defaultModel: "mock-model",
+        models: ["mock-model"],
+        supportedEfforts: ["low" as const],
+        defaultMode: "auto" as const,
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: true,
+          resume: true,
+        },
+      };
+      const instance = await driver.createInstance(profile, { workingDirectory: workDirectory });
+      await instance.startTurn(
+        {
+          threadId: "t-suggest",
+          branchId: "main",
+          prompt: "update the helper",
+          reasoningEffort: "low",
+          workingDirectory: workDirectory,
+        },
+        () => {},
+      );
+      const suggestion = await instance.samplePromptSuggestion!({
+        instruction: "Predict next user message.",
+      });
+      expect(suggestion).toBe("Run bun test now");
+      expect(recordedRequests).toHaveLength(2);
+      expect(recordedRequests[1]?.model).toBe(recordedRequests[0]?.model);
+      expect(recordedRequests[1]?.systemPrompt).toBe(recordedRequests[0]?.systemPrompt);
+      expect(recordedRequests[1]?.toolNames).toEqual(recordedRequests[0]?.toolNames);
+      expect(recordedRequests[1]?.effort).toBe(recordedRequests[0]?.effort);
+      expect(recordedRequests[1]?.maxTokens).toBe(64);
+      expect(recordedRequests[1]?.messageCount).toBe(3);
+
+      // Calling a second time proves history was not mutated by the first sample.
+      await instance.samplePromptSuggestion!({
+        instruction: "Predict again.",
+      });
+      expect(recordedRequests[2]?.messageCount).toBe(3);
+      await instance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
 });

@@ -14,7 +14,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { fetchWorkspaceEntries, pickFolder } from "../lib/api";
+import { fetchPromptHistory, fetchWorkspaceEntries, pickFolder } from "../lib/api";
 import { attachDismissHandlers } from "../lib/dismiss";
 import {
   EditorHistory,
@@ -734,6 +734,166 @@ export function PromptComposer(props: {
     battenStore.setState("composerDraft", serialized);
   };
 
+  const [historySuggestion, setHistorySuggestion] = createSignal<string | null>(null);
+  const [dismissedHistoryText, setDismissedHistoryText] = createSignal<string | null>(null);
+  const [composingSignal, setComposingSignal] = createSignal(false);
+  let historyFetchTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeHistoryFetchId = 0;
+  const historyPrefixCache = new Map<string, string[]>();
+
+  onCleanup(() => {
+    if (historyFetchTimer) {
+      clearTimeout(historyFetchTimer);
+    }
+  });
+
+  const activeEmptySuggestion = createMemo<string | null>(() => {
+    if (
+      isStreaming() ||
+      activeTrigger() !== null ||
+      composingSignal() ||
+      battenStore.state.composerDraft.length > 0
+    ) {
+      return null;
+    }
+    return battenStore.getActivePromptSuggestion(battenStore.state.activeThreadId);
+  });
+
+  const activeHistorySuffix = createMemo<{ full: string; prefix: string; suffix: string } | null>(() => {
+    if (
+      !battenStore.state.settings.promptSuggestionsEnabled ||
+      activeTrigger() !== null ||
+      composingSignal()
+    ) {
+      return null;
+    }
+    const draft = battenStore.state.composerDraft;
+    if (draft.length < 3 || draft.includes("\n")) {
+      return null;
+    }
+    const candidate = historySuggestion();
+    if (!candidate || candidate === dismissedHistoryText()) {
+      return null;
+    }
+    if (!candidate.toLowerCase().startsWith(draft.toLowerCase()) || candidate.length <= draft.length) {
+      return null;
+    }
+    return {
+      full: candidate,
+      prefix: candidate.slice(0, draft.length),
+      suffix: candidate.slice(draft.length),
+    };
+  });
+
+  const editorHasOnlyPlainText = (): boolean => {
+    if (!editorRef) {
+      return false;
+    }
+    for (const child of Array.from(editorRef.childNodes)) {
+      if (child.nodeType !== Node.TEXT_NODE) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const refreshHistorySuggestion = () => {
+    if (historyFetchTimer) {
+      clearTimeout(historyFetchTimer);
+      historyFetchTimer = null;
+    }
+    if (
+      !battenStore.state.settings.promptSuggestionsEnabled ||
+      isComposing ||
+      activeTrigger() !== null ||
+      !editorHasOnlyPlainText()
+    ) {
+      setHistorySuggestion(null);
+      return;
+    }
+    const draft = battenStore.state.composerDraft;
+    if (draft.length < 3 || draft.includes("\n")) {
+      setHistorySuggestion(null);
+      setDismissedHistoryText(null);
+      return;
+    }
+    const existing = historySuggestion();
+    if (existing && existing.toLowerCase().startsWith(draft.toLowerCase()) && existing.length > draft.length) {
+      return;
+    }
+    const cacheKey = `${battenStore.state.activeThreadId ?? ""}\0${props.workingDirectory()}\0${draft.toLowerCase()}`;
+    const cached = historyPrefixCache.get(cacheKey);
+    if (cached) {
+      setHistorySuggestion(cached[0] ?? null);
+      return;
+    }
+    const requestId = activeHistoryFetchId + 1;
+    activeHistoryFetchId = requestId;
+    historyFetchTimer = setTimeout(() => {
+      void fetchPromptHistory({
+        prefix: draft,
+        threadId: battenStore.state.activeThreadId,
+        cwd: props.workingDirectory() || null,
+        limit: 3,
+      })
+        .then((response) => {
+          if (requestId !== activeHistoryFetchId) {
+            return;
+          }
+          historyPrefixCache.set(cacheKey, response.items);
+          if (historyPrefixCache.size > 64) {
+            const oldestKey = historyPrefixCache.keys().next().value;
+            if (oldestKey !== undefined) {
+              historyPrefixCache.delete(oldestKey);
+            }
+          }
+          const latestDraft = battenStore.state.composerDraft;
+          const match = response.items.find(
+            (item) =>
+              item.toLowerCase().startsWith(latestDraft.toLowerCase()) &&
+              item.length > latestDraft.length,
+          );
+          setHistorySuggestion(match ?? null);
+        })
+        .catch(() => {
+          if (requestId === activeHistoryFetchId) {
+            setHistorySuggestion(null);
+          }
+        });
+    }, 120);
+  };
+
+  const acceptSuggestionText = (text: string) => {
+    if (!editorRef || !text) {
+      return;
+    }
+    restoreEditorSnapshot(editorRef, {
+      segments: [{ type: "text", text }],
+      caretOffset: text.length,
+    });
+    editorRef.focus();
+    syncDraftFromDom();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
+    setHistorySuggestion(null);
+    setDismissedHistoryText(null);
+  };
+
+  const acceptNextHistoryWord = () => {
+    const match = activeHistorySuffix();
+    if (!match || !editorRef) {
+      return;
+    }
+    const wordChunk = /^(\s*\S+\s*)/.exec(match.suffix)?.[1] ?? match.suffix;
+    const nextText = `${battenStore.state.composerDraft}${wordChunk}`;
+    restoreEditorSnapshot(editorRef, {
+      segments: [{ type: "text", text: nextText }],
+      caretOffset: nextText.length,
+    });
+    editorRef.focus();
+    syncDraftFromDom();
+    editorHistory.record(captureEditorSnapshot(editorRef), { force: true });
+  };
+
   const resetEditorDom = (value: string) => {
     if (!editorRef) {
       return;
@@ -1176,6 +1336,43 @@ export function PromptComposer(props: {
       }
     }
 
+    if (!trigger) {
+      const emptySuggestion = activeEmptySuggestion();
+      if (emptySuggestion) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          battenStore.dismissPromptSuggestion(battenStore.state.activeThreadId);
+          return;
+        }
+        if (
+          (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey) ||
+          (event.key === "ArrowRight" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey)
+        ) {
+          event.preventDefault();
+          acceptSuggestionText(emptySuggestion);
+          return;
+        }
+      }
+      const historyMatch = activeHistorySuffix();
+      if (historyMatch) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setDismissedHistoryText(historyMatch.full);
+          return;
+        }
+        if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          acceptSuggestionText(historyMatch.full);
+          return;
+        }
+        if (event.key === "ArrowRight" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
+          event.preventDefault();
+          acceptNextHistoryWord();
+          return;
+        }
+      }
+    }
+
     const sendShortcut = battenStore.state.settings.sendShortcut;
     const isCtrlEnter = event.key === "Enter" && (event.ctrlKey || event.metaKey);
     const isAltEnter = event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey;
@@ -1573,60 +1770,113 @@ export function PromptComposer(props: {
       </Show>
 
       <div class="px-4 pt-3 pb-2.5 flex flex-col gap-2">
-        <div
-          ref={editorRef}
-          contentEditable="plaintext-only"
-          role="textbox"
-          aria-multiline="true"
-          aria-label="Message prompt"
-          tabIndex={0}
-          data-placeholder={placeholderText()}
-          onCompositionStart={() => {
-            isComposing = true;
-          }}
-          onCompositionEnd={() => {
-            isComposing = false;
-            syncDraftFromDom();
-            detectActiveTrigger();
-            if (editorRef) {
-              editorHistory.record(captureEditorSnapshot(editorRef));
-            }
-          }}
-          onBeforeInput={(event) => {
-            if (event.inputType.startsWith("format")) {
-              event.preventDefault();
-            } else if (event.inputType === "historyUndo") {
-              event.preventDefault();
-              performUndo();
-            } else if (event.inputType === "historyRedo") {
-              event.preventDefault();
-              performRedo();
-            }
-          }}
-          onInput={() => {
-            if (!isComposing) {
+        <div class="relative min-w-0">
+          <div
+            ref={editorRef}
+            contentEditable="plaintext-only"
+            role="textbox"
+            aria-multiline="true"
+            aria-label="Message prompt"
+            tabIndex={0}
+            data-placeholder={placeholderText()}
+            data-has-suggestion={activeEmptySuggestion() ? "true" : undefined}
+            onCompositionStart={() => {
+              isComposing = true;
+              setComposingSignal(true);
+            }}
+            onCompositionEnd={() => {
+              isComposing = false;
+              setComposingSignal(false);
               syncDraftFromDom();
               detectActiveTrigger();
+              refreshHistorySuggestion();
               if (editorRef) {
                 editorHistory.record(captureEditorSnapshot(editorRef));
               }
-            }
-          }}
-          onKeyUp={(event) => {
-            if (
-              event.key === "ArrowLeft" ||
-              event.key === "ArrowRight" ||
-              event.key === "Home" ||
-              event.key === "End"
-            ) {
-              detectActiveTrigger();
-            }
-          }}
-          onClick={() => detectActiveTrigger()}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-          class="batten-prompt-editor w-full bg-transparent text-[13.5px] leading-relaxed text-fg focus:outline-none focus-visible:outline-none"
-        />
+            }}
+            onBeforeInput={(event) => {
+              if (event.inputType.startsWith("format")) {
+                event.preventDefault();
+              } else if (event.inputType === "historyUndo") {
+                event.preventDefault();
+                performUndo();
+              } else if (event.inputType === "historyRedo") {
+                event.preventDefault();
+                performRedo();
+              }
+            }}
+            onInput={() => {
+              if (!isComposing) {
+                syncDraftFromDom();
+                detectActiveTrigger();
+                refreshHistorySuggestion();
+                if (editorRef) {
+                  editorHistory.record(captureEditorSnapshot(editorRef));
+                }
+              }
+            }}
+            onKeyUp={(event) => {
+              if (
+                event.key === "ArrowLeft" ||
+                event.key === "ArrowRight" ||
+                event.key === "Home" ||
+                event.key === "End"
+              ) {
+                detectActiveTrigger();
+              }
+            }}
+            onClick={() => detectActiveTrigger()}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+            class="batten-prompt-editor w-full bg-transparent text-[13.5px] leading-relaxed text-fg focus:outline-none focus-visible:outline-none"
+          />
+          <Show when={activeEmptySuggestion()}>
+            {(suggestion) => (
+              <div
+                data-prompt-suggestion="true"
+                class="pointer-events-none absolute inset-0 flex items-start gap-2 text-[13.5px] leading-relaxed text-subtle min-w-0 overflow-hidden"
+              >
+                <span class="truncate min-w-0">{suggestion()}</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Accept suggested prompt"
+                  title="Insert suggested prompt (Tab or Right Arrow, Esc to dismiss)"
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    acceptSuggestionText(suggestion());
+                  }}
+                  class="pointer-events-auto shrink-0 mt-0.5 rounded-chip border border-line bg-surface-2/90 hover:bg-surface-hover px-1.5 py-px font-mono text-[10px] leading-tight text-muted hover:text-fg transition-colors"
+                >
+                  Tab
+                </button>
+              </div>
+            )}
+          </Show>
+        </div>
+        <Show when={activeHistorySuffix()}>
+          {(match) => (
+            <div
+              data-history-suggestion="true"
+              class="flex items-center justify-between gap-2 rounded-control bg-surface-2/55 px-2.5 py-1 text-[11.5px] text-muted min-w-0"
+            >
+              <button
+                type="button"
+                tabIndex={-1}
+                title="Insert matching prompt from history (Tab for all, Ctrl+Right for next word)"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  acceptSuggestionText(match().full);
+                }}
+                class="min-w-0 truncate text-left hover:text-fg transition-colors"
+              >
+                <span class="text-subtle">{match().prefix}</span>
+                <span class="text-fg/85">{match().suffix}</span>
+              </button>
+              <span class="shrink-0 font-mono text-[10px] text-subtle">Tab</span>
+            </div>
+          )}
+        </Show>
 
         <div class="flex items-center justify-between gap-2 min-w-0">
           <div class="flex items-center gap-1.5 relative shrink-0">

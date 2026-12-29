@@ -111,6 +111,7 @@ import {
   fetchSettings,
   fetchSkills,
   fetchThreadNodes,
+  fetchThreadPromptSuggestion,
   fetchThreads,
   fetchThreadSwarms,
   fetchThreadTasks,
@@ -303,6 +304,11 @@ export interface BattenState {
   schedules: ScheduleRecord[];
   activeGoalsByThread: Record<string, GoalLedgerState>;
   swarmsByThread: Record<string, SwarmRunRecord[]>;
+  promptSuggestionsByThread: Record<
+    string,
+    { branchId: string; turnId: string | null; text: string } | null
+  >;
+  dismissedPromptSuggestionKeys: Record<string, boolean>;
   maxConcurrentBackgroundTasks: number;
   activityBarOpenToken: number;
   activeFileView: WorkspaceFileView | null;
@@ -418,6 +424,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   maxConcurrentBackgroundTasks: 4,
   backgroundModelProfileId: null,
   backgroundModel: null,
+  promptSuggestionsEnabled: true,
 };
 
 let themeSwitchFrameOne: number | null = null;
@@ -648,6 +655,8 @@ function createBattenStore() {
     schedules: [],
     activeGoalsByThread: {},
     swarmsByThread: {},
+    promptSuggestionsByThread: {},
+    dismissedPromptSuggestionKeys: {},
     maxConcurrentBackgroundTasks: 4,
     activityBarOpenToken: 0,
     activeFileView: null,
@@ -1452,6 +1461,23 @@ function createBattenStore() {
         );
       })
       .catch(() => {});
+    if (state.settings.promptSuggestionsEnabled) {
+      void fetchThreadPromptSuggestion(threadId)
+        .then((suggestionResponse) => {
+          setState(
+            produce((draft) => {
+              draft.promptSuggestionsByThread[threadId] = suggestionResponse.suggestion
+                ? {
+                    branchId: suggestionResponse.branchId ?? "",
+                    turnId: suggestionResponse.turnId ?? null,
+                    text: suggestionResponse.suggestion,
+                  }
+                : null;
+            }),
+          );
+        })
+        .catch(() => {});
+    }
       const branchId = state.threads.find((entry) => entry.id === threadId)?.activeBranchId ?? null;
       upsertCachedThread(threadId, branchId, { threadTasks: response.tasks });
       if (state.activeThreadId === threadId) {
@@ -3431,6 +3457,21 @@ function createBattenStore() {
       return;
     }
 
+    if (eventType === "prompt_suggestion_updated" && eventThreadId) {
+      const suggestionText =
+        typeof event["suggestion"] === "string" ? event["suggestion"].trim() : "";
+      const eventBranchId = String(event["branchId"] ?? "");
+      const eventTurnId = typeof event["turnId"] === "string" ? event["turnId"] : null;
+      setState(
+        produce((draft) => {
+          draft.promptSuggestionsByThread[eventThreadId] = suggestionText
+            ? { branchId: eventBranchId, turnId: eventTurnId, text: suggestionText }
+            : null;
+        }),
+      );
+      return;
+    }
+
     if (eventType === "swarm_update" && eventThreadId && event["swarm"]) {
       const swarm = event["swarm"] as SwarmRunRecord;
       setState(
@@ -3725,6 +3766,13 @@ function createBattenStore() {
     }
 
     if (eventType === "turn_started") {
+      setState(
+        produce((draft) => {
+          if (eventThreadId) {
+            draft.promptSuggestionsByThread[eventThreadId] = null;
+          }
+        }),
+      );
       setState("streamingTurn", {
         threadId: eventThreadId as string,
         branchId: String(event["branchId"] ?? ""),
@@ -6355,6 +6403,35 @@ function createBattenStore() {
     confirmArchiveProject,
     confirmResetAllKeybindings,
     closeAllPopovers,
+    getActivePromptSuggestion(threadId: string | null): string | null {
+      if (!threadId || !state.settings.promptSuggestionsEnabled) {
+        return null;
+      }
+      const record = state.promptSuggestionsByThread[threadId];
+      if (!record || !record.text) {
+        return null;
+      }
+      const dismissKey = `${threadId}\0${record.turnId ?? record.text}`;
+      if (state.dismissedPromptSuggestionKeys[dismissKey]) {
+        return null;
+      }
+      return record.text;
+    },
+    dismissPromptSuggestion(threadId: string | null): void {
+      if (!threadId) {
+        return;
+      }
+      const record = state.promptSuggestionsByThread[threadId];
+      if (!record) {
+        return;
+      }
+      const dismissKey = `${threadId}\0${record.turnId ?? record.text}`;
+      setState(
+        produce((draft) => {
+          draft.dismissedPromptSuggestionKeys[dismissKey] = true;
+        }),
+      );
+    },
   };
 }
 

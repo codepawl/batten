@@ -470,6 +470,9 @@ export class SqliteSessionStore {
       CREATE INDEX IF NOT EXISTS index_nodes_kind_created
         ON nodes(kind, created_at);
 
+      CREATE INDEX IF NOT EXISTS index_threads_workdir
+        ON threads(working_directory);
+
       CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
         node_id UNINDEXED,
         thread_id UNINDEXED,
@@ -1159,6 +1162,78 @@ export class SqliteSessionStore {
       createdAt: row.created_at,
       snippet: row.snippet,
     }));
+  }
+
+  listRecentUserPrompts(options?: {
+    threadId?: string;
+    workingDirectory?: string;
+    prefix?: string;
+    limit?: number;
+  }): string[] {
+    const limit = Math.max(1, Math.min(50, Math.trunc(options?.limit ?? 8)));
+    const prefix = options?.prefix ?? "";
+    const prefixLower = prefix.toLowerCase();
+    const threadId = options?.threadId?.trim() || "";
+    const workingDirectory = options?.workingDirectory?.trim() || "";
+    const scanLimit = prefixLower.length > 0 ? 500 : Math.max(60, limit * 8);
+
+    const rows = this.database
+      .query(
+        `SELECT nodes.search_text AS text,
+                nodes.thread_id AS thread_id,
+                threads.working_directory AS working_directory,
+                nodes.created_at AS created_at
+         FROM nodes
+         INNER JOIN threads ON threads.id = nodes.thread_id
+         WHERE nodes.kind = 'user_message'
+           AND nodes.undone_by_checkpoint_id IS NULL
+           AND length(nodes.search_text) > 0
+         ORDER BY
+           CASE
+             WHEN ? <> '' AND nodes.thread_id = ? THEN 0
+             WHEN ? <> '' AND threads.working_directory = ? THEN 1
+             ELSE 2
+           END ASC,
+           nodes.created_at DESC
+         LIMIT ?`,
+      )
+      .all(threadId, threadId, workingDirectory, workingDirectory, scanLimit) as Array<{
+      text: string;
+      thread_id: string;
+      working_directory: string;
+      created_at: string;
+    }>;
+
+    const results: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const cleaned = row.text.trim();
+      if (cleaned.length === 0 || cleaned.length > 240 || cleaned.includes("\n")) {
+        continue;
+      }
+      if (
+        cleaned.startsWith("/") ||
+        cleaned.startsWith("[System note]") ||
+        cleaned.startsWith("[Batten Context Bridge]")
+      ) {
+        continue;
+      }
+      const lowered = cleaned.toLowerCase();
+      if (prefixLower.length > 0) {
+        if (!lowered.startsWith(prefixLower) || cleaned.length <= prefix.length) {
+          continue;
+        }
+      }
+      if (seen.has(lowered)) {
+        continue;
+      }
+      seen.add(lowered);
+      results.push(cleaned);
+      if (results.length >= limit) {
+        break;
+      }
+    }
+    return results;
   }
 
   exportJsonl(threadId: string, branchId?: string): string {

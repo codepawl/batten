@@ -5785,4 +5785,68 @@ for await (const chunk of process.stdin) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("serves prompt-suggestion endpoint, prompt-history prefix matching, and settings toggle", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-prompt-suggest-"));
+    const workspaceDir = join(tempRoot, "repo");
+    mkdirSync(workspaceDir, { recursive: true });
+    const daemon = await startBattenDaemon({
+      port: 0,
+      dataDirectory: join(tempRoot, "data"),
+      providerDirectories: [join(tempRoot, "providers")],
+    });
+
+    try {
+      const headers = {
+        authorization: `Bearer ${daemon.token}`,
+        "content-type": "application/json",
+      };
+      const createResponse = await fetch(`${daemon.url}/api/threads`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          title: "Suggestion route test",
+          workingDirectory: workspaceDir,
+        }),
+      });
+      expect(createResponse.status).toBe(201);
+      const created = (await createResponse.json()) as {
+        id?: string;
+        thread?: { id: string; activeBranchId: string };
+      };
+      const threadId = created.thread?.id ?? created.id ?? "";
+
+      const suggestionRes = await fetch(
+        `${daemon.url}/api/threads/${encodeURIComponent(threadId)}/prompt-suggestion`,
+        { headers },
+      );
+      expect(suggestionRes.status).toBe(200);
+      expect(await suggestionRes.json()).toEqual({
+        suggestion: null,
+        branchId: null,
+        turnId: null,
+      });
+
+      const historyRes = await fetch(
+        `${daemon.url}/api/prompt-history?prefix=run&threadId=${encodeURIComponent(threadId)}&cwd=${encodeURIComponent(workspaceDir)}`,
+        { headers },
+      );
+      expect(historyRes.status).toBe(200);
+      expect(await historyRes.json()).toEqual({ items: [] });
+
+      const patchRes = await fetch(`${daemon.url}/api/settings`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ promptSuggestionsEnabled: false }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as {
+        settings: { promptSuggestionsEnabled: boolean };
+      };
+      expect(patched.settings.promptSuggestionsEnabled).toBe(false);
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

@@ -157,6 +157,17 @@ export class StreamCliInstance implements RuntimeInstance {
       }
 
       const type = String(message["type"] ?? "");
+      if (type === "prompt_suggestion" && typeof message["suggestion"] === "string") {
+        onEvent({
+          type: "prompt_suggestion",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          turnId,
+          suggestion: message["suggestion"],
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
       if (type === "system") {
         if (typeof message["session_id"] === "string" && message["session_id"].length > 0) {
           this.vendorSessionId = message["session_id"];

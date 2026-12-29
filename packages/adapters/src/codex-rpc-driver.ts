@@ -136,6 +136,7 @@ export class CodexRpcInstance implements RuntimeInstance {
     }
   >();
   private activeTurn: ActiveCodexTurn | null = null;
+  private lastCompletedCodexTurnId: string | null = null;
   private readonly unsubscribeNotifications: () => void;
 
   constructor(
@@ -653,17 +654,24 @@ export class CodexRpcInstance implements RuntimeInstance {
         typeof turnError["message"] === "string"
           ? turnError["message"]
           : undefined;
+      const resolvedStatus =
+        statusText === "interrupted"
+          ? "cancelled"
+          : statusText === "failed"
+            ? "failed"
+            : "completed";
+      if (resolvedStatus === "completed") {
+        this.lastCompletedCodexTurnId =
+          typeof completedTurn["id"] === "string"
+            ? completedTurn["id"]
+            : turn.codexTurnId;
+      }
       turn.onEvent({
         type: "turn_completed",
         threadId: turn.threadId,
         branchId: turn.branchId,
         turnId: turn.turnId,
-        status:
-          statusText === "interrupted"
-            ? "cancelled"
-            : statusText === "failed"
-              ? "failed"
-              : "completed",
+        status: resolvedStatus,
         usage: turn.latestUsage ?? undefined,
         errorMessage,
         timestamp,
@@ -854,6 +862,36 @@ export class CodexRpcInstance implements RuntimeInstance {
       compacted: true,
       summary: "Context compacted natively by Codex",
     };
+  }
+
+  async samplePromptSuggestion(input: {
+    instruction: string;
+    signal?: AbortSignal;
+  }): Promise<string | null> {
+    if (!this.vendorSessionId || !this.lastCompletedCodexTurnId || input.signal?.aborted) {
+      return null;
+    }
+    try {
+      const response = asRecord(
+        await this.client.request(
+          "thread/sample",
+          {
+            threadId: this.vendorSessionId,
+            expectedTurnId: this.lastCompletedCodexTurnId,
+            turnTrigger: "automation",
+            prompt: input.instruction,
+            effort: "low",
+          },
+          15_000,
+        ),
+      );
+      if (input.signal?.aborted) {
+        return null;
+      }
+      return typeof response["text"] === "string" ? response["text"].trim() || null : null;
+    } catch {
+      return null;
+    }
   }
 
   async dispose(): Promise<void> {

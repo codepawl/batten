@@ -38,6 +38,7 @@ import {
   buildReferencedSessionsPromptBlock,
   buildToolOverrideEnv,
   buildTurnReminder,
+  canSuggestPrompt,
   captureTurnSnapshot,
   checkMcpDrift,
   collectLiveDiff,
@@ -56,6 +57,7 @@ import {
   estimateTokenCostUsd,
   ExtensionManager,
   extractSessionMentions,
+  filterPromptSuggestion,
   findCuratedJudgeModel,
   forkThreadWithBridge,
   formatAlwaysAllowRuleLabel,
@@ -81,7 +83,9 @@ import {
   parseSkepticJson,
   parseSwarmVerifierJson,
   planContextCompaction,
+  PROMPT_SUGGESTION_INSTRUCTION,
   PromptCacheBoundaryRegistry,
+  PromptSuggestionCoordinator,
   pushAndCreatePullRequest,
   readOptInRepoInstructions,
   resolveActiveWebSearchProvider,
@@ -266,6 +270,7 @@ const PatchSettingsBodySchema = z.object({
   maxConcurrentBackgroundTasks: z.number().int().min(1).max(32).optional(),
   backgroundModelProfileId: z.string().nullable().optional(),
   backgroundModel: z.string().nullable().optional(),
+  promptSuggestionsEnabled: z.boolean().optional(),
 });
 
 const RemoteAccessBodySchema = z.object({
@@ -1975,6 +1980,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const lspHub = new LspHub({ traceBus });
   const memoryStore = new FrozenMemoryStore({ dataDirectory });
   const cacheBoundaries = new PromptCacheBoundaryRegistry();
+  const promptSuggestionCoordinator = new PromptSuggestionCoordinator();
   const extensionManager = new ExtensionManager({ dataDirectory });
   const hasAnyExtensionFiles = (workingDirectory?: string): boolean => {
     const folders: string[] = [join(dataDirectory, "extensions")];
@@ -6014,6 +6020,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply(memoryStore.getState());
       }
 
+      if (pathname === "/api/prompt-history" && request.method === "GET") {
+        const prefixParam = requestUrl.searchParams.get("prefix") ?? "";
+        const threadIdParam = requestUrl.searchParams.get("threadId")?.trim() || undefined;
+        const cwdParam = requestUrl.searchParams.get("cwd")?.trim() || undefined;
+        const limitRaw = Number.parseInt(requestUrl.searchParams.get("limit") ?? "8", 10);
+        const limit = Number.isFinite(limitRaw) ? limitRaw : 8;
+        const items = store.listRecentUserPrompts({
+          threadId: threadIdParam,
+          workingDirectory: cwdParam,
+          prefix: prefixParam,
+          limit,
+        });
+        return reply({ items });
+      }
+
       if (pathname === "/api/memory" && request.method === "PUT") {
         const parsedBody = await parseJsonBody(
           request,
@@ -7773,6 +7794,18 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         let lastAssistantPayload: Record<string, unknown> | null = null;
         const receiptCollector = new TurnReceiptCollector();
         const toolOutputs = new Map<string, { text: string; truncated: boolean }>();
+        let receivedNativePromptSuggestion = false;
+        const previousHadAttachments = /\[(?:image|attachment)\b|data:image\//i.test(
+          bodyResult.data.prompt,
+        );
+        promptSuggestionCoordinator.cancel(threadId);
+        broadcast({
+          type: "prompt_suggestion_updated",
+          threadId,
+          branchId,
+          turnId: null,
+          suggestion: null,
+        });
         const activeSubagents = new Map<
           string,
           { role: string; model?: string; effort?: string; startedAtMs: number; text: string }
@@ -8144,6 +8177,23 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                     note: event.decision.note,
                   },
                 });
+              } else if (event.type === "prompt_suggestion") {
+                receivedNativePromptSuggestion = true;
+                const filtered = filterPromptSuggestion(event.suggestion, {
+                  previousPrompt: bodyResult.data.prompt,
+                  previousHadAttachments,
+                });
+                const record = filtered
+                  ? { branchId, turnId: event.turnId, text: filtered }
+                  : null;
+                promptSuggestionCoordinator.set(threadId, record);
+                broadcast({
+                  type: "prompt_suggestion_updated",
+                  threadId,
+                  branchId,
+                  turnId: event.turnId,
+                  suggestion: filtered,
+                });
               } else if (event.type === "turn_completed") {
                 finalStatus = event.status;
                 finalUsage = event.usage;
@@ -8252,6 +8302,44 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
             activeCrossSessionMeta.delete(turnScopeKey);
             clearPendingApprovalsForScope(threadId, branchId);
             drainPendingWakeups(threadId, branchId);
+            if (
+              !receivedNativePromptSuggestion &&
+              typeof instance.samplePromptSuggestion === "function" &&
+              canSuggestPrompt({
+                enabled: currentSettings.promptSuggestionsEnabled,
+                finalStatus,
+                promptText: bodyResult.data.prompt,
+                isHiddenPrompt: Boolean(bodyResult.data.hiddenUserPrompt),
+              })
+            ) {
+              promptSuggestionCoordinator.run(
+                threadId,
+                branchId,
+                activeTurnId ?? null,
+                async (signal) => {
+                  const raw = await instance.samplePromptSuggestion!({
+                    instruction: PROMPT_SUGGESTION_INSTRUCTION,
+                    signal,
+                  });
+                  if (!raw) {
+                    return null;
+                  }
+                  return filterPromptSuggestion(raw, {
+                    previousPrompt: bodyResult.data.prompt,
+                    previousHadAttachments,
+                  });
+                },
+                (record) => {
+                  broadcast({
+                    type: "prompt_suggestion_updated",
+                    threadId,
+                    branchId,
+                    turnId: record?.turnId ?? activeTurnId ?? null,
+                    suggestion: record?.text ?? null,
+                  });
+                },
+              );
+            }
             void runLifecycleHooks(
               thread.workingDirectory,
               "turn_end",
@@ -9347,6 +9435,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           ]);
         }
         return reply({ ok: true, cancelled: true });
+      }
+
+      const promptSuggestionMatch = /^\/api\/threads\/([^/]+)\/prompt-suggestion$/.exec(pathname);
+      if (promptSuggestionMatch && request.method === "GET") {
+        const threadId = decodeURIComponent(promptSuggestionMatch[1] ?? "");
+        const thread = store.getThread(threadId);
+        if (!thread) {
+          return reply({ error: "thread_not_found" }, 404);
+        }
+        const record = promptSuggestionCoordinator.get(threadId);
+        return reply({
+          suggestion: record?.text ?? null,
+          branchId: record?.branchId ?? null,
+          turnId: record?.turnId ?? null,
+        });
       }
 
       const swarmListMatch = /^\/api\/threads\/([^/]+)\/swarm$/.exec(pathname);
