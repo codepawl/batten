@@ -59,10 +59,25 @@ const SUPPORTED_LANGS = new Set([
   "bash",
   "sh",
   "shell",
+  "shellscript",
+  "zsh",
+  "console",
+  "terminal",
+  "powershell",
+  "pwsh",
+  "ps1",
+  "cmd",
+  "bat",
+  "dos",
   "diff",
   "rust",
   "rs",
   "toml",
+  "yaml",
+  "yml",
+  "sql",
+  "go",
+  "golang",
   "md",
   "markdown",
   "css",
@@ -76,7 +91,24 @@ function normalizeLang(rawLang: string | undefined): string {
   if (cleaned === "ts") return "typescript";
   if (cleaned === "js") return "javascript";
   if (cleaned === "jsx") return "tsx";
-  if (cleaned === "sh" || cleaned === "shell") return "bash";
+  if (
+    cleaned === "sh" ||
+    cleaned === "shell" ||
+    cleaned === "shellscript" ||
+    cleaned === "zsh" ||
+    cleaned === "console" ||
+    cleaned === "terminal"
+  ) {
+    return "bash";
+  }
+  if (cleaned === "powershell" || cleaned === "pwsh" || cleaned === "ps1") {
+    return "powershell";
+  }
+  if (cleaned === "cmd" || cleaned === "bat" || cleaned === "dos") {
+    return "bat";
+  }
+  if (cleaned === "yaml" || cleaned === "yml") return "yaml";
+  if (cleaned === "golang") return "go";
   if (cleaned === "rs") return "rust";
   if (cleaned === "py") return "python";
   if (cleaned === "md") return "markdown";
@@ -107,9 +139,14 @@ function getHighlighter(): Promise<HighlighterCore> {
         import("shiki/langs/tsx.mjs"),
         import("shiki/langs/json.mjs"),
         import("shiki/langs/bash.mjs"),
+        import("shiki/langs/powershell.mjs"),
+        import("shiki/langs/bat.mjs"),
         import("shiki/langs/diff.mjs"),
         import("shiki/langs/rust.mjs"),
         import("shiki/langs/toml.mjs"),
+        import("shiki/langs/yaml.mjs"),
+        import("shiki/langs/sql.mjs"),
+        import("shiki/langs/go.mjs"),
         import("shiki/langs/markdown.mjs"),
         import("shiki/langs/css.mjs"),
         import("shiki/langs/html.mjs"),
@@ -224,10 +261,12 @@ async function renderBlock(
   for (const token of tokens) {
     if (token.type === "code") {
       const lang = normalizeLang(token.lang);
-      if (highlighter && lang !== "text") {
+      const runnable = isRunnableCodeBlock(token.text, token.lang);
+      const highlightLang = lang === "text" && runnable ? "bash" : lang;
+      if (highlighter && highlightLang !== "text") {
         try {
           const highlighted = highlighter.codeToHtml(token.text, {
-            lang,
+            lang: highlightLang,
             theme: "batten-css-vars",
           });
           parts.push(buildCodeBlockHtml(highlighted, token.text, token.lang));
