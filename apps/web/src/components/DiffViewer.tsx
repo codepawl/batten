@@ -420,7 +420,11 @@ export function DiffViewer(props: DiffViewerProps) {
               </Show>
 
               <Show when={!isCollapsed() && hasHunks()}>
-                <div class="font-mono text-[11px] bg-code-bg py-1 overflow-x-auto">
+                <div
+                  class={`font-mono text-[11px] bg-code-bg ${
+                    effectiveWrapLines() ? "overflow-x-hidden" : "overflow-x-auto"
+                  }`}
+                >
                   <For each={file.hunks}>
                     {(hunk) => (
                       <DiffHunkView
