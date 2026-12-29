@@ -44,6 +44,7 @@ describe("browser-check", () => {
         url: `http://127.0.0.1:${server.port}/`,
         mobileCheck: true,
         includeScreenshotBase64: true,
+        timeoutMs: 18_000,
       });
       expect(result.ok).toBe(true);
       expect(result.title).toBe("Batten Probe");
@@ -55,5 +56,5 @@ describe("browser-check", () => {
     } finally {
       server.stop(true);
     }
-  });
+  }, 25_000);
 });

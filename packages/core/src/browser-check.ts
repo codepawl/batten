@@ -1,4 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export interface BrowserCheckInput {
   url: string;
@@ -242,8 +244,14 @@ export async function runBrowserCheck(input: BrowserCheckInput): Promise<Browser
   const width = Math.max(320, Math.min(2560, Math.trunc(input.width ?? 1280)));
   const height = Math.max(320, Math.min(2000, Math.trunc(input.height ?? 800)));
 
+  const userDataDir = mkdtempSync(join(tmpdir(), "batten-cdp-"));
   const subprocess = Bun.spawn(
-    [browserPath, ...buildChromiumHeadlessArgs(debugPort), "about:blank"],
+    [
+      browserPath,
+      ...buildChromiumHeadlessArgs(debugPort),
+      `--user-data-dir=${userDataDir}`,
+      "about:blank",
+    ],
     { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
   );
 
@@ -350,5 +358,10 @@ export async function runBrowserCheck(input: BrowserCheckInput): Promise<Browser
       // Ignore already-exited browser.
     }
     await subprocess.exited.catch(() => {});
+    try {
+      rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of transient browser profile.
+    }
   }
 }
