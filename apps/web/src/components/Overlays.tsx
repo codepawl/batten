@@ -1532,9 +1532,6 @@ export function ModelEffortPopover(props: {
                               </button>
                             )}
                           </Show>
-                          <span class="font-mono text-[10.5px] text-subtle tabular-nums shrink-0">
-                            {group.models.length}
-                          </span>
                         </div>
                       </div>
                       <For each={group.models}>
