@@ -96,9 +96,13 @@ export function listBattenPlaybooks(
 ): BattenPlaybookEntry[] {
   const builtinRoot = options.builtinDir ?? defaultBuiltinSkillsDir();
   const globalRoot = options.globalDir ?? defaultGlobalBattenSkillsDir();
-  const projectRoot = options.projectDir
-    ? join(resolve(options.projectDir), ".batten", "skills")
-    : null;
+  const projectRoots: string[] = options.projectDir
+    ? [
+        join(resolve(options.projectDir), ".claude", "skills"),
+        join(resolve(options.projectDir), "skills"),
+        join(resolve(options.projectDir), ".batten", "skills"),
+      ]
+    : [];
 
   const byName = new Map<string, BattenPlaybookEntry>();
 
@@ -143,10 +147,10 @@ export function listBattenPlaybooks(
     }
   };
 
-  // Precedence: project > global > builtin (never scans ~/.agents/skills).
+  // Precedence: .batten/skills > skills > .claude/skills > global > builtin (never scans ~/.agents/skills).
   scanRoot(builtinRoot, "builtin");
   scanRoot(globalRoot, "global");
-  if (projectRoot) {
+  for (const projectRoot of projectRoots) {
     scanRoot(projectRoot, "project");
   }
 
@@ -173,6 +177,8 @@ export function readOptInRepoInstructions(
   const candidates = [
     join(resolvedRoot, ".batten", "AGENTS.md"),
     join(resolvedRoot, "AGENTS.md"),
+    join(resolvedRoot, "CLAUDE.md"),
+    join(resolvedRoot, ".claude", "CLAUDE.md"),
   ];
   for (const candidatePath of candidates) {
     if (!existsSync(candidatePath)) {

@@ -98,6 +98,24 @@ describe("batten-context", () => {
     expect(optedIn?.overCap).toBe(true);
     expect(optedIn?.truncated).toBe(true);
 
+    // Falls back to CLAUDE.md and .claude/skills when AGENTS.md / .batten/skills are absent.
+    const claudeProjectDir = makeTempDir("batten-claude-");
+    writeFileSync(join(claudeProjectDir, "CLAUDE.md"), "# Claude Rules\nUse bun test.\n", "utf8");
+    const claudeInstructions = readOptInRepoInstructions(claudeProjectDir, true, 2_000);
+    expect(claudeInstructions?.content).toContain("Claude Rules");
+    mkdirSync(join(claudeProjectDir, ".claude", "skills", "audit"), { recursive: true });
+    writeFileSync(
+      join(claudeProjectDir, ".claude", "skills", "audit", "SKILL.md"),
+      "---\nname: audit\ndescription: claude skill\n---\n# Audit\n",
+      "utf8",
+    );
+    const claudeSkills = listBattenPlaybooks({
+      builtinDir: makeTempDir("batten-empty-builtin-"),
+      globalDir: makeTempDir("batten-empty-global-2-"),
+      projectDir: claudeProjectDir,
+    });
+    expect(claudeSkills.map((entry) => entry.name)).toEqual(["audit"]);
+
     const tier0Before = buildImmutableTier0Prompt();
     const prefixBefore = computePrefixHash(tier0Before, [{ name: "read" }]);
 

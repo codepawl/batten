@@ -424,3 +424,11 @@ export {
   type McNemarResult,
   type PairedOutcome,
 } from "./bench-stats";
+export {
+  ExtensionManager,
+  type ExtensionLoadError,
+  type ExtensionManagerOptions,
+  type ExtensionToolContext,
+  type ExtensionToolDefinition,
+  type LoadedExtensionToolMeta,
+} from "./extensions-loader";

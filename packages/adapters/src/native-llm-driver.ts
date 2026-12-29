@@ -184,13 +184,16 @@ export interface NativeLlmDriverOptions {
   fetchImpl?: FetchLike;
   transport?: NativeLlmTransport;
   mcpToolCatalog?: NativeMcpToolCatalogEntry[];
-  hasMcpServers?: () => boolean;
-  getMcpToolCatalog?: () => Promise<NativeMcpToolCatalogEntry[]> | NativeMcpToolCatalogEntry[];
+  hasMcpServers?: (workingDirectory?: string) => boolean;
+  getMcpToolCatalog?: (
+    workingDirectory?: string,
+  ) => Promise<NativeMcpToolCatalogEntry[]> | NativeMcpToolCatalogEntry[];
   callMcpTool?: (
     serverName: string,
     toolName: string,
     argumentsPayload: Record<string, unknown>,
     signal: AbortSignal,
+    workingDirectory?: string,
   ) => Promise<{
     content: string;
     isError?: boolean;
@@ -1910,13 +1913,16 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly onPostEditHook?: NativeLlmDriverOptions["onPostEditHook"];
   private readonly maxToolSteps: number;
   private readonly mcpToolCatalog: NativeMcpToolCatalogEntry[];
-  private readonly hasMcpServers?: () => boolean;
-  private readonly getMcpToolCatalog?: () => Promise<NativeMcpToolCatalogEntry[]> | NativeMcpToolCatalogEntry[];
+  private readonly hasMcpServers?: (workingDirectory?: string) => boolean;
+  private readonly getMcpToolCatalog?: (
+    workingDirectory?: string,
+  ) => Promise<NativeMcpToolCatalogEntry[]> | NativeMcpToolCatalogEntry[];
   private readonly callMcpTool?: (
     serverName: string,
     toolName: string,
     argumentsPayload: Record<string, unknown>,
     signal: AbortSignal,
+    workingDirectory?: string,
   ) => Promise<{
     content: string;
     isError?: boolean;
@@ -2013,9 +2019,9 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.maskKeepRecent = Math.max(1, options.maskKeepRecent ?? DEFAULT_MASK_KEEP_RECENT);
   }
 
-  private async resolveMcpToolCatalog(): Promise<NativeMcpToolCatalogEntry[]> {
+  private async resolveMcpToolCatalog(workingDirectory?: string): Promise<NativeMcpToolCatalogEntry[]> {
     if (this.getMcpToolCatalog) {
-      const dynamicCatalog = await this.getMcpToolCatalog();
+      const dynamicCatalog = await this.getMcpToolCatalog(workingDirectory);
       if (this.mcpToolCatalog.length === 0) {
         return dynamicCatalog;
       }
@@ -2789,7 +2795,7 @@ export class NativeLlmInstance implements RuntimeInstance {
       if (!query) {
         return { status: "error", content: "Missing search query", summary: "invalid_args" };
       }
-      const catalog = await this.resolveMcpToolCatalog();
+      const catalog = await this.resolveMcpToolCatalog(input.workingDirectory);
       const matches = catalog
         .filter(
           (entry) =>
@@ -3122,7 +3128,13 @@ export class NativeLlmInstance implements RuntimeInstance {
         };
       }
       try {
-        const outcome = await this.callMcpTool(serverName, toolName, argumentsPayload, signal);
+        const outcome = await this.callMcpTool(
+          serverName,
+          toolName,
+          argumentsPayload,
+          signal,
+          input.workingDirectory,
+        );
         const chosenModel = resolveTurnModel(this.profile, input.model);
         let widget: ChatWidgetPayload | undefined;
         if (
@@ -3631,7 +3643,7 @@ export class NativeLlmInstance implements RuntimeInstance {
         ? `${baseTier0}\n\n${this.frozenMemoryBlock}`
         : baseTier0;
     const includeToolSearch =
-      this.mcpToolCatalog.length > 0 || Boolean(this.hasMcpServers?.());
+      this.mcpToolCatalog.length > 0 || Boolean(this.hasMcpServers?.(input.workingDirectory));
     const enableTier3Widgets = isFrontierWidgetCapable(this.profile, chosenModel);
     const enableCrossSession = Boolean(
       this.listSessions || this.readSession || this.messageSession || this.operateSession,

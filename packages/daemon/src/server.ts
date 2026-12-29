@@ -54,6 +54,7 @@ import {
   discoverOpenAiModels,
   estimateNodesTokens,
   estimateTokenCostUsd,
+  ExtensionManager,
   extractSessionMentions,
   findCuratedJudgeModel,
   forkThreadWithBridge,
@@ -1974,6 +1975,37 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const lspHub = new LspHub({ traceBus });
   const memoryStore = new FrozenMemoryStore({ dataDirectory });
   const cacheBoundaries = new PromptCacheBoundaryRegistry();
+  const extensionManager = new ExtensionManager({ dataDirectory });
+  const hasAnyExtensionFiles = (workingDirectory?: string): boolean => {
+    const folders: string[] = [join(dataDirectory, "extensions")];
+    if (workingDirectory) {
+      const resolvedCwd = resolve(workingDirectory);
+      if (inspectProjectHooks(resolvedCwd, { dataDirectory }).projectTrusted) {
+        folders.push(join(resolvedCwd, ".batten", "extensions"));
+      }
+    }
+    for (const folderPath of folders) {
+      if (!existsSync(folderPath)) {
+        continue;
+      }
+      try {
+        const entries = readdirSync(folderPath, { withFileTypes: true });
+        if (
+          entries.some(
+            (entry) =>
+              entry.isFile() &&
+              /\.(ts|mts|js|mjs)$/i.test(entry.name) &&
+              !entry.name.endsWith(".d.ts"),
+          )
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore unreadable extension directory.
+      }
+    }
+    return false;
+  };
   const alwaysAllowPath = join(dataDirectory, "always-allow.json");
   const loadAlwaysAllowedKeys = (): string[] => {
     try {
@@ -3339,9 +3371,51 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }),
       getWebFetchImpl: resolveWebFetchImpl,
       renderSpaHtml: renderSpaHtmlViaBridge,
-      hasMcpServers: () => listEnabledCanonicalMcpSpecs().length > 0,
-      getMcpToolCatalog: loadMcpToolCatalog,
-      callMcpTool: async (serverName, toolName, argumentsPayload) => {
+      hasMcpServers: (workingDirectory) =>
+        listEnabledCanonicalMcpSpecs().length > 0 || hasAnyExtensionFiles(workingDirectory),
+      getMcpToolCatalog: async (workingDirectory) => {
+        const mcpCatalog = await loadMcpToolCatalog();
+        if (!hasAnyExtensionFiles(workingDirectory)) {
+          return mcpCatalog;
+        }
+        const resolvedCwd = workingDirectory ? resolve(workingDirectory) : undefined;
+        const projectTrusted = resolvedCwd
+          ? inspectProjectHooks(resolvedCwd, { dataDirectory }).projectTrusted
+          : false;
+        const discovered = await extensionManager.discover({
+          workingDirectory: resolvedCwd,
+          projectTrusted,
+        });
+        if (discovered.tools.length === 0) {
+          return mcpCatalog;
+        }
+        return [
+          ...mcpCatalog,
+          ...discovered.tools.map((tool) => ({
+            serverName: `extension:${tool.extensionName}`,
+            toolName: tool.toolName,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+        ];
+      },
+      callMcpTool: async (serverName, toolName, argumentsPayload, _signal, workingDirectory) => {
+        if (serverName.startsWith("extension:")) {
+          const extensionName = serverName.slice("extension:".length);
+          const resolvedCwd = workingDirectory ? resolve(workingDirectory) : defaultScratchDirectory;
+          const projectTrusted = inspectProjectHooks(resolvedCwd, { dataDirectory }).projectTrusted;
+          const result = await extensionManager.callTool({
+            workingDirectory: resolvedCwd,
+            projectTrusted,
+            extensionName,
+            toolName,
+            args: argumentsPayload,
+          });
+          return {
+            content: result.content,
+            isError: result.isError,
+          };
+        }
         const spec = listEnabledCanonicalMcpSpecs().find((entry) => entry.name === serverName);
         if (!spec) {
           return {
@@ -5912,6 +5986,23 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         }
         const saved = memoryStore.replaceAll(parsedBody.data.target, parsedBody.data.content);
         return reply(saved, saved.ok ? 200 : 400);
+      }
+
+      if (pathname === "/api/extensions" && request.method === "GET") {
+        const cwdParam = requestUrl.searchParams.get("cwd")?.trim() ?? "";
+        const resolvedCwd = cwdParam ? resolve(cwdParam) : undefined;
+        const projectTrusted = resolvedCwd
+          ? inspectProjectHooks(resolvedCwd, { dataDirectory }).projectTrusted
+          : false;
+        const discovered = await extensionManager.discover({
+          workingDirectory: resolvedCwd,
+          projectTrusted,
+        });
+        return reply({
+          projectTrusted,
+          tools: discovered.tools,
+          errors: discovered.errors,
+        });
       }
 
       if (pathname === "/api/environments" && request.method === "GET") {
