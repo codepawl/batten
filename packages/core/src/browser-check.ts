@@ -260,7 +260,7 @@ export async function runBrowserCheck(input: BrowserCheckInput): Promise<Browser
   const pageErrors: string[] = [];
 
   try {
-    const wsUrl = await waitForDevToolsTarget(debugPort, Math.min(8000, timeoutMs));
+    const wsUrl = await waitForDevToolsTarget(debugPort, timeoutMs);
     client = await MinimalCdpClient.connect(wsUrl, 5000);
 
     client.onEvent((method, params) => {

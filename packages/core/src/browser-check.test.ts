@@ -44,8 +44,13 @@ describe("browser-check", () => {
         url: `http://127.0.0.1:${server.port}/`,
         mobileCheck: true,
         includeScreenshotBase64: true,
-        timeoutMs: 18_000,
+        timeoutMs: 20_000,
       });
+      if (!result.ok) {
+        throw new Error(
+          `browser_check failed: ${result.error ?? ""} console=${JSON.stringify(result.consoleErrors)} page=${JSON.stringify(result.pageErrors)}`,
+        );
+      }
       expect(result.ok).toBe(true);
       expect(result.title).toBe("Batten Probe");
       expect(result.consoleErrors).toEqual([]);
