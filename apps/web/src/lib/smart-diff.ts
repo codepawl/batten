@@ -1421,3 +1421,33 @@ export function buildSplitRows(segments: HunkSegment[]): SplitRow[] {
 
   return rows;
 }
+
+export function detectOneSidedDiffKind(file: AnalyzedDiffFile): "new" | "deleted" | null {
+  let hasAdd = false;
+  let hasDel = false;
+  for (const hunk of file.hunks) {
+    for (const segment of hunk.segments) {
+      const lines = segment.kind === "line" ? [segment.line] : segment.lines;
+      for (const line of lines) {
+        if (line.kind === "context") {
+          return null;
+        }
+        if (line.kind === "add") {
+          hasAdd = true;
+        } else if (line.kind === "del") {
+          hasDel = true;
+        }
+        if (hasAdd && hasDel) {
+          return null;
+        }
+      }
+    }
+  }
+  if (hasAdd) {
+    return "new";
+  }
+  if (hasDel) {
+    return "deleted";
+  }
+  return null;
+}

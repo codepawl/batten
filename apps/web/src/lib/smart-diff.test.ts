@@ -3,6 +3,7 @@ import {
   analyzeDiffFiles,
   buildSplitRows,
   computeInlineWordDiff,
+  detectOneSidedDiffKind,
   formatHunkHeading,
   mergeSyntaxAndInlineDiff,
 } from "./smart-diff";
@@ -339,5 +340,48 @@ describe("headerless and simple patches", () => {
     expect(analyzed!.hunks[0]!.oldCount).toBe(1);
     expect(analyzed!.hunks[0]!.newCount).toBe(2);
     expect(analyzed!.hunks[0]!.segments).toHaveLength(3);
+  });
+});
+
+describe("detectOneSidedDiffKind", () => {
+  test("classifies pure new and deleted files while keeping mixed or contextual diffs split", () => {
+    const [newFile, deletedFile, withContext, mixedEdit] = analyzeDiffFiles([
+      {
+        filePath: "README.md",
+        status: "added",
+        additions: 2,
+        deletions: 0,
+        patch: ["@@ -0,0 +1,2 @@", "+# Title", "+Body"].join("\n"),
+        truncated: false,
+      },
+      {
+        filePath: "old.ts",
+        status: "deleted",
+        additions: 0,
+        deletions: 2,
+        patch: ["@@ -1,2 +0,0 @@", "-const a = 1;", "-const b = 2;"].join("\n"),
+        truncated: false,
+      },
+      {
+        filePath: "with-context.ts",
+        status: "modified",
+        additions: 1,
+        deletions: 0,
+        patch: ["@@ -1,2 +1,3 @@", " const a = 1;", "+const b = 2;", " const c = 3;"].join("\n"),
+        truncated: false,
+      },
+      {
+        filePath: "mixed.ts",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch: ["@@ -1,1 +1,1 @@", "-const a = 1;", "+const a = 2;"].join("\n"),
+        truncated: false,
+      },
+    ]);
+    expect(detectOneSidedDiffKind(newFile!)).toBe("new");
+    expect(detectOneSidedDiffKind(deletedFile!)).toBe("deleted");
+    expect(detectOneSidedDiffKind(withContext!)).toBeNull();
+    expect(detectOneSidedDiffKind(mixedEdit!)).toBeNull();
   });
 });

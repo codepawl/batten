@@ -4,6 +4,7 @@ import { highlightCodeLinesInWorker, type SyntaxToken } from "../lib/markdown-cl
 import {
   analyzeDiffFiles,
   buildSplitRows,
+  detectOneSidedDiffKind,
   mergeSyntaxAndInlineDiff,
   type AnalyzedDiffFile,
   type AnalyzedHunk,
@@ -551,7 +552,7 @@ export function DiffViewer(props: DiffViewerProps) {
 
   const renderSplitCell = (filePath: string, line: DiffLineEntry | null, side: "left" | "right") => {
     if (!line) {
-      return <div class="min-w-0 bg-surface-2/25 select-none" />;
+      return <div class="batten-diff-split-empty" aria-hidden="true" />;
     }
     const lineComments = () => getLineComments(filePath, line);
     const hasComments = () => lineComments().length > 0;
@@ -695,7 +696,7 @@ export function DiffViewer(props: DiffViewerProps) {
     );
   };
 
-  const renderHunkBody = (file: AnalyzedDiffFile, hunk: AnalyzedHunk) => {
+  const renderHunkBody = (file: AnalyzedDiffFile, hunk: AnalyzedHunk, useSplit: boolean) => {
     const isNoiseHunk = () =>
       hunk.structuralKind === "formatting" || hunk.structuralKind === "imports-reordered";
     const isNoiseCollapsed = () =>
@@ -751,7 +752,7 @@ export function DiffViewer(props: DiffViewerProps) {
           }
         >
           <Show
-            when={viewMode() === "split"}
+            when={useSplit}
             fallback={
               <For each={hunk.segments}>
                 {(segment) => {
@@ -907,6 +908,8 @@ export function DiffViewer(props: DiffViewerProps) {
         {(file) => {
           const isCollapsed = () => Boolean(props.collapsedFiles[file.filePath]);
           const hasHunks = () => file.hunks.length > 0;
+          const oneSidedKind = () => detectOneSidedDiffKind(file);
+          const useSplitForFile = () => viewMode() === "split" && oneSidedKind() === null;
           const displayPath = () => formatRelativeDiffPath(file.filePath, props.workingDirectory);
           return (
             <div
@@ -936,6 +939,22 @@ export function DiffViewer(props: DiffViewerProps) {
                   </span>
                 </button>
                 <div class="flex items-center gap-1.5 shrink-0">
+                  <Show when={oneSidedKind()}>
+                    {(kind) => (
+                      <span
+                        title={
+                          viewMode() === "split"
+                            ? "Shown full-width because this file has only one side"
+                            : kind() === "new"
+                              ? "Added file"
+                              : "Deleted file"
+                        }
+                        class="font-sans text-[10.5px] text-muted pr-0.5 select-none"
+                      >
+                        {kind() === "new" ? "New file" : "Deleted"}
+                      </span>
+                    )}
+                  </Show>
                   <span class="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums pr-0.5">
                     <span class="text-ok">+{file.additions}</span>
                     <span class={file.deletions > 0 ? "text-bad" : "text-muted"}>
@@ -963,7 +982,7 @@ export function DiffViewer(props: DiffViewerProps) {
               <Show when={!isCollapsed() && hasHunks()}>
                 <div class="font-mono text-[11px] bg-code-bg py-1 overflow-x-auto">
                   <For each={file.hunks}>
-                    {(hunk) => renderHunkBody(file, hunk)}
+                    {(hunk) => renderHunkBody(file, hunk, useSplitForFile())}
                   </For>
                 </div>
               </Show>

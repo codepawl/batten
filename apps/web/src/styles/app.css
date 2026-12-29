@@ -1297,7 +1297,18 @@ html[data-chat-width="wide"] {
   overflow: hidden;
 }
 
-.batten-diff-split-cell + .batten-diff-split-cell {
+.batten-diff-split-empty {
+  min-width: 0;
+  user-select: none;
+  background-color: color-mix(in srgb, var(--surface-2) 35%, transparent);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    color-mix(in srgb, var(--line) 32%, transparent) 5px 6px
+  );
+}
+
+.batten-diff-split-grid > * + * {
   border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 
@@ -1308,7 +1319,7 @@ html[data-chat-width="wide"] {
     padding-block: 2px;
   }
 
-  .batten-diff-split-grid.batten-diff-split-wrap .batten-diff-split-cell + .batten-diff-split-cell {
+  .batten-diff-split-grid.batten-diff-split-wrap > * + * {
     border-left: 0;
   }
 }
