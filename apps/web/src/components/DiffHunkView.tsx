@@ -1,8 +1,10 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { SyntaxToken } from "../lib/markdown-client";
 import {
   buildSplitRows,
+  computeHunkCommonIndent,
   mergeSyntaxAndInlineDiff,
+  trimMergedDiffLeadingIndent,
   type AnalyzedDiffFile,
   type AnalyzedHunk,
   type DiffLineEntry,
@@ -78,6 +80,7 @@ export interface DiffHunkViewProps {
   hunk: AnalyzedHunk;
   useSplit: boolean;
   effectiveWrapLines: boolean;
+  dedentCommonIndent?: boolean;
   hideFormatting: boolean;
   expandedNoiseHunks: Record<string, boolean>;
   expandedMovedOut: Record<string, boolean>;
@@ -106,6 +109,10 @@ export function DiffHunkView(props: DiffHunkViewProps) {
     props.hunk.structuralKind === "formatting" || props.hunk.structuralKind === "imports-reordered";
   const isNoiseCollapsed = () =>
     props.hideFormatting && isNoiseHunk() && !props.expandedNoiseHunks[props.hunk.key];
+
+  const commonIndent = createMemo(() =>
+    props.dedentCommonIndent ? computeHunkCommonIndent(props.hunk) : 0,
+  );
 
   const noiseLabel = () =>
     props.hunk.structuralKind === "imports-reordered"
@@ -145,8 +152,15 @@ export function DiffHunkView(props: DiffHunkViewProps) {
           </span>
         </Show>
         <Show when={line.text.length > 0} fallback={<span>{" "}</span>}>
-          {mergeSyntaxAndInlineDiff(line.text, props.syntaxTokensByLine[line.key], line.inlineSpans).map(
-            (token) => (
+          {(() => {
+            const merged = mergeSyntaxAndInlineDiff(
+              line.text,
+              props.syntaxTokensByLine[line.key],
+              line.inlineSpans,
+            );
+            const indent = commonIndent();
+            const displayTokens = indent > 0 ? trimMergedDiffLeadingIndent(merged, indent) : merged;
+            return displayTokens.map((token) => (
               <span
                 style={
                   token.color || token.fontStyle
@@ -167,8 +181,8 @@ export function DiffHunkView(props: DiffHunkViewProps) {
               >
                 {token.text}
               </span>
-            ),
-          )}
+            ));
+          })()}
         </Show>
       </span>
     );

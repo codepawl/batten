@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   analyzeDiffFiles,
   buildSplitRows,
+  computeHunkCommonIndent,
   computeInlineWordDiff,
   detectOneSidedDiffKind,
   formatHunkHeading,
   mergeSyntaxAndInlineDiff,
+  trimMergedDiffLeadingIndent,
 } from "./smart-diff";
 import type { LiveDiffFile } from "./types";
 
@@ -228,6 +230,45 @@ describe("word diff and syntax merger", () => {
     const highlighted = merged.find((token) => token.highlight === "add");
     expect(highlighted?.text).toBe("total");
     expect(highlighted?.color).toBe("var(--shiki-token-constant)");
+  });
+
+  test("computes hunk common indent and trims merged tokens without losing relative spacing or styles", () => {
+    const common = computeHunkCommonIndent({
+      segments: [
+        { kind: "line", line: { text: "            top = top_row[x]" } },
+        { kind: "line", line: { text: "                parts.append(x)" } },
+        { kind: "line", line: { text: "   " } },
+      ],
+    });
+    expect(common).toBe(12);
+
+    expect(
+      computeHunkCommonIndent({
+        segments: [
+          { kind: "line", line: { text: "  shallow()" } },
+          { kind: "line", line: { text: "        deep()" } },
+        ],
+      }),
+    ).toBe(0);
+
+    const trimmed = trimMergedDiffLeadingIndent(
+      [
+        { text: "        ", color: "var(--muted)", highlight: "equal" },
+        { text: "        parts", color: "var(--fg)", highlight: "add" },
+        { text: ".append(x)", color: "var(--info)", highlight: "equal" },
+      ],
+      12,
+    );
+    expect(trimmed).toEqual([
+      { text: "    parts", color: "var(--fg)", highlight: "add" },
+      { text: ".append(x)", color: "var(--info)", highlight: "equal" },
+    ]);
+
+    const guarded = trimMergedDiffLeadingIndent(
+      [{ text: "  foo()", color: "var(--fg)", highlight: "equal" }],
+      12,
+    );
+    expect(guarded).toEqual([{ text: "foo()", color: "var(--fg)", highlight: "equal" }]);
   });
 });
 

@@ -5,6 +5,7 @@ export type DiffViewMode = "unified" | "split";
 
 interface DiffToolbarProps {
   viewMode: DiffViewMode;
+  splitAutoUnified?: boolean;
   hasFormattingNoise: boolean;
   hideFormatting: boolean;
   effectiveWrapLines: boolean;
@@ -34,7 +35,11 @@ export function DiffToolbar(props: DiffToolbarProps) {
         <button
           type="button"
           aria-pressed={props.viewMode === "split"}
-          title="Show side-by-side split diff"
+          title={
+            props.splitAutoUnified
+              ? "Showing unified while panel is under 560px. Drag panel wider for side-by-side split."
+              : "Show side-by-side split diff"
+          }
           onClick={() => props.onChangeViewMode("split")}
           class={`px-2 py-0.5 rounded-pill font-medium inline-flex items-center gap-1 transition-colors ${
             props.viewMode === "split"
@@ -43,7 +48,7 @@ export function DiffToolbar(props: DiffToolbarProps) {
           }`}
         >
           <SplitColumnsIcon class="w-3 h-3 shrink-0" />
-          <span>Split</span>
+          <span class={props.splitAutoUnified ? "opacity-75" : ""}>Split</span>
         </button>
       </div>
       <div class="flex items-center gap-1.5">

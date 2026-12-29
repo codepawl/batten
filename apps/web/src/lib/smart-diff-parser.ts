@@ -428,3 +428,70 @@ export function mergeSyntaxAndInlineDiff(
 
   return merged;
 }
+
+export function computeHunkCommonIndent(hunk: {
+  segments: ReadonlyArray<
+    | { kind: "line"; line: { text: string } }
+    | { kind: "moved-out" | "moved-in"; lines: ReadonlyArray<{ text: string }> }
+  >;
+}): number {
+  let minIndent = Number.POSITIVE_INFINITY;
+  for (const segment of hunk.segments) {
+    const lines = segment.kind === "line" ? [segment.line] : segment.lines;
+    for (const line of lines) {
+      if (line.text.trim().length === 0) {
+        continue;
+      }
+      const leadingLength = line.text.match(/^[ \t]*/)?.[0].length ?? 0;
+      if (leadingLength < minIndent) {
+        minIndent = leadingLength;
+      }
+      if (minIndent === 0) {
+        return 0;
+      }
+    }
+  }
+  if (!Number.isFinite(minIndent) || minIndent < 4) {
+    return 0;
+  }
+  return minIndent;
+}
+
+export function trimMergedDiffLeadingIndent(
+  tokens: readonly MergedDiffToken[],
+  count: number,
+): MergedDiffToken[] {
+  if (count <= 0 || tokens.length === 0) {
+    return [...tokens];
+  }
+  let remaining = count;
+  const result: MergedDiffToken[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (remaining <= 0) {
+      result.push(token);
+      continue;
+    }
+    let trimAt = 0;
+    while (
+      trimAt < token.text.length &&
+      remaining > 0 &&
+      (token.text[trimAt] === " " || token.text[trimAt] === "\t")
+    ) {
+      trimAt += 1;
+      remaining -= 1;
+    }
+    if (trimAt < token.text.length) {
+      if (trimAt > 0) {
+        result.push({
+          ...token,
+          text: token.text.slice(trimAt),
+        });
+      } else {
+        result.push(token);
+      }
+      remaining = 0;
+    }
+  }
+  return result;
+}

@@ -1,7 +1,9 @@
 export {
+  computeHunkCommonIndent,
   computeInlineWordDiff,
   formatHunkHeading,
   mergeSyntaxAndInlineDiff,
+  trimMergedDiffLeadingIndent,
 } from "./smart-diff-parser";
 export {
   analyzeDiffFiles,

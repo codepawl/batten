@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSelector, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { highlightCodeLinesInWorker, type SyntaxToken } from "../lib/markdown-client";
 import {
@@ -33,6 +33,7 @@ interface DiffViewerProps {
 
 const VIEW_MODE_STORAGE_KEY = "batten-diff-view-mode";
 const WRAP_STORAGE_KEY = "batten-diff-wrap";
+const SPLIT_DIFF_MIN_WIDTH_PX = 560;
 const EMPTY_COMMENTS: DiffCommentItem[] = [];
 
 function readInitialViewMode(): DiffViewMode {
@@ -117,8 +118,25 @@ export function DiffViewer(props: DiffViewerProps) {
     return target ? `${target.filePath}\0${target.lineKey}` : "";
   });
   const [commentDraft, setCommentDraft] = createSignal("");
+  const [containerWidth, setContainerWidth] = createSignal(0);
+  let rootRef: HTMLDivElement | undefined;
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onMount(() => {
+    if (!rootRef || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const updateWidth = () => {
+      if (rootRef) {
+        setContainerWidth(Math.round(rootRef.getBoundingClientRect().width));
+      }
+    };
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(rootRef);
+    onCleanup(() => observer.disconnect());
+  });
 
   onCleanup(() => {
     if (flashTimer) {
@@ -139,10 +157,18 @@ export function DiffViewer(props: DiffViewerProps) {
 
   const analyzedFiles = createMemo<AnalyzedDiffFile[]>(() => analyzeDiffFiles(props.files));
 
+  const isSplitTooNarrow = createMemo(
+    () => containerWidth() > 0 && containerWidth() < SPLIT_DIFF_MIN_WIDTH_PX,
+  );
+
+  const effectiveViewMode = createMemo<DiffViewMode>(() =>
+    viewMode() === "split" && !isSplitTooNarrow() ? "split" : "unified",
+  );
+
   const effectiveWrapLines = createMemo(() =>
     hasExplicitWrap()
       ? wrapLines()
-      : viewMode() === "split" || isNarrowViewport()
+      : viewMode() === "split" || isSplitTooNarrow() || isNarrowViewport()
         ? true
         : wrapLines(),
   );
@@ -333,9 +359,10 @@ export function DiffViewer(props: DiffViewerProps) {
   };
 
   return (
-    <div class="shrink-0 flex flex-col gap-2.5 batten-fade-in">
+    <div ref={rootRef} class="shrink-0 flex flex-col gap-2.5 batten-fade-in">
       <DiffToolbar
         viewMode={viewMode()}
+        splitAutoUnified={viewMode() === "split" && isSplitTooNarrow()}
         hasFormattingNoise={hasFormattingNoise()}
         hideFormatting={hideFormatting()}
         effectiveWrapLines={effectiveWrapLines()}
@@ -349,7 +376,7 @@ export function DiffViewer(props: DiffViewerProps) {
           const isCollapsed = () => Boolean(props.collapsedFiles[file.filePath]);
           const hasHunks = () => file.hunks.length > 0;
           const oneSidedKind = () => detectOneSidedDiffKind(file);
-          const useSplitForFile = () => viewMode() === "split" && oneSidedKind() === null;
+          const useSplitForFile = () => effectiveViewMode() === "split" && oneSidedKind() === null;
           const displayPath = () => formatRelativeDiffPath(file.filePath, props.workingDirectory);
           return (
             <div
@@ -432,6 +459,7 @@ export function DiffViewer(props: DiffViewerProps) {
                         hunk={hunk}
                         useSplit={useSplitForFile()}
                         effectiveWrapLines={effectiveWrapLines()}
+                        dedentCommonIndent={effectiveWrapLines()}
                         hideFormatting={hideFormatting()}
                         expandedNoiseHunks={expandedNoiseHunks()}
                         expandedMovedOut={expandedMovedOut()}
