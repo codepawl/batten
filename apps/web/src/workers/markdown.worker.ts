@@ -147,9 +147,61 @@ markedInstance.use({
   },
 });
 
+const CODE_LANG_LABELS: Record<string, string> = {
+  bash: "Bash",
+  sh: "Shell",
+  shell: "Shell",
+  shellscript: "Shell",
+  zsh: "Zsh",
+  powershell: "PowerShell",
+  pwsh: "PowerShell",
+  ps1: "PowerShell",
+  cmd: "CMD",
+  bat: "CMD",
+  dos: "CMD",
+  console: "Shell",
+  terminal: "Shell",
+  ts: "TypeScript",
+  typescript: "TypeScript",
+  tsx: "TSX",
+  js: "JavaScript",
+  javascript: "JavaScript",
+  jsx: "JSX",
+  py: "Python",
+  python: "Python",
+  rs: "Rust",
+  rust: "Rust",
+  json: "JSON",
+  html: "HTML",
+  css: "CSS",
+  sql: "SQL",
+  md: "Markdown",
+  markdown: "Markdown",
+  yaml: "YAML",
+  yml: "YAML",
+  toml: "TOML",
+  diff: "Diff",
+};
+
+function formatCodeBlockLabel(rawLang: string | null | undefined, runnable: boolean): string {
+  const normalized = (rawLang ?? "").trim().toLowerCase();
+  if (!normalized || normalized === "text" || normalized === "plaintext" || normalized === "plain" || normalized === "txt") {
+    return runnable ? "Shell" : "Plain text";
+  }
+  const mapped = CODE_LANG_LABELS[normalized];
+  if (mapped) {
+    return mapped;
+  }
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
 function buildCodeBlockHtml(preHtml: string, rawText: string, rawLang?: string | null): string {
   const normalizedLang = (rawLang ?? "").trim().toLowerCase();
   const runnable = isRunnableCodeBlock(rawText, rawLang);
+  const label = formatCodeBlockLabel(rawLang, runnable);
+  const langIcon = runnable
+    ? '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5l3.5 3.5L3 11.5M8.5 11.5H13"/></svg>'
+    : '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/></svg>';
   const runIcon =
     '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3l8 5-8 5V3z"/></svg>';
   const copyIcon =
@@ -158,7 +210,7 @@ function buildCodeBlockHtml(preHtml: string, rawText: string, rawLang?: string |
     ? `<button type="button" class="batten-code-action-btn" data-code-action="run" title="Run in terminal (Shift+click to paste)" aria-label="Run command in terminal">${runIcon}<span>Run</span></button>`
     : "";
   const copyButton = `<button type="button" class="batten-code-action-btn" data-code-action="copy" title="Copy code" aria-label="Copy code">${copyIcon}<span>Copy</span></button>`;
-  return `<div class="batten-code-block" data-code-lang="${escapeAttr(normalizedLang)}" data-code-runnable="${runnable ? "true" : "false"}"><div class="batten-code-actions">${runButton}${copyButton}</div>${preHtml}</div>`;
+  return `<div class="batten-code-block" data-code-lang="${escapeAttr(normalizedLang)}" data-code-runnable="${runnable ? "true" : "false"}"><div class="batten-code-header"><span class="batten-code-lang">${langIcon}<span>${escapeHtml(label)}</span></span><div class="batten-code-actions">${runButton}${copyButton}</div></div>${preHtml}</div>`;
 }
 
 async function renderBlock(

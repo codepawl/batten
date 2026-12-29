@@ -324,61 +324,56 @@ dialog::backdrop {
 }
 
 .batten-prose .batten-code-block {
-  position: relative;
   margin: 0.95em 0;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  overflow: hidden;
 }
 
-.batten-prose .batten-code-block > pre {
-  margin: 0;
-  padding-right: 68px;
+.batten-prose .batten-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px 3px 13px;
+  user-select: none;
 }
 
-.batten-prose .batten-code-block[data-code-runnable="true"] > pre {
-  padding-right: 118px;
+.batten-prose .batten-code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .batten-prose .batten-code-actions {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-.batten-prose .batten-code-block:hover .batten-code-actions,
-.batten-prose .batten-code-block:focus-within .batten-code-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: none) {
-  .batten-prose .batten-code-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
+  flex-shrink: 0;
 }
 
 .batten-prose .batten-code-action-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
+  height: 24px;
   padding: 0 7px;
   border: 0;
-  border-radius: calc(var(--radius-control) - 2px);
+  border-radius: var(--radius-control);
   background: transparent;
-  color: color-mix(in srgb, var(--fg) 82%, var(--muted));
+  color: var(--muted);
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -388,6 +383,14 @@ dialog::backdrop {
 .batten-prose .batten-code-action-btn:hover {
   color: var(--fg);
   background: var(--surface-hover);
+}
+
+.batten-prose .batten-code-block > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 4px 13px 12px 13px;
 }
 
 .batten-xterm-host .xterm {
