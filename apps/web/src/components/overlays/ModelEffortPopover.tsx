@@ -1,0 +1,358 @@
+import {
+  clampEffortToSupported,
+  formatEffortDisplayLabel,
+  formatModelDisplayName,
+  formatProviderDisplayName,
+  resolveModelSupportedEfforts,
+} from "@batten/protocol";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { attachDismissHandlers } from "../../lib/dismiss";
+import {
+  resolveLowQuotaIndicator,
+  resolveProviderQuotaSummary,
+} from "../../lib/quota-indicator";
+import type { ReasoningEffort } from "../../lib/types";
+import { battenStore } from "../../state/store";
+import { ChevronRightIcon, GaugeIcon, ShieldIcon } from "../Icons";
+import { ProviderLogo } from "../ProviderLogo";
+import { EffortDitherSlider } from "./model-effort/EffortDitherSlider";
+import { ModelEffortModelsPanel, type ModelChoice } from "./model-effort/ModelEffortModelsPanel";
+import { ModelEffortPermissionsPanel } from "./model-effort/ModelEffortPermissionsPanel";
+import {
+  ModelEffortUsagePanel,
+  type ProviderQuotaSummary,
+} from "./model-effort/ModelEffortUsagePanel";
+import { formatShortProviderLabel, PERMISSION_OPTIONS, readCssZoom } from "./shared";
+
+export function ModelEffortPopover(props: {
+  anchorEl?: () => HTMLElement | undefined;
+  placement?: "top" | "bottom";
+}) {
+  let popoverRef: HTMLDivElement | undefined;
+  const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
+  const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
+  const [usageFocusProfileId, setUsageFocusProfileId] = createSignal<string>("all");
+  const [maxPopoverHeight, setMaxPopoverHeight] = createSignal<number>(420);
+
+  const updateMaxPopoverHeight = () => {
+    const anchorRect = props.anchorEl?.()?.getBoundingClientRect();
+    if (!anchorRect) {
+      return;
+    }
+    const zoom = readCssZoom();
+    const boundaryRect = popoverRef?.closest("main")?.getBoundingClientRect();
+    if (props.placement === "bottom") {
+      const popoverTop = popoverRef?.getBoundingClientRect().top ?? anchorRect.bottom + 19 * zoom;
+      const bottomLimit =
+        Math.min(boundaryRect?.bottom ?? window.innerHeight, window.innerHeight) - 16 * zoom;
+      const availableCssHeight = (bottomLimit - popoverTop) / zoom;
+      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(availableCssHeight))));
+    } else {
+      const popoverBottom = popoverRef?.getBoundingClientRect().bottom ?? anchorRect.top - 19 * zoom;
+      const topLimit = Math.max(boundaryRect?.top ?? 44 * zoom, 44 * zoom) + 16 * zoom;
+      const availableCssHeight = (popoverBottom - topLimit) / zoom;
+      setMaxPopoverHeight(Math.max(180, Math.min(480, Math.floor(availableCssHeight))));
+    }
+  };
+
+  onMount(() => {
+    queueMicrotask(updateMaxPopoverHeight);
+    window.addEventListener("resize", updateMaxPopoverHeight);
+    const cleanup = attachDismissHandlers(
+      () => [popoverRef, props.anchorEl?.()],
+      () => battenStore.setState("modelPopoverOpen", false),
+    );
+    onCleanup(() => {
+      window.removeEventListener("resize", updateMaxPopoverHeight);
+      cleanup();
+    });
+  });
+
+  createEffect(() => {
+    void panel();
+    queueMicrotask(updateMaxPopoverHeight);
+  });
+
+  const activeProfile = createMemo(
+    () =>
+      (battenStore.state.providers?.profiles ?? []).find(
+        (entry) => entry.id === battenStore.state.selectedProfileId,
+      ) ?? null,
+  );
+
+  const readyStatuses = createMemo(() =>
+    (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready),
+  );
+
+  const providerFilterOptions = createMemo(() =>
+    readyStatuses().map((status) => ({
+      id: status.profile.id,
+      name: formatShortProviderLabel(formatProviderDisplayName(status.profile)),
+      profile: status.profile,
+    })),
+  );
+
+  const modelChoices = createMemo<ModelChoice[]>(() => {
+    const rows: ModelChoice[] = [];
+    for (const status of readyStatuses()) {
+      const profile = status.profile;
+      const candidateModels =
+        profile.models.length > 0
+          ? [...profile.models]
+          : profile.defaultModel
+            ? [profile.defaultModel]
+            : [""];
+      if (profile.defaultModel && !candidateModels.includes(profile.defaultModel)) {
+        candidateModels.unshift(profile.defaultModel);
+      }
+      const uniqueModels = Array.from(new Set(candidateModels));
+      const providerName = formatProviderDisplayName(profile);
+      for (const model of uniqueModels) {
+        rows.push({
+          key: `${profile.id}:${model}`,
+          profile,
+          profileId: profile.id,
+          providerName,
+          model,
+          modelName: model ? formatModelDisplayName(model) : providerName,
+          supportedEfforts: resolveModelSupportedEfforts(profile, model),
+        });
+      }
+    }
+    return rows;
+  });
+
+  const activeSupportedEfforts = createMemo(() => {
+    const profile = activeProfile();
+    if (!profile) {
+      return [];
+    }
+    return resolveModelSupportedEfforts(profile, battenStore.state.selectedModel);
+  });
+
+  const effortOptions = activeSupportedEfforts;
+  const hasEffortSlider = createMemo(() => effortOptions().length >= 2);
+
+  const activeModelLabel = createMemo(() => {
+    const model = battenStore.state.selectedModel;
+    return model ? formatModelDisplayName(model) : "Select AI";
+  });
+
+  const activeEffortValue = createMemo<ReasoningEffort | null>(() =>
+    clampEffortToSupported(battenStore.state.selectedEffort, effortOptions()),
+  );
+
+  const activeEffortIndex = createMemo(() => {
+    const options = effortOptions();
+    const resolved = activeEffortValue();
+    if (!resolved || options.length === 0) {
+      return 0;
+    }
+    const foundIndex = options.indexOf(resolved);
+    return foundIndex >= 0 ? foundIndex : 0;
+  });
+
+  const activeEffortLabel = createMemo(() => {
+    const resolved = activeEffortValue();
+    return resolved ? formatEffortDisplayLabel(resolved) : "";
+  });
+
+  const activePermissionLabel = createMemo(
+    () =>
+      PERMISSION_OPTIONS.find((option) => option.mode === battenStore.state.selectedMode)?.label ??
+      "Auto",
+  );
+
+  const handleSelectModel = (choice: {
+    profileId: string;
+    model: string;
+    supportedEfforts: ReasoningEffort[];
+  }) => {
+    const clampedEffort = clampEffortToSupported(
+      battenStore.state.selectedEffort,
+      choice.supportedEfforts,
+    );
+    battenStore.selectSessionModel(choice.profileId, choice.model, clampedEffort ?? undefined);
+    setPanel("main");
+  };
+
+  const openUsagePanel = (returnTo: "main" | "models", focusProfileId = "all") => {
+    setUsageReturnPanel(returnTo);
+    setUsageFocusProfileId(focusProfileId);
+    setPanel("usage");
+    if (!battenStore.state.usageReport) {
+      void battenStore.refreshUsage();
+    }
+  };
+
+  const activeQuotaIndicator = createMemo(() =>
+    resolveLowQuotaIndicator(
+      battenStore.state.usageReport,
+      battenStore.state.selectedProfileId,
+      battenStore.state.selectedModel,
+    ),
+  );
+
+  const activeUsageSummary = createMemo(() =>
+    resolveProviderQuotaSummary(
+      battenStore.state.usageReport,
+      battenStore.state.selectedProfileId,
+    ),
+  );
+
+  const usageSummaries = createMemo<ProviderQuotaSummary[]>(() => {
+    const report = battenStore.state.usageReport;
+    if (!report) {
+      return [];
+    }
+    const orderedIds = new Set<string>();
+    for (const quota of report.quotas ?? []) {
+      orderedIds.add(quota.profileId);
+    }
+    for (const provider of report.providers) {
+      if (provider.turns > 0) {
+        orderedIds.add(provider.profileId);
+      }
+    }
+    const summaries = Array.from(orderedIds)
+      .map((profileId) => resolveProviderQuotaSummary(report, profileId))
+      .filter((entry): entry is ProviderQuotaSummary => entry !== null);
+    summaries.sort((left, right) => {
+      const leftAvail = left.status === "available" ? 0 : 1;
+      const rightAvail = right.status === "available" ? 0 : 1;
+      if (leftAvail !== rightAvail) {
+        return leftAvail - rightAvail;
+      }
+      return left.displayName.localeCompare(right.displayName);
+    });
+    return summaries;
+  });
+
+  const usageButtonTooltip = createMemo(() => {
+    const low = activeQuotaIndicator();
+    if (low) {
+      return `Usage: ${low.tooltip}`;
+    }
+    const summary = activeUsageSummary();
+    if (summary?.status === "available" && summary.lowestPercent !== null) {
+      return `Usage: ${summary.lowestPercent}% left (${summary.displayName})`;
+    }
+    return "View usage";
+  });
+
+  return (
+    <div
+      ref={popoverRef}
+      data-popover="model-effort"
+      style={{
+        "max-height": `${Math.min(panel() === "usage" ? 440 : maxPopoverHeight(), maxPopoverHeight())}px`,
+      }}
+      class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
+        panel() === "main"
+          ? "w-[324px] overflow-visible"
+          : panel() === "usage"
+            ? "w-[336px] overflow-hidden"
+            : "w-[324px] overflow-hidden"
+      } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
+    >
+      <Show when={panel() === "main"}>
+        <div class="p-2.5 flex flex-col gap-2.5">
+          <button
+            type="button"
+            aria-label="Select model"
+            onClick={() => setPanel("models")}
+            class="batten-reveal-host w-full min-w-0 h-7 rounded-control px-1 flex items-center justify-between gap-2 text-[12px] leading-none whitespace-nowrap transition-opacity hover:opacity-75"
+          >
+            <span class="flex items-center gap-1.5 min-w-0">
+              <Show when={activeProfile()}>
+                {(profile) => (
+                  <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
+                )}
+              </Show>
+              <span class="batten-truncate-baseline leading-none">
+                <span class="font-medium text-fg">{activeModelLabel()}</span>
+                <Show when={hasEffortSlider() && activeEffortLabel()}>
+                  <span class="text-muted font-normal"> {activeEffortLabel()}</span>
+                </Show>
+              </span>
+            </span>
+            <ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+          </button>
+
+          <Show when={hasEffortSlider()}>
+            <EffortDitherSlider
+              effortOptions={effortOptions()}
+              activeEffortIndex={activeEffortIndex()}
+              activeEffortLabel={activeEffortLabel()}
+            />
+          </Show>
+
+          <div class="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              aria-label="Select permissions"
+              title={`Permissions: ${activePermissionLabel()}`}
+              onClick={() => setPanel("permissions")}
+              class={`flex-1 h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] leading-none font-medium transition-colors ${
+                battenStore.state.selectedMode === "accept-edits"
+                  ? "bg-warn/10 text-warn hover:bg-warn/15"
+                  : battenStore.state.selectedMode === "plan"
+                    ? "bg-surface-2 text-info hover:bg-surface-hover"
+                    : "bg-surface-2/70 text-muted hover:text-fg hover:bg-surface-2"
+              }`}
+            >
+              <ShieldIcon class="w-3.5 h-3.5 shrink-0" />
+              <span class="batten-truncate-baseline leading-none">
+                Permissions <span class="text-subtle font-normal">({activePermissionLabel()})</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="View usage"
+              title={usageButtonTooltip()}
+              data-quota-level={activeQuotaIndicator()?.level ?? "ok"}
+              onClick={() =>
+                openUsagePanel("main", battenStore.state.selectedProfileId || "all")
+              }
+              class={`h-7 rounded-pill px-2.5 flex items-center justify-center gap-1.5 text-[11.5px] leading-none font-medium shrink-0 transition-colors bg-surface-2/70 hover:bg-surface-2 ${
+                activeQuotaIndicator()?.level === "critical"
+                  ? "text-bad"
+                  : activeQuotaIndicator()?.level === "warn"
+                    ? "text-warn"
+                    : "text-muted hover:text-fg"
+              }`}
+            >
+              <GaugeIcon class="w-3.5 h-3.5 shrink-0" />
+              <span>Usage</span>
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={panel() === "models"}>
+        <ModelEffortModelsPanel
+          modelChoices={modelChoices()}
+          providerFilterOptions={providerFilterOptions()}
+          onBack={() => setPanel("main")}
+          onSelectModel={handleSelectModel}
+          onOpenUsage={(focusProfileId) => openUsagePanel("models", focusProfileId)}
+          onLayoutChange={updateMaxPopoverHeight}
+        />
+      </Show>
+
+      <Show when={panel() === "usage"}>
+        <ModelEffortUsagePanel
+          usageSummaries={usageSummaries()}
+          usageFocusProfileId={usageFocusProfileId()}
+          onChangeFocusProfileId={setUsageFocusProfileId}
+          onBack={() => setPanel(usageReturnPanel())}
+        />
+      </Show>
+
+      <Show when={panel() === "permissions"}>
+        <ModelEffortPermissionsPanel onBack={() => setPanel("main")} />
+      </Show>
+    </div>
+  );
+}

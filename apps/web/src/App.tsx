@@ -1,33 +1,50 @@
-import { onCleanup, onMount, Show, createEffect } from "solid-js";
+import { lazy, onCleanup, onMount, Show, Suspense, createEffect } from "solid-js";
 import { AppNoticeStack } from "./components/AppNoticeStack";
 import { AuthGate } from "./components/AuthGate";
 import { handleMathCopyEvent } from "./lib/math-copy";
-import { ChatCanvas } from "./components/ChatCanvas";
 import { BattenWaveMark } from "./components/Icons";
-import { ImageAnnotatorModal } from "./components/ImageAnnotatorModal";
-import { InspectorPane } from "./components/InspectorPane";
 import { NewThreadView } from "./components/NewThreadView";
 import { PanelResizeHandle } from "./components/PanelResizeHandle";
-import {
-  BrowserConnectorModal,
-  CommandPalette,
-  ConfirmModal,
-  ContextMenus,
-  CreateProjectModal,
-  MoveFolderModal,
-  QuickStartModal,
-  RenameThreadModal,
-} from "./components/Overlays";
+import { ConfirmModal } from "./components/overlays/ConfirmModal";
+import { ContextMenus } from "./components/overlays/ContextMenus";
+import { CreateProjectModal } from "./components/overlays/CreateProjectModal";
+import { MoveFolderModal } from "./components/overlays/MoveFolderModal";
+import { RenameThreadModal } from "./components/overlays/RenameThreadModal";
 import {
   MOBILE_BREAKPOINT,
   resolveResponsivePanelTransition,
   resolveResponsivePanelVisibility,
 } from "./lib/panel-resize";
-import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { matchesKeyboardEvent, resolveShortcut } from "./lib/shortcuts";
 import { battenStore, suppressTransitionsDuringThemeSwitch } from "./state/store";
+
+const ChatCanvas = lazy(() =>
+  import("./components/ChatCanvas").then((mod) => ({ default: mod.ChatCanvas })),
+);
+const InspectorPane = lazy(() =>
+  import("./components/InspectorPane").then((mod) => ({ default: mod.InspectorPane })),
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((mod) => ({ default: mod.SettingsView })),
+);
+const ImageAnnotatorModal = lazy(() =>
+  import("./components/ImageAnnotatorModal").then((mod) => ({ default: mod.ImageAnnotatorModal })),
+);
+const CommandPalette = lazy(() =>
+  import("./components/overlays/CommandPalette").then((mod) => ({ default: mod.CommandPalette })),
+);
+const BrowserConnectorModal = lazy(() =>
+  import("./components/overlays/BrowserConnectorModal").then((mod) => ({
+    default: mod.BrowserConnectorModal,
+  })),
+);
+const QuickStartModal = lazy(() =>
+  import("./components/overlays/QuickStartModal").then((mod) => ({
+    default: mod.QuickStartModal,
+  })),
+);
 
 declare global {
   interface Window {
@@ -425,10 +442,14 @@ export function App() {
                 <NewThreadView />
               </Show>
               <Show when={battenStore.state.view === "thread"}>
-                <ChatCanvas />
+                <Suspense fallback={null}>
+                  <ChatCanvas />
+                </Suspense>
               </Show>
               <Show when={battenStore.state.view === "settings"}>
-                <SettingsView />
+                <Suspense fallback={null}>
+                  <SettingsView />
+                </Suspense>
               </Show>
             </div>
             <Show
@@ -439,13 +460,31 @@ export function App() {
               }
             >
               <PanelResizeHandle side="right" class="hidden md:flex" />
+              <Suspense fallback={null}>
+                <InspectorPane />
+              </Suspense>
             </Show>
-            <InspectorPane />
           </div>
-          <CommandPalette />
-          <ImageAnnotatorModal />
-          <BrowserConnectorModal />
-          <QuickStartModal />
+          <Show when={battenStore.state.cmdkOpen}>
+            <Suspense fallback={null}>
+              <CommandPalette />
+            </Suspense>
+          </Show>
+          <Show when={battenStore.state.annotatorTarget}>
+            <Suspense fallback={null}>
+              <ImageAnnotatorModal />
+            </Suspense>
+          </Show>
+          <Show when={battenStore.state.browserConnectorModalOpen}>
+            <Suspense fallback={null}>
+              <BrowserConnectorModal />
+            </Suspense>
+          </Show>
+          <Show when={battenStore.state.quickStartModalOpen}>
+            <Suspense fallback={null}>
+              <QuickStartModal />
+            </Suspense>
+          </Show>
           <RenameThreadModal />
           <CreateProjectModal />
           <MoveFolderModal />

@@ -1,16 +1,19 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, onCleanup, Show, Suspense } from "solid-js";
 import type { ChatWidgetPayload, WidgetEscalationReason } from "../lib/types";
 import {
   capWidgetCtas,
   dedupeWidgetProse,
   evaluateWidgetEscalation,
 } from "../lib/widget-escalation";
-import {
-  SandboxedWidgetFrame,
-  type SandboxedWidgetMeasureInfo,
-  type SandboxedWidgetSanitizeInfo,
-  type Tier3ChatWidget,
+import type {
+  SandboxedWidgetMeasureInfo,
+  SandboxedWidgetSanitizeInfo,
+  Tier3ChatWidget,
 } from "./SandboxedWidgetFrame";
+
+const SandboxedWidgetFrame = lazy(() =>
+  import("./SandboxedWidgetFrame").then((mod) => ({ default: mod.SandboxedWidgetFrame })),
+);
 import { Tier1WidgetView, WidgetIcon } from "./Tier1WidgetView";
 
 export function ChatWidgetHost(props: {
@@ -235,12 +238,14 @@ export function ChatWidgetHost(props: {
             </Show>
 
             <Show when={props.widget.tier === 3}>
-              <SandboxedWidgetFrame
-                widget={props.widget as Tier3ChatWidget}
-                onSanitized={handleFrameSanitized}
-                onMeasure={handleFrameMeasure}
-                onPromptAction={(promptText) => props.onActionPrompt?.(promptText)}
-              />
+              <Suspense fallback={null}>
+                <SandboxedWidgetFrame
+                  widget={props.widget as Tier3ChatWidget}
+                  onSanitized={handleFrameSanitized}
+                  onMeasure={handleFrameMeasure}
+                  onPromptAction={(promptText) => props.onActionPrompt?.(promptText)}
+                />
+              </Suspense>
             </Show>
 
             <Show when={visibleActions().length > 0}>

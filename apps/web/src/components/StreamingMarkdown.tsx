@@ -10,7 +10,7 @@ import {
   Switch,
 } from "solid-js";
 import { parseCodeSpanFileTarget, parseFileLinkHref } from "../lib/file-links";
-import { renderMathExpression } from "../lib/markdown-math";
+import { renderMathExpressionAsync } from "../lib/markdown-math-async";
 import { safeSetHTML } from "../lib/sanitize";
 import {
   createSmoothStreamPacer,
@@ -35,12 +35,12 @@ interface StreamingMarkdownProps {
 const STREAMING_MATH_CACHE_LIMIT = 200;
 const streamingMathCache = new Map<string, string>();
 
-function getCachedInlineMathHtml(expression: string): string {
+async function getCachedInlineMathHtml(expression: string): Promise<string> {
   const cached = streamingMathCache.get(expression);
   if (cached !== undefined) {
     return cached;
   }
-  const html = renderMathExpression(expression, false);
+  const html = await renderMathExpressionAsync(expression, false);
   if (streamingMathCache.size >= STREAMING_MATH_CACHE_LIMIT) {
     const oldestKey = streamingMathCache.keys().next().value;
     if (oldestKey !== undefined) {
@@ -91,10 +91,23 @@ function TailChunkFlow(props: { body: string }) {
 function StreamingInlineMath(props: { expression: string }) {
   let hostElement: HTMLSpanElement | undefined;
   createEffect(() => {
-    const html = getCachedInlineMathHtml(props.expression);
-    if (hostElement && html) {
-      void safeSetHTML(hostElement, html);
+    const expression = props.expression;
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
+    const cached = streamingMathCache.get(expression);
+    if (cached !== undefined) {
+      if (hostElement && cached) {
+        void safeSetHTML(hostElement, cached);
+      }
+      return;
     }
+    void getCachedInlineMathHtml(expression).then((html) => {
+      if (!cancelled && hostElement && html) {
+        void safeSetHTML(hostElement, html);
+      }
+    });
   });
   return <span ref={hostElement} class="batten-streaming-math" />;
 }
