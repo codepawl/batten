@@ -346,6 +346,16 @@ export function AskingPanel(props: {
       if (isEditing) {
         return;
       }
+      if (event.key === "Enter" && !event.shiftKey) {
+        if (target?.closest('button[data-asking-chrome="true"]')) {
+          return;
+        }
+        if (canSubmit() || isMultiQuestion()) {
+          event.preventDefault();
+          handlePrimaryAction();
+        }
+        return;
+      }
       if (isMultiQuestion() && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
         const delta = event.key === "ArrowLeft" ? -1 : 1;
@@ -440,6 +450,7 @@ export function AskingPanel(props: {
           class="w-full flex flex-col gap-1.5"
         >
           <AskingSummaryChip
+            record={activeRecord()}
             summaryText={activeRecord()?.summaryChipText ?? "Answered"}
             expanded={expanded()}
             onToggle={() => setExpanded((previous) => !previous)}

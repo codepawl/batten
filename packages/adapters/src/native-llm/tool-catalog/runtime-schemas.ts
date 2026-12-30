@@ -406,7 +406,7 @@ export const RUNTIME_TOOL_SCHEMAS: NativeToolDefinition[] = [
   {
     name: "update_tasks",
     description:
-      "Update the live task checklist shown in the user's Tasks panel for multi-step work (3 to 12 steps). Send the full ordered list on each call; mark the active step in_progress and completed steps passed.",
+      "Update the live task checklist shown inline in chat and in the Tasks panel for multi-step work (3 to 12 steps). Send the full ordered list on each call; mark the active step in_progress and completed steps passed.",
     inputSchema: {
       type: "object",
       properties: {

@@ -18,6 +18,8 @@ export const IMMUTABLE_TIER0_PROMPT = [
   "Read target files before editing and prefer targeted search-replace edits over rewrites.",
   "If the task is underspecified, impossible, or conflicts with existing test assertions, STOP and report the exact contradiction instead of weakening tests or fabricating a passing workaround.",
   "Never declare a task complete after edits without running and reporting real verification output.",
+  "Keep thinking and self-talk in your reasoning channel only, never in user-facing replies.",
+  "For 3+ step work, track short steps live via update_tasks (in_progress -> passed).",
 ].join("\n");
 
 export function estimateTokenCount(text: string): number {

@@ -1,4 +1,10 @@
-import type { SessionNode, SubagentRunRecord, WebSearchSource } from "./types";
+import type {
+  SessionNode,
+  SubagentRunRecord,
+  SubmittedQuestionRecord,
+  WebSearchSource,
+} from "./types";
+import { reconstructSubmittedQuestionsFromNodes } from "./widget-state";
 
 export interface TimelineToolEntry {
   callId: string;
@@ -23,7 +29,8 @@ export type TurnStep =
   | { id: string; kind: "narrative"; text: string }
   | { id: string; kind: "activity_cluster"; summary: string; entries: TimelineToolEntry[] }
   | { id: string; kind: "compaction"; summary: string }
-  | { id: string; kind: "subagent"; run: SubagentRunRecord };
+  | { id: string; kind: "subagent"; run: SubagentRunRecord }
+  | { id: string; kind: "question_submission"; record: SubmittedQuestionRecord };
 
 const COMMAND_TOOL_PATTERN = /^(bash|shell|exec|run_command|terminal|command)$/i;
 const EDIT_TOOL_PATTERN = /^(edit|edit_file|write|write_file|create_file|file_change|apply_patch|patch|str_replace)/i;
@@ -219,13 +226,24 @@ export function buildTurnSteps(
   const seenCallIds = new Set<string>();
   const usedDiffIds = new Set<string>();
 
+  const hasAskingSubmission = stepNodes.some(
+    (node) => node.kind === "system_note" && node.payload["subtype"] === "asking_submission",
+  );
+
   for (const node of stepNodes) {
     if (node.kind === "tool_call") {
       const callId = String(node.payload["callId"] ?? node.id);
       const entry = toolByCallId.get(callId);
       if (entry && !seenCallIds.has(callId)) {
         seenCallIds.add(callId);
-        pendingCluster.push(entry);
+        const suppressAskUser =
+          entry.toolName === "ask_user" &&
+          (hasAskingSubmission || (entry.status === "ok" && entry.summary === "user answered"));
+        const suppressUpdateTasks =
+          entry.toolName === "update_tasks" && entry.status === "ok";
+        if (!suppressAskUser && !suppressUpdateTasks) {
+          pendingCluster.push(entry);
+        }
       }
       continue;
     }
@@ -295,6 +313,15 @@ export function buildTurnSteps(
             createdAt: node.createdAt,
           },
         });
+      } else if (subtype === "asking_submission") {
+        flushCluster();
+        const reconstructed = Object.values(
+          reconstructSubmittedQuestionsFromNodes([node], node.threadId, node.branchId || "main"),
+        );
+        const record = reconstructed[0];
+        if (record) {
+          steps.push({ id: node.id, kind: "question_submission", record });
+        }
       }
     }
   }

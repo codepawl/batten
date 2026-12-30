@@ -16,6 +16,7 @@ import {
 import { ProviderLogo } from "../../ProviderLogo";
 import { isLocalProfile } from "../shared";
 import { ModelEffortFilterDrawer, type ProviderFilterOption } from "./ModelEffortFilterDrawer";
+import type { MultiModelFlyoutMode } from "./MultiModelHoverFlyout";
 import { ModelEffortRoleTopRows } from "./ModelEffortMultiModelSection";
 import { QuotaRing } from "./QuotaRing";
 
@@ -36,6 +37,7 @@ export function ModelEffortModelsPanel(props: {
   providerFilterOptions: ProviderFilterOption[];
   pickTarget?: ModelPickTarget;
   autoCandidateLabel?: string;
+  activeFlyoutMode?: MultiModelFlyoutMode | null;
   onBack: () => void;
   onSelectModel: (choice: {
     profileId: string;
@@ -43,7 +45,10 @@ export function ModelEffortModelsPanel(props: {
     supportedEfforts: ReasoningEffort[];
   }) => void;
   onSelectSmartMode?: () => void;
+  onToggleCrossCheck?: () => void;
   onSelectAutoForRole?: () => void;
+  onHoverFlyout?: (mode: MultiModelFlyoutMode) => void;
+  onLeaveFlyout?: () => void;
   onOpenUsage: (focusProfileId: string) => void;
   onLayoutChange: () => void;
 }) {
@@ -81,6 +86,24 @@ export function ModelEffortModelsPanel(props: {
     }
     const q = modelQuery().trim().toLowerCase();
     return q.length === 0 || "smart".includes(q) || "multi-model".includes(q) || "backup".includes(q);
+  });
+
+  const showCrossCheckOption = createMemo(() => {
+    if (effectivePickTarget() !== "session" || props.modelChoices.length < 2) {
+      return false;
+    }
+    if (selectedProviderFilter() !== "all" || filterReasoning() || filterImages() || filterLocal()) {
+      return false;
+    }
+    const q = modelQuery().trim().toLowerCase();
+    return (
+      q.length === 0 ||
+      "cross-check".includes(q) ||
+      "cross check".includes(q) ||
+      "check".includes(q) ||
+      "multi-model".includes(q) ||
+      "review".includes(q)
+    );
   });
 
   createEffect(() => {
@@ -386,9 +409,14 @@ export function ModelEffortModelsPanel(props: {
             <ModelEffortRoleTopRows
               pickTarget={effectivePickTarget()}
               showSmartOption={showSmartOption()}
+              showCrossCheckOption={showCrossCheckOption()}
+              activeFlyoutMode={props.activeFlyoutMode}
               autoCandidateLabel={props.autoCandidateLabel}
               onSelectSmartMode={props.onSelectSmartMode}
+              onToggleCrossCheck={props.onToggleCrossCheck}
               onSelectAutoForRole={props.onSelectAutoForRole}
+              onHoverFlyout={props.onHoverFlyout}
+              onLeaveFlyout={props.onLeaveFlyout}
             />
             <Show when={effectivePickTarget() === "session" && quickSwitchModels().length > 0}>
               <div data-model-recent-group="true" class="flex flex-col gap-0.5 pb-1">

@@ -21,6 +21,9 @@ import {
   parseRetryAfterMs,
   sleepWithAbort,
 } from "./sse";
+import { createThinkTagStreamSplitter } from "./think-tag-splitter";
+
+export { createThinkTagStreamSplitter };
 
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 502, 503, 504, 520, 522, 524]);
 const DEFAULT_RETRY_DELAYS_MS = [1500, 3500] as const;
@@ -236,6 +239,16 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
     let reasoning = "";
     const toolBuilders = new Map<number, { id: string; name: string; argsRaw: string }>();
     const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+    const thinkSplitter = createThinkTagStreamSplitter(
+      (chunk) => {
+        text += chunk;
+        request.onTextDelta(chunk);
+      },
+      (chunk) => {
+        reasoning += chunk;
+        request.onReasoningDelta(chunk);
+      },
+    );
 
     await consumeSseStream(response.body, (_eventName, data) => {
       if (data === "[DONE]") {
@@ -260,8 +273,7 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
         return;
       }
       if (typeof delta["content"] === "string" && delta["content"].length > 0) {
-        text += delta["content"];
-        request.onTextDelta(delta["content"]);
+        thinkSplitter.push(delta["content"]);
       }
       if (typeof delta["reasoning_content"] === "string" && delta["reasoning_content"].length > 0) {
         reasoning += delta["reasoning_content"];
@@ -269,6 +281,16 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
       } else if (typeof delta["reasoning"] === "string" && delta["reasoning"].length > 0) {
         reasoning += delta["reasoning"];
         request.onReasoningDelta(delta["reasoning"]);
+      } else if (Array.isArray(delta["reasoning_details"])) {
+        for (const item of delta["reasoning_details"]) {
+          if (item && typeof item === "object" && typeof (item as Record<string, unknown>)["text"] === "string") {
+            const detailText = (item as Record<string, unknown>)["text"] as string;
+            if (detailText.length > 0) {
+              reasoning += detailText;
+              request.onReasoningDelta(detailText);
+            }
+          }
+        }
       }
       const toolDeltas = delta["tool_calls"] as Array<Record<string, unknown>> | undefined;
       if (toolDeltas) {
@@ -293,6 +315,8 @@ export class HttpSseNativeLlmTransport implements NativeLlmTransport {
         }
       }
     });
+
+    thinkSplitter.flush();
 
     const toolCalls: NativeToolCall[] = Array.from(toolBuilders.entries())
       .sort(([left], [right]) => left - right)

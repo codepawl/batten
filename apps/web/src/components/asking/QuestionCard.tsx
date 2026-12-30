@@ -179,6 +179,7 @@ export function AskingQuestionCard(props: {
           <div class="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              data-asking-chrome="true"
               onClick={() => props.onSkip?.()}
               class="px-3 py-1.5 rounded-pill text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
             >

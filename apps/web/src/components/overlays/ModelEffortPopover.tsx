@@ -23,6 +23,10 @@ import {
   type ModelPickTarget,
 } from "./model-effort/ModelEffortModelsPanel";
 import { ModelEffortMultiModelSection } from "./model-effort/ModelEffortMultiModelSection";
+import {
+  MultiModelHoverFlyout,
+  type MultiModelFlyoutMode,
+} from "./model-effort/MultiModelHoverFlyout";
 import { ModelEffortPermissionsPanel } from "./model-effort/ModelEffortPermissionsPanel";
 import {
   ModelEffortUsagePanel,
@@ -35,11 +39,56 @@ export function ModelEffortPopover(props: {
   placement?: "top" | "bottom";
 }) {
   let popoverRef: HTMLDivElement | undefined;
+  let flyoutRef: HTMLDivElement | undefined;
   const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
   const [pickTarget, setPickTarget] = createSignal<ModelPickTarget>("session");
   const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
   const [usageFocusProfileId, setUsageFocusProfileId] = createSignal<string>("all");
   const [maxPopoverHeight, setMaxPopoverHeight] = createSignal<number>(420);
+  const [hoverFlyoutMode, setHoverFlyoutMode] = createSignal<MultiModelFlyoutMode | null>(null);
+  const [flyoutSide, setFlyoutSide] = createSignal<"right" | "left">("right");
+  const [flyoutPosition, setFlyoutPosition] = createSignal<{ top: number; left: number }>({
+    top: 12,
+    left: 12,
+  });
+  let flyoutCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelFlyoutClose = () => {
+    if (flyoutCloseTimer !== null) {
+      clearTimeout(flyoutCloseTimer);
+      flyoutCloseTimer = null;
+    }
+  };
+
+  const computeFlyoutPlacement = () => {
+    if (!popoverRef) {
+      return;
+    }
+    const rect = popoverRef.getBoundingClientRect();
+    const totalWidth = 284;
+    const fitsRight = window.innerWidth - rect.right >= totalWidth + 4;
+    const side: "right" | "left" = fitsRight ? "right" : "left";
+    const left = fitsRight
+      ? Math.round(rect.right)
+      : Math.max(8, Math.round(rect.left - totalWidth));
+    const top = Math.max(12, Math.min(Math.round(rect.top), window.innerHeight - 372));
+    setFlyoutSide(side);
+    setFlyoutPosition({ top, left });
+  };
+
+  const openFlyout = (mode: MultiModelFlyoutMode) => {
+    cancelFlyoutClose();
+    computeFlyoutPlacement();
+    setHoverFlyoutMode(mode);
+  };
+
+  const scheduleFlyoutClose = () => {
+    cancelFlyoutClose();
+    flyoutCloseTimer = setTimeout(() => {
+      setHoverFlyoutMode(null);
+      flyoutCloseTimer = null;
+    }, 140);
+  };
 
   const updateMaxPopoverHeight = () => {
     const anchorRect = props.anchorEl?.()?.getBoundingClientRect();
@@ -63,20 +112,31 @@ export function ModelEffortPopover(props: {
   };
 
   onMount(() => {
+    const handleResize = () => {
+      updateMaxPopoverHeight();
+      if (hoverFlyoutMode()) {
+        computeFlyoutPlacement();
+      }
+    };
     queueMicrotask(updateMaxPopoverHeight);
-    window.addEventListener("resize", updateMaxPopoverHeight);
+    window.addEventListener("resize", handleResize);
     const cleanup = attachDismissHandlers(
-      () => [popoverRef, props.anchorEl?.()],
+      () => [popoverRef, flyoutRef, props.anchorEl?.()],
       () => battenStore.setState("modelPopoverOpen", false),
     );
     onCleanup(() => {
-      window.removeEventListener("resize", updateMaxPopoverHeight);
+      cancelFlyoutClose();
+      window.removeEventListener("resize", handleResize);
       cleanup();
     });
   });
 
   createEffect(() => {
-    void panel();
+    const activePanel = panel();
+    if (activePanel !== "models") {
+      cancelFlyoutClose();
+      setHoverFlyoutMode(null);
+    }
     queueMicrotask(updateMaxPopoverHeight);
   });
 
@@ -221,13 +281,57 @@ export function ModelEffortPopover(props: {
   };
 
   const handleSelectSmartMode = () => {
+    const nextEnabled = !battenStore.state.settings.smartModeEnabled;
+    void battenStore.updateSettings({
+      smartModeEnabled: nextEnabled,
+      ...(nextEnabled
+        ? {
+            smartPrimaryProfileId:
+              battenStore.state.settings.smartPrimaryProfileId ||
+              battenStore.state.selectedProfileId ||
+              null,
+            smartPrimaryModel:
+              battenStore.state.settings.smartPrimaryModel ||
+              battenStore.state.selectedModel ||
+              null,
+          }
+        : {}),
+    });
+  };
+
+  const handleToggleCrossCheck = () => {
+    void battenStore.updateSettings({
+      crossCheckEnabled: !battenStore.state.settings.crossCheckEnabled,
+    });
+  };
+
+  const handleFlyoutSelectPrimary = (choice: ModelChoice) => {
+    const clampedEffort = clampEffortToSupported(
+      battenStore.state.selectedEffort,
+      choice.supportedEfforts,
+    );
+    battenStore.selectSessionModel(choice.profileId, choice.model, clampedEffort ?? undefined);
     void battenStore.updateSettings({
       smartModeEnabled: true,
-      smartPrimaryProfileId: battenStore.state.selectedProfileId || null,
-      smartPrimaryModel: battenStore.state.selectedModel || null,
+      smartPrimaryProfileId: choice.profileId,
+      smartPrimaryModel: choice.model || null,
     });
-    setPickTarget("session");
-    setPanel("main");
+  };
+
+  const handleFlyoutSelectBackup = (choice: ModelChoice | null) => {
+    void battenStore.updateSettings({
+      smartModeEnabled: true,
+      escalationProfileId: choice ? choice.profileId : null,
+      escalationModel: choice ? choice.model || null : null,
+    });
+  };
+
+  const handleFlyoutSelectChecker = (choice: ModelChoice | null) => {
+    void battenStore.updateSettings({
+      crossCheckEnabled: true,
+      criticProfileId: choice ? choice.profileId : null,
+      criticModel: choice ? choice.model || null : null,
+    });
   };
 
   const handleSelectAutoForRole = () => {
@@ -318,14 +422,11 @@ export function ModelEffortPopover(props: {
       style={{
         "max-height": `${Math.min(panel() === "usage" ? 440 : maxPopoverHeight(), maxPopoverHeight())}px`,
       }}
-      class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col transition-[width] ${
-        panel() === "main"
-          ? "w-[324px] overflow-visible"
-          : panel() === "usage"
-            ? "w-[336px] overflow-hidden"
-            : "w-[324px] overflow-hidden"
+      class={`absolute right-0 z-40 rounded-plate bg-surface border border-glass-border ring-1 ring-glass-ring shadow-glass max-w-[calc(100vw-32px)] flex flex-col overflow-visible transition-[width] ${
+        panel() === "usage" ? "w-[336px]" : "w-[324px]"
       } ${props.placement === "bottom" ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
     >
+      <div class="rounded-plate overflow-hidden flex flex-col flex-1 min-h-0">
       <Show when={panel() === "main"}>
         <div class="p-2.5 flex flex-col gap-2.5">
           <button
@@ -420,6 +521,7 @@ export function ModelEffortPopover(props: {
           modelChoices={modelChoices()}
           providerFilterOptions={providerFilterOptions()}
           pickTarget={pickTarget()}
+          activeFlyoutMode={hoverFlyoutMode()}
           autoCandidateLabel={
             pickTarget() === "smart-backup"
               ? multiModelDisplay().backup.label
@@ -433,7 +535,10 @@ export function ModelEffortPopover(props: {
           }}
           onSelectModel={handleSelectModel}
           onSelectSmartMode={handleSelectSmartMode}
+          onToggleCrossCheck={handleToggleCrossCheck}
           onSelectAutoForRole={handleSelectAutoForRole}
+          onHoverFlyout={openFlyout}
+          onLeaveFlyout={scheduleFlyoutClose}
           onOpenUsage={(focusProfileId) => openUsagePanel("models", focusProfileId)}
           onLayoutChange={updateMaxPopoverHeight}
         />
@@ -450,6 +555,29 @@ export function ModelEffortPopover(props: {
 
       <Show when={panel() === "permissions"}>
         <ModelEffortPermissionsPanel onBack={() => setPanel("main")} />
+      </Show>
+      </div>
+
+      <Show when={panel() === "models" && hoverFlyoutMode()}>
+        {(mode) => (
+          <MultiModelHoverFlyout
+            mode={mode()}
+            side={flyoutSide()}
+            position={flyoutPosition()}
+            flyoutRef={(el) => {
+              flyoutRef = el;
+            }}
+            display={multiModelDisplay()}
+            modelChoices={modelChoices()}
+            onSelectPrimary={handleFlyoutSelectPrimary}
+            onSelectBackup={handleFlyoutSelectBackup}
+            onSelectChecker={handleFlyoutSelectChecker}
+            onToggleSmart={handleSelectSmartMode}
+            onToggleCrossCheck={handleToggleCrossCheck}
+            onPointerEnter={cancelFlyoutClose}
+            onPointerLeave={scheduleFlyoutClose}
+          />
+        )}
       </Show>
     </div>
   );

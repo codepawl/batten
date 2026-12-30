@@ -331,6 +331,10 @@ function parseSelectionsRecord(
   return result;
 }
 
+export function stripModelQuestionContext(answer: string): string {
+  return answer.replace(/\r?\n\r?\n\[Question context\][\s\S]*$/, "").trim();
+}
+
 export function reconstructSubmittedQuestionsFromNodes(
   nodes: readonly SessionNode[],
   threadId: string,
@@ -349,8 +353,9 @@ export function reconstructSubmittedQuestionsFromNodes(
       ? (node.payload["questions"] as Array<Pick<AskUserQuestionItem, "id" | "question" | "options" | "multiSelect">>)
       : [];
     const normalizedQuestions = normalizeAskQuestionItems(rawQuestions);
-    const formattedAnswer =
+    const rawFormattedAnswer =
       typeof node.payload["answer"] === "string" ? node.payload["answer"] : "";
+    const formattedAnswer = stripModelQuestionContext(rawFormattedAnswer);
     const status =
       node.payload["status"] === "skipped" || formattedAnswer.trim().length === 0
         ? "skipped"

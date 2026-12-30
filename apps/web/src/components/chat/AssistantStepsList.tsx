@@ -1,6 +1,8 @@
 import { For, Show } from "solid-js";
 import { formatWorkedDuration, type TurnStep } from "../../lib/timeline-groups";
+import type { SubmittedQuestionRecord } from "../../lib/types";
 import { battenStore } from "../../state/store";
+import { AskingPanel } from "../AskingPanel";
 import { ChevronDownIcon, ChevronRightIcon, CompactIcon, SubagentIcon } from "../Icons";
 import { MarkdownBlock } from "../MarkdownBlock";
 import { ToolDetailCard } from "./ToolDetailCard";
@@ -8,6 +10,7 @@ import { ToolDetailCard } from "./ToolDetailCard";
 export interface AssistantStepsListProps {
   steps: TurnStep[];
   workingDirectory?: string;
+  scopeSubmitted?: Record<string, SubmittedQuestionRecord>;
   expandedTools: Record<string, boolean>;
   expandedToolDetails: Record<string, boolean>;
   expandedSubagents: Record<string, boolean>;
@@ -21,6 +24,11 @@ export function AssistantStepsList(props: AssistantStepsListProps) {
   const renderStep = (step: TurnStep) => {
     if (step.kind === "narrative") {
       return <MarkdownBlock markdown={step.text} />;
+    }
+    if (step.kind === "question_submission") {
+      const resolvedRecord = () =>
+        props.scopeSubmitted?.[step.record.id] ?? step.record;
+      return <AskingPanel submittedRecord={resolvedRecord()} />;
     }
     if (step.kind === "compaction") {
       return (

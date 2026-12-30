@@ -1,6 +1,6 @@
 import { formatProviderDisplayName } from "@batten/protocol";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { buildWidgetScopeKey } from "../../lib/widget-state";
 import { battenStore } from "../../state/store";
 import { ArrowDownIcon } from "../Icons";
@@ -10,6 +10,7 @@ import { AssistantGroupRow } from "./AssistantGroupRow";
 import { ComposerDock } from "./ComposerDock";
 import { EmptyThreadState } from "./EmptyThreadState";
 import { HandoffNodeRow } from "./HandoffNodeRow";
+import { InlineTaskChecklistCard } from "./InlineTaskChecklistCard";
 import { StreamingTurnView } from "./StreamingTurnView";
 import {
   buildTurnRailEntries,
@@ -331,12 +332,18 @@ export function ChatCanvas() {
                   let rowElement: HTMLDivElement | undefined;
                   let rowResizeObserver: ResizeObserver | null = null;
                   const item = createMemo(() => timelineItems()[virtualRow.index]);
-                  const rowKey = createMemo(() => {
+                  const itemFingerprint = createMemo(() => {
                     const current = item();
-                    return current ? `${current.kind}:${current.id}` : "";
+                    if (!current) {
+                      return "";
+                    }
+                    if (current.kind !== "assistant_group") {
+                      return `${current.kind}:${current.id}`;
+                    }
+                    return `${current.kind}:${current.id}:${current.steps.length}:${current.toolCalls.length}:${current.diffs.length}:${current.widgets.length}:${current.submittedQuestions.length}:${current.assistantNode?.id ?? "none"}`;
                   });
                   createEffect(() => {
-                    void rowKey();
+                    void itemFingerprint();
                     void virtualRow.index;
                     if (rowElement) {
                       const targetRow = rowElement;
@@ -381,42 +388,37 @@ export function ChatCanvas() {
                           : ""
                       }`}
                     >
-                      <Show when={rowKey()} keyed>
-                        {(_key) => {
-                          const entry = item();
-                          if (!entry) return null;
-                          if (entry.kind === "handoff") {
-                            return (
-                              <HandoffNodeRow
-                                node={entry.node}
-                                expanded={Boolean(expandedHandoffs()[entry.node.id])}
-                                onToggle={() =>
-                                  setExpandedHandoffs((prev) => ({
-                                    ...prev,
-                                    [entry.node.id]: !prev[entry.node.id],
-                                  }))
-                                }
-                                providerDisplayName={providerDisplayName}
-                              />
-                            );
-                          }
-                          if (entry.kind === "user") {
-                            return (
-                              <UserMessageRow
-                                node={entry.node}
-                                onCopy={copyText}
-                                onFocusComposer={focusComposerEditor}
-                              />
-                            );
-                          }
-                          return (
+                      <Show when={item()}>
+                        <Switch>
+                          <Match when={item()?.kind === "handoff"}>
+                            <HandoffNodeRow
+                              node={(item() as Extract<NonNullable<ReturnType<typeof item>>, { kind: "handoff" }>).node}
+                              expanded={Boolean(expandedHandoffs()[item()!.id])}
+                              onToggle={() => {
+                                const id = item()!.id;
+                                setExpandedHandoffs((prev) => ({
+                                  ...prev,
+                                  [id]: !prev[id],
+                                }));
+                              }}
+                              providerDisplayName={providerDisplayName}
+                            />
+                          </Match>
+                          <Match when={item()?.kind === "user"}>
+                            <UserMessageRow
+                              node={(item() as Extract<NonNullable<ReturnType<typeof item>>, { kind: "user" }>).node}
+                              onCopy={copyText}
+                              onFocusComposer={focusComposerEditor}
+                            />
+                          </Match>
+                          <Match when={item()?.kind === "assistant_group"}>
                             <AssistantGroupRow
-                              item={entry}
+                              item={item() as Extract<NonNullable<ReturnType<typeof item>>, { kind: "assistant_group" }>}
                               activeThread={activeThread()}
                               activeScopeKey={activeScopeKey()}
                               canResume={
                                 !isStreaming() &&
-                                timelineItems()[timelineItems().length - 1]?.id === entry.id
+                                timelineItems()[timelineItems().length - 1]?.id === item()!.id
                               }
                               providerDisplayName={providerDisplayName}
                               expandedTools={expandedTools()}
@@ -460,14 +462,19 @@ export function ChatCanvas() {
                               }
                               onCopy={copyText}
                             />
-                          );
-                        }}
+                          </Match>
+                        </Switch>
                       </Show>
                     </div>
                   );
                 }}
               </For>
             </div>
+
+            <InlineTaskChecklistCard
+              tasks={battenStore.state.threadTasks}
+              isStreaming={isStreaming()}
+            />
 
             <Show when={battenStore.state.streamingTurn}>
               {(live) => (

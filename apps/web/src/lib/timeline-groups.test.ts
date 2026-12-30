@@ -14,6 +14,7 @@ import {
   tokenizeShellLine,
   type TimelineToolEntry,
 } from "./timeline-groups";
+import { stripModelQuestionContext } from "./widget-state";
 
 describe("timeline-groups helpers", () => {
   test("classifies tools and formats activity summaries cleanly", () => {
@@ -199,5 +200,217 @@ describe("timeline-groups helpers", () => {
     expect(tokenizeShellLine("warning: LF will be replaced")).toEqual([
       { text: "warning: LF will be replaced", tone: "warn" },
     ]);
+  });
+
+  test("places asking_submission steps inline chronologically, suppresses ask_user tool noise, and strips model context", () => {
+    expect(
+      stripModelQuestionContext(
+        "chọn số 1\n\n[Question context]\nOptions shown to user (Q?):\n1. A\n2. B",
+      ),
+    ).toBe("chọn số 1");
+
+    const tools: TimelineToolEntry[] = [
+      {
+        callId: "ask-1",
+        toolName: "ask_user",
+        category: "other",
+        target: "",
+        status: "ok",
+        summary: "user answered",
+        output: "",
+        outputTruncated: false,
+        sources: [],
+      },
+      {
+        callId: "bash-1",
+        toolName: "bash",
+        category: "command",
+        target: "uname -a",
+        status: "ok",
+        summary: "exit 0",
+        output: "",
+        outputTruncated: false,
+        sources: [],
+      },
+      {
+        callId: "ask-2",
+        toolName: "ask_user",
+        category: "other",
+        target: "",
+        status: "ok",
+        summary: "user answered",
+        output: "",
+        outputTruncated: false,
+        sources: [],
+      },
+    ];
+
+    const stepNodes: SessionNode[] = [
+      {
+        id: "n-step-1",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: null,
+        kind: "system_note",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:01Z",
+        payload: { subtype: "assistant_step", text: "First step" },
+      },
+      {
+        id: "n-ask-call-1",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-step-1",
+        kind: "tool_call",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:02Z",
+        payload: { callId: "ask-1", toolName: "ask_user", arguments: {} },
+      },
+      {
+        id: "n-ask-sub-1",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-ask-call-1",
+        kind: "system_note",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:03Z",
+        payload: {
+          subtype: "asking_submission",
+          questionId: "q-1",
+          questions: [{ id: "q1", question: "First question?", options: ["A", "B"] }],
+          answer: "A\n\n[Question context]\nOptions shown to user (First question?):\n1. A\n2. B",
+          status: "submitted",
+        },
+      },
+      {
+        id: "n-bash-1",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-ask-sub-1",
+        kind: "tool_call",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:04Z",
+        payload: { callId: "bash-1", toolName: "bash", arguments: { command: "uname -a" } },
+      },
+      {
+        id: "n-step-2",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-bash-1",
+        kind: "system_note",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:05Z",
+        payload: { subtype: "assistant_step", text: "Second step" },
+      },
+      {
+        id: "n-ask-call-2",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-step-2",
+        kind: "tool_call",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:06Z",
+        payload: { callId: "ask-2", toolName: "ask_user", arguments: {} },
+      },
+      {
+        id: "n-ask-sub-2",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-ask-call-2",
+        kind: "system_note",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:07Z",
+        payload: {
+          subtype: "asking_submission",
+          questionId: "q-2",
+          questions: [{ id: "q2", question: "Second question?", options: ["X", "Y"] }],
+          answer: "Selected option 1: X",
+          status: "submitted",
+        },
+      },
+    ];
+
+    const steps = buildTurnSteps(tools, [], stepNodes);
+    expect(steps.map((s) => s.kind)).toEqual([
+      "narrative",
+      "question_submission",
+      "activity_cluster",
+      "narrative",
+      "question_submission",
+    ]);
+    const firstQ = steps[1]!;
+    if (firstQ.kind === "question_submission") {
+      expect(firstQ.record.formattedAnswer).toBe("A");
+      expect(firstQ.record.formattedAnswer).not.toContain("[Question context]");
+    }
+    const cluster = steps[2]!;
+    if (cluster.kind === "activity_cluster") {
+      expect(cluster.entries.map((entry) => entry.callId)).toEqual(["bash-1"]);
+    }
+  });
+
+  test("suppresses successful update_tasks calls from activity clusters", () => {
+    const tools: TimelineToolEntry[] = [
+      {
+        callId: "tasks-1",
+        toolName: "update_tasks",
+        category: "other",
+        target: "",
+        status: "ok",
+        summary: "updated",
+        output: "",
+        outputTruncated: false,
+        sources: [],
+      },
+      {
+        callId: "bash-2",
+        toolName: "bash",
+        category: "command",
+        target: "git status",
+        status: "ok",
+        summary: "exit 0",
+        output: "",
+        outputTruncated: false,
+        sources: [],
+      },
+    ];
+    const stepNodes: SessionNode[] = [
+      {
+        id: "n-t1",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: null,
+        kind: "tool_call",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:01Z",
+        payload: { callId: "tasks-1", toolName: "update_tasks", arguments: {} },
+      },
+      {
+        id: "n-b2",
+        threadId: "t-1",
+        branchId: "main",
+        parentId: "n-t1",
+        kind: "tool_call",
+        profileId: null,
+        model: null,
+        createdAt: "2026-12-30T00:00:02Z",
+        payload: { callId: "bash-2", toolName: "bash", arguments: { command: "git status" } },
+      },
+    ];
+    const steps = buildTurnSteps(tools, [], stepNodes);
+    expect(steps).toHaveLength(1);
+    const cluster = steps[0]!;
+    expect(cluster.kind).toBe("activity_cluster");
+    if (cluster.kind === "activity_cluster") {
+      expect(cluster.entries.map((entry) => entry.callId)).toEqual(["bash-2"]);
+    }
   });
 });

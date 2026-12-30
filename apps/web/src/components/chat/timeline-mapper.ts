@@ -208,6 +208,7 @@ export function groupNodesIntoTimeline(nodes: SessionNode[]): TimelineItem[] {
         }
       } else if (subtype === "asking_submission") {
         pendingAnchor = pendingAnchor ?? node;
+        pendingStepNodes.push(node);
         pendingAskingNotes.push(node);
       } else if (subtype === "turn_interrupted") {
         pendingAnchor = pendingAnchor ?? node;

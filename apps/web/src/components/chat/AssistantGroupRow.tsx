@@ -135,16 +135,30 @@ export function AssistantGroupRow(props: AssistantGroupRowProps) {
     props.expandedWorked[props.item.id] ?? defaultWorkedExpanded();
   const isReasonExpanded = () => Boolean(props.expandedReasoning[props.item.id]);
 
+  const inlineSubmittedQuestionIds = createMemo(() => {
+    const ids = new Set<string>();
+    for (const step of props.item.steps) {
+      if (step.kind === "question_submission") {
+        ids.add(step.record.id);
+      }
+    }
+    return ids;
+  });
+
   const groupSubmittedQuestions = createMemo(() => {
     const scopeSubmitted =
       battenStore.state.submittedQuestionsByScope[props.activeScopeKey] ?? {};
+    const inlineIds = inlineSubmittedQuestionIds();
     const recordsById = new Map<string, SubmittedQuestionRecord>();
     for (const record of props.item.submittedQuestions) {
+      if (inlineIds.has(record.id)) {
+        continue;
+      }
       const enriched = scopeSubmitted[record.id];
       recordsById.set(record.id, enriched ?? record);
     }
     const node = assistant();
-    if (node && scopeSubmitted[node.id]) {
+    if (node && scopeSubmitted[node.id] && !inlineIds.has(node.id)) {
       recordsById.set(node.id, scopeSubmitted[node.id]!);
     }
     return Array.from(recordsById.values());
@@ -203,6 +217,7 @@ export function AssistantGroupRow(props: AssistantGroupRowProps) {
         <AssistantStepsList
           steps={props.item.steps}
           workingDirectory={props.activeThread?.workingDirectory}
+          scopeSubmitted={battenStore.state.submittedQuestionsByScope[props.activeScopeKey] ?? {}}
           expandedTools={props.expandedTools}
           expandedToolDetails={props.expandedToolDetails}
           expandedSubagents={props.expandedSubagents}
