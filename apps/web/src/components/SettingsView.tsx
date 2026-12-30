@@ -3787,18 +3787,6 @@ export function SettingsView() {
                   }}
                 </For>
               </div>
-              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <span class="text-[12px] text-muted">
-                  Switching options applies that level's recommended defaults immediately. You can still adjust individual settings below.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => battenStore.setState("quickStartModalOpen", true)}
-                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
-                >
-                  Re-run Getting Started
-                </button>
-              </div>
             </div>
           </SettingsSection>
 
