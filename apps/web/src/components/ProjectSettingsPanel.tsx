@@ -105,22 +105,36 @@ export function ProjectSettingsPanel() {
     void loadForDirectory(selectedDirectory());
   });
 
-  const handleSave = async () => {
+  const instructionsDirty = createMemo(() => instructions() !== (config()?.instructions ?? ""));
+
+  const persistProjectConfig = async (
+    overrides?: Partial<{
+      instructions: string;
+      readRepoAgentsMd: boolean;
+      defaultMode: string;
+    }>,
+    silent = false,
+  ) => {
+    const nextInstructions = overrides?.instructions ?? instructions();
+    const nextReadAgents = overrides?.readRepoAgentsMd ?? readRepoAgentsMd();
+    const nextDefaultMode = overrides?.defaultMode ?? defaultMode();
     setSaving(true);
     try {
       const { config: updated } = await updateProjectConfig({
         directory: selectedDirectory(),
-        instructions: instructions(),
-        readRepoAgentsMd: readRepoAgentsMd(),
+        instructions: nextInstructions,
+        readRepoAgentsMd: nextReadAgents,
         defaultMode:
-          defaultMode() === "__inherit__" ? null : (defaultMode() as ExecutionMode),
+          nextDefaultMode === "__inherit__" ? null : (nextDefaultMode as ExecutionMode),
       });
       setConfig(updated);
       const { report } = await fetchContextBudget(
         selectedDirectory() === "general" ? undefined : selectedDirectory(),
       );
       setBudget(report);
-      battenStore.showToast("Saved project settings");
+      if (!silent) {
+        battenStore.showToast("Saved project settings");
+      }
     } catch (error) {
       battenStore.showToast(error instanceof Error ? error.message : "Failed to save project config");
     } finally {
@@ -173,7 +187,10 @@ export function ProjectSettingsPanel() {
         <SelectControl
           ariaLabel="Project default permission mode"
           value={defaultMode()}
-          onChange={(value) => setDefaultMode(value)}
+          onChange={(value) => {
+            setDefaultMode(value);
+            void persistProjectConfig({ defaultMode: value });
+          }}
           options={PROJECT_MODE_OPTIONS}
         />
       </div>
@@ -285,7 +302,11 @@ export function ProjectSettingsPanel() {
             role="switch"
             aria-label="Read repo AGENTS.md (opt-in)"
             aria-checked={readRepoAgentsMd()}
-            onClick={() => setReadRepoAgentsMd((previous) => !previous)}
+            onClick={() => {
+              const next = !readRepoAgentsMd();
+              setReadRepoAgentsMd(next);
+              void persistProjectConfig({ readRepoAgentsMd: next });
+            }}
             class={`w-10 h-6 rounded-pill p-0.5 transition-colors shrink-0 ${
               readRepoAgentsMd() ? "bg-action" : "bg-line border border-fg/15"
             }`}
@@ -299,33 +320,34 @@ export function ProjectSettingsPanel() {
         </div>
 
         <div class="flex flex-col gap-1.5 pt-1">
-          <label for="project-custom-instructions" class="text-[13px] font-medium text-fg">
-            Project instructions
-          </label>
+          <div class="flex items-center justify-between gap-2">
+            <label for="project-custom-instructions" class="text-[13px] font-medium text-fg">
+              Project instructions
+            </label>
+            <Show when={instructionsDirty()}>
+              <button
+                type="button"
+                disabled={saving()}
+                onClick={() => void persistProjectConfig()}
+                class="h-7 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shrink-0"
+              >
+                {saving() ? "Saving..." : "Save"}
+              </button>
+            </Show>
+          </div>
           <textarea
             id="project-custom-instructions"
             rows={5}
             value={instructions()}
             onInput={(event) => setInstructions(event.currentTarget.value)}
+            onBlur={() => {
+              if (instructionsDirty() && !saving()) {
+                void persistProjectConfig(undefined, true);
+              }
+            }}
             placeholder="Concise operational rules for this workspace (e.g. build/test commands, conventions)..."
             class="w-full rounded-control border border-line bg-surface-2/40 p-2.5 text-[12.5px] text-fg placeholder:text-subtle outline-none focus:border-fg/40 resize-y"
           />
-        </div>
-
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[11.5px] text-muted">
-            {config()?.updatedAt && config()!.updatedAt !== new Date(0).toISOString()
-              ? `Last saved ${new Date(config()!.updatedAt).toLocaleString()}`
-              : "Using defaults"}
-          </span>
-          <button
-            type="button"
-            disabled={saving()}
-            onClick={() => void handleSave()}
-            class="rounded-pill bg-action text-action-fg px-4 py-1.5 text-[12.5px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-          >
-            {saving() ? "Saving..." : "Save project settings"}
-          </button>
         </div>
       </section>
 

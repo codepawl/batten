@@ -4528,7 +4528,13 @@ export function QuickStartModal() {
                   <button
                     type="button"
                     aria-pressed={isSelected()}
-                    onClick={() => setSelectedProfile(profileId)}
+                    onClick={() => {
+                      setSelectedProfile(profileId);
+                      void battenStore.applyExperienceProfile(profileId, {
+                        applyDefaults: true,
+                        silent: true,
+                      });
+                    }}
                     class={`rounded-card border p-3.5 text-left flex flex-col gap-2 transition-colors ${
                       isSelected()
                         ? "border-fg bg-surface-2"

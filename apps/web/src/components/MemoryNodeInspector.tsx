@@ -311,8 +311,8 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
             <span class={`text-[11.5px] font-mono tabular-nums ${memoryOverCap() ? "text-bad" : "text-muted"}`}>
               {memoryDraft().trim().length} / {memoryLimit()} chars
             </span>
-            <div class="flex items-center gap-2">
-              <Show when={memoryDirty()}>
+            <Show when={memoryDirty()}>
+              <div class="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setMemoryDraft(memoryOriginal())}
@@ -320,16 +320,16 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
                 >
                   Discard
                 </button>
-              </Show>
-              <button
-                type="button"
-                disabled={!memoryDirty() || memoryOverCap() || props.savingMemory}
-                onClick={() => void props.onSaveMemory(memoryTarget(), memoryDraft())}
-                class="h-8 rounded-pill bg-action text-action-fg px-4 text-[12px] font-medium hover:opacity-90 disabled:opacity-40"
-              >
-                {props.savingMemory ? "Saving..." : "Save"}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={memoryOverCap() || props.savingMemory}
+                  onClick={() => void props.onSaveMemory(memoryTarget(), memoryDraft())}
+                  class="h-8 rounded-pill bg-action text-action-fg px-4 text-[12px] font-medium hover:opacity-90 disabled:opacity-40"
+                >
+                  {props.savingMemory ? "Saving..." : "Save"}
+                </button>
+              </div>
+            </Show>
           </div>
         </div>
       </Show>

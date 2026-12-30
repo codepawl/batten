@@ -704,7 +704,6 @@ export function SettingsView() {
   const [guardPathDraft, setGuardPathDraft] = createSignal("");
   const [newEnvKey, setNewEnvKey] = createSignal("");
   const [newEnvValue, setNewEnvValue] = createSignal("");
-  const [compactionModelSaved, setCompactionModelSaved] = createSignal(false);
   const [showAdvancedGeneral, setShowAdvancedGeneral] = createSignal(false);
   const [expandedAllowRuleKeys, setExpandedAllowRuleKeys] = createSignal<Record<string, boolean>>({});
   const [newAllowRuleDraft, setNewAllowRuleDraft] = createSignal("");
@@ -716,7 +715,6 @@ export function SettingsView() {
   const [compactFeedback, setCompactFeedback] = createSignal<string | null>(null);
   const [exportingData, setExportingData] = createSignal(false);
   const [mcpFormTouched, setMcpFormTouched] = createSignal(false);
-  let compactionSavedTimer: ReturnType<typeof setTimeout> | null = null;
   let customAudioInputRef: HTMLInputElement | undefined;
   let judgePollTimer: ReturnType<typeof setInterval> | null = null;
   const [manualFolderOpen, setManualFolderOpen] = createSignal(false);
@@ -1347,10 +1345,6 @@ export function SettingsView() {
 
   onCleanup(() => {
     stopJudgePolling();
-    if (compactionSavedTimer !== null) {
-      clearTimeout(compactionSavedTimer);
-      compactionSavedTimer = null;
-    }
   });
 
   const formatMegabytes = (bytes: number): string => {
@@ -1731,13 +1725,6 @@ export function SettingsView() {
       return;
     }
     await battenStore.updateSettings({ compactionModel: trimmed || null });
-    setCompactionModelSaved(true);
-    if (compactionSavedTimer !== null) {
-      clearTimeout(compactionSavedTimer);
-    }
-    compactionSavedTimer = setTimeout(() => {
-      setCompactionModelSaved(false);
-    }, 2400);
     battenStore.showToast("Saved compaction model");
   };
 
@@ -3790,7 +3777,21 @@ export function SettingsView() {
             </div>
           </SettingsSection>
 
-          <SettingsSection id="settings-automation" title="Automation">
+          <SettingsSection
+            id="settings-automation"
+            title="Automation"
+            action={
+              <Show when={battenStore.state.settings.experienceProfile === "guided"}>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedGeneral((previous) => !previous)}
+                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
+                >
+                  {showAdvancedGeneral() ? "Hide advanced" : "Advanced"}
+                </button>
+              </Show>
+            }
+          >
             <SettingsRow
               title="Auto-run checks after edit"
               description="Runs project test and lint commands defined in .batten/verify.toml (or auto-detected checks) automatically when a turn modifies files."
@@ -3832,23 +3833,16 @@ export function SettingsView() {
                 title="Compaction model"
                 description="Defaults to the active chat model for direct API/local chats, delegates to Codex/Claude/ACP harnesses automatically, or lets you pin a model or deterministic mode."
               >
-                <div class="flex items-center gap-2">
-                  <Show when={compactionModelSaved()}>
-                    <span class="text-[11.5px] font-medium text-ok shrink-0">
-                      Saved
-                    </span>
-                  </Show>
-                  <SelectControl
-                    ariaLabel="Compaction model"
-                    align="end"
-                    class="w-[240px]"
-                    value={battenStore.state.settings.compactionModel ?? ""}
-                    options={compactionModelOptions()}
-                    onChange={(value) => {
-                      void saveCompactionModel(value, true);
-                    }}
-                  />
-                </div>
+                <SelectControl
+                  ariaLabel="Compaction model"
+                  align="end"
+                  class="w-[240px]"
+                  value={battenStore.state.settings.compactionModel ?? ""}
+                  options={compactionModelOptions()}
+                  onChange={(value) => {
+                    void saveCompactionModel(value, true);
+                  }}
+                />
               </SettingsRow>
             </Show>
             <SettingsRow
@@ -3937,20 +3931,6 @@ export function SettingsView() {
                   }}
                 />
               </SettingsRow>
-            </Show>
-            <Show when={battenStore.state.settings.experienceProfile === "guided"}>
-              <div class="px-4 py-2.5 flex items-center justify-between gap-2">
-                <span class="text-[12px] text-muted">
-                  Background task limits, compaction model, and schedule runtime options.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedGeneral((previous) => !previous)}
-                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
-                >
-                  {showAdvancedGeneral() ? "Hide advanced options" : "Show advanced options"}
-                </button>
-              </div>
             </Show>
             <SettingsRow
               title="Suggest next prompt"
@@ -4103,7 +4083,7 @@ export function SettingsView() {
               <button
                 type="button"
                 aria-label={manualFolderOpen() ? "Close path editor" : "Edit path"}
-                title={manualFolderOpen() ? "Close path editor" : "Edit default folder path manually"}
+                title={manualFolderOpen() ? "Close path editor" : "Edit path manually"}
                 onClick={() => {
                   const nextOpen = !manualFolderOpen();
                   setManualFolderOpen(nextOpen);
@@ -4114,14 +4094,13 @@ export function SettingsView() {
                     });
                   }
                 }}
-                class={`h-8 rounded-pill border px-3 text-[12.5px] font-medium flex items-center gap-1.5 transition-colors ${
+                class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors ${
                   manualFolderOpen()
-                    ? "border-fg/30 bg-surface-hover text-fg"
-                    : "border-line bg-surface text-muted hover:text-fg hover:bg-surface-2"
+                    ? "bg-surface-hover text-fg"
+                    : "text-muted hover:text-fg hover:bg-surface-2"
                 }`}
               >
                 <EditIcon class="w-3.5 h-3.5 shrink-0" />
-                <span>{manualFolderOpen() ? "Close" : "Edit path"}</span>
               </button>
               <Show when={currentDefaultFolder()}>
                 <button
