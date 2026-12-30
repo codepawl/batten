@@ -309,6 +309,7 @@ export function createWorkflowActionsSlice(deps: WorkflowActionsDeps) {
       questions?: SubmittedQuestionRecord["questions"];
       summaryChipText?: string;
       status?: "submitted" | "skipped";
+      modelAnswer?: string;
     },
   ): Promise<void> => {
     setState("pendingNativeQuestion", null);
@@ -331,7 +332,11 @@ export function createWorkflowActionsSlice(deps: WorkflowActionsDeps) {
       { persist: true },
     );
     try {
-      await answerNativeQuestion(question.threadId, question.questionId, answer);
+      await answerNativeQuestion(
+        question.threadId,
+        question.questionId,
+        metadata?.modelAnswer ?? answer,
+      );
     } catch (answerError) {
       showToast(answerError instanceof Error ? answerError.message : "Failed to submit answer");
     }

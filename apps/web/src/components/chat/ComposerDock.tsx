@@ -33,6 +33,7 @@ export function ComposerDock(props: ComposerDockProps) {
         questions: metadata?.questions,
         summaryChipText: metadata?.summaryChipText,
         status: "submitted",
+        modelAnswer: metadata?.modelAnswer,
       });
       return;
     }

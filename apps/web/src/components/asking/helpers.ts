@@ -12,6 +12,7 @@ export interface AskingPanelSubmitMeta {
   selections: Record<string, QuestionSelectionEntry>;
   questions: NormalizedAskQuestion[];
   summaryChipText: string;
+  modelAnswer?: string;
 }
 
 export const EMPTY_SELECTION: QuestionSelectionEntry = {

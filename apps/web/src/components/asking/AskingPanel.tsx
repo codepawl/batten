@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { WIDGET_MAX_QUESTIONS } from "@batten/protocol";
 import {
   formatQuestionAnswer,
+  formatQuestionAnswerForModel,
   formatQuestionBatchAnswer,
   type ParsedQuestionPrompt,
 } from "../../lib/question-parser";
@@ -191,7 +192,7 @@ export function AskingPanel(props: {
       return {
         ...previous,
         selectedIndices: [optionIndex],
-        otherSelected: false,
+        otherSelected: previous.otherText.trim().length > 0,
       };
     });
   };
@@ -262,7 +263,7 @@ export function AskingPanel(props: {
       normalizedMap[questionItem.id] = {
         selectedIndices: [...entry.selectedIndices],
         notesByIndex: { ...entry.notesByIndex },
-        otherSelected: entry.otherSelected || (hasOtherText && entry.selectedIndices.length === 0),
+        otherSelected: hasOtherText || entry.otherSelected,
         otherText: entry.otherText,
       };
     }
@@ -287,6 +288,11 @@ export function AskingPanel(props: {
       return;
     }
 
+    const modelAnswer = formatQuestionAnswerForModel(
+      parserPrompts,
+      normalizedMap,
+      formatted,
+    );
     const summaryChipText = buildConciseSummaryChipText(formatted, "submitted");
     const lockedRecord: SubmittedQuestionRecord = {
       id: props.prompt?.id ?? questions[0]?.id ?? "question",
@@ -305,6 +311,7 @@ export function AskingPanel(props: {
       selections: normalizedMap,
       questions,
       summaryChipText,
+      modelAnswer,
     });
   };
 

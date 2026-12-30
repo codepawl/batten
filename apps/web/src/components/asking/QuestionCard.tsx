@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type {
   NormalizedAskQuestion,
   QuestionSelectionEntry,
@@ -27,43 +27,6 @@ export function AskingQuestionCard(props: {
   onActiveOptionRef?: (element: HTMLButtonElement) => void;
   onActiveOtherInputRef?: (element: HTMLInputElement) => void;
 }) {
-  const [openNoteKeys, setOpenNoteKeys] = createSignal<Record<string, boolean>>({});
-  const noteKey = (optionIndex: number) => `${props.questionItem.id}:${optionIndex}`;
-  const closeNote = (optionIndex: number) => {
-    const key = noteKey(optionIndex);
-    setOpenNoteKeys((previous) => {
-      if (!previous[key]) {
-        return previous;
-      }
-      const next = { ...previous };
-      delete next[key];
-      return next;
-    });
-  };
-
-  createEffect(() => {
-    const questionId = props.questionItem.id;
-    const selectedSet = new Set(props.selection().selectedIndices);
-    const prefix = `${questionId}:`;
-    setOpenNoteKeys((previous) => {
-      let changed = false;
-      const next: Record<string, boolean> = {};
-      for (const [key, isOpen] of Object.entries(previous)) {
-        if (!isOpen || !key.startsWith(prefix)) {
-          changed = true;
-          continue;
-        }
-        const optionIndex = Number.parseInt(key.slice(prefix.length), 10);
-        if (selectedSet.has(optionIndex)) {
-          next[key] = true;
-        } else {
-          changed = true;
-        }
-      }
-      return changed ? next : previous;
-    });
-  });
-
   const otherIndex = () => props.questionItem.options.length + 1;
   const isOtherActive = () =>
     props.selection().otherSelected ||
@@ -99,8 +62,6 @@ export function AskingQuestionCard(props: {
           const noteValue = () =>
             props.selection().notesByIndex[optionItem.index] ?? "";
           const hasNote = () => noteValue().trim().length > 0;
-          const isNoteOpen = () =>
-            Boolean(openNoteKeys()[noteKey(optionItem.index)]) || hasNote();
           return (
             <div
               class="batten-asking-option rounded-control"
@@ -140,86 +101,9 @@ export function AskingQuestionCard(props: {
                   <span>{optionItem.label}</span>
                 </span>
               </button>
-              <Show when={isSelected() && !props.lockedMode && !isNoteOpen()}>
-                <div class="pl-10 pr-2.5 pb-1.5">
-                  <button
-                    type="button"
-                    data-add-note-btn="true"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const key = noteKey(optionItem.index);
-                      setOpenNoteKeys((previous) => ({ ...previous, [key]: true }));
-                    }}
-                    class="text-[11.5px] font-medium text-muted hover:text-fg transition-colors cursor-pointer"
-                  >
-                    + Add note
-                  </button>
-                </div>
-              </Show>
-              <Show when={isSelected() && isNoteOpen() && (!props.lockedMode || hasNote())}>
-                <div class="pl-10 pr-2.5 pb-2 pt-0.5">
-                  <input
-                    ref={(element) => {
-                      if (!props.lockedMode && openNoteKeys()[noteKey(optionItem.index)]) {
-                        queueMicrotask(() => {
-                          if (element.isConnected) {
-                            element.focus();
-                          }
-                        });
-                      }
-                    }}
-                    id={`asking-${props.questionItem.id}-note-${optionItem.index}`}
-                    name={`asking-${props.questionItem.id}-note-${optionItem.index}`}
-                    type="text"
-                    disabled={props.lockedMode}
-                    readOnly={props.lockedMode}
-                    aria-disabled={props.lockedMode ? "true" : undefined}
-                    data-locked={props.lockedMode ? "true" : undefined}
-                    aria-label={`Optional note for option ${optionItem.index}`}
-                    placeholder={
-                      props.questionItem.options.length > 1
-                        ? `Optional note for option ${optionItem.index}...`
-                        : "Add optional note for this choice..."
-                    }
-                    value={noteValue()}
-                    onInput={(event) => {
-                      const nextValue = event.currentTarget.value;
-                      props.onUpdateSelection(props.questionItem.id, (previous) => ({
-                        ...previous,
-                        notesByIndex: {
-                          ...previous.notesByIndex,
-                          [optionItem.index]: nextValue,
-                        },
-                      }));
-                    }}
-                    onBlur={(event) => {
-                      if (event.currentTarget.value.trim().length === 0) {
-                        closeNote(optionItem.index);
-                      }
-                    }}
-                    onClick={(event) => event.stopPropagation()}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        if (event.currentTarget.value.trim().length === 0) {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          closeNote(optionItem.index);
-                        }
-                        return;
-                      }
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        if (props.canSubmit) {
-                          props.onSubmit(props.questionIndex);
-                        } else if (props.isMultiQuestion && !props.isLastQuestion) {
-                          props.onGoToQuestion(props.questionIndex + 1);
-                        } else {
-                          props.onSubmit(props.questionIndex);
-                        }
-                      }
-                    }}
-                    class="batten-asking-note-input w-full h-7 rounded-control bg-surface px-2.5 text-[12px] text-fg placeholder:text-subtle disabled:opacity-75"
-                  />
+              <Show when={props.lockedMode && isSelected() && hasNote()}>
+                <div class="pl-10 pr-2.5 pb-1.5 text-[11.5px] text-muted">
+                  Note: {noteValue()}
                 </div>
               </Show>
             </div>
@@ -271,11 +155,8 @@ export function AskingQuestionCard(props: {
               const hasText = nextText.trim().length > 0;
               props.onUpdateSelection(props.questionItem.id, (previous) => ({
                 ...previous,
-                otherSelected: true,
-                selectedIndices:
-                  hasText && !props.questionItem.multiSelect
-                    ? []
-                    : previous.selectedIndices,
+                otherSelected: hasText || true,
+                selectedIndices: previous.selectedIndices,
                 otherText: nextText,
               }));
             }}

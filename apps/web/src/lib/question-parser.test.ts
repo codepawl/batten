@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { WIDGET_MAX_QUESTIONS } from "@batten/protocol";
 import {
   formatQuestionAnswer,
+  formatQuestionAnswerForModel,
   formatQuestionBatchAnswer,
   parseAssistantQuestion,
   parseAssistantQuestionBatch,
@@ -209,5 +210,118 @@ describe("question-parser", () => {
       { index: 3, label: "Voice assistant", recommended: true },
       { index: 4, label: "Compiler", recommended: false },
     ]);
+  });
+
+  test("combines preset option with Other text and attaches numbered context for model", () => {
+    const prompt = parseAssistantQuestion(
+      "node-other",
+      [
+        "M muốn đi hướng nào?",
+        "1. (Recommended) Chỉ tìm hiểu",
+        "2. Test Git Bash",
+        "3. Cài WSL",
+        "4. Set Windows Terminal + pwsh 7",
+      ].join("\n"),
+    )!;
+
+    const combined = formatQuestionAnswer(prompt, {
+      selectedIndices: [4],
+      notesByIndex: {},
+      otherSelected: true,
+      otherText: "giống như trên nhưng thêm oh-my-posh",
+    });
+    expect(combined).toBe(
+      "Selected:\n- Option 4: Set Windows Terminal + pwsh 7\n- Other: giống như trên nhưng thêm oh-my-posh",
+    );
+
+    const purePresetModel = formatQuestionAnswerForModel(
+      [prompt],
+      {
+        [prompt.id]: {
+          selectedIndices: [2],
+          notesByIndex: {},
+          otherSelected: false,
+          otherText: "",
+        },
+      },
+      "Selected option 2: Test Git Bash",
+    );
+    expect(purePresetModel).toBe("Selected option 2: Test Git Bash");
+
+    const pureOtherModel = formatQuestionAnswerForModel(
+      [prompt],
+      {
+        [prompt.id]: {
+          selectedIndices: [],
+          notesByIndex: {},
+          otherSelected: true,
+          otherText: "chọn số 1 và 4",
+        },
+      },
+      "chọn số 1 và 4",
+    );
+    expect(pureOtherModel).toBe(
+      [
+        "chọn số 1 và 4",
+        "",
+        "[Question context]",
+        "Options shown to user (M muốn đi hướng nào?):",
+        "1. Chỉ tìm hiểu (Recommended)",
+        "2. Test Git Bash",
+        "3. Cài WSL",
+        "4. Set Windows Terminal + pwsh 7",
+      ].join("\n"),
+    );
+
+    const combinedModel = formatQuestionAnswerForModel(
+      [prompt],
+      {
+        [prompt.id]: {
+          selectedIndices: [4],
+          notesByIndex: {},
+          otherSelected: true,
+          otherText: "giống như trên nhưng thêm oh-my-posh",
+        },
+      },
+      combined,
+    );
+    expect(combinedModel).toContain("[Question context]");
+    expect(combinedModel).toContain("4. Set Windows Terminal + pwsh 7");
+
+    const batchPrompts = parseAssistantQuestionBatch(
+      "node-batch-other",
+      [
+        "Which storage?",
+        "1. SQLite",
+        "2. Postgres",
+        "",
+        "Which runtime?",
+        "A) Bun",
+        "B) Node",
+      ].join("\n"),
+    );
+    const batchSelections = {
+      [batchPrompts[0]!.id]: {
+        selectedIndices: [1],
+        notesByIndex: {},
+        otherSelected: false,
+        otherText: "",
+      },
+      [batchPrompts[1]!.id]: {
+        selectedIndices: [],
+        notesByIndex: {},
+        otherSelected: true,
+        otherText: "giống số 1 nhưng trên Docker",
+      },
+    };
+    const batchFormatted = formatQuestionBatchAnswer(batchPrompts, batchSelections);
+    const batchModel = formatQuestionAnswerForModel(
+      batchPrompts,
+      batchSelections,
+      batchFormatted,
+    );
+    expect(batchModel).not.toContain("Q1 options shown to user");
+    expect(batchModel).toContain("Q2 options shown to user (Which runtime?):");
+    expect(batchModel).toContain("1. Bun\n2. Node");
   });
 });

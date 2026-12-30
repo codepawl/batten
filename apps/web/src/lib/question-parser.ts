@@ -360,3 +360,36 @@ export function formatQuestionBatchAnswer(
   }
   return sections.join("\n\n");
 }
+
+export function formatQuestionAnswerForModel(
+  prompts: readonly ParsedQuestionPrompt[],
+  selectionsById: Readonly<Record<string, QuestionAnswerSelection>>,
+  formattedAnswer: string,
+): string {
+  const baseAnswer = formattedAnswer.trim();
+  const contextBlocks: string[] = [];
+
+  for (let index = 0; index < prompts.length; index += 1) {
+    const prompt = prompts[index]!;
+    const selection = selectionsById[prompt.id] ?? EMPTY_SELECTION;
+    const hasOther = selection.otherText.trim().length > 0;
+    if (!hasOther || prompt.options.length === 0) {
+      continue;
+    }
+    const header =
+      prompts.length > 1
+        ? `Q${index + 1} options shown to user (${prompt.question}):`
+        : `Options shown to user (${prompt.question}):`;
+    const optionLines = prompt.options.map(
+      (option) =>
+        `${option.index}. ${option.label}${option.recommended ? " (Recommended)" : ""}`,
+    );
+    contextBlocks.push([header, ...optionLines].join("\n"));
+  }
+
+  if (contextBlocks.length === 0) {
+    return baseAnswer;
+  }
+
+  return `${baseAnswer}\n\n[Question context]\n${contextBlocks.join("\n\n")}`;
+}
