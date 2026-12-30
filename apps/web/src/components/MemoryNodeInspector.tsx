@@ -36,6 +36,7 @@ const FROZEN_TEMPLATES: Record<"memory" | "user", Array<{ label: string; snippet
 
 export interface MemoryNodeInspectorProps {
   open: boolean;
+  mount?: HTMLElement;
   onClose: () => void;
   selectedId: MemoryGraphNodeId;
   activeProjectDirectory: string;
@@ -218,19 +219,15 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
   });
 
   return (
-    <Show when={props.open}>
-      <Portal>
-        <div
-          class="sm:hidden fixed inset-0 z-40 bg-fg/20"
-          aria-hidden="true"
-          onClick={() => props.onClose()}
-        />
-        <aside
-          role="dialog"
-          aria-label={headerMeta().title}
-          data-memory-sidepanel="true"
-          class="fixed top-3 right-3 bottom-3 z-50 w-[440px] max-w-[calc(100vw-24px)] rounded-plate border border-line bg-surface shadow-glass flex flex-col overflow-hidden text-fg"
-        >
+    <Show when={props.open && props.mount}>
+      {(mountEl) => (
+        <Portal mount={mountEl()}>
+          <aside
+            role="region"
+            aria-label={headerMeta().title}
+            data-memory-sidepanel="true"
+            class="flex-1 bg-surface rounded-viewport border border-line flex flex-col overflow-hidden shadow-viewport min-w-0 min-h-0 text-fg batten-fade-in"
+          >
           <div class="px-4 pt-4 pb-3 bg-surface-2/40 flex items-start justify-between gap-2.5 shrink-0">
             <div class="flex flex-col gap-1 min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
@@ -574,8 +571,9 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
         </div>
       </Show>
           </div>
-        </aside>
-      </Portal>
+          </aside>
+        </Portal>
+      )}
     </Show>
   );
 }

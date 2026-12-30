@@ -2219,8 +2219,23 @@ export function SettingsView() {
     });
   });
 
+  const [memorySidepanelHost, setMemorySidepanelHost] = createSignal<HTMLDivElement | undefined>(undefined);
+  const [memorySidepanelOpen, setMemorySidepanelOpen] = createSignal(false);
+
+  createEffect(() => {
+    if (battenStore.state.settingsTab !== "memory") {
+      setMemorySidepanelOpen(false);
+    }
+  });
+
   return (
-    <main ref={scrollContainerRef} class="flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0 min-h-0">
+    <div class="flex-1 flex gap-2.5 min-w-0 min-h-0">
+    <main
+      ref={scrollContainerRef}
+      class={`flex-1 bg-surface rounded-viewport border border-line overflow-y-auto shadow-viewport min-w-0 min-h-0 ${
+        memorySidepanelOpen() && battenStore.state.settingsTab === "memory" ? "hidden md:block" : ""
+      }`}
+    >
       <div class="sticky top-0 z-20 md:hidden bg-surface/95 backdrop-blur-sm">
         <div class="max-w-[720px] mx-auto px-4 sm:px-10 h-11 flex items-center justify-between gap-3">
           <div class="min-w-0">
@@ -2249,8 +2264,10 @@ export function SettingsView() {
         </div>
       </div>
       <div
-        class={`mx-auto px-4 sm:px-10 py-6 sm:py-8 flex flex-col gap-8 ${
-          battenStore.state.settingsTab === "memory" ? "max-w-[960px]" : "max-w-[720px]"
+        class={`mx-auto py-6 sm:py-8 flex flex-col gap-8 ${
+          battenStore.state.settingsTab === "memory"
+            ? `max-w-[960px] ${memorySidepanelOpen() ? "px-4 sm:px-6" : "px-4 sm:px-10"}`
+            : "max-w-[720px] px-4 sm:px-10"
         }`}
       >
         <Show when={battenStore.state.settingsTab === "providers"}>
@@ -5302,6 +5319,8 @@ export function SettingsView() {
                 ? resolveProjectDisplayDirectory(thread.workingDirectory)
                 : "";
             })()}
+            sidepanelMount={memorySidepanelHost()}
+            onSidepanelOpenChange={setMemorySidepanelOpen}
           />
         </Show>
 
@@ -6300,5 +6319,15 @@ export function SettingsView() {
         </div>
       </MasterDetailDialog>
     </main>
+    <div
+      ref={setMemorySidepanelHost}
+      data-memory-sidepanel-host="true"
+      class={
+        memorySidepanelOpen() && battenStore.state.settingsTab === "memory"
+          ? "flex-1 md:flex-none md:w-[380px] lg:w-[420px] shrink-0 flex min-w-0 min-h-0 [&>div]:flex [&>div]:flex-1 [&>div]:min-w-0 [&>div]:min-h-0"
+          : "hidden"
+      }
+    />
+    </div>
   );
 }

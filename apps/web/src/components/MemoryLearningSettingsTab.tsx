@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import {
   archiveLearningEntry,
   createLearningEntry,
@@ -35,6 +35,8 @@ import { MemoryNodeInspector } from "./MemoryNodeInspector";
 
 export interface MemoryLearningSettingsTabProps {
   activeProjectDirectory: string;
+  sidepanelMount?: HTMLDivElement;
+  onSidepanelOpenChange?: (open: boolean) => void;
 }
 
 export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps) {
@@ -79,6 +81,14 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
 
   onMount(() => {
     void refreshAll();
+  });
+
+  createEffect(() => {
+    props.onSidepanelOpenChange?.(panelOpen());
+  });
+
+  onCleanup(() => {
+    props.onSidepanelOpenChange?.(false);
   });
 
   const graphInput = createMemo(() => ({
@@ -253,6 +263,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
 
         <MemoryNodeInspector
           open={panelOpen()}
+          mount={props.sidepanelMount}
           onClose={() => setPanelOpen(false)}
           selectedId={selectedId()}
           activeProjectDirectory={props.activeProjectDirectory}
