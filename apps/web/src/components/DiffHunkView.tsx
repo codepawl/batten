@@ -412,9 +412,9 @@ export function DiffHunkView(props: DiffHunkViewProps) {
   };
 
   return (
-    <div class="flex flex-col">
+    <div class="flex flex-col batten-diff-hunk">
       <Show when={props.hunk.rawHeader.startsWith("@@")}>
-        <div class="px-3 py-1 flex items-center justify-between gap-2 bg-surface-2/40 select-none">
+        <div class="batten-diff-hunk-header px-3 py-1 flex items-center justify-between gap-2 bg-surface-2/40 select-none">
           <span class="text-[11px] font-sans text-muted truncate" title={props.hunk.rawHeader}>
             {hunkHeadingText()}
           </span>

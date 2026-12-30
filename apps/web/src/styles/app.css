@@ -1406,6 +1406,18 @@ html[data-chat-width="wide"] {
   border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 
+.batten-diff-hunk > .batten-diff-grid:first-child,
+.batten-diff-hunk > .batten-diff-hunk-header + .batten-diff-grid,
+.batten-diff-hunk > .batten-diff-split-grid:first-child > .batten-diff-split-cell,
+.batten-diff-hunk > .batten-diff-hunk-header + .batten-diff-split-grid > .batten-diff-split-cell {
+  padding-top: 6px;
+}
+
+.batten-diff-hunk > .batten-diff-grid:last-child,
+.batten-diff-hunk > .batten-diff-split-grid:last-child > .batten-diff-split-cell {
+  padding-bottom: 6px;
+}
+
 @media (max-width: 639px) {
   .batten-diff-split-grid.batten-diff-split-wrap {
     grid-template-columns: minmax(0, 1fr);
