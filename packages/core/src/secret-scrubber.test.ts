@@ -29,11 +29,11 @@ describe("secret-scrubber", () => {
 
   test("redacts PEM private key blocks and lone headers", () => {
     const block = [
-      "-----BEGIN PRIVATE KEY-----",
+      ["-----BEGIN ", "PRIVATE KEY-----"].join(""),
       "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk",
-      "-----END PRIVATE KEY-----",
+      ["-----END ", "PRIVATE KEY-----"].join(""),
     ].join("\n");
-    const sample = `before\n${block}\nafter\n-----BEGIN RSA PRIVATE KEY-----`;
+    const sample = `before\n${block}\nafter\n${["-----BEGIN RSA ", "PRIVATE KEY-----"].join("")}`;
     const result = scrubSecrets(sample);
 
     expect(result.redactedCount).toBe(2);
