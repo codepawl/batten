@@ -112,6 +112,7 @@ import {
   SkillManager,
   SqliteSessionStore,
   suggestCommitMessage,
+  suggestMatchingPlaybooks,
   summarizeApprovalAndJudgeTelemetry,
   syncMcpTargets,
   TraceBus,
@@ -1112,6 +1113,17 @@ export function buildTurnSystemPromptAppend(input: {
   });
   if (resolvedSkills.injectedBlock) {
     dynamicNotes.push(resolvedSkills.injectedBlock);
+  } else {
+    const availablePlaybooks = listBattenPlaybooks({
+      globalDir: input.globalSkillsDir,
+      projectDir: input.workingDirectory,
+    });
+    const suggested = suggestMatchingPlaybooks(input.prompt, availablePlaybooks, 2);
+    if (suggested.length > 0) {
+      dynamicNotes.push(
+        `Suggested playbooks: ${suggested.map((entry) => `/${entry.name} (${entry.description})`).join(", ")}`,
+      );
+    }
   }
   if (input.userSystemPromptAppend && input.userSystemPromptAppend.trim().length > 0) {
     dynamicNotes.push(input.userSystemPromptAppend.trim());
@@ -3284,6 +3296,17 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           threadId: searchInput.threadId,
           workingDirectory: searchInput.workingDirectory,
         }),
+      manageSkill: async (skillInput) => {
+        const projectTrusted = skillInput.projectDirectory
+          ? inspectProjectHooks(resolve(skillInput.projectDirectory), { dataDirectory })
+              .projectTrusted
+          : false;
+        return skillManager.apply({
+          ...skillInput,
+          projectTrusted,
+          allowGlobalWrite: false,
+        });
+      },
       getSandboxMode: () =>
         resolveEffectiveSandboxMode(
           currentSettings.sandboxMode,
@@ -6224,6 +6247,41 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         const slug = decodeURIComponent(skillRollbackMatch[1]!);
         const result = skillManager.rollback(slug);
         return reply(result, result.ok ? 200 : 404);
+      }
+
+      if (pathname === "/api/skills/manage" && request.method === "POST") {
+        const parsedBody = await parseJsonBody(
+          request,
+          z.object({
+            slug: z.string().min(2).max(64),
+            scope: z.enum(["project", "global"]).default("project"),
+            action: z.enum(["create", "patch"]),
+            projectDirectory: z.string().optional(),
+            content: z.string().optional(),
+            oldText: z.string().optional(),
+            text: z.string().optional(),
+            allowGlobalWrite: z.boolean().optional(),
+          }),
+        );
+        if (!parsedBody.ok) {
+          return reply({ error: parsedBody.error }, 400);
+        }
+        const projectTrusted = parsedBody.data.projectDirectory
+          ? inspectProjectHooks(resolve(parsedBody.data.projectDirectory), { dataDirectory })
+              .projectTrusted
+          : false;
+        const result = skillManager.apply({
+          slug: parsedBody.data.slug,
+          scope: parsedBody.data.scope ?? "project",
+          action: parsedBody.data.action,
+          projectDirectory: parsedBody.data.projectDirectory,
+          projectTrusted,
+          allowGlobalWrite: Boolean(parsedBody.data.allowGlobalWrite),
+          content: parsedBody.data.content,
+          oldText: parsedBody.data.oldText,
+          text: parsedBody.data.text,
+        });
+        return reply(result, result.ok ? 200 : 400);
       }
 
       if (pathname === "/api/extensions" && request.method === "GET") {
@@ -9223,7 +9281,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         });
 
         const executeGoalLoop = async (targetDir: string, pdrHints: string[] = []) => {
-          const runWorkerTurn = async (promptText: string, workerModel?: string) => {
+          const runWorkerTurn = async (
+            promptText: string,
+            workerModel?: string,
+            options?: { readOnly?: boolean; focus?: boolean },
+          ) => {
             const resolvedWorkerModel = workerModel ?? model ?? chosenProfile.defaultModel;
             const instance = await driverRegistry.createInstance(chosenProfile, {
               workingDirectory: targetDir,
@@ -9255,7 +9317,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   workingDirectory: targetDir,
                   model: resolvedWorkerModel,
                   reasoningEffort,
-                  mode: "auto",
+                  readOnly: options?.readOnly,
+                  focus: options?.focus,
+                  mode: options?.readOnly ? "ask" : "auto",
                 },
                 (event) => {
                   if (event.type === "text_delta") {
@@ -9434,6 +9498,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               }
               const skepticText = await runWorkerTurn(
                 `Act as a strict code skeptic. Return JSON ONLY: {"verdict":"APPROVE"|"REJECT","brokenInvariant":"...","counterexample":"...","siblingGaps":[],"styleNotes":[]}.\nGoal: ${skepticInput.goal}\nChanged files: ${skepticInput.changedFiles.join(", ")}\nDiff:\n${skepticInput.gitDiff.slice(0, 8000)}\nVerify:\n${skepticInput.verifyOutput.slice(0, 3000)}`,
+                undefined,
+                { readOnly: true, focus: true },
               );
               return parseSkepticJson(skepticText.summary);
             },
@@ -9506,6 +9572,23 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               ...finalResult,
               updatedAt: new Date().toISOString(),
             });
+            if (
+              finalResult.status === "verified" &&
+              (finalResult.tamperedTestFiles?.length ?? 0) === 0 &&
+              finalResult.roundsRun >= 2
+            ) {
+              learningEngine.recordVerifiedLesson({
+                projectKey: resolve(workingDirectory),
+                threadId,
+                kind: "episode",
+                failureSignature: `goal:${goalText.toLowerCase().slice(0, 64)}`,
+                title: `Goal verified: ${goalText.slice(0, 80)}`,
+                content: `Verified goal passed in ${finalResult.roundsRun} rounds: ${finalResult.reason.slice(0, 300)}`,
+                provenance: "verified_run",
+                verifyPassed: true,
+                tamperedTests: false,
+              });
+            }
           } catch (goalError) {
             finalReason = goalError instanceof Error ? goalError.message : String(goalError);
             persistLedger({
@@ -9808,6 +9891,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           targetDirectory: string;
           prompt: string;
           readOnly: boolean;
+          focus?: boolean;
           signal?: AbortSignal;
         }): Promise<{ text: string; costUsd: number }> => {
           const instance = await driverRegistry.createInstance(options.profile, {
@@ -9833,6 +9917,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 workingDirectory: options.targetDirectory,
                 model: options.model,
                 readOnly: options.readOnly,
+                focus: options.focus,
                 mode: options.readOnly ? "ask" : "auto",
               },
               (event) => {
@@ -9910,6 +9995,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               targetDirectory: workingDirectory,
               prompt: plannerPrompt,
               readOnly: true,
+              focus: true,
               signal,
             });
             return { rawText: outcome.text, costUsd: outcome.costUsd };
@@ -10009,6 +10095,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               targetDirectory: workingDirectory,
               prompt: verifierPrompt,
               readOnly: true,
+              focus: true,
               signal,
             });
             const parsed = parseSwarmVerifierJson(outcome.text);
@@ -10023,6 +10110,23 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         })
           .then((finalRecord) => {
             activeSwarmControllers.delete(`${threadId}:${swarmId}`);
+            if (
+              finalRecord.status === "completed" &&
+              finalRecord.mergedBranches.length > 0 &&
+              finalRecord.blockedBranches.length === 0
+            ) {
+              learningEngine.recordVerifiedLesson({
+                projectKey: resolve(workingDirectory),
+                threadId,
+                kind: "episode",
+                failureSignature: `swarm:${finalRecord.goal.toLowerCase().slice(0, 64)}`,
+                title: `Swarm verified: ${finalRecord.goal.slice(0, 80)}`,
+                content: `Swarm merged ${finalRecord.mergedBranches.length} verified worktree branch(es). ${finalRecord.verifierSummary ?? ""}`.trim().slice(0, 400),
+                provenance: "verified_run",
+                verifyPassed: true,
+                tamperedTests: false,
+              });
+            }
             store.appendNode({
               threadId,
               branchId,

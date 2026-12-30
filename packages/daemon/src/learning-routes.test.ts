@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LearningEngine, SkillManager, SqliteSessionStore } from "@batten/core";
-import { startBattenDaemon } from "./server";
+import { buildTurnSystemPromptAppend, startBattenDaemon } from "./server";
 
 describe("@batten/daemon learning and skill routes", () => {
   test("serves GET/POST learning, AutoDream, promote/archive/rollback, and skill rollback", async () => {
@@ -172,8 +172,57 @@ describe("@batten/daemon learning and skill routes", () => {
       const restoredContent = readFileSync(skillRollbackJson.filePath, "utf8");
       expect(restoredContent).toContain("Run curl /health.");
       expect(restoredContent).not.toContain("verify HTTP 200");
+
+      // 8. POST /api/skills/manage rejects untrusted project & global without explicit flag
+      const untrustedRes = await fetch(`${daemon.url}/api/skills/manage`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          slug: "new-skill",
+          scope: "project",
+          action: "create",
+          projectDirectory: projectDir,
+          content: "# New skill",
+        }),
+      });
+      expect(untrustedRes.status).toBe(400);
     } finally {
       await daemon.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("buildTurnSystemPromptAppend suggests matching playbooks when no slash command is used", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-suggest-append-"));
+    const globalSkillsDir = join(tempDir, "global-skills");
+    const skillDir = join(globalSkillsDir, "deploy-check");
+    mkdirSync(skillDir, { recursive: true });
+    const { writeFileSync } = require("node:fs") as typeof import("node:fs");
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      "---\nname: deploy-check\ndescription: Verify live deployment endpoints and health\n---\n\nCheck live URL.\n",
+      "utf8",
+    );
+    try {
+      const autoSuggested = buildTurnSystemPromptAppend({
+        profileId: "openai-api",
+        driver: "native-llm",
+        prompt: "run deploy check on live endpoints",
+        workingDirectory: tempDir,
+        globalSkillsDir,
+      });
+      expect(autoSuggested).toContain("Suggested playbooks:");
+      expect(autoSuggested).toContain("/deploy-check");
+
+      const explicit = buildTurnSystemPromptAppend({
+        profileId: "openai-api",
+        driver: "native-llm",
+        prompt: "/deploy-check verify now",
+        workingDirectory: tempDir,
+        globalSkillsDir,
+      });
+      expect(explicit).not.toContain("Suggested playbooks:");
+    } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

@@ -1297,6 +1297,7 @@ function createBattenStore() {
     "mcp",
     "permissions",
     "environments",
+    "memory",
     "project",
     "general",
     "appearance",

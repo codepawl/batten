@@ -71,7 +71,7 @@ export const EXPERIENCE_PROFILE_META: Record<ExperienceProfile, ExperienceProfil
     label: "Pro",
     tagline: "Full harness controls, telemetry, cross-session tools, and terse output.",
     highlights: [
-      "All 11 settings tabs and every slash command",
+      "All 12 settings tabs and every slash command",
       "Full receipts, traces, tokens, and cost metrics",
       "Autonomous safety preset and wider reading pane",
     ],

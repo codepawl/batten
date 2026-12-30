@@ -75,6 +75,7 @@ export type NativeToolName =
   | "session_search"
   | "show_native_widget"
   | "show_widget"
+  | "skill_manage"
   | "tool_search"
   | "update_tasks"
   | "web_fetch"
@@ -272,6 +273,22 @@ export interface NativeLlmDriverOptions {
     workingDirectory?: string;
     limit?: number;
   }) => Promise<Array<{ threadId: string; branchId: string; kind: string; createdAt: string; snippet: string }>>;
+  manageSkill?: (input: {
+    slug: string;
+    scope: "project" | "global";
+    action: "create" | "patch";
+    projectDirectory?: string;
+    content?: string;
+    oldText?: string;
+    text?: string;
+  }) => Promise<{
+    ok: boolean;
+    filePath?: string;
+    humanModified?: boolean;
+    proposedContent?: string;
+    ledgerId?: string;
+    reason?: string;
+  }>;
   readSession?: (input: {
     currentThreadId: string;
     threadId: string;
@@ -901,6 +918,43 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "skill_manage",
+    description:
+      "Create or patch a reusable SKILL.md playbook in the current trusted workspace (.batten/skills/<slug>/SKILL.md) with automatic rollback ledger and SHA-256 human-edit protection. Global writes require explicit user approval via Settings or API.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: {
+          type: "string",
+          description: "Kebab-case skill identifier (2-64 chars, e.g. 'deploy-check').",
+        },
+        scope: {
+          type: "string",
+          enum: ["project", "global"],
+          description: "Target scope (default 'project').",
+        },
+        action: {
+          type: "string",
+          enum: ["create", "patch"],
+          description: "Create a new SKILL.md or patch an existing one.",
+        },
+        content: {
+          type: "string",
+          description: "Full SKILL.md markdown content (required when action is 'create').",
+        },
+        oldText: {
+          type: "string",
+          description: "Exact existing snippet to replace (required when action is 'patch').",
+        },
+        text: {
+          type: "string",
+          description: "Replacement snippet (required when action is 'patch').",
+        },
+      },
+      required: ["slug", "action"],
+    },
+  },
+  {
     name: "tool_search",
     description: "Search deferred MCP tool metadata by keyword without loading all MCP schemas into the prefix.",
     inputSchema: {
@@ -997,6 +1051,7 @@ export function getSortedCoreTools(options?: {
   enableLsp?: boolean;
   enableMemory?: boolean;
   enableSessionSearch?: boolean;
+  enableSkillManage?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.focus === true && !(options.allowedTools && options.allowedTools.length > 0)) {
@@ -1033,6 +1088,9 @@ export function getSortedCoreTools(options?: {
   }
   if (options?.enableSessionSearch === false) {
     pool = pool.filter((tool) => tool.name !== "session_search");
+  }
+  if (options?.enableSkillManage === false) {
+    pool = pool.filter((tool) => tool.name !== "skill_manage");
   }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
@@ -2013,6 +2071,7 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly scheduleAction?: NativeLlmDriverOptions["scheduleAction"];
   private readonly listSessions?: NativeLlmDriverOptions["listSessions"];
   private readonly searchSessions?: NativeLlmDriverOptions["searchSessions"];
+  private readonly manageSkill?: NativeLlmDriverOptions["manageSkill"];
   private readonly readSession?: NativeLlmDriverOptions["readSession"];
   private readonly messageSession?: NativeLlmDriverOptions["messageSession"];
   private readonly operateSession?: NativeLlmDriverOptions["operateSession"];
@@ -2088,6 +2147,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.scheduleAction = options.scheduleAction;
     this.listSessions = options.listSessions;
     this.searchSessions = options.searchSessions;
+    this.manageSkill = options.manageSkill;
     this.readSession = options.readSession;
     this.messageSession = options.messageSession;
     this.operateSession = options.operateSession;
@@ -3228,6 +3288,55 @@ export class NativeLlmInstance implements RuntimeInstance {
       };
     }
 
+    if (call.name === "skill_manage") {
+      if (!this.manageSkill) {
+        return {
+          status: "error",
+          content: "Skill management is not wired for this runtime.",
+          summary: "skill_manage_unavailable",
+        };
+      }
+      const slug = typeof call.arguments["slug"] === "string" ? call.arguments["slug"].trim() : "";
+      const rawAction = String(call.arguments["action"] ?? "");
+      const rawScope = String(call.arguments["scope"] ?? "project");
+      if (!slug || (rawAction !== "create" && rawAction !== "patch")) {
+        return {
+          status: "error",
+          content: "Invalid arguments: require slug and action ('create' or 'patch').",
+          summary: "invalid_args",
+        };
+      }
+      const scope = rawScope === "global" ? "global" : "project";
+      const result = await this.manageSkill({
+        slug,
+        scope,
+        action: rawAction,
+        projectDirectory: input.workingDirectory,
+        content: typeof call.arguments["content"] === "string" ? call.arguments["content"] : undefined,
+        oldText: typeof call.arguments["oldText"] === "string" ? call.arguments["oldText"] : undefined,
+        text: typeof call.arguments["text"] === "string" ? call.arguments["text"] : undefined,
+      });
+      if (!result.ok) {
+        if (result.humanModified) {
+          return {
+            status: "error",
+            content: `Preserved existing human edits in ${result.filePath ?? slug}: ${result.reason ?? "file hash changed"}. Present proposed changes to the user instead of overwriting.`,
+            summary: `skill_manage preserved ${slug}`,
+          };
+        }
+        return {
+          status: "error",
+          content: result.reason ?? `Skill ${rawAction} failed for '${slug}'.`,
+          summary: `skill_manage rejected`,
+        };
+      }
+      return {
+        status: "ok",
+        content: `Skill '${slug}' ${rawAction === "create" ? "created" : "patched"} at ${result.filePath ?? slug} (ledger=${result.ledgerId ?? "recorded"}).`,
+        summary: `skill_manage ${rawAction} ${slug}`,
+      };
+    }
+
     if (call.name === "mcp_call") {
       if (!this.callMcpTool) {
         return {
@@ -3813,6 +3922,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     const enableLsp = Boolean(this.lspHub);
     const enableMemory = Boolean(this.memoryStore);
     const enableSessionSearch = Boolean(this.searchSessions);
+    const enableSkillManage = Boolean(this.manageSkill);
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
       focus: input.focus,
@@ -3823,6 +3933,7 @@ export class NativeLlmInstance implements RuntimeInstance {
       enableLsp,
       enableMemory,
       enableSessionSearch,
+      enableSkillManage,
     });
     if (
       this.messages.length === 0 &&

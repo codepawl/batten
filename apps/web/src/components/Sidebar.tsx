@@ -44,6 +44,7 @@ import {
   SettingsIcon,
   ShieldIcon,
   SlidersIcon,
+  SparkleIcon,
   SunIcon,
   WorktreeIcon,
 } from "./Icons";
@@ -712,6 +713,11 @@ export function Sidebar() {
     {
       title: "Data & System",
       items: [
+        {
+          tab: "memory",
+          label: "Memory & Learning",
+          icon: () => <SparkleIcon class="w-4 h-4 shrink-0" />,
+        },
         {
           tab: "environments",
           label: "Environments",

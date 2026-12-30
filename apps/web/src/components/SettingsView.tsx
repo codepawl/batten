@@ -128,6 +128,7 @@ import {
   UndoIcon,
 } from "./Icons";
 import { MasterDetailDialog } from "./MasterDetailDialog";
+import { MemoryLearningSettingsTab } from "./MemoryLearningSettingsTab";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProviderLogo, type ProviderBrand } from "./ProviderLogo";
 import { SelectControl } from "./SelectControl";
@@ -325,6 +326,7 @@ const MOBILE_SETTINGS_TABS: Array<{ tab: SettingsTab; label: string }> = [
   { tab: "appearance", label: "Appearance" },
   { tab: "notifications", label: "Notifications" },
   { tab: "shortcuts", label: "Shortcuts" },
+  { tab: "memory", label: "Memory & Learning" },
   { tab: "environments", label: "Environments" },
   { tab: "storage", label: "Data & Storage" },
 ];
@@ -5284,6 +5286,19 @@ export function SettingsView() {
               </div>
             )}
           </Show>
+        </Show>
+
+        <Show when={battenStore.state.settingsTab === "memory"}>
+          <MemoryLearningSettingsTab
+            activeProjectDirectory={(() => {
+              const thread = battenStore.state.threads.find(
+                (entry) => entry.id === battenStore.state.activeThreadId,
+              );
+              return thread && !battenStore.isScratchDirectory(thread.workingDirectory)
+                ? resolveProjectDisplayDirectory(thread.workingDirectory)
+                : "";
+            })()}
+          />
         </Show>
 
         <Show when={battenStore.state.settingsTab === "environments"}>

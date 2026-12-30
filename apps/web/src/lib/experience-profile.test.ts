@@ -37,6 +37,10 @@ describe("experience-profile helpers", () => {
     expect(isSettingsTabVisible("mcp", "guided", true)).toBe(true);
     expect(isSettingsTabVisible("environments", "builder", false)).toBe(false);
     expect(isSettingsTabVisible("environments", "builder", true)).toBe(true);
+    expect(isSettingsTabVisible("memory", "guided", false)).toBe(false);
+    expect(isSettingsTabVisible("memory", "guided", true)).toBe(true);
+    expect(isSettingsTabVisible("memory", "builder", false)).toBe(true);
+    expect(isSettingsTabVisible("memory", "pro", false)).toBe(true);
     expect(isSettingsTabVisible("environments", "pro", false)).toBe(true);
     expect(isAdvancedGeneralSettingVisible("guided", false)).toBe(false);
     expect(isAdvancedGeneralSettingVisible("guided", true)).toBe(true);

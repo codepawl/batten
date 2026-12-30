@@ -2435,4 +2435,108 @@ process.stdin.on("data", (chunk) => {
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });
+
+  test("exposes skill_manage only in writable sorted tools and handles create, patch, and human-edit preservation", async () => {
+    const allToolNames = getSortedCoreTools().map((tool) => tool.name);
+    const sorted = [...allToolNames].sort((left, right) => left.localeCompare(right));
+    expect(allToolNames).toEqual(sorted);
+    expect(allToolNames).toContain("skill_manage");
+    expect(getSortedCoreTools({ readOnly: true }).map((tool) => tool.name)).not.toContain("skill_manage");
+    expect(getSortedCoreTools({ enableSkillManage: false }).map((tool) => tool.name)).not.toContain("skill_manage");
+
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-skill-manage-"));
+    try {
+      const calls: Array<{ slug: string; action: string; scope: string }> = [];
+      let step = 0;
+      let observedToolOutputs: string[] = [];
+      const driver = new NativeLlmDriver({
+        manageSkill: async (input) => {
+          calls.push({ slug: input.slug, action: input.action, scope: input.scope });
+          if (input.action === "create") {
+            return { ok: true, filePath: join(workDirectory, ".batten", "skills", input.slug, "SKILL.md"), ledgerId: "skl-1" };
+          }
+          return {
+            ok: false,
+            humanModified: true,
+            filePath: join(workDirectory, ".batten", "skills", input.slug, "SKILL.md"),
+            reason: "SHA-256 mismatch",
+          };
+        },
+        transport: {
+          async complete(request) {
+            step += 1;
+            if (step === 1) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [
+                  {
+                    id: "sm-1",
+                    name: "skill_manage",
+                    arguments: { slug: "verify-api", action: "create", content: "# Verify API" },
+                  },
+                  {
+                    id: "sm-2",
+                    name: "skill_manage",
+                    arguments: { slug: "verify-api", action: "patch", oldText: "a", text: "b" },
+                  },
+                ],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+              };
+            }
+            observedToolOutputs = request.messages
+              .filter((m) => m.role === "tool")
+              .map((m) => (m.role === "tool" ? m.content : ""));
+            return {
+              text: "Done",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+            };
+          },
+        },
+      });
+      const profile = {
+        id: "mock-skill",
+        label: "Mock Skill",
+        driver: "native-llm" as const,
+        apiFormat: "openai" as const,
+        baseUrl: "http://127.0.0.1:1/v1",
+        envKeys: [],
+        defaultModel: "mock-model",
+        models: ["mock-model"],
+        supportedEfforts: ["low" as const],
+        defaultMode: "auto" as const,
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: true,
+          resume: true,
+        },
+      };
+      const instance = await driver.createInstance(profile, { workingDirectory: workDirectory });
+      await instance.startTurn(
+        {
+          threadId: "t-skill",
+          branchId: "main",
+          prompt: "save workflow skill",
+          workingDirectory: workDirectory,
+        },
+        () => {},
+      );
+      expect(calls).toEqual([
+        { slug: "verify-api", action: "create", scope: "project" },
+        { slug: "verify-api", action: "patch", scope: "project" },
+      ]);
+      expect(observedToolOutputs[0]).toContain("created");
+      expect(observedToolOutputs[1]).toContain("Preserved existing human edits");
+      await instance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
 });
