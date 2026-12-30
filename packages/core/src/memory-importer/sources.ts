@@ -40,7 +40,7 @@ export const IMPORT_SOURCE_RULES: readonly ScanSourceRule[] = [
   { tool: "open-agents", scope: "project", kind: "skill", suggestedTarget: "skill", mode: "skill-dirs", path: ".agents/skills" },
   { tool: "open-agents", scope: "global", kind: "instruction", suggestedTarget: "memory", mode: "file", path: ".agents/AGENTS.md" },
   { tool: "open-agents", scope: "global", kind: "skill", suggestedTarget: "skill", mode: "skill-dirs", path: ".agents/skills" },
-  { tool: "open-agents", scope: "global", kind: "memory", suggestedTarget: "memory", mode: "file", path: ".agents/memory/global/MEMORY.md" },
+  { tool: "open-agents", scope: "global", kind: "memory", suggestedTarget: "memory", mode: "file", path: ".agents/MEMORY.md" },
 
   // Claude Code
   { tool: "claude-code", scope: "project", kind: "instruction", suggestedTarget: "learning", mode: "file", path: "CLAUDE.md" },

@@ -152,7 +152,7 @@ describe("memory-importer", () => {
 
     writeRel(homeDir, ".agents/AGENTS.md", "# Global Open Agents\nDirect replies.");
     writeRel(homeDir, ".agents/skills/global-tool/SKILL.md", "---\nname: global-tool\ndescription: Global skill\n---\nRun checks.");
-    writeRel(homeDir, ".agents/memory/global/MEMORY.md", "Global agents memory note.");
+    writeRel(homeDir, ".agents/MEMORY.md", "Global agents memory note.");
     writeRel(homeDir, ".claude/CLAUDE.md", "# Global Claude\nVerify changes.");
     writeRel(homeDir, ".claude/rules/comms.md", "# Comms\nBe concise.");
     writeRel(homeDir, ".claude/skills/claude-helper/SKILL.md", "---\nname: claude-helper\ndescription: Helper\n---\nAssist.");
@@ -184,7 +184,7 @@ describe("memory-importer", () => {
     for (const expected of [
       "~/.agents/AGENTS.md",
       "~/.agents/skills/global-tool/SKILL.md",
-      "~/.agents/memory/global/MEMORY.md",
+      "~/.agents/MEMORY.md",
       "~/.claude/CLAUDE.md",
       "~/.claude/rules/comms.md",
       "~/.claude/skills/claude-helper/SKILL.md",
