@@ -178,13 +178,19 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
         <div
           data-memory-canvas-world="true"
           style={{
-            transform: `translate3d(${canvas.camera().x}px, ${canvas.camera().y}px, 0) scale(${canvas.camera().scale})`,
-            "transform-origin": "0 0",
-            width: `${canvas.positionedModel().viewBoxWidth}px`,
-            height: `${canvas.positionedModel().viewBoxHeight}px`,
+            transform: `translate(${Math.round(canvas.camera().x)}px, ${Math.round(canvas.camera().y)}px)`,
           }}
-          class="absolute top-0 left-0 will-change-transform"
+          class="absolute top-0 left-0"
         >
+          <div
+            data-memory-canvas-zoom="true"
+            style={{
+              zoom: canvas.camera().scale,
+              width: `${canvas.positionedModel().viewBoxWidth}px`,
+              height: `${canvas.positionedModel().viewBoxHeight}px`,
+            }}
+            class="relative"
+          >
           <svg
             width={canvas.positionedModel().viewBoxWidth}
             height={canvas.positionedModel().viewBoxHeight}
@@ -307,6 +313,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
               );
             }}
           </For>
+          </div>
         </div>
 
         <div

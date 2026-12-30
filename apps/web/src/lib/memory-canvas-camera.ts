@@ -87,14 +87,17 @@ export function fitGraphToViewport(
   const availableW = Math.max(1, viewportWidth - padding * 2);
   const availableH = Math.max(1, viewportHeight - padding * 2);
   const rawScale = Math.min(availableW / bounds.width, availableH / bounds.height);
-  const scale = Math.min(FIT_MAX_SCALE, Math.max(MIN_CANVAS_SCALE, rawScale));
+  let scale = Math.min(FIT_MAX_SCALE, Math.max(MIN_CANVAS_SCALE, rawScale));
+  if (Math.abs(scale - 1) <= 0.04 && availableW >= bounds.width && availableH >= bounds.height) {
+    scale = 1;
+  }
   const scaledW = bounds.width * scale;
   const scaledH = bounds.height * scale;
   const x = (viewportWidth - scaledW) / 2 - bounds.minX * scale;
   const y = (viewportHeight - scaledH) / 2 - bounds.minY * scale;
   return {
-    x: Number(x.toFixed(2)),
-    y: Number(y.toFixed(2)),
+    x: Math.round(x),
+    y: Math.round(y),
     scale: Number(scale.toFixed(4)),
   };
 }
