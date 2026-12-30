@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -539,26 +538,23 @@ export class LocalSafetyJudgeManager {
       },
     );
 
-    if (chosenAsset.name.endsWith(".zip")) {
-      const extractResult = spawnSync(
-        "powershell.exe",
-        [
+    const extractCmd = chosenAsset.name.endsWith(".zip")
+      ? [
+          "powershell.exe",
           "-NoProfile",
           "-Command",
           `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${this.runtimeDirectory.replace(/'/g, "''")}' -Force`,
-        ],
-        { encoding: "utf8" },
-      );
-      if (extractResult.status !== 0) {
-        throw new Error(`Failed to extract llama.cpp zip: ${(extractResult.stderr || extractResult.stdout || "").trim()}`);
-      }
-    } else {
-      const extractResult = spawnSync("tar", ["-xzf", archivePath, "-C", this.runtimeDirectory], {
-        encoding: "utf8",
-      });
-      if (extractResult.status !== 0) {
-        throw new Error(`Failed to extract llama.cpp archive: ${(extractResult.stderr || extractResult.stdout || "").trim()}`);
-      }
+        ]
+      : ["tar", "-xzf", archivePath, "-C", this.runtimeDirectory];
+    const extractProc = Bun.spawn(extractCmd, { stdout: "pipe", stderr: "pipe" });
+    const [extractOut, extractErr, extractCode] = await Promise.all([
+      new Response(extractProc.stdout).text(),
+      new Response(extractProc.stderr).text(),
+      extractProc.exited,
+    ]);
+    if (extractCode !== 0) {
+      const label = chosenAsset.name.endsWith(".zip") ? "zip" : "archive";
+      throw new Error(`Failed to extract llama.cpp ${label}: ${(extractErr || extractOut || "").trim()}`);
     }
 
     try {

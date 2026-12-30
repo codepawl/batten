@@ -88,7 +88,6 @@ import {
   runThreadSwarm,
   timeTravelRedo,
   timeTravelUndo,
-  execTerminalCommand,
   extractAndExchangeHashToken,
   fetchApprovals,
   createThreadTask,
@@ -123,7 +122,6 @@ import {
   initVerifyConfig,
   inspectProject,
   killBackgroundTask,
-  killTerminalCommand,
   mergeWorktree,
   openExternal,
   openFolder,
@@ -135,8 +133,6 @@ import {
   revealOrOpenFile,
   runCritic,
   runVerify,
-  saveProvider,
-  saveProviderSecret,
   stageAttachment,
   startTurn,
   switchBranch,
@@ -222,7 +218,6 @@ import {
   type SkillEntry,
   type StreamingTurnState,
   type SubmittedQuestionRecord,
-  type TerminalLine,
   type ThemePreference,
   type ThreadRecord,
   type ThreadTask,
@@ -236,7 +231,6 @@ import {
   type WidgetEscalationReason,
 } from "../lib/types";
 
-const MAX_TERMINAL_LINES = 2000;
 
 interface NavEntry {
   view: ActiveView;
@@ -326,8 +320,6 @@ export interface BattenState {
   usageWindow: UsageWindow;
   usageLoading: boolean;
   settings: AppSettings;
-  terminalLines: TerminalLine[];
-  activeTerminalExecId: string | null;
   pendingTerminalCommand: {
     id: number;
     command: string;
@@ -680,8 +672,6 @@ function createBattenStore() {
     usageWindow: "7d",
     usageLoading: false,
     settings: DEFAULT_SETTINGS,
-    terminalLines: [],
-    activeTerminalExecId: null,
     pendingTerminalCommand: null,
     composerDraft: "",
     draggingThread: null,
@@ -797,7 +787,6 @@ function createBattenStore() {
   let queueWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   let reconcilingQueues = false;
   const localSubmittingThreadIds = new Set<string>();
-  let nextTerminalLineId = 1;
   let activeThreadLoadId = 0;
   const MAX_CACHED_THREADS = 15;
   const PREFETCH_FRESH_MS = 15_000;
@@ -1252,23 +1241,6 @@ function createBattenStore() {
     }
     setState("toast", null);
     setState("toastAction", null);
-  };
-
-  const appendTerminalLine = (
-    execId: string,
-    stream: TerminalLine["stream"],
-    text: string,
-  ): void => {
-    const id = nextTerminalLineId;
-    nextTerminalLineId += 1;
-    setState(
-      produce((draft) => {
-        draft.terminalLines.push({ id, execId, stream, text });
-        if (draft.terminalLines.length > MAX_TERMINAL_LINES) {
-          draft.terminalLines.splice(0, draft.terminalLines.length - MAX_TERMINAL_LINES);
-        }
-      }),
-    );
   };
 
   const pushHistory = (entry: NavEntry): void => {
@@ -3681,27 +3653,6 @@ function createBattenStore() {
       return;
     }
 
-    if (eventType === "terminal_output" && eventThreadId === state.activeThreadId) {
-      const stream = event["stream"] === "stderr" ? "stderr" : "stdout";
-      appendTerminalLine(
-        String(event["execId"] ?? "term"),
-        stream,
-        String(event["chunk"] ?? ""),
-      );
-      return;
-    }
-
-    if (eventType === "terminal_exit" && eventThreadId === state.activeThreadId) {
-      const exitCode = event["exitCode"];
-      appendTerminalLine(
-        String(event["execId"] ?? "term"),
-        "system",
-        `Exited with code ${String(exitCode ?? "unknown")}`,
-      );
-      setState("activeTerminalExecId", null);
-      return;
-    }
-
     if (eventType === "approval_requested" && event["request"]) {
       const request = event["request"] as ApprovalRequest;
       setState(
@@ -5649,32 +5600,6 @@ function createBattenStore() {
     }
   };
 
-  const runTerminal = async (command: string): Promise<void> => {
-    const threadId = state.activeThreadId;
-    if (!threadId || !command.trim()) {
-      return;
-    }
-    appendTerminalLine("local", "cmd", `$ ${command}`);
-    try {
-      const execResponse = await execTerminalCommand(threadId, command);
-      setState("activeTerminalExecId", execResponse.execId);
-    } catch (error) {
-      appendTerminalLine(
-        "local",
-        "stderr",
-        error instanceof Error ? error.message : "Command failed",
-      );
-    }
-  };
-
-  const killTerminal = async (): Promise<void> => {
-    if (!state.activeThreadId || !state.activeTerminalExecId) {
-      return;
-    }
-    await killTerminalCommand(state.activeThreadId, state.activeTerminalExecId);
-    setState("activeTerminalExecId", null);
-  };
-
   const addAlwaysAllowRule = async (
     key: string,
   ): Promise<PermissionRulesReport["alwaysAllowRules"] | null> => {
@@ -6102,39 +6027,6 @@ function createBattenStore() {
     }
   };
 
-  const handleSaveProviderSecret = async (
-    envKey: string,
-    value: string,
-  ): Promise<boolean> => {
-    try {
-      await saveProviderSecret(envKey, value);
-      await refreshProviders();
-      void refreshUsage(state.usageWindow, true);
-      return true;
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "Failed to save API key");
-      return false;
-    }
-  };
-
-  const handleSaveProvider = async (
-    profile: Partial<RuntimeProfile> & {
-      id: string;
-      label: string;
-      driver: RuntimeProfile["driver"];
-    },
-  ): Promise<boolean> => {
-    try {
-      await saveProvider(profile);
-      await refreshProviders();
-      showToast(`Saved ${profile.label}`);
-      return true;
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "Failed to save provider");
-      return false;
-    }
-  };
-
   const closeAllPopovers = (
     except?: "appMenu" | "more" | "model" | "quickAdd" | "context",
   ): void => {
@@ -6422,8 +6314,6 @@ function createBattenStore() {
     compactStorage,
     exportAllData,
     openManualFolderModal,
-    runTerminal,
-    killTerminal,
     runCommandInTerminal,
     consumePendingTerminalCommand,
     pickWorkspaceFolder,
@@ -6456,8 +6346,6 @@ function createBattenStore() {
     toggleThreadUnread,
     stopThreadTurn,
     archiveProjectThreads,
-    handleSaveProvider,
-    handleSaveProviderSecret,
     handleDeleteProvider,
     requestConfirmation,
     confirmDeleteThread,

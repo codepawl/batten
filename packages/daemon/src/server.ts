@@ -4937,26 +4937,21 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (authorization && authorization.toLowerCase().startsWith("bearer ")) {
           candidateToken = authorization.slice(7).trim();
         } else {
-          let rawText = "";
-          try {
-            rawText = await request.text();
-          } catch {
-            return reply({ error: "invalid_json" }, 400);
+          const bodyResult = await parseOptionalJsonBody(
+            request,
+            z.object({ token: z.string().optional() }),
+          );
+          if (!bodyResult.ok) {
+            return reply(
+              {
+                error: bodyResult.error.startsWith("invalid_json")
+                  ? "invalid_json"
+                  : bodyResult.error,
+              },
+              400,
+            );
           }
-          if (rawText.trim().length > 0) {
-            try {
-              const parsedBody = JSON.parse(rawText) as unknown;
-              candidateToken =
-                parsedBody &&
-                typeof parsedBody === "object" &&
-                !Array.isArray(parsedBody) &&
-                typeof (parsedBody as { token?: unknown }).token === "string"
-                  ? ((parsedBody as { token: string }).token)
-                  : null;
-            } catch {
-              return reply({ error: "invalid_json" }, 400);
-            }
-          }
+          candidateToken = bodyResult.data.token ?? null;
         }
         if (!auth.verifyMasterToken(candidateToken)) {
           return reply({ error: "invalid_token" }, 401);
@@ -5662,7 +5657,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 ...currentSettings,
                 disabledMcpServers: Array.from(disabledSet),
               };
-              saveAppSettings(dataDirectory, nextSettings);
+              saveAppSettings(settingsPath, nextSettings);
               currentSettings = nextSettings;
             }
           } else {
@@ -5967,18 +5962,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/permissions/always-allow" && request.method === "DELETE") {
-        let key: string | undefined;
-        try {
-          const rawBody = await request.text();
-          if (rawBody.trim().length > 0) {
-            const parsed = JSON.parse(rawBody) as { key?: unknown };
-            if (typeof parsed.key === "string" && parsed.key.trim().length > 0) {
-              key = parsed.key.trim();
-            }
-          }
-        } catch {
-          return reply({ error: "invalid_json" }, 400);
+        const bodyResult = await parseOptionalJsonBody(
+          request,
+          z.object({ key: z.string().optional() }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
+        const key = bodyResult.data.key?.trim() || undefined;
         const serializeRules = () =>
           approvalEngine.listAlwaysAllowRules().map((ruleKey) => ({
             key: ruleKey,
@@ -6039,18 +6030,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       }
 
       if (pathname === "/api/permissions/judge/test" && request.method === "POST") {
-        let commandText: string | undefined;
-        try {
-          const rawBody = await request.text();
-          if (rawBody.trim().length > 0) {
-            const parsed = JSON.parse(rawBody) as { command?: unknown };
-            if (typeof parsed.command === "string") {
-              commandText = parsed.command;
-            }
-          }
-        } catch {
-          return reply({ error: "invalid_json" }, 400);
+        const bodyResult = await parseOptionalJsonBody(
+          request,
+          z.object({ command: z.string().optional() }),
+        );
+        if (!bodyResult.ok) {
+          return reply({ error: bodyResult.error }, 400);
         }
+        const commandText = bodyResult.data.command;
         try {
           const probeCommand =
             commandText && commandText.trim().length > 0
@@ -6875,7 +6862,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (request.method === "PATCH") {
           const bodyResult = await parseJsonBody(request, PatchThreadBodySchema);
           if (!bodyResult.ok) {
-            return reply({ error: bodyResult.error }, 400);
+            return reply(
+              {
+                error: bodyResult.error.startsWith("invalid_json")
+                  ? "invalid_json"
+                  : bodyResult.error,
+              },
+              400,
+            );
           }
           const existingThread = store.getThread(threadId);
           if (!existingThread) {
@@ -7767,7 +7761,14 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (request.method === "POST") {
           const bodyResult = await parseJsonBody(request, AppendNodeBodySchema);
           if (!bodyResult.ok) {
-            return reply({ error: bodyResult.error }, 400);
+            return reply(
+              {
+                error: bodyResult.error.startsWith("invalid_json")
+                  ? "invalid_json"
+                  : bodyResult.error,
+              },
+              400,
+            );
           }
           try {
             const node = store.appendNode({
@@ -8896,7 +8897,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!thread) {
           return reply({ error: "thread_not_found" }, 404);
         }
-        const status = getGitShipStatus(thread.workingDirectory);
+        const status = await getGitShipStatus(thread.workingDirectory);
         const suggestedMessage = status.isGitRepo
           ? suggestCommitMessage(thread.workingDirectory)
           : "";
@@ -8962,7 +8963,7 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         if (!bodyResult.ok) {
           return reply({ error: bodyResult.error }, 400);
         }
-        const result = pushAndCreatePullRequest(thread.workingDirectory, bodyResult.data);
+        const result = await pushAndCreatePullRequest(thread.workingDirectory, bodyResult.data);
         if (!result.pushed) {
           return reply({ error: result.error ?? "Push failed", ...result }, 400);
         }
@@ -10302,18 +10303,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       const cancelMatch = /^\/api\/threads\/([^/]+)\/cancel$/.exec(pathname);
       if (cancelMatch && request.method === "POST") {
         const threadId = decodeURIComponent(cancelMatch[1] ?? "");
-        let cancelReason: "user_stopped" | "redirect" = "user_stopped";
-        try {
-          const rawBody = await request.text();
-          if (rawBody.trim().length > 0) {
-            const parsedBody = JSON.parse(rawBody) as { reason?: unknown };
-            if (parsedBody?.reason === "redirect") {
-              cancelReason = "redirect";
-            }
-          }
-        } catch {
-          // Ignore empty or malformed optional cancel body.
-        }
+        const bodyResult = await parseOptionalJsonBody(
+          request,
+          z.object({ reason: z.enum(["user_stopped", "redirect"]).optional() }),
+        );
+        const cancelReason: "user_stopped" | "redirect" =
+          bodyResult.ok && bodyResult.data.reason === "redirect" ? "redirect" : "user_stopped";
         const cancelledCount = await cancelThreadTurnsInternal(threadId, cancelReason);
         return reply({ ok: true, cancelledCount });
       }

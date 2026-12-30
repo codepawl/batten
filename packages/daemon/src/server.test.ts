@@ -5849,4 +5849,39 @@ for await (const chunk of process.stdin) {
       await removeTempDirectory(tempRoot);
     }
   });
+
+  test("PATCH /api/mcp/servers/:name persists disabledMcpServers to settings.json", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "batten-mcp-patch-"));
+    const dataDirectory = join(tempRoot, "data");
+    const databasePath = join(dataDirectory, "sessions.sqlite");
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory,
+      databasePath,
+      providerDirectories: [],
+      quotaCollector: async () => [],
+    });
+    const headers = {
+      authorization: `Bearer ${daemon.token}`,
+      "content-type": "application/json",
+    };
+    try {
+      const patchRes = await fetch(`${daemon.url}/api/mcp/servers/external-demo-mcp`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(patchRes.status).toBe(200);
+
+      const settingsRes = await fetch(`${daemon.url}/api/settings`, { headers });
+      expect(settingsRes.status).toBe(200);
+      const settingsJson = (await settingsRes.json()) as {
+        settings: { disabledMcpServers: string[] };
+      };
+      expect(settingsJson.settings.disabledMcpServers).toContain("external-demo-mcp");
+    } finally {
+      await daemon.close();
+      await removeTempDirectory(tempRoot);
+    }
+  });
 });

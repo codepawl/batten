@@ -118,7 +118,7 @@ describe("secret-leak-gate", () => {
       expect(outgoingScan.safe).toBe(false);
       expect(outgoingScan.findings.some((finding) => finding.kind === "openai_key")).toBe(true);
 
-      const pushResult = pushAndCreatePullRequest(repoDir, { createPr: false });
+      const pushResult = await pushAndCreatePullRequest(repoDir, { createPr: false });
       expect(pushResult.pushed).toBe(false);
       expect(pushResult.error).toContain("Secret leak blocked");
       expect(pushResult.error).not.toContain(fakeKey);

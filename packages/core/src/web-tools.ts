@@ -1337,7 +1337,7 @@ async function tryDevFastPath(
     }
 
     if (siteHost === "github.com") {
-      const ghToken = readCachedGhAuthToken();
+      const ghToken = await readCachedGhAuthToken();
       if (!ghToken) {
         return null;
       }
@@ -1374,7 +1374,7 @@ async function tryDevFastPath(
 }
 
 let cachedGhAuthToken: { token: string | null; checkedAt: number } | null = null;
-function readCachedGhAuthToken(): string | null {
+async function readCachedGhAuthToken(): Promise<string | null> {
   const now = Date.now();
   if (cachedGhAuthToken && now - cachedGhAuthToken.checkedAt < 10 * 60 * 1000) {
     return cachedGhAuthToken.token;
@@ -1385,11 +1385,15 @@ function readCachedGhAuthToken(): string | null {
     return null;
   }
   try {
-    const result = Bun.spawnSync([ghBinary, "auth", "token"], {
+    const proc = Bun.spawn([ghBinary, "auth", "token"], {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const token = result.exitCode === 0 ? new TextDecoder().decode(result.stdout).trim() || null : null;
+    const [stdout, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      proc.exited,
+    ]);
+    const token = exitCode === 0 ? stdout.trim() || null : null;
     cachedGhAuthToken = { token, checkedAt: now };
     return token;
   } catch {

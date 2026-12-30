@@ -983,7 +983,24 @@ export class WorkspaceManager {
   }
 }
 
-export function getGitShipStatus(workingDirectory: string): GitShipStatus {
+async function execCommandAsync(
+  args: string[],
+  options?: { cwd?: string },
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(args, {
+    cwd: options?.cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+export async function getGitShipStatus(workingDirectory: string): Promise<GitShipStatus> {
   const repoRoot = detectGitRepoRoot(workingDirectory);
   if (!repoRoot) {
     return {
@@ -998,18 +1015,15 @@ export function getGitShipStatus(workingDirectory: string): GitShipStatus {
       remoteUrl: null,
     };
   }
-  const branchResult = Bun.spawnSync(
-    ["git", "-C", repoRoot, "rev-parse", "--abbrev-ref", "HEAD"],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const branch = decoder.decode(branchResult.stdout).trim() || null;
-
-  const statusResult = Bun.spawnSync(
-    ["git", "-C", repoRoot, "status", "--porcelain"],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const changedLines = decoder
-    .decode(statusResult.stdout)
+  const [branchResult, statusResult, revList, remoteResult, symRef] = await Promise.all([
+    execCommandAsync(["git", "-C", repoRoot, "rev-parse", "--abbrev-ref", "HEAD"]),
+    execCommandAsync(["git", "-C", repoRoot, "status", "--porcelain"]),
+    execCommandAsync(["git", "-C", repoRoot, "rev-list", "--left-right", "--count", "@{u}...HEAD"]),
+    execCommandAsync(["git", "-C", repoRoot, "remote", "get-url", "origin"]),
+    execCommandAsync(["git", "-C", repoRoot, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
+  ]);
+  const branch = branchResult.stdout.trim() || null;
+  const changedLines = statusResult.stdout
     .split(/\r?\n/)
     .filter((line) => {
       if (line.trim().length === 0 || line.length < 4) {
@@ -1023,42 +1037,20 @@ export function getGitShipStatus(workingDirectory: string): GitShipStatus {
 
   let ahead = 0;
   let behind = 0;
-  const revList = Bun.spawnSync(
-    ["git", "-C", repoRoot, "rev-list", "--left-right", "--count", "@{u}...HEAD"],
-    { stdout: "pipe", stderr: "pipe" },
-  );
   if (revList.exitCode === 0) {
-    const parts = decoder.decode(revList.stdout).trim().split(/\s+/);
+    const parts = revList.stdout.trim().split(/\s+/);
     behind = Number.parseInt(parts[0] ?? "0", 10) || 0;
     ahead = Number.parseInt(parts[1] ?? "0", 10) || 0;
   }
 
-  const remoteResult = Bun.spawnSync(
-    ["git", "-C", repoRoot, "remote", "get-url", "origin"],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const remoteUrl = remoteResult.exitCode === 0
-    ? decoder.decode(remoteResult.stdout).trim() || null
-    : null;
-
-  let baseBranch: string | null = null;
-  const symRef = Bun.spawnSync(
-    ["git", "-C", repoRoot, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  if (symRef.exitCode === 0) {
-    baseBranch = decoder.decode(symRef.stdout).trim().replace(/^origin\//, "") || null;
-  } else {
-    baseBranch = "main";
-  }
+  const remoteUrl = remoteResult.exitCode === 0 ? remoteResult.stdout.trim() || null : null;
+  const baseBranch =
+    symRef.exitCode === 0 ? symRef.stdout.trim().replace(/^origin\//, "") || null : "main";
 
   const ghBinary = Bun.which("gh");
   let ghAvailable = false;
   if (ghBinary && remoteUrl) {
-    const ghAuth = Bun.spawnSync([ghBinary, "auth", "status"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const ghAuth = await execCommandAsync([ghBinary, "auth", "status"]);
     ghAvailable = ghAuth.exitCode === 0;
   }
 
@@ -1197,19 +1189,18 @@ export function commitWorkspaceChanges(
   };
 }
 
-export function pushAndCreatePullRequest(
+export async function pushAndCreatePullRequest(
   workingDirectory: string,
   input: { title?: string; body?: string; draft?: boolean; baseBranch?: string; createPr?: boolean },
-): GitPullRequestResult {
+): Promise<GitPullRequestResult> {
   const repoRoot = detectGitRepoRoot(workingDirectory);
   if (!repoRoot) {
     return { pushed: false, prUrl: null, branch: null, error: "Not a Git repository." };
   }
-  const branchResult = Bun.spawnSync(
+  const branchResult = await execCommandAsync(
     ["git", "-C", repoRoot, "rev-parse", "--abbrev-ref", "HEAD"],
-    { stdout: "pipe", stderr: "pipe" },
   );
-  const branch = decoder.decode(branchResult.stdout).trim() || null;
+  const branch = branchResult.stdout.trim() || null;
   if (!branch || branch === "HEAD") {
     return { pushed: false, prUrl: null, branch: null, error: "Detached HEAD cannot be pushed." };
   }
@@ -1222,16 +1213,13 @@ export function pushAndCreatePullRequest(
       error: formatSecretLeakMessage(outgoingSecretScan.findings),
     };
   }
-  const pushResult = Bun.spawnSync(["git", "-C", repoRoot, "push", "-u", "origin", branch], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const pushResult = await execCommandAsync(["git", "-C", repoRoot, "push", "-u", "origin", branch]);
   if (pushResult.exitCode !== 0) {
     return {
       pushed: false,
       prUrl: null,
       branch,
-      error: decoder.decode(pushResult.stderr).trim() || "git push failed.",
+      error: pushResult.stderr.trim() || "git push failed.",
     };
   }
   if (input.createPr === false) {
@@ -1253,20 +1241,16 @@ export function pushAndCreatePullRequest(
   if (input.baseBranch?.trim()) {
     prArgs.push("--base", input.baseBranch.trim());
   }
-  const prResult = Bun.spawnSync(prArgs, {
-    cwd: repoRoot,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const prResult = await execCommandAsync(prArgs, { cwd: repoRoot });
   if (prResult.exitCode !== 0) {
     return {
       pushed: true,
       prUrl: null,
       branch,
-      error: decoder.decode(prResult.stderr).trim() || "gh pr create failed.",
+      error: prResult.stderr.trim() || "gh pr create failed.",
     };
   }
-  const prUrl = decoder.decode(prResult.stdout).trim().split(/\r?\n/).pop() ?? null;
+  const prUrl = prResult.stdout.trim().split(/\r?\n/).pop() ?? null;
   return { pushed: true, prUrl, branch };
 }
 

@@ -998,9 +998,11 @@ export class SqliteSessionStore {
   deleteThread(threadId: string): boolean {
     let deleted = false;
     const transaction = this.database.transaction(() => {
-      this.database
-        .query("DELETE FROM nodes_fts WHERE thread_id = ?")
-        .run(threadId);
+      this.database.query("DELETE FROM nodes_fts WHERE thread_id = ?").run(threadId);
+      this.database.query("DELETE FROM schedules WHERE thread_id = ?").run(threadId);
+      this.database.query("DELETE FROM goal_runs WHERE thread_id = ?").run(threadId);
+      this.database.query("DELETE FROM pending_wakeups WHERE thread_id = ?").run(threadId);
+      this.database.query("DELETE FROM background_tasks WHERE thread_id = ?").run(threadId);
       const outcome = this.database
         .query("DELETE FROM threads WHERE id = ?")
         .run(threadId);
@@ -1448,16 +1450,16 @@ export class SqliteSessionStore {
     const referenceNowMs = options?.nowMs ?? Date.now();
     const endBucketMs = Math.floor(referenceNowMs / stepMs) * stepMs;
     const hasSince = Boolean(options?.sinceIso && options.sinceIso.trim().length > 0);
-    const query = hasSince
-      ? `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
+      const query = hasSince
+        ? `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
          FROM nodes n
          LEFT JOIN threads t ON t.id = n.thread_id
-         WHERE n.kind = 'assistant_message' AND n.created_at >= ?
+         WHERE n.kind = 'assistant_message' AND n.undone_by_checkpoint_id IS NULL AND n.created_at >= ?
          ORDER BY n.created_at DESC`
-      : `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
+        : `SELECT n.id, n.thread_id, t.title AS thread_title, n.profile_id, n.model, n.created_at, n.payload_codec, n.payload_data
          FROM nodes n
          LEFT JOIN threads t ON t.id = n.thread_id
-         WHERE n.kind = 'assistant_message'
+         WHERE n.kind = 'assistant_message' AND n.undone_by_checkpoint_id IS NULL
          ORDER BY n.created_at DESC`;
     const statement = this.database.query(query);
     const rows = (hasSince ? statement.all(options!.sinceIso!) : statement.all()) as Array<{
