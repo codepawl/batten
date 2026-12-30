@@ -1376,3 +1376,54 @@ export function fetchExtensions(cwd?: string): Promise<import("./types").Extensi
   const suffix = cwd && cwd.trim() ? `?cwd=${encodeURIComponent(cwd.trim())}` : "";
   return requestJson(`/api/extensions${suffix}`);
 }
+
+export function createLearningEntry(input: {
+  projectKey?: string;
+  kind: "episode" | "rule" | "anti_pattern";
+  title: string;
+  content: string;
+  failureSignature?: string;
+}): Promise<{ entry: import("./types").LearningEntryItem }> {
+  return requestJson("/api/learning", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateLearningEntry(
+  entryId: string,
+  patch: {
+    title?: string;
+    content?: string;
+    kind?: "episode" | "rule" | "anti_pattern";
+    failureSignature?: string;
+  },
+): Promise<{ entry: import("./types").LearningEntryItem }> {
+  return requestJson(`/api/learning/${encodeURIComponent(entryId)}`, {
+    method: "PUT",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function manageSkillEntry(input: {
+  slug: string;
+  scope: "project" | "global";
+  action: "create" | "patch";
+  projectDirectory?: string;
+  content?: string;
+  oldText?: string;
+  text?: string;
+  allowGlobalWrite?: boolean;
+}): Promise<{
+  ok: boolean;
+  filePath?: string;
+  humanModified?: boolean;
+  proposedContent?: string;
+  ledgerId?: string;
+  reason?: string;
+}> {
+  return requestJson("/api/skills/manage", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}

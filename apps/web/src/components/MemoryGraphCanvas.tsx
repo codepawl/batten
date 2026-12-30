@@ -1,0 +1,270 @@
+import { createSignal, For, Show } from "solid-js";
+import type {
+  MemoryGraphMode,
+  MemoryGraphModel,
+  MemoryGraphNode,
+  MemoryGraphNodeId,
+  MemoryGraphNodeTone,
+} from "../lib/memory-graph";
+import { PlusIcon, SparkleIcon } from "./Icons";
+
+export interface MemoryGraphCanvasProps {
+  mode: MemoryGraphMode;
+  model: MemoryGraphModel;
+  selectedId: MemoryGraphNodeId;
+  dreaming: boolean;
+  onChangeMode: (next: MemoryGraphMode) => void;
+  onSelectNode: (id: MemoryGraphNodeId) => void;
+  onAddRule: () => void;
+  onRunDream: () => void;
+}
+
+function edgeStrokeColor(tone: MemoryGraphNodeTone): string {
+  if (tone === "ok") {
+    return "var(--ok)";
+  }
+  if (tone === "info") {
+    return "var(--info)";
+  }
+  if (tone === "warn") {
+    return "var(--warn)";
+  }
+  if (tone === "bad") {
+    return "var(--bad)";
+  }
+  return "var(--muted)";
+}
+
+function badgeClass(tone: MemoryGraphNodeTone): string {
+  if (tone === "ok") {
+    return "bg-ok/15 text-ok";
+  }
+  if (tone === "info") {
+    return "bg-info/15 text-info";
+  }
+  if (tone === "warn") {
+    return "bg-warn/15 text-warn";
+  }
+  if (tone === "bad") {
+    return "bg-bad/15 text-bad";
+  }
+  return "bg-surface-2 text-muted";
+}
+
+function markerIdForTone(tone: MemoryGraphNodeTone): string {
+  return `batten-mg-arrow-${tone}`;
+}
+
+export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
+  const [hoveredId, setHoveredId] = createSignal<MemoryGraphNodeId | null>(null);
+
+  const activeFocusId = () => hoveredId() ?? props.selectedId;
+
+  const isEdgeHighlighted = (from: MemoryGraphNodeId, to: MemoryGraphNodeId): boolean => {
+    const focus = activeFocusId();
+    return from === focus || to === focus;
+  };
+
+  const nodeStyle = (node: MemoryGraphNode) => ({
+    left: `${(node.x / props.model.viewBoxWidth) * 100}%`,
+    top: `${(node.y / props.model.viewBoxHeight) * 100}%`,
+    width: `${(node.width / props.model.viewBoxWidth) * 100}%`,
+    height: `${(node.height / props.model.viewBoxHeight) * 100}%`,
+  });
+
+  const aspectRatioStyle = () => ({
+    "aspect-ratio": `${props.model.viewBoxWidth} / ${props.model.viewBoxHeight}`,
+  });
+
+  return (
+    <div class="rounded-card border border-line bg-surface overflow-hidden flex flex-col">
+      <div class="px-3.5 py-2.5 bg-surface-2/60 flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="inline-flex items-center rounded-pill bg-surface border border-line p-0.5 gap-0.5">
+            <button
+              type="button"
+              onClick={() => props.onChangeMode("flow")}
+              class={`px-3 py-1 rounded-pill text-[12px] font-medium transition-colors ${
+                props.mode === "flow"
+                  ? "bg-action text-action-fg"
+                  : "text-muted hover:text-fg"
+              }`}
+            >
+              System Flow
+            </button>
+            <button
+              type="button"
+              onClick={() => props.onChangeMode("knowledge")}
+              class={`px-3 py-1 rounded-pill text-[12px] font-medium transition-colors ${
+                props.mode === "knowledge"
+                  ? "bg-action text-action-fg"
+                  : "text-muted hover:text-fg"
+              }`}
+            >
+              Knowledge Map
+            </button>
+          </div>
+
+          <div class="hidden sm:flex items-center gap-3 text-[11px] text-muted select-none">
+            <span class="inline-flex items-center gap-1.5">
+              <svg width="18" height="6" viewBox="0 0 18 6" aria-hidden="true">
+                <line x1="0" y1="3" x2="18" y2="3" stroke="var(--fg)" stroke-opacity="0.55" stroke-width="1.5" />
+              </svg>
+              <span>Injected</span>
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <svg width="18" height="6" viewBox="0 0 18 6" aria-hidden="true">
+                <line x1="0" y1="3" x2="18" y2="3" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" />
+              </svg>
+              <span>Auto-curated</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => props.onAddRule()}
+            class="h-7 rounded-pill bg-action text-action-fg px-3 text-[12px] font-medium flex items-center gap-1 hover:opacity-90 transition-opacity"
+          >
+            <PlusIcon class="w-3.5 h-3.5" />
+            <span>Add rule</span>
+          </button>
+          <button
+            type="button"
+            disabled={props.dreaming}
+            onClick={() => props.onRunDream()}
+            class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-hover px-3 text-[12px] font-medium text-fg flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+          >
+            <SparkleIcon class="w-3.5 h-3.5" />
+            <span>{props.dreaming ? "Running..." : "Run AutoDream"}</span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        class="w-full overflow-x-auto"
+        style={{
+          "background-image":
+            "radial-gradient(color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px)",
+          "background-size": "18px 18px",
+        }}
+      >
+        <div
+          class="relative w-full min-w-[880px] select-none"
+          style={aspectRatioStyle()}
+        >
+          <svg
+            viewBox={`0 0 ${props.model.viewBoxWidth} ${props.model.viewBoxHeight}`}
+            class="absolute inset-0 z-0 w-full h-full pointer-events-none"
+            aria-hidden="true"
+          >
+            <defs>
+              <For each={["neutral", "ok", "info", "warn", "bad"] as MemoryGraphNodeTone[]}>
+                {(tone) => (
+                  <marker
+                    id={markerIdForTone(tone)}
+                    viewBox="0 0 10 10"
+                    refX="8.5"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={edgeStrokeColor(tone)} />
+                  </marker>
+                )}
+              </For>
+            </defs>
+
+            <For each={props.model.columns}>
+              {(col) => (
+                <text
+                  x={col.x}
+                  y="24"
+                  text-anchor="middle"
+                  fill="var(--subtle)"
+                  font-size="10.5"
+                  font-weight="600"
+                  letter-spacing="0.06em"
+                  style={{ "text-transform": "uppercase" }}
+                >
+                  {col.label}
+                </text>
+              )}
+            </For>
+
+            <For each={props.model.edges}>
+              {(edge) => {
+                const highlighted = () => isEdgeHighlighted(edge.from, edge.to);
+                return (
+                  <path
+                    d={edge.path}
+                    fill="none"
+                    stroke={edgeStrokeColor(edge.tone)}
+                    stroke-width={highlighted() ? 2 : 1.35}
+                    stroke-dasharray={edge.dashed ? "5 4" : undefined}
+                    stroke-opacity={highlighted() ? 0.92 : 0.28}
+                    marker-end={`url(#${markerIdForTone(edge.tone)})`}
+                    class="transition-opacity duration-150"
+                  />
+                );
+              }}
+            </For>
+          </svg>
+
+          <For each={props.model.nodes}>
+            {(node) => {
+              const isSelected = () => props.selectedId === node.id;
+              const isCompact = () => node.height <= 56;
+              return (
+                <button
+                  type="button"
+                  data-graph-node={node.id}
+                  aria-pressed={isSelected()}
+                  style={nodeStyle(node)}
+                  onMouseEnter={() => setHoveredId(node.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onFocus={() => setHoveredId(node.id)}
+                  onBlur={() => setHoveredId(null)}
+                  onClick={() => props.onSelectNode(node.id)}
+                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-all cursor-pointer overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
+                    isSelected()
+                      ? "bg-surface border-fg shadow-card ring-1 ring-fg/15"
+                      : "bg-surface border-line hover:border-fg/40 shadow-xs"
+                  }`}
+                >
+                  <div class="flex items-start justify-between gap-1.5 min-w-0">
+                    <span class="text-[12.5px] font-medium text-fg truncate leading-tight">
+                      {node.title}
+                    </span>
+                    <Show when={node.badge}>
+                      <span
+                        class={`px-1.5 py-0.5 rounded-chip text-[10px] font-medium leading-none shrink-0 ${badgeClass(node.tone)}`}
+                      >
+                        {node.badge}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={!isCompact()}>
+                    <span class="text-[11px] text-muted truncate leading-tight">
+                      {node.subtitle}
+                    </span>
+                  </Show>
+                  <span class="text-[10.5px] font-mono tabular-nums text-subtle truncate leading-tight">
+                    {node.metric}
+                  </span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </div>
+
+      <div class="px-3.5 py-1.5 bg-surface-2/35 text-[11px] text-subtle flex items-center justify-between gap-2">
+        <span>Click any node to inspect, edit, promote, or roll back.</span>
+        <span class="sm:hidden">Scroll horizontally to view full map</span>
+      </div>
+    </div>
+  );
+}

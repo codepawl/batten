@@ -186,6 +186,43 @@ describe("@batten/daemon learning and skill routes", () => {
         }),
       });
       expect(untrustedRes.status).toBe(400);
+
+      // 9. POST /api/learning creates active user rule and PUT /api/learning/:id edits it
+      const createRes = await fetch(`${daemon.url}/api/learning`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          projectKey: projectDir,
+          kind: "rule",
+          title: "Check typecheck",
+          content: "Run bun run typecheck before merging.",
+        }),
+      });
+      expect(createRes.status).toBe(200);
+      const createdJson = (await createRes.json()) as {
+        entry: { id: string; status: string; title: string };
+      };
+      expect(createdJson.entry.status).toBe("active");
+      expect(createdJson.entry.title).toBe("Check typecheck");
+
+      const editRes = await fetch(`${daemon.url}/api/learning/${createdJson.entry.id}`, {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: "Check full typecheck",
+          content: "Run bun run typecheck across base, web, and desktop.",
+        }),
+      });
+      expect(editRes.status).toBe(200);
+      const editedJson = (await editRes.json()) as { entry: { title: string } };
+      expect(editedJson.entry.title).toBe("Check full typecheck");
+
+      const missingEditRes = await fetch(`${daemon.url}/api/learning/lrn-missing`, {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({ title: "Nope" }),
+      });
+      expect(missingEditRes.status).toBe(404);
     } finally {
       await daemon.close();
       rmSync(tempDir, { recursive: true, force: true });

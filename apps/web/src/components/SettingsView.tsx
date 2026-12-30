@@ -2248,7 +2248,11 @@ export function SettingsView() {
           </button>
         </div>
       </div>
-      <div class="max-w-[720px] mx-auto px-4 sm:px-10 py-6 sm:py-8 flex flex-col gap-8">
+      <div
+        class={`mx-auto px-4 sm:px-10 py-6 sm:py-8 flex flex-col gap-8 ${
+          battenStore.state.settingsTab === "memory" ? "max-w-[960px]" : "max-w-[720px]"
+        }`}
+      >
         <Show when={battenStore.state.settingsTab === "providers"}>
           <div class="flex flex-wrap items-center justify-between gap-4">
             <div class="flex flex-col gap-1">

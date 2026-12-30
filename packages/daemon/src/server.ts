@@ -6186,6 +6186,67 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply({ entries, ledger });
       }
 
+      if (pathname === "/api/learning" && request.method === "POST") {
+        const parsedBody = await parseJsonBody(
+          request,
+          z.object({
+            projectKey: z.string().optional(),
+            kind: z.enum(["episode", "rule", "anti_pattern"]).default("rule"),
+            title: z.string().min(1).max(200),
+            content: z.string().min(1).max(1200),
+            failureSignature: z.string().max(160).optional(),
+          }),
+        );
+        if (!parsedBody.ok) {
+          return reply({ error: parsedBody.error }, 400);
+        }
+        const projectKey = parsedBody.data.projectKey?.trim()
+          ? resolve(parsedBody.data.projectKey.trim())
+          : "global";
+        const result = learningEngine.recordVerifiedLesson({
+          projectKey,
+          threadId: "manual-ui",
+          kind: parsedBody.data.kind ?? "rule",
+          title: parsedBody.data.title,
+          content: parsedBody.data.content,
+          failureSignature: parsedBody.data.failureSignature,
+          provenance: "user",
+          verifyPassed: true,
+          tamperedTests: false,
+        });
+        if (!result.ok || !result.entry) {
+          return reply({ error: result.reason ?? "Could not create learning entry." }, 400);
+        }
+        return reply({ entry: result.entry });
+      }
+
+      const learningItemMatch = pathname.match(/^\/api\/learning\/([^/]+)$/);
+      if (
+        learningItemMatch &&
+        learningItemMatch[1] !== "dream" &&
+        request.method === "PUT"
+      ) {
+        const entryId = decodeURIComponent(learningItemMatch[1]!);
+        const parsedBody = await parseJsonBody(
+          request,
+          z.object({
+            title: z.string().min(1).max(200).optional(),
+            content: z.string().min(1).max(1200).optional(),
+            kind: z.enum(["episode", "rule", "anti_pattern"]).optional(),
+            failureSignature: z.string().max(160).optional(),
+          }),
+        );
+        if (!parsedBody.ok) {
+          return reply({ error: parsedBody.error }, 400);
+        }
+        const result = learningEngine.updateEntry(entryId, parsedBody.data);
+        if (!result.ok || !result.entry) {
+          const status = result.reason === "Learning entry not found." ? 404 : 400;
+          return reply({ error: result.reason ?? "Could not update learning entry." }, status);
+        }
+        return reply({ entry: result.entry });
+      }
+
       if (pathname === "/api/learning/dream" && request.method === "POST") {
         const parsedBody = await parseJsonBody(
           request,

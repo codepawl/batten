@@ -426,6 +426,48 @@ export class LearningEngine {
     return after;
   }
 
+  updateEntry(
+    entryId: string,
+    patch: {
+      title?: string;
+      content?: string;
+      kind?: LearningEntry["kind"];
+      failureSignature?: string;
+    },
+    reason = "Edited by user",
+  ): { ok: boolean; entry?: LearningEntry; reason?: string } {
+    const before = this.getEntryById(entryId);
+    if (!before) {
+      return { ok: false, reason: "Learning entry not found." };
+    }
+    const rawTitle = (patch.title !== undefined ? patch.title : before.title).trim().slice(0, MAX_TITLE_CHARS);
+    const rawContent = (patch.content !== undefined ? patch.content : before.content).trim().slice(0, MAX_CONTENT_CHARS);
+    if (!rawTitle || !rawContent) {
+      return { ok: false, reason: "Title and content are required." };
+    }
+    const violation = validateLessonText(`${rawTitle}\n${rawContent}`);
+    if (violation) {
+      return { ok: false, reason: violation };
+    }
+    const nextKind =
+      patch.kind === "episode" || patch.kind === "rule" || patch.kind === "anti_pattern"
+        ? patch.kind
+        : before.kind;
+    const nextSig =
+      patch.failureSignature !== undefined ? patch.failureSignature.trim() : before.failureSignature;
+    const after: LearningEntry = {
+      ...before,
+      title: scrubSecrets(rawTitle).text,
+      content: scrubSecrets(rawContent).text,
+      kind: nextKind,
+      failureSignature: nextSig,
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistEntry(after);
+    this.appendLedger(entryId, "user_edit", before, after, reason);
+    return { ok: true, entry: after };
+  }
+
   rollbackLedger(ledgerId: string): LearningEntry | null {
     const row = this.db
       .query("SELECT * FROM learning_ledger WHERE id = ?")
