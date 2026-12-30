@@ -1,170 +1,36 @@
-import type {
-  ExtensionsResponse,
-  LearningEntryItem,
-  LearningLedgerItem,
-  MemoryStateResponse,
-  SkillLedgerItem,
-} from "./types";
+import type { LearningEntryItem } from "./types";
+import {
+  computeCubicBezierPath,
+  computePortBezierPath,
+  connectPorts,
+  distributePortYs,
+  estimateCharsToTokens,
+  projectBaseLabel,
+  truncateLabel,
+  type MemoryGraphEdge,
+  type MemoryGraphInput,
+  type MemoryGraphModel,
+  type MemoryGraphNode,
+  type MemoryGraphNodeId,
+  type MemoryGraphNodeTone,
+  type PromptXRaySection,
+} from "./memory-graph-types";
 
-export type MemoryGraphMode = "flow" | "knowledge";
-
-export type MemoryGraphNodeTone = "neutral" | "ok" | "info" | "warn" | "bad";
-
-export type MemoryGraphNodeId =
-  | "frozen-memory"
-  | "frozen-user"
-  | "learning-candidates"
-  | "learning-active"
-  | "autodream"
-  | "skills"
-  | "extensions"
-  | "prompt-assembly"
-  | `entry:${string}`
-  | `skill:${string}`
-  | `project:${string}`;
-
-export interface MemoryGraphNode {
-  id: MemoryGraphNodeId;
-  columnLabel?: string;
-  title: string;
-  subtitle: string;
-  metric: string;
-  badge?: string;
-  tone: MemoryGraphNodeTone;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  kind: "memory" | "learning" | "automation" | "skill" | "extension" | "output" | "entry" | "project";
-}
-
-export interface MemoryGraphEdge {
-  id: string;
-  from: MemoryGraphNodeId;
-  to: MemoryGraphNodeId;
-  label?: string;
-  dashed?: boolean;
-  tone: MemoryGraphNodeTone;
-  path: string;
-  labelX: number;
-  labelY: number;
-}
-
-export interface MemoryGraphColumnHeader {
-  x: number;
-  label: string;
-}
-
-export interface MemoryGraphModel {
-  viewBoxWidth: number;
-  viewBoxHeight: number;
-  columns: MemoryGraphColumnHeader[];
-  nodes: MemoryGraphNode[];
-  edges: MemoryGraphEdge[];
-}
-
-export interface MemoryGraphInput {
-  memoryState: MemoryStateResponse | null;
-  entries: LearningEntryItem[];
-  ledger: LearningLedgerItem[];
-  skillLedger: SkillLedgerItem[];
-  extensions: ExtensionsResponse | null;
-}
-
-export interface PromptXRaySection {
-  id: string;
-  label: string;
-  layer: string;
-  tokens: number;
-  summary: string;
-  preview: string;
-  targetNodeId: MemoryGraphNodeId;
-  tone: MemoryGraphNodeTone;
-}
-
-export function estimateCharsToTokens(chars: number): number {
-  if (chars <= 0) {
-    return 0;
-  }
-  return Math.max(1, Math.ceil(chars / 4));
-}
-
-export function computeCubicBezierPath(
-  from: Pick<MemoryGraphNode, "x" | "y" | "width" | "height">,
-  to: Pick<MemoryGraphNode, "x" | "y" | "width" | "height">,
-): { path: string; labelX: number; labelY: number } {
-  const sameColumn = Math.abs(from.x - to.x) < 10;
-  if (sameColumn) {
-    const startX = from.x + from.width / 2;
-    const endX = to.x + to.width / 2;
-    const goingDown = to.y >= from.y;
-    const startY = goingDown ? from.y + from.height : from.y;
-    const endY = goingDown ? to.y : to.y + to.height;
-    const midY = (startY + endY) / 2;
-    return {
-      path: `M ${startX} ${startY} C ${startX} ${midY}, ${endX} ${midY}, ${endX} ${endY}`,
-      labelX: startX,
-      labelY: midY,
-    };
-  }
-  const goingRight = to.x >= from.x;
-  const startX = goingRight ? from.x + from.width : from.x;
-  const startY = from.y + from.height / 2;
-  const endX = goingRight ? to.x : to.x + to.width;
-  const endY = to.y + to.height / 2;
-  const dx = Math.max(36, Math.abs(endX - startX) * 0.45);
-  const c1x = goingRight ? startX + dx : startX - dx;
-  const c2x = goingRight ? endX - dx : endX + dx;
-  return {
-    path: `M ${startX} ${startY} C ${c1x} ${startY}, ${c2x} ${endY}, ${endX} ${endY}`,
-    labelX: (startX + endX) / 2,
-    labelY: (startY + endY) / 2,
-  };
-}
-
-function connectNodes(
-  nodeMap: Map<MemoryGraphNodeId, MemoryGraphNode>,
-  id: string,
-  from: MemoryGraphNodeId,
-  to: MemoryGraphNodeId,
-  tone: MemoryGraphNodeTone,
-  options?: { label?: string; dashed?: boolean },
-): MemoryGraphEdge | null {
-  const fromNode = nodeMap.get(from);
-  const toNode = nodeMap.get(to);
-  if (!fromNode || !toNode) {
-    return null;
-  }
-  const geom = computeCubicBezierPath(fromNode, toNode);
-  return {
-    id,
-    from,
-    to,
-    tone,
-    label: options?.label,
-    dashed: options?.dashed,
-    path: geom.path,
-    labelX: geom.labelX,
-    labelY: geom.labelY,
-  };
-}
-
-function truncateLabel(text: string, maxLen: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLen) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, Math.max(1, maxLen - 3))}...`;
-}
-
-function projectBaseLabel(projectKey: string): string {
-  if (!projectKey || projectKey === "global") {
-    return "Global";
-  }
-  const normalized = projectKey.replaceAll("\\", "/").replace(/\/+$/, "");
-  const parts = normalized.split("/").filter(Boolean);
-  return parts.pop() ?? projectKey;
-}
+export {
+  computeCubicBezierPath,
+  computePortBezierPath,
+  distributePortYs,
+  estimateCharsToTokens,
+  type MemoryGraphColumnHeader,
+  type MemoryGraphEdge,
+  type MemoryGraphInput,
+  type MemoryGraphMode,
+  type MemoryGraphModel,
+  type MemoryGraphNode,
+  type MemoryGraphNodeId,
+  type MemoryGraphNodeTone,
+  type PromptXRaySection,
+} from "./memory-graph-types";
 
 export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel {
   const memoryChars = input.memoryState?.memoryText.trim().length ?? 0;
@@ -180,35 +46,7 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
   const extTrusted = Boolean(input.extensions?.projectTrusted);
   const cachedTokens = estimateCharsToTokens(memoryChars + userChars);
 
-  const w = 176;
-  const h = 74;
   const nodes: MemoryGraphNode[] = [
-    {
-      id: "frozen-memory",
-      title: "MEMORY.md",
-      subtitle: "Project rules and facts",
-      metric: `${memoryChars} / ${memoryLimit} chars`,
-      badge: "Cached",
-      tone: "info",
-      x: 18,
-      y: 78,
-      width: w,
-      height: h,
-      kind: "memory",
-    },
-    {
-      id: "frozen-user",
-      title: "USER.md",
-      subtitle: "Preferences and style",
-      metric: `${userChars} / ${userLimit} chars`,
-      badge: "Cached",
-      tone: "info",
-      x: 18,
-      y: 196,
-      width: w,
-      height: h,
-      kind: "memory",
-    },
     {
       id: "learning-candidates",
       title: "Pending",
@@ -216,23 +54,10 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       metric: `${candidateCount} waiting`,
       badge: candidateCount > 0 ? "Queue" : "Idle",
       tone: candidateCount > 0 ? "warn" : "neutral",
-      x: 242,
-      y: 44,
-      width: w,
-      height: h,
-      kind: "learning",
-    },
-    {
-      id: "learning-active",
-      title: "Active Lessons",
-      subtitle: "Recalled in turn reminder",
-      metric: `${activeCount} active`,
-      badge: "Injected",
-      tone: activeCount > 0 ? "ok" : "neutral",
-      x: 242,
-      y: 142,
-      width: w,
-      height: h,
+      x: 18,
+      y: 130,
+      width: 186,
+      height: 68,
       kind: "learning",
     },
     {
@@ -242,11 +67,50 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       metric: `${archivedCount} archived, ${input.ledger.length} ${input.ledger.length === 1 ? "event" : "events"}`,
       badge: "Auto",
       tone: "neutral",
-      x: 242,
-      y: 240,
-      width: w,
-      height: h,
+      x: 18,
+      y: 218,
+      width: 186,
+      height: 68,
       kind: "automation",
+    },
+    {
+      id: "frozen-memory",
+      title: "MEMORY.md",
+      subtitle: "Project rules and facts",
+      metric: `${memoryChars} / ${memoryLimit} chars`,
+      badge: "Cached",
+      tone: "info",
+      x: 296,
+      y: 46,
+      width: 232,
+      height: 58,
+      kind: "memory",
+    },
+    {
+      id: "frozen-user",
+      title: "USER.md",
+      subtitle: "Preferences and style",
+      metric: `${userChars} / ${userLimit} chars`,
+      badge: "Cached",
+      tone: "info",
+      x: 296,
+      y: 116,
+      width: 232,
+      height: 58,
+      kind: "memory",
+    },
+    {
+      id: "learning-active",
+      title: "Active Lessons",
+      subtitle: "Recalled in turn reminder",
+      metric: `${activeCount} active`,
+      badge: "Injected",
+      tone: activeCount > 0 ? "ok" : "neutral",
+      x: 296,
+      y: 186,
+      width: 232,
+      height: 58,
+      kind: "learning",
     },
     {
       id: "skills",
@@ -255,10 +119,10 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       metric: `${skillPatchCount} patch ${skillPatchCount === 1 ? "log" : "logs"}`,
       badge: "Ledger",
       tone: skillPatchCount > 0 ? "ok" : "neutral",
-      x: 466,
-      y: 78,
-      width: w,
-      height: h,
+      x: 296,
+      y: 256,
+      width: 232,
+      height: 58,
       kind: "skill",
     },
     {
@@ -268,10 +132,10 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       metric: `${extToolCount} ${extToolCount === 1 ? "tool" : "tools"}`,
       badge: extTrusted ? "Trusted" : "Untrusted",
       tone: extTrusted ? "ok" : "neutral",
-      x: 466,
-      y: 196,
-      width: w,
-      height: h,
+      x: 296,
+      y: 326,
+      width: 232,
+      height: 58,
       kind: "extension",
     },
     {
@@ -281,41 +145,55 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       metric: `~${cachedTokens} tok cached`,
       badge: `${activeCount} ${activeCount === 1 ? "rule" : "rules"}`,
       tone: "ok",
-      x: 686,
-      y: 132,
-      width: 176,
-      height: 92,
+      x: 642,
+      y: 124,
+      width: 220,
+      height: 182,
       kind: "output",
     },
   ];
 
   const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+  const activeNode = nodeMap.get("learning-active")!;
+  const activeInPorts = distributePortYs(activeNode.y, activeNode.height, 2, 16);
+  const promptNode = nodeMap.get("prompt-assembly")!;
+  const promptInPorts = distributePortYs(promptNode.y, promptNode.height, 5, 22);
+
   const rawEdges = [
-    connectNodes(nodeMap, "mem-to-prompt", "frozen-memory", "prompt-assembly", "info"),
-    connectNodes(nodeMap, "user-to-prompt", "frozen-user", "prompt-assembly", "info"),
-    connectNodes(nodeMap, "cand-to-active", "learning-candidates", "learning-active", "warn", {
+    connectPorts(nodeMap, "cand-to-active", "learning-candidates", "learning-active", "warn", {
+      endY: activeInPorts[0],
       dashed: true,
     }),
-    connectNodes(nodeMap, "dream-to-active", "autodream", "learning-active", "neutral", {
+    connectPorts(nodeMap, "dream-to-active", "autodream", "learning-active", "neutral", {
+      endY: activeInPorts[1],
       dashed: true,
     }),
-    connectNodes(nodeMap, "active-to-prompt", "learning-active", "prompt-assembly", "ok"),
-    connectNodes(nodeMap, "skills-to-prompt", "skills", "prompt-assembly", "ok", {
+    connectPorts(nodeMap, "mem-to-prompt", "frozen-memory", "prompt-assembly", "info", {
+      endY: promptInPorts[0],
+    }),
+    connectPorts(nodeMap, "user-to-prompt", "frozen-user", "prompt-assembly", "info", {
+      endY: promptInPorts[1],
+    }),
+    connectPorts(nodeMap, "active-to-prompt", "learning-active", "prompt-assembly", "ok", {
+      endY: promptInPorts[2],
+    }),
+    connectPorts(nodeMap, "skills-to-prompt", "skills", "prompt-assembly", "ok", {
+      endY: promptInPorts[3],
       dashed: true,
     }),
-    connectNodes(nodeMap, "ext-to-prompt", "extensions", "prompt-assembly", "neutral", {
+    connectPorts(nodeMap, "ext-to-prompt", "extensions", "prompt-assembly", "neutral", {
+      endY: promptInPorts[4],
       dashed: true,
     }),
   ];
 
   return {
     viewBoxWidth: 880,
-    viewBoxHeight: 344,
+    viewBoxHeight: 404,
     columns: [
-      { x: 106, label: "Session Start" },
-      { x: 330, label: "Per-Turn Learning" },
-      { x: 554, label: "On-Demand" },
-      { x: 774, label: "Turn Output" },
+      { x: 111, label: "Curation" },
+      { x: 412, label: "Context Layers" },
+      { x: 752, label: "Turn Output" },
     ],
     nodes,
     edges: rawEdges.filter((edge): edge is MemoryGraphEdge => edge !== null),
@@ -323,17 +201,30 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
 }
 
 export function buildKnowledgeMapGraph(input: MemoryGraphInput): MemoryGraphModel {
-  const visibleEntries = input.entries.slice(0, 12);
-  const projectKeys = Array.from(
-    new Set(visibleEntries.map((entry) => entry.projectKey || "global")),
-  ).slice(0, 4);
+  const projectOrder: string[] = [];
+  const entriesByProject = new Map<string, LearningEntryItem[]>();
+  for (const entry of input.entries.slice(0, 10)) {
+    const key = entry.projectKey || "global";
+    const list = entriesByProject.get(key) ?? [];
+    if (list.length === 0) {
+      projectOrder.push(key);
+    }
+    list.push(entry);
+    entriesByProject.set(key, list);
+  }
+  const visibleEntries = projectOrder.flatMap((key) => entriesByProject.get(key) ?? []);
   const uniqueSkillSlugs = Array.from(
     new Set(input.skillLedger.map((item) => item.slug)),
-  ).slice(0, 5);
+  ).slice(0, 4);
 
   const memoryChars = input.memoryState?.memoryText.trim().length ?? 0;
   const userChars = input.memoryState?.userText.trim().length ?? 0;
 
+  const col2X = 270;
+  const col2W = 340;
+  const rowH = 54;
+  const rowGap = 10;
+  let cursorY = 46;
   const nodes: MemoryGraphNode[] = [
     {
       id: "frozen-memory",
@@ -342,10 +233,10 @@ export function buildKnowledgeMapGraph(input: MemoryGraphInput): MemoryGraphMode
       metric: `${memoryChars} chars`,
       badge: "Frozen",
       tone: "info",
-      x: 18,
-      y: 78,
-      width: 176,
-      height: 68,
+      x: col2X,
+      y: cursorY,
+      width: col2W,
+      height: rowH,
       kind: "memory",
     },
     {
@@ -355,62 +246,104 @@ export function buildKnowledgeMapGraph(input: MemoryGraphInput): MemoryGraphMode
       metric: `${userChars} chars`,
       badge: "Frozen",
       tone: "info",
-      x: 18,
-      y: 174,
-      width: 176,
-      height: 68,
+      x: col2X,
+      y: cursorY + rowH + rowGap,
+      width: col2W,
+      height: rowH,
       kind: "memory",
     },
   ];
+  cursorY += (rowH + rowGap) * 2;
 
-  const rowHeight = 64;
-  const projectGap = 14;
-  const projectStartY = 64;
-  projectKeys.forEach((key, index) => {
-    const count = visibleEntries.filter((e) => (e.projectKey || "global") === key).length;
+  const entryNodesByProject = new Map<string, MemoryGraphNode[]>();
+  for (const entry of visibleEntries) {
+    const key = entry.projectKey || "global";
+    const tone: MemoryGraphNodeTone =
+      entry.status === "active" ? "ok" : entry.status === "candidate" ? "warn" : "neutral";
+    const node: MemoryGraphNode = {
+      id: `entry:${entry.id}`,
+      title: truncateLabel(entry.title, 34),
+      subtitle: `${entry.kind} (${entry.provenance})`,
+      metric: `+${entry.helpfulCount} -${entry.harmfulCount}`,
+      badge: entry.status,
+      tone,
+      x: col2X,
+      y: cursorY,
+      width: col2W,
+      height: rowH,
+      kind: "entry",
+    };
+    nodes.push(node);
+    const group = entryNodesByProject.get(key) ?? [];
+    group.push(node);
+    entryNodesByProject.set(key, group);
+    cursorY += rowH + rowGap;
+  }
+
+  for (const slug of uniqueSkillSlugs) {
+    const latest = input.skillLedger.find((item) => item.slug === slug);
+    nodes.push({
+      id: `skill:${slug}`,
+      title: truncateLabel(slug, 28),
+      subtitle: "SKILL.md playbook",
+      metric: latest?.action ?? "tracked",
+      badge: "Skill",
+      tone: "info",
+      x: col2X,
+      y: cursorY,
+      width: col2W,
+      height: rowH,
+      kind: "skill",
+    });
+    cursorY += rowH + rowGap;
+  }
+
+  const totalCol2Bottom = cursorY - rowGap;
+  const viewBoxHeight = Math.max(320, totalCol2Bottom + 28);
+
+  let minProjY = 46;
+  const projHeight = 56;
+  const projGap = 12;
+  for (const key of projectOrder) {
+    const owned = entryNodesByProject.get(key) ?? [];
+    if (owned.length === 0) continue;
+    const first = owned[0]!;
+    const last = owned[owned.length - 1]!;
+    const centerY = (first.y + last.y + last.height) / 2 - projHeight / 2;
+    const y = Math.max(minProjY, Math.round(centerY));
+    minProjY = y + projHeight + projGap;
     nodes.push({
       id: `project:${key}`,
       title: truncateLabel(projectBaseLabel(key), 20),
       subtitle: key === "global" ? "All workspaces" : "Workspace scope",
-      metric: `${count} ${count === 1 ? "lesson" : "lessons"}`,
+      metric: `${owned.length} ${owned.length === 1 ? "lesson" : "lessons"}`,
       tone: "neutral",
-      x: 224,
-      y: projectStartY + index * (rowHeight + projectGap),
-      width: 152,
-      height: 60,
+      x: 18,
+      y,
+      width: 178,
+      height: projHeight,
       kind: "project",
     });
-  });
+  }
 
-  const entryRowH = 56;
-  const entryGap = 12;
-  const maxEntriesCol = Math.max(1, visibleEntries.length);
-  const entriesTotalH = maxEntriesCol * entryRowH + (maxEntriesCol - 1) * entryGap;
-  const viewBoxHeight = Math.max(364, entriesTotalH + 120);
-  const entriesStartY = 62;
-  visibleEntries.forEach((entry, index) => {
-    const tone: MemoryGraphNodeTone =
-      entry.status === "active"
-        ? "ok"
-        : entry.status === "candidate"
-          ? "warn"
-          : "neutral";
-    nodes.push({
-      id: `entry:${entry.id}`,
-      title: truncateLabel(entry.title, 34),
-      subtitle: entry.kind,
-      metric: `+${entry.helpfulCount} -${entry.harmfulCount}`,
-      badge: entry.status,
-      tone,
-      x: 412,
-      y: entriesStartY + index * (entryRowH + entryGap),
-      width: 280,
-      height: entryRowH,
-      kind: "entry",
-    });
-  });
+  const outputSources: Array<{ id: MemoryGraphNodeId; tone: MemoryGraphNodeTone; dashed?: boolean }> = [
+    { id: "frozen-memory", tone: "info" },
+    { id: "frozen-user", tone: "info" },
+    ...visibleEntries
+      .filter((entry) => entry.status === "active")
+      .map((entry) => ({ id: `entry:${entry.id}` as MemoryGraphNodeId, tone: "ok" as MemoryGraphNodeTone })),
+    ...uniqueSkillSlugs.map((slug) => ({
+      id: `skill:${slug}` as MemoryGraphNodeId,
+      tone: "info" as MemoryGraphNodeTone,
+      dashed: true,
+    })),
+  ];
 
-  const rightStartY = 64;
+  const outHeight = Math.min(
+    viewBoxHeight - 80,
+    Math.max(150, outputSources.length * 28 + 32),
+  );
+  const outY = Math.round((46 + totalCol2Bottom - outHeight) / 2);
   nodes.push({
     id: "prompt-assembly",
     title: "Next Turn",
@@ -418,101 +351,56 @@ export function buildKnowledgeMapGraph(input: MemoryGraphInput): MemoryGraphMode
     metric: `${input.entries.filter((e) => e.status === "active").length} active`,
     badge: "Output",
     tone: "ok",
-    x: 734,
-    y: rightStartY,
-    width: 168,
-    height: 70,
+    x: 706,
+    y: Math.max(46, outY),
+    width: 196,
+    height: outHeight,
     kind: "output",
-  });
-
-  uniqueSkillSlugs.forEach((slug, index) => {
-    const latest = input.skillLedger.find((item) => item.slug === slug);
-    nodes.push({
-      id: `skill:${slug}`,
-      title: truncateLabel(slug, 20),
-      subtitle: "SKILL.md",
-      metric: latest?.action ?? "tracked",
-      tone: "info",
-      x: 734,
-      y: rightStartY + 96 + index * 66,
-      width: 168,
-      height: 54,
-      kind: "skill",
-    });
   });
 
   const nodeMap = new Map(nodes.map((node) => [node.id, node]));
   const edges: MemoryGraphEdge[] = [];
   const pushEdge = (edge: MemoryGraphEdge | null) => {
-    if (edge) {
-      edges.push(edge);
-    }
+    if (edge) edges.push(edge);
   };
 
-  // Route long frozen -> Next Turn bypass links along a clean top/bottom rail so they never cross middle cards.
-  const memNode = nodeMap.get("frozen-memory");
-  const userNode = nodeMap.get("frozen-user");
-  const outNode = nodeMap.get("prompt-assembly");
-  if (memNode && outNode) {
-    const sx = memNode.x + memNode.width / 2;
-    const sy = memNode.y;
-    const ex = outNode.x + outNode.width / 2;
-    const ey = outNode.y;
-    const railY = 34;
-    pushEdge({
-      id: "km-mem-out",
-      from: "frozen-memory",
-      to: "prompt-assembly",
-      tone: "info",
-      path: `M ${sx} ${sy} C ${sx} ${railY}, ${ex} ${railY}, ${ex} ${ey}`,
-      labelX: (sx + ex) / 2,
-      labelY: railY,
-    });
-  }
-  if (userNode && outNode) {
-    const sx = userNode.x + userNode.width / 2;
-    const sy = userNode.y + userNode.height;
-    const ex = outNode.x + outNode.width / 2;
-    const ey = outNode.y + outNode.height;
-    const bottomRailY = viewBoxHeight - 18;
-    pushEdge({
-      id: "km-user-out",
-      from: "frozen-user",
-      to: "prompt-assembly",
-      tone: "info",
-      path: `M ${sx} ${sy} C ${sx} ${bottomRailY}, ${ex + 18} ${bottomRailY}, ${outNode.x + outNode.width - 18} ${ey}`,
-      labelX: (sx + ex) / 2,
-      labelY: bottomRailY,
+  for (const key of projectOrder) {
+    const projNode = nodeMap.get(`project:${key}`);
+    const owned = entryNodesByProject.get(key) ?? [];
+    if (!projNode || owned.length === 0) continue;
+    const outPorts = distributePortYs(projNode.y, projNode.height, owned.length, 14);
+    owned.forEach((entryNode, idx) => {
+      const tone: MemoryGraphNodeTone =
+        entryNode.tone === "ok" ? "ok" : entryNode.tone === "warn" ? "warn" : "neutral";
+      pushEdge(
+        connectPorts(nodeMap, `km-proj-${entryNode.id}`, projNode.id, entryNode.id, tone, {
+          startY: outPorts[idx],
+        }),
+      );
     });
   }
 
-  for (const entry of visibleEntries) {
-    const projId: MemoryGraphNodeId = `project:${entry.projectKey || "global"}`;
-    const entryId: MemoryGraphNodeId = `entry:${entry.id}`;
-    const tone: MemoryGraphNodeTone =
-      entry.status === "active" ? "ok" : entry.status === "candidate" ? "warn" : "neutral";
-    pushEdge(connectNodes(nodeMap, `km-proj-${entry.id}`, projId, entryId, tone));
-    if (entry.status === "active") {
-      pushEdge(connectNodes(nodeMap, `km-out-${entry.id}`, entryId, "prompt-assembly", "ok"));
-    }
-  }
-
-  for (const slug of uniqueSkillSlugs) {
+  const promptNode = nodeMap.get("prompt-assembly")!;
+  const orderedSources = outputSources
+    .filter((src) => nodeMap.has(src.id))
+    .sort((a, b) => nodeMap.get(a.id)!.y - nodeMap.get(b.id)!.y);
+  const inPorts = distributePortYs(promptNode.y, promptNode.height, orderedSources.length, 20);
+  orderedSources.forEach((src, idx) => {
     pushEdge(
-      connectNodes(nodeMap, `km-skill-${slug}`, `skill:${slug}`, "prompt-assembly", "info", {
-        dashed: true,
+      connectPorts(nodeMap, `km-out-${src.id}`, src.id, "prompt-assembly", src.tone, {
+        endY: inPorts[idx],
+        dashed: src.dashed,
       }),
     );
-  }
+  });
 
   return {
     viewBoxWidth: 920,
-    viewBoxHeight,
+    viewBoxHeight: Math.max(viewBoxHeight, promptNode.y + promptNode.height + 28),
     columns: [
-      { x: 106, label: "Frozen" },
-      { x: 300, label: "Workspaces" },
-      { x: 552, label: "Lessons" },
-      { x: 818, label: "Output & Skills" },
+      { x: 107, label: "Workspaces" },
+      { x: 440, label: "Memory & Lessons" },
+      { x: 804, label: "Turn Output" },
     ],
     nodes,
     edges,

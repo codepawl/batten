@@ -81,8 +81,39 @@ const BASE_INPUT: MemoryGraphInput = {
   },
 };
 
+function assertNoNodeOverlap(nodes: Array<{ id: string; x: number; y: number; width: number; height: number }>) {
+  for (let i = 0; i < nodes.length; i += 1) {
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const a = nodes[i]!;
+      const b = nodes[j]!;
+      const overlaps =
+        a.x < b.x + b.width &&
+        a.x + a.width > b.x &&
+        a.y < b.y + b.height &&
+        a.y + a.height > b.y;
+      expect(overlaps).toBe(false);
+    }
+  }
+}
+
+function assertSpacedPorts(edges: Array<{ to: string; startX: number; endX: number; endY: number }>) {
+  const byTarget = new Map<string, number[]>();
+  for (const edge of edges) {
+    expect(edge.endX).toBeGreaterThan(edge.startX);
+    const list = byTarget.get(edge.to) ?? [];
+    list.push(edge.endY);
+    byTarget.set(edge.to, list);
+  }
+  for (const [, ys] of byTarget) {
+    const sorted = [...ys].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) {
+      expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(12);
+    }
+  }
+}
+
 describe("memory-graph layout engine", () => {
-  test("builds valid bounded system flow graph with connected cubic bezier edges", () => {
+  test("builds valid bounded system flow graph with planar spaced ports", () => {
     const graph = buildSystemFlowGraph(BASE_INPUT);
     expect(graph.nodes).toHaveLength(8);
     expect(graph.edges.length).toBeGreaterThanOrEqual(7);
@@ -93,6 +124,8 @@ describe("memory-graph layout engine", () => {
       expect(node.x + node.width).toBeLessThanOrEqual(graph.viewBoxWidth);
       expect(node.y + node.height).toBeLessThanOrEqual(graph.viewBoxHeight);
     }
+    assertNoNodeOverlap(graph.nodes);
+    assertSpacedPorts(graph.edges);
     for (const edge of graph.edges) {
       expect(ids.has(edge.from)).toBe(true);
       expect(ids.has(edge.to)).toBe(true);
@@ -101,12 +134,14 @@ describe("memory-graph layout engine", () => {
     }
   });
 
-  test("builds knowledge map for both populated and empty datasets", () => {
+  test("builds planar knowledge map with non-overlapping nodes and spaced ports", () => {
     const populated = buildKnowledgeMapGraph(BASE_INPUT);
     const ids = new Set(populated.nodes.map((n) => n.id));
     expect(ids.has("entry:e1")).toBe(true);
     expect(ids.has("entry:e2")).toBe(true);
     expect(ids.has("skill:verify-api")).toBe(true);
+    assertNoNodeOverlap(populated.nodes);
+    assertSpacedPorts(populated.edges);
     expect(populated.edges.some((e) => e.from === "entry:e1" && e.to === "prompt-assembly")).toBe(
       true,
     );
