@@ -107,15 +107,15 @@ export function LearningEntryCard(props: LearningEntryCardProps) {
         }
       >
         <form onSubmit={(event) => void handleSubmit(event)} class="flex flex-col gap-2">
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input
-              type="text"
-              required
-              value={editTitle()}
-              onInput={(e) => setEditTitle(e.currentTarget.value)}
-              placeholder="Rule title"
-              class="sm:col-span-2 h-8 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg outline-none focus:border-fg/40"
-            />
+          <input
+            type="text"
+            required
+            value={editTitle()}
+            onInput={(e) => setEditTitle(e.currentTarget.value)}
+            placeholder="Rule title"
+            class="w-full h-8 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg outline-none focus:border-fg/40"
+          />
+          <div class="grid grid-cols-2 gap-2">
             <select
               value={editKind()}
               onChange={(e) => setEditKind(e.currentTarget.value as "rule" | "episode" | "anti_pattern")}
@@ -125,6 +125,13 @@ export function LearningEntryCard(props: LearningEntryCardProps) {
               <option value="episode">episode</option>
               <option value="anti_pattern">anti_pattern</option>
             </select>
+            <input
+              type="text"
+              value={editSig()}
+              onInput={(e) => setEditSig(e.currentTarget.value)}
+              placeholder="Signature (optional)"
+              class="h-8 rounded-control border border-line bg-surface px-2.5 font-mono text-[11px] text-fg outline-none focus:border-fg/40"
+            />
           </div>
           <textarea
             rows={3}
@@ -134,30 +141,21 @@ export function LearningEntryCard(props: LearningEntryCardProps) {
             placeholder="Actionable guidance..."
             class="w-full rounded-control border border-line bg-surface p-2 text-[12px] text-fg outline-none focus:border-fg/40 resize-y"
           />
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <input
-              type="text"
-              value={editSig()}
-              onInput={(e) => setEditSig(e.currentTarget.value)}
-              placeholder="Optional failure signature"
-              class="flex-1 min-w-[160px] h-7 rounded-control border border-line bg-surface px-2.5 font-mono text-[11px] text-fg outline-none focus:border-fg/40"
-            />
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setEditing(false)}
-                class="h-7 rounded-pill bg-surface border border-line px-3 text-[11.5px] font-medium text-muted hover:text-fg"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={props.busyId === props.entry.id || !editTitle().trim() || !editContent().trim()}
-                class="h-7 rounded-pill bg-action text-action-fg px-3 text-[11.5px] font-medium disabled:opacity-40"
-              >
-                Save changes
-              </button>
-            </div>
+          <div class="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              class="h-7 rounded-pill bg-surface border border-line px-3 text-[11.5px] font-medium text-muted hover:text-fg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={props.busyId === props.entry.id || !editTitle().trim() || !editContent().trim()}
+              class="h-7 rounded-pill bg-action text-action-fg px-3 text-[11.5px] font-medium disabled:opacity-40"
+            >
+              Save changes
+            </button>
           </div>
         </form>
       </Show>
@@ -210,15 +208,15 @@ export function AddLearningRuleForm(props: AddLearningRuleFormProps) {
       onSubmit={(event) => void handleSubmit(event)}
       class="rounded-control border border-line bg-surface-2/40 p-3 flex flex-col gap-2"
     >
-      <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-        <input
-          type="text"
-          required
-          value={title()}
-          onInput={(e) => setTitle(e.currentTarget.value)}
-          placeholder="Short rule title (e.g. Use bun test)"
-          class="sm:col-span-2 h-8 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg outline-none focus:border-fg/40"
-        />
+      <input
+        type="text"
+        required
+        value={title()}
+        onInput={(e) => setTitle(e.currentTarget.value)}
+        placeholder="Short rule title (e.g. Use bun test)"
+        class="w-full h-8 rounded-control border border-line bg-surface px-2.5 text-[12px] text-fg outline-none focus:border-fg/40"
+      />
+      <div class="grid grid-cols-2 gap-2">
         <select
           value={kind()}
           onChange={(e) => setKind(e.currentTarget.value as "rule" | "episode" | "anti_pattern")}
@@ -238,37 +236,35 @@ export function AddLearningRuleForm(props: AddLearningRuleFormProps) {
         </select>
       </div>
       <textarea
-        rows={2}
+        rows={3}
         required
         value={content()}
         onInput={(e) => setContent(e.currentTarget.value)}
         placeholder="Describe what the agent should remember or avoid..."
         class="w-full rounded-control border border-line bg-surface p-2 text-[12px] text-fg outline-none focus:border-fg/40 resize-y"
       />
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <input
-          type="text"
-          value={sig()}
-          onInput={(e) => setSig(e.currentTarget.value)}
-          placeholder="Optional failure signature"
-          class="flex-1 min-w-[160px] h-7 rounded-control border border-line bg-surface px-2.5 font-mono text-[11px] text-fg outline-none focus:border-fg/40"
-        />
-        <div class="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => props.onCancel()}
-            class="h-7 rounded-pill bg-surface border border-line px-3 text-[11.5px] font-medium text-muted hover:text-fg"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={props.busy || !title().trim() || !content().trim()}
-            class="h-7 rounded-pill bg-action text-action-fg px-3.5 text-[11.5px] font-medium disabled:opacity-40"
-          >
-            Save active rule
-          </button>
-        </div>
+      <input
+        type="text"
+        value={sig()}
+        onInput={(e) => setSig(e.currentTarget.value)}
+        placeholder="Optional failure signature"
+        class="w-full h-7 rounded-control border border-line bg-surface px-2.5 font-mono text-[11px] text-fg outline-none focus:border-fg/40"
+      />
+      <div class="flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          onClick={() => props.onCancel()}
+          class="h-7 rounded-pill bg-surface border border-line px-3 text-[11.5px] font-medium text-muted hover:text-fg"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={props.busy || !title().trim() || !content().trim()}
+          class="h-7 rounded-pill bg-action text-action-fg px-3.5 text-[11.5px] font-medium disabled:opacity-40"
+        >
+          Save active rule
+        </button>
       </div>
     </form>
   );

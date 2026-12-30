@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import type { MemoryGraphNodeId, PromptXRaySection } from "../lib/memory-graph";
 import type {
   ExtensionsResponse,
@@ -7,7 +8,8 @@ import type {
   MemoryStateResponse,
   SkillLedgerItem,
 } from "../lib/types";
-import { AlertTriangleIcon, PlusIcon, SparkleIcon, UndoIcon } from "./Icons";
+import { AlertTriangleIcon, CloseIcon, PlusIcon, SparkleIcon, UndoIcon } from "./Icons";
+import { renderMemoryNodeIcon } from "./MemoryGraphCanvas";
 import { AddLearningRuleForm, LearningEntryCard } from "./MemoryInspectorEntryCard";
 
 function formatShortTime(iso: string): string {
@@ -33,6 +35,8 @@ const FROZEN_TEMPLATES: Record<"memory" | "user", Array<{ label: string; snippet
 };
 
 export interface MemoryNodeInspectorProps {
+  open: boolean;
+  onClose: () => void;
   selectedId: MemoryGraphNodeId;
   activeProjectDirectory: string;
   memoryState: MemoryStateResponse | null;
@@ -185,27 +189,81 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
   const isSkillView = () =>
     props.selectedId === "skills" || props.selectedId.startsWith("skill:");
 
+  createEffect(() => {
+    if (!props.open || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        props.onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
+  });
+
+  const activeHeaderIconSpec = createMemo(() => {
+    const id = props.selectedId;
+    if (id === "frozen-memory") return { id, kind: "memory" as const, tone: "info" as const };
+    if (id === "frozen-user") return { id, kind: "memory" as const, tone: "info" as const };
+    if (id === "learning-candidates") return { id, kind: "learning" as const, tone: "warn" as const };
+    if (id === "autodream") return { id, kind: "automation" as const, tone: "neutral" as const };
+    if (id === "skills" || id.startsWith("skill:")) return { id, kind: "skill" as const, tone: "info" as const };
+    if (id === "extensions") {
+      return { id, kind: "extension" as const, tone: props.extensions?.projectTrusted ? "ok" as const : "neutral" as const };
+    }
+    if (id.startsWith("project:")) return { id, kind: "project" as const, tone: "neutral" as const };
+    if (id === "prompt-assembly") return { id, kind: "output" as const, tone: "ok" as const };
+    return { id, kind: "entry" as const, tone: "ok" as const };
+  });
+
   return (
-    <section class="rounded-card border border-line bg-surface p-4 flex flex-col gap-3.5 min-w-0">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div class="flex flex-col gap-0.5 min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-[15px] font-medium text-fg">{headerMeta().title}</h2>
-            <span class="text-[11.5px] text-subtle">{headerMeta().role}</span>
+    <Show when={props.open}>
+      <Portal>
+        <div
+          class="sm:hidden fixed inset-0 z-40 bg-fg/20"
+          aria-hidden="true"
+          onClick={() => props.onClose()}
+        />
+        <aside
+          role="dialog"
+          aria-label={headerMeta().title}
+          data-memory-sidepanel="true"
+          class="fixed top-3 right-3 bottom-3 z-50 w-[440px] max-w-[calc(100vw-24px)] rounded-plate border border-line bg-surface shadow-glass flex flex-col overflow-hidden text-fg"
+        >
+          <div class="px-4 pt-4 pb-3 bg-surface-2/40 flex items-start justify-between gap-2.5 shrink-0">
+            <div class="flex flex-col gap-1 min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                {renderMemoryNodeIcon(activeHeaderIconSpec())}
+                <h2 class="text-[15px] font-medium text-fg truncate">{headerMeta().title}</h2>
+                <span class="text-[11px] text-subtle">{headerMeta().role}</span>
+              </div>
+              <p class="text-[12px] text-muted leading-snug">{headerMeta().desc}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close inspector panel"
+              title="Close (Escape)"
+              onClick={() => props.onClose()}
+              class="w-7 h-7 rounded-pill text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors shrink-0"
+            >
+              <CloseIcon class="w-4 h-4" />
+            </button>
           </div>
-          <p class="text-[12.5px] text-muted">{headerMeta().desc}</p>
-        </div>
-        <Show when={isEntryView()}>
-          <button
-            type="button"
-            onClick={() => props.onToggleAddForm(!props.showAddForm)}
-            class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg flex items-center gap-1 shrink-0"
-          >
-            <PlusIcon class="w-3.5 h-3.5" />
-            <span>{props.showAddForm ? "Hide form" : "New rule"}</span>
-          </button>
-        </Show>
-      </div>
+
+          <div class="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 flex flex-col gap-3.5">
+            <Show when={isEntryView()}>
+              <div class="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => props.onToggleAddForm(!props.showAddForm)}
+                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg flex items-center gap-1 shrink-0"
+                >
+                  <PlusIcon class="w-3.5 h-3.5" />
+                  <span>{props.showAddForm ? "Hide form" : "New rule"}</span>
+                </button>
+              </div>
+            </Show>
 
       <Show when={props.showAddForm && isEntryView()}>
         <AddLearningRuleForm
@@ -490,10 +548,10 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
       </Show>
 
       <Show when={props.selectedId === "prompt-assembly"}>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        <div class="flex flex-col gap-2.5">
           <For each={props.promptXRay}>
             {(section) => (
-              <div class="rounded-control border border-line bg-surface-2/35 p-3 flex flex-col justify-between gap-2.5">
+              <div class="rounded-control border border-line bg-surface-2/35 p-3 flex flex-col gap-2">
                 <div class="flex flex-col gap-1">
                   <div class="flex items-center justify-between gap-2">
                     <span class="text-[11px] font-medium text-subtle">{section.layer}</span>
@@ -515,6 +573,9 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
           </For>
         </div>
       </Show>
-    </section>
+          </div>
+        </aside>
+      </Portal>
+    </Show>
   );
 }

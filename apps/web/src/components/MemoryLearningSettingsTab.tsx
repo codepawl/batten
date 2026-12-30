@@ -29,7 +29,7 @@ import type {
   SkillLedgerItem,
 } from "../lib/types";
 import { battenStore } from "../state/store";
-import { RetryIcon } from "./Icons";
+import { LayersIcon, RetryIcon } from "./Icons";
 import { MemoryGraphCanvas } from "./MemoryGraphCanvas";
 import { MemoryNodeInspector } from "./MemoryNodeInspector";
 
@@ -41,6 +41,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
   const [loading, setLoading] = createSignal(true);
   const [mode, setMode] = createSignal<MemoryGraphMode>("flow");
   const [selectedId, setSelectedId] = createSignal<MemoryGraphNodeId>("prompt-assembly");
+  const [panelOpen, setPanelOpen] = createSignal(false);
   const [showAddForm, setShowAddForm] = createSignal(false);
 
   const [memoryState, setMemoryState] = createSignal<MemoryStateResponse | null>(null);
@@ -147,10 +148,21 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
     }
   };
 
-  const handleAddRuleClick = () => {
-    setSelectedId("learning-active");
-    setShowAddForm(true);
+  const openNode = (id: MemoryGraphNodeId, addForm = false) => {
+    setSelectedId(id);
+    setShowAddForm(addForm);
+    setPanelOpen(true);
   };
+
+  const handleAddRuleClick = () => {
+    openNode("learning-active", true);
+  };
+
+  const frozenTokens = createMemo(() => promptXRay()[0]?.tokens ?? 0);
+  const activeCount = createMemo(() => entries().filter((item) => item.status === "active").length);
+  const onDemandCount = createMemo(
+    () => new Set(skillLedger().map((item) => item.slug)).size + (extensions()?.tools.length ?? 0),
+  );
 
   return (
     <div class="flex flex-col gap-5 min-w-0">
@@ -183,7 +195,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
         <MemoryGraphCanvas
           mode={mode()}
           model={graphModel()}
-          selectedId={selectedId()}
+          selectedId={panelOpen() ? selectedId() : null}
           dreaming={dreaming()}
           onChangeMode={(next) => {
             setMode(next);
@@ -197,15 +209,51 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
               setSelectedId("prompt-assembly");
             }
           }}
-          onSelectNode={(id) => {
-            setSelectedId(id);
-            setShowAddForm(false);
-          }}
+          onSelectNode={(id) => openNode(id, false)}
           onAddRule={handleAddRuleClick}
           onRunDream={() => void handleRunDream()}
         />
 
+        <div class="rounded-card border border-line bg-surface px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <span class="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-fg">
+              <LayersIcon class="w-4 h-4 text-ok shrink-0" />
+              <span>Next Turn</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => openNode("frozen-memory", false)}
+              class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 text-[11.5px] font-mono tabular-nums text-muted hover:text-fg transition-colors"
+            >
+              Frozen ~{frozenTokens()} tok
+            </button>
+            <button
+              type="button"
+              onClick={() => openNode("learning-active", false)}
+              class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 text-[11.5px] font-mono tabular-nums text-muted hover:text-fg transition-colors"
+            >
+              Active {activeCount()} {activeCount() === 1 ? "rule" : "rules"}
+            </button>
+            <button
+              type="button"
+              onClick={() => openNode(skillLedger().length > 0 ? "skills" : "extensions", false)}
+              class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-2.5 text-[11.5px] font-mono tabular-nums text-muted hover:text-fg transition-colors"
+            >
+              On-demand {onDemandCount()}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => openNode("prompt-assembly", false)}
+            class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors shrink-0"
+          >
+            Inspect X-Ray
+          </button>
+        </div>
+
         <MemoryNodeInspector
+          open={panelOpen()}
+          onClose={() => setPanelOpen(false)}
           selectedId={selectedId()}
           activeProjectDirectory={props.activeProjectDirectory}
           memoryState={memoryState()}

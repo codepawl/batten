@@ -6,17 +6,57 @@ import type {
   MemoryGraphNodeId,
   MemoryGraphNodeTone,
 } from "../lib/memory-graph";
-import { PlusIcon, SparkleIcon } from "./Icons";
+import {
+  CheckCircleIcon,
+  ClockIcon,
+  CodeIcon,
+  FileIcon,
+  FolderIcon,
+  LayersIcon,
+  PlugIcon,
+  PlusIcon,
+  SlidersIcon,
+  SparkleIcon,
+} from "./Icons";
 
 export interface MemoryGraphCanvasProps {
   mode: MemoryGraphMode;
   model: MemoryGraphModel;
-  selectedId: MemoryGraphNodeId;
+  selectedId: MemoryGraphNodeId | null;
   dreaming: boolean;
   onChangeMode: (next: MemoryGraphMode) => void;
   onSelectNode: (id: MemoryGraphNodeId) => void;
   onAddRule: () => void;
   onRunDream: () => void;
+}
+
+export function renderMemoryNodeIcon(node: Pick<MemoryGraphNode, "id" | "kind" | "tone">) {
+  if (node.id === "frozen-memory") {
+    return <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />;
+  }
+  if (node.id === "frozen-user") {
+    return <SlidersIcon class="w-3.5 h-3.5 shrink-0 text-info" />;
+  }
+  if (node.id === "learning-candidates") {
+    return <ClockIcon class={`w-3.5 h-3.5 shrink-0 ${node.tone === "warn" ? "text-warn" : "text-muted"}`} />;
+  }
+  if (node.id === "autodream") {
+    return <SparkleIcon class="w-3.5 h-3.5 shrink-0 text-muted" />;
+  }
+  if (node.kind === "skill") {
+    return <CodeIcon class="w-3.5 h-3.5 shrink-0 text-info" />;
+  }
+  if (node.kind === "extension") {
+    return <PlugIcon class={`w-3.5 h-3.5 shrink-0 ${node.tone === "ok" ? "text-ok" : "text-muted"}`} />;
+  }
+  if (node.kind === "project") {
+    return <FolderIcon class="w-3.5 h-3.5 shrink-0 text-muted" />;
+  }
+  if (node.kind === "output") {
+    return <LayersIcon class="w-3.5 h-3.5 shrink-0 text-ok" />;
+  }
+  const color = node.tone === "ok" ? "text-ok" : node.tone === "warn" ? "text-warn" : "text-muted";
+  return <CheckCircleIcon class={`w-3.5 h-3.5 shrink-0 ${color}`} />;
 }
 
 function edgeStrokeColor(tone: MemoryGraphNodeTone): string {
@@ -58,7 +98,7 @@ function markerIdForTone(tone: MemoryGraphNodeTone): string {
 export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
   const [hoveredId, setHoveredId] = createSignal<MemoryGraphNodeId | null>(null);
 
-  const activeFocusId = () => hoveredId() ?? props.selectedId;
+  const activeFocusId = () => hoveredId() ?? props.selectedId ?? "prompt-assembly";
 
   const isEdgeHighlighted = (from: MemoryGraphNodeId, to: MemoryGraphNodeId): boolean => {
     const focus = activeFocusId();
@@ -235,8 +275,11 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                   }`}
                 >
                   <div class="flex items-start justify-between gap-1.5 min-w-0">
-                    <span class="text-[12.5px] font-medium text-fg truncate leading-tight">
-                      {node.title}
+                    <span class="flex items-center gap-1.5 min-w-0">
+                      {renderMemoryNodeIcon(node)}
+                      <span class="text-[12.5px] font-medium text-fg truncate leading-tight">
+                        {node.title}
+                      </span>
                     </span>
                     <Show when={node.badge}>
                       <span
