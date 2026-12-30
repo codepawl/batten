@@ -147,6 +147,7 @@ describe("NativeLlmDriver", () => {
         changedFiles: ["target.txt"],
         commandOutcomes: [],
         openNotes: [],
+        recentTurns: [],
         createdAt: new Date().toISOString(),
       };
 

@@ -39,8 +39,9 @@ export function buildTurnPromptState(params: {
 } {
   const { profile, input, frozenMemoryBlock, mcpToolCatalog, options, lspHub, memoryStore } = params;
   const chosenModel = resolveTurnModel(profile, input.model);
+  const hasInitialHistory = Array.isArray(input.initialHistory) && input.initialHistory.length > 0;
   const basePrompt = input.bridgePacket
-    ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
+    ? `${formatBridgePrompt(input.bridgePacket, { compactWithHistory: hasInitialHistory })}\n\n${input.prompt}`
     : input.prompt;
   const effectivePrompt = input.systemPromptAppend
     ? `<batten-reminder>\n${input.systemPromptAppend.trim()}\n</batten-reminder>\n\n${basePrompt}`
@@ -71,7 +72,6 @@ export function buildTurnPromptState(params: {
 export function seedInitialHistory(messages: NativeMessage[], input: StartTurnInput): void {
   if (
     messages.length !== 0 ||
-    input.bridgePacket ||
     !Array.isArray(input.initialHistory) ||
     input.initialHistory.length === 0
   ) {

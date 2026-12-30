@@ -160,6 +160,7 @@ export async function handleTurnsCompactionRoutes(
       searchText: checkpoint.goal,
       payload: checkpoint as unknown as Record<string, unknown>,
     });
+    await ops.invalidateBranchInstances(threadId, branchId, { clearHibernated: true });
     ops.broadcast({
       type: "context_compacted",
       threadId,

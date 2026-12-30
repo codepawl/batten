@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   buildDitherCosmos,
-  getEffortDitherProfile,
+  getEffortDitherProfileForRatio,
   resolveEffortDitherLevel,
 } from "../../../lib/effort-dither";
 import type { ReasoningEffort } from "../../../lib/types";
@@ -32,7 +32,7 @@ export function EffortDitherSlider(props: {
   });
 
   const cosmosEnergyLevel = createMemo(() => resolveEffortDitherLevel(displayRatio()));
-  const cosmosProfile = createMemo(() => getEffortDitherProfile(cosmosEnergyLevel()));
+  const cosmosProfile = createMemo(() => getEffortDitherProfileForRatio(displayRatio()));
 
   // Drive stream and orbiter motion with phase-continuous velocity damping so switching
   // effort smoothly accelerates/decelerates without teleporting stars or orbiters.

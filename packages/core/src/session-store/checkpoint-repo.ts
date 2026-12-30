@@ -26,22 +26,43 @@ export class CheckpointRepo {
   }): TurnCheckpointRecord {
     const id = `ckpt-${randomUUID()}`;
     const createdAt = new Date().toISOString();
-    this.database
-      .query(
-        `INSERT INTO turn_checkpoints
-         (id, thread_id, branch_id, turn_id, user_node_id, assistant_node_id, pre_snapshot_ref, post_snapshot_ref, prompt_text, state, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, 'active', ?)`,
-      )
-      .run(
-        id,
-        input.threadId,
-        input.branchId,
-        input.turnId,
-        input.userNodeId,
-        input.preSnapshotRef,
-        input.promptText,
-        createdAt,
-      );
+    const runCreate = this.database.transaction(() => {
+      // Starting a new turn branches off the timeline, so drop stale undone checkpoints and their nodes.
+      const undoneRows = this.database
+        .query("SELECT id FROM turn_checkpoints WHERE thread_id = ? AND branch_id = ? AND state = 'undone'")
+        .all(input.threadId, input.branchId) as Array<{ id: string }>;
+      for (const undone of undoneRows) {
+        const taggedNodes = this.database
+          .query("SELECT id FROM nodes WHERE undone_by_checkpoint_id = ?")
+          .all(undone.id) as Array<{ id: string }>;
+        for (const node of taggedNodes) {
+          this.database.query("DELETE FROM nodes_fts WHERE node_id = ?").run(node.id);
+          this.database.query("DELETE FROM nodes WHERE id = ?").run(node.id);
+        }
+        this.database.query("DELETE FROM turn_checkpoints WHERE id = ?").run(undone.id);
+      }
+      // Replace any previous checkpoint tied to the same user node (e.g. retryFromUserNodeId).
+      this.database
+        .query("DELETE FROM turn_checkpoints WHERE thread_id = ? AND branch_id = ? AND user_node_id = ?")
+        .run(input.threadId, input.branchId, input.userNodeId);
+      this.database
+        .query(
+          `INSERT INTO turn_checkpoints
+           (id, thread_id, branch_id, turn_id, user_node_id, assistant_node_id, pre_snapshot_ref, post_snapshot_ref, prompt_text, state, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, 'active', ?)`,
+        )
+        .run(
+          id,
+          input.threadId,
+          input.branchId,
+          input.turnId,
+          input.userNodeId,
+          input.preSnapshotRef,
+          input.promptText,
+          createdAt,
+        );
+    });
+    runCreate();
     return {
       id,
       threadId: input.threadId,

@@ -144,6 +144,42 @@ function extractCommandOutcomes(nodes: SessionNode[]): CommandOutcome[] {
   return outcomes.slice(outcomes.length - 8);
 }
 
+function extractRecentTurns(
+  nodes: SessionNode[],
+  maxEntries = 8,
+  maxTotalChars = 3_200,
+): Array<{ role: "user" | "assistant"; text: string }> {
+  const entries: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const node of nodes) {
+    if (node.kind === "user_message") {
+      if (Boolean(node.payload["hidden"])) {
+        continue;
+      }
+      const text = typeof node.payload["text"] === "string" ? node.payload["text"].trim() : "";
+      if (text.length > 0) {
+        entries.push({ role: "user", text: text.slice(0, 500) });
+      }
+      continue;
+    }
+    if (node.kind === "assistant_message") {
+      if (node.payload["status"] === "error") {
+        continue;
+      }
+      const text = typeof node.payload["text"] === "string" ? node.payload["text"].trim() : "";
+      if (text.length > 0) {
+        entries.push({ role: "assistant", text: text.slice(0, 500) });
+      }
+    }
+  }
+  const bounded = entries.slice(-maxEntries);
+  let totalChars = bounded.reduce((sum, entry) => sum + entry.text.length, 0);
+  while (bounded.length > 1 && totalChars > maxTotalChars) {
+    const removed = bounded.shift();
+    totalChars -= removed?.text.length ?? 0;
+  }
+  return bounded;
+}
+
 export function buildContextBridgePacket(input: BuildBridgeInput): ContextBridgePacket {
   const thread = input.store.getThread(input.threadId);
   if (!thread) {
@@ -200,16 +236,40 @@ export function buildContextBridgePacket(input: BuildBridgeInput): ContextBridge
     changedFiles: diffSnapshot.changedFiles,
     commandOutcomes,
     openNotes,
+    recentTurns: extractRecentTurns(scopedNodes),
     createdAt: new Date().toISOString(),
   });
 }
 
-export function formatBridgePrompt(packet: ContextBridgePacket): string {
+export function formatBridgePrompt(
+  packet: ContextBridgePacket,
+  options?: { compactWithHistory?: boolean },
+): string {
   const lines: string[] = [
     "[Batten Context Bridge]",
     `Handoff: ${packet.sourceProfileId} -> ${packet.targetProfileId}`,
-    `Goal: ${packet.goal}`,
   ];
+
+  if (options?.compactWithHistory) {
+    if (packet.changedFiles.length > 0) {
+      lines.push(`Changed files: ${packet.changedFiles.join(", ")}`);
+    }
+    if (packet.gitDiff.trim().length > 0) {
+      lines.push("Current live git diff:", "```diff", packet.gitDiff.trimEnd(), "```");
+    }
+    lines.push("[/Batten Context Bridge]");
+    return lines.join("\n");
+  }
+
+  lines.push(`Goal: ${packet.goal}`);
+
+  if (packet.recentTurns.length > 0) {
+    lines.push("Recent conversation:");
+    for (const turn of packet.recentTurns) {
+      const label = turn.role === "user" ? "User" : "Assistant";
+      lines.push(`- ${label}: ${turn.text}`);
+    }
+  }
 
   if (packet.changedFiles.length > 0) {
     lines.push(`Changed files: ${packet.changedFiles.join(", ")}`);

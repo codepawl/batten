@@ -67,6 +67,7 @@ emit({ type: "result", subtype: "success", session_id: "claude-sess-123", usage:
         changedFiles: [],
         commandOutcomes: [],
         openNotes: [],
+        recentTurns: [],
         createdAt: new Date().toISOString(),
       };
 

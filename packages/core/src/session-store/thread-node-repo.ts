@@ -424,14 +424,56 @@ export class ThreadNodeRepo {
     const transaction = this.database.transaction(() => {
       for (const row of toDeleteRows) {
         this.database.query("DELETE FROM nodes_fts WHERE node_id = ?").run(row.id);
+        this.database
+          .query("DELETE FROM turn_checkpoints WHERE thread_id = ? AND branch_id = ? AND user_node_id = ?")
+          .run(threadId, branchId, row.id);
         this.database.query("DELETE FROM nodes WHERE id = ?").run(row.id);
       }
+      this.database
+        .query("DELETE FROM turn_checkpoints WHERE thread_id = ? AND branch_id = ? AND state = 'undone'")
+        .run(threadId, branchId);
       this.database.query("UPDATE branches SET head_node_id = ? WHERE id = ? AND thread_id = ?").run(keepThroughNodeId, branchId, threadId);
       this.database.query("UPDATE threads SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), threadId);
     });
     transaction();
 
     return { removedCount: toDeleteRows.length, nodes: this.getBranchNodes(threadId, branchId) };
+  }
+
+  updateUserNodeText(
+    threadId: string,
+    branchId: string,
+    nodeId: string,
+    text: string,
+  ): SessionNode | null {
+    const row = this.database
+      .query(
+        "SELECT * FROM nodes WHERE id = ? AND thread_id = ? AND branch_id = ? AND kind = 'user_message'",
+      )
+      .get(nodeId, threadId, branchId) as StoredNodeRow | null;
+    if (!row) {
+      return null;
+    }
+    const existing = mapNodeRow(row);
+    const nextPayload: Record<string, unknown> = { ...existing.payload, text };
+    const encoded = encodePayload(nextPayload);
+    const nextSearchText = Boolean(nextPayload["hidden"]) ? "" : deriveSearchText("user_message", nextPayload);
+    const transaction = this.database.transaction(() => {
+      this.database
+        .query(
+          "UPDATE nodes SET payload_codec = ?, payload_data = ?, search_text = ? WHERE id = ? AND thread_id = ? AND branch_id = ?",
+        )
+        .run(encoded.codec, encoded.bytes, nextSearchText, nodeId, threadId, branchId);
+      this.database.query("DELETE FROM nodes_fts WHERE node_id = ?").run(nodeId);
+      if (nextSearchText.trim().length > 0) {
+        this.database
+          .query("INSERT INTO nodes_fts (node_id, thread_id, branch_id, search_text) VALUES (?, ?, ?, ?)")
+          .run(nodeId, threadId, branchId, nextSearchText);
+      }
+      this.database.query("UPDATE threads SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), threadId);
+    });
+    transaction();
+    return { ...existing, payload: nextPayload, searchText: nextSearchText };
   }
 
   reconcileInterruptedTurns(

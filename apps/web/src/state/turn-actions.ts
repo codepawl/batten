@@ -98,6 +98,7 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
       retryFromUserNodeId?: string;
       midTurnBehavior?: FollowUpBehavior;
       hiddenUserPrompt?: boolean;
+      retryOnConflict?: boolean;
     },
   ): Promise<void> => {
     const rawDraftText = (explicitText ?? state.composerDraft).trim();
@@ -366,7 +367,7 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
       state.selectedEffort,
     );
     try {
-      await startTurn(threadId, {
+      const startPayload = {
         profileId: state.selectedProfileId,
         prompt: promptText,
         model: state.selectedModel || undefined,
@@ -375,7 +376,24 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
         branchId: state.activeBranchId ?? undefined,
         ...(retryFromUserNodeId ? { retryFromUserNodeId } : {}),
         ...(isHiddenUserPrompt ? { hiddenUserPrompt: true } : {}),
-      });
+      };
+      const maxConflictAttempts = options?.retryOnConflict ? 6 : 0;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await startTurn(threadId, startPayload);
+          break;
+        } catch (startError) {
+          if (
+            startError instanceof ApiError &&
+            startError.status === 409 &&
+            attempt < maxConflictAttempts
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            continue;
+          }
+          throw startError;
+        }
+      }
       removeFirstMatchingQueuedPrompt(threadId, promptText);
       const nodeResponse = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
       setState("nodes", nodeResponse.nodes);
@@ -388,6 +406,10 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
       if (error instanceof ApiError && error.status === 409) {
         if (state.streamingTurn?.threadId === threadId && state.streamingTurn.turnId === "pending") {
           setState("streamingTurn", null);
+        }
+        if (options?.retryOnConflict) {
+          showToast("Previous turn is still stopping. Try again in a moment.");
+          return;
         }
         const existingQueue = state.queuedPromptsByThread[threadId] ?? [];
         const lastQueued = existingQueue[existingQueue.length - 1];
@@ -468,7 +490,7 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
     const promptToRestart = (activeStream.promptText ?? fallbackPrompt).trim();
     setState("modelPopoverOpen", false);
     try {
-      await cancelTurn(threadId);
+      await cancelTurn(threadId, { reason: "redirect" });
     } catch {
       // Proceed cleanly even if the turn already finished.
     }
@@ -483,9 +505,33 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
         }
       }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    if (promptToRestart.length > 0 && state.activeThreadId === threadId) {
-      await submitPrompt(promptToRestart);
+    let canonicalNodes = state.nodes;
+    try {
+      const refreshed = await fetchThreadNodes(threadId, state.activeBranchId ?? undefined);
+      canonicalNodes = refreshed.nodes;
+      if (state.activeThreadId === threadId) {
+        setState("nodes", refreshed.nodes);
+      }
+    } catch {
+      // Fall back to cached nodes if refresh fails.
+    }
+    const canonicalLastUser = [...canonicalNodes]
+      .reverse()
+      .find((node) => node.kind === "user_message");
+    const retryNodeId =
+      canonicalLastUser && !canonicalLastUser.id.startsWith("optimistic-")
+        ? canonicalLastUser.id
+        : undefined;
+    const canonicalPrompt =
+      typeof canonicalLastUser?.payload["text"] === "string"
+        ? canonicalLastUser.payload["text"].trim()
+        : "";
+    const resolvedPrompt = promptToRestart || canonicalPrompt;
+    if (resolvedPrompt.length > 0 && state.activeThreadId === threadId) {
+      await submitPrompt(resolvedPrompt, {
+        ...(retryNodeId ? { retryFromUserNodeId: retryNodeId } : {}),
+        retryOnConflict: true,
+      });
     }
   };
 

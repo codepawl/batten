@@ -55,17 +55,6 @@ export async function prepareTurnExecution(
   state.redirectCancelThreads.delete(threadId);
   state.activeTurns.add(turnScopeKey);
 
-  let instance: RuntimeInstance;
-  try {
-    instance = await ops.getOrCreateInstance(threadId, branchId, body.profileId, workingDirectory);
-  } catch (error) {
-    state.activeTurns.delete(turnScopeKey);
-    return {
-      ok: false,
-      response: reply({ error: error instanceof Error ? error.message : String(error) }, 400),
-    };
-  }
-
   let existingBranchNodes = services.store.getBranchNodes(threadId, branchId);
   let reusedRetryUserNode: (typeof existingBranchNodes)[number] | undefined;
   if (body.retryFromUserNodeId) {
@@ -77,11 +66,28 @@ export async function prepareTurnExecution(
       );
       existingBranchNodes = truncated.nodes;
       reusedRetryUserNode = truncated.nodes.find((node) => node.id === body.retryFromUserNodeId);
+      if (
+        reusedRetryUserNode &&
+        body.prompt.trim().length > 0 &&
+        reusedRetryUserNode.payload["text"] !== body.prompt
+      ) {
+        const updatedUserNode = services.store.updateUserNodeText(
+          threadId,
+          branchId,
+          reusedRetryUserNode.id,
+          body.prompt,
+        );
+        if (updatedUserNode) {
+          reusedRetryUserNode = updatedUserNode;
+          existingBranchNodes = services.store.getBranchNodes(threadId, branchId);
+        }
+      }
+      await ops.invalidateBranchInstances(threadId, branchId, { clearHibernated: true });
       ops.broadcast({
         type: "branch_truncated",
         threadId,
         branchId,
-        nodes: truncated.nodes,
+        nodes: existingBranchNodes,
       });
     } catch (truncateError) {
       state.activeTurns.delete(turnScopeKey);
@@ -149,6 +155,21 @@ export async function prepareTurnExecution(
         node: handoffNode,
       });
     }
+  }
+
+  if (pendingBridgePacket) {
+    await ops.invalidateBranchInstances(threadId, branchId, { clearHibernated: true });
+  }
+
+  let instance: RuntimeInstance;
+  try {
+    instance = await ops.getOrCreateInstance(threadId, branchId, body.profileId, workingDirectory);
+  } catch (error) {
+    state.activeTurns.delete(turnScopeKey);
+    return {
+      ok: false,
+      response: reply({ error: error instanceof Error ? error.message : String(error) }, 400),
+    };
   }
 
   let userNodeId: string;
@@ -251,7 +272,7 @@ export async function prepareTurnExecution(
     ? existingBranchNodes.filter((entry) => entry.id !== reusedRetryUserNode.id)
     : existingBranchNodes;
   const initialHistory =
-    !pendingBridgePacket && instance.profile.driver === "native-llm"
+    instance.profile.driver === "native-llm"
       ? buildInitialHistoryFromBranchNodes(historySourceNodes)
       : undefined;
   const recalledLearning = services.learningEngine.recallForTurn({

@@ -209,6 +209,15 @@ export class SqliteSessionStore {
     return this.threads.truncateBranchAfterNode(threadId, branchId, keepThroughNodeId);
   }
 
+  updateUserNodeText(
+    threadId: string,
+    branchId: string,
+    nodeId: string,
+    text: string,
+  ): SessionNode | null {
+    return this.threads.updateUserNodeText(threadId, branchId, nodeId, text);
+  }
+
   reconcileInterruptedTurns(
     reason: "daemon_restarted" | "user_stopped" | "redirect" = "daemon_restarted",
     onlyThreadId?: string,

@@ -399,6 +399,11 @@ export interface DaemonOps {
   buildNetworkStatusPayload: () => NetworkStatusPayload;
   syncLanListeners: (enable: boolean) => LanSyncResult;
   hibernateIdleInstances: (nowMs?: number) => Promise<number>;
+  invalidateBranchInstances: (
+    threadId: string,
+    branchId?: string,
+    options?: { keepProfileId?: string; clearHibernated?: boolean },
+  ) => Promise<number>;
   clearPendingApprovalsForScope: (threadId: string, branchId?: string) => void;
   mergeDiscoveredModels: (
     profiles: RuntimeProfile[],

@@ -147,18 +147,7 @@ export async function handleThreadsWorkspaceRoutes(
             400,
           );
         }
-        for (const [key, instance] of state.activeInstances) {
-          if (key.startsWith(`${threadId}:`)) {
-            state.activeInstances.delete(key);
-            state.instanceLastActiveAt.delete(key);
-            await instance.dispose().catch(() => {});
-          }
-        }
-        for (const key of Array.from(state.hibernatedSessionIds.keys())) {
-          if (key.startsWith(`${threadId}:`)) {
-            state.hibernatedSessionIds.delete(key);
-          }
-        }
+        await ops.invalidateBranchInstances(threadId, undefined, { clearHibernated: true });
         const existingBranchNodes = services.store.getBranchNodes(
           threadId,
           existingThread.activeBranchId,
@@ -213,12 +202,7 @@ export async function handleThreadsWorkspaceRoutes(
         services.approvalEngine.resetBranch(threadId, branch.id);
         state.activeTurns.delete(`${threadId}:${branch.id}`);
       }
-      for (const [key, instance] of state.activeInstances) {
-        if (key.startsWith(`${threadId}:`)) {
-          state.activeInstances.delete(key);
-          await instance.dispose().catch(() => {});
-        }
-      }
+      await ops.invalidateBranchInstances(threadId, undefined, { clearHibernated: true });
       ops.clearPendingApprovalsForScope(threadId);
       services.workspaceManager.release(threadId);
       const deleted = services.store.deleteThread(threadId);

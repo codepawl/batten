@@ -277,6 +277,38 @@ export function createProviderService(ctx: DaemonContext) {
     return toHibernate.length;
   };
 
+  const invalidateBranchInstances = async (
+    threadId: string,
+    branchId?: string,
+    options?: { keepProfileId?: string; clearHibernated?: boolean },
+  ): Promise<number> => {
+    const { state } = ctx;
+    const prefix = branchId ? `${threadId}:${branchId}:` : `${threadId}:`;
+    const keepKey =
+      branchId && options?.keepProfileId ? `${threadId}:${branchId}:${options.keepProfileId}` : null;
+    const toDispose: RuntimeInstance[] = [];
+    for (const [key, instance] of state.activeInstances) {
+      if (!key.startsWith(prefix) || (keepKey && key === keepKey)) {
+        continue;
+      }
+      state.activeInstances.delete(key);
+      state.instanceLastActiveAt.delete(key);
+      toDispose.push(instance);
+    }
+    for (const instance of toDispose) {
+      await instance.dispose().catch(() => {});
+    }
+    if (options?.clearHibernated !== false) {
+      for (const key of Array.from(state.hibernatedSessionIds.keys())) {
+        if (!key.startsWith(prefix) || (keepKey && key === keepKey)) {
+          continue;
+        }
+        state.hibernatedSessionIds.delete(key);
+      }
+    }
+    return toDispose.length;
+  };
+
   const clearPendingApprovalsForScope = (threadId: string, branchId?: string): void => {
     const { state, ops } = ctx;
     const decidedAt = new Date().toISOString();
@@ -456,6 +488,7 @@ export function createProviderService(ctx: DaemonContext) {
     resolveWebFetchImpl,
     renderSpaHtmlViaBridge,
     hibernateIdleInstances,
+    invalidateBranchInstances,
     clearPendingApprovalsForScope,
     mergeDiscoveredModels,
     loadProviderSnapshot,

@@ -70,27 +70,27 @@ const BAYER_4X4 = [
 const EFFORT_DITHER_PROFILES: Record<EffortDitherLevel, EffortDitherProfile> = {
   low: {
     level: "low",
-    fastCount: 10,
-    deepCount: 8,
-    orbiterCount: 1,
+    fastCount: 4,
+    deepCount: 3,
+    orbiterCount: 0,
     fastDurationSec: 7.2,
     deepDurationSec: 12.0,
     orbitPeriodSec: 6.4,
   },
   medium: {
     level: "medium",
-    fastCount: 19,
-    deepCount: 13,
-    orbiterCount: 2,
+    fastCount: 12,
+    deepCount: 8,
+    orbiterCount: 1,
     fastDurationSec: 4.6,
     deepDurationSec: 7.8,
     orbitPeriodSec: 4.0,
   },
   high: {
     level: "high",
-    fastCount: 29,
-    deepCount: 19,
-    orbiterCount: 4,
+    fastCount: 24,
+    deepCount: 16,
+    orbiterCount: 3,
     fastDurationSec: 2.9,
     deepDurationSec: 5.0,
     orbitPeriodSec: 2.5,
@@ -105,6 +105,17 @@ const EFFORT_DITHER_PROFILES: Record<EffortDitherLevel, EffortDitherProfile> = {
     orbitPeriodSec: 1.6,
   },
 };
+
+const EFFORT_RATIO_STOPS: ReadonlyArray<{ ratio: number; level: EffortDitherLevel }> = [
+  { ratio: 0, level: "low" },
+  { ratio: 0.35, level: "medium" },
+  { ratio: 0.7, level: "high" },
+  { ratio: 1, level: "ultra" },
+];
+
+function lerp(start: number, end: number, t: number): number {
+  return start + (end - start) * t;
+}
 
 export function resolveEffortDitherLevel(ratio: number): EffortDitherLevel {
   if (ratio >= 0.88) {
@@ -121,6 +132,30 @@ export function resolveEffortDitherLevel(ratio: number): EffortDitherLevel {
 
 export function getEffortDitherProfile(level: EffortDitherLevel): EffortDitherProfile {
   return EFFORT_DITHER_PROFILES[level];
+}
+
+export function getEffortDitherProfileForRatio(ratio: number): EffortDitherProfile {
+  const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+  for (let index = 0; index < EFFORT_RATIO_STOPS.length - 1; index += 1) {
+    const startStop = EFFORT_RATIO_STOPS[index]!;
+    const endStop = EFFORT_RATIO_STOPS[index + 1]!;
+    if (clamped <= endStop.ratio) {
+      const span = endStop.ratio - startStop.ratio;
+      const t = span > 0 ? (clamped - startStop.ratio) / span : 0;
+      const startProfile = EFFORT_DITHER_PROFILES[startStop.level];
+      const endProfile = EFFORT_DITHER_PROFILES[endStop.level];
+      return {
+        level: resolveEffortDitherLevel(clamped),
+        fastCount: Math.round(lerp(startProfile.fastCount, endProfile.fastCount, t)),
+        deepCount: Math.round(lerp(startProfile.deepCount, endProfile.deepCount, t)),
+        orbiterCount: Math.round(lerp(startProfile.orbiterCount, endProfile.orbiterCount, t)),
+        fastDurationSec: Number(lerp(startProfile.fastDurationSec, endProfile.fastDurationSec, t).toFixed(3)),
+        deepDurationSec: Number(lerp(startProfile.deepDurationSec, endProfile.deepDurationSec, t).toFixed(3)),
+        orbitPeriodSec: Number(lerp(startProfile.orbitPeriodSec, endProfile.orbitPeriodSec, t).toFixed(3)),
+      };
+    }
+  }
+  return EFFORT_DITHER_PROFILES.ultra;
 }
 
 function mulberry32(seed: number): () => number {

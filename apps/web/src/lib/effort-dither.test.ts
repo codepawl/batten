@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildDitherCosmos,
   getEffortDitherProfile,
+  getEffortDitherProfileForRatio,
   resolveEffortDitherLevel,
 } from "./effort-dither";
 
@@ -113,5 +114,54 @@ describe("effort-dither flying trails", () => {
     expect(lowFastStreaks).toHaveLength(low.fastCount);
     expect(lowFastStreaks.some((streak) => streak.x < cosmos.width / 2)).toBe(true);
     expect(lowFastStreaks.some((streak) => streak.x >= cosmos.width / 2)).toBe(true);
+  });
+
+  test("interpolates particle counts and durations smoothly across continuous ratios", () => {
+    const start = getEffortDitherProfileForRatio(0);
+    const end = getEffortDitherProfileForRatio(1);
+
+    expect(start).toEqual({
+      level: "low",
+      fastCount: 4,
+      deepCount: 3,
+      orbiterCount: 0,
+      fastDurationSec: 7.2,
+      deepDurationSec: 12.0,
+      orbitPeriodSec: 6.4,
+    });
+    expect(end).toEqual({
+      level: "ultra",
+      fastCount: 38,
+      deepCount: 24,
+      orbiterCount: 5,
+      fastDurationSec: 1.75,
+      deepDurationSec: 3.2,
+      orbitPeriodSec: 1.6,
+    });
+
+    const ratios = [0, 0.2, 0.33, 0.5, 0.67, 0.85, 1.0];
+    const profiles = ratios.map((ratio) => getEffortDitherProfileForRatio(ratio));
+    for (let index = 1; index < profiles.length; index += 1) {
+      const prev = profiles[index - 1]!;
+      const curr = profiles[index]!;
+      expect(curr.fastCount + curr.deepCount + curr.orbiterCount).toBeGreaterThanOrEqual(
+        prev.fastCount + prev.deepCount + prev.orbiterCount,
+      );
+      expect(curr.fastDurationSec).toBeLessThanOrEqual(prev.fastDurationSec);
+      expect(curr.deepDurationSec).toBeLessThanOrEqual(prev.deepDurationSec);
+      expect(curr.orbitPeriodSec).toBeLessThanOrEqual(prev.orbitPeriodSec);
+    }
+
+    const total = (profile: ReturnType<typeof getEffortDitherProfileForRatio>) =>
+      profile.fastCount + profile.deepCount + profile.orbiterCount;
+    expect(total(getEffortDitherProfileForRatio(0))).toBeLessThan(
+      total(getEffortDitherProfileForRatio(0.33)),
+    );
+    expect(total(getEffortDitherProfileForRatio(0.33))).toBeLessThan(
+      total(getEffortDitherProfileForRatio(0.67)),
+    );
+    expect(total(getEffortDitherProfileForRatio(0.67))).toBeLessThan(
+      total(getEffortDitherProfileForRatio(1.0)),
+    );
   });
 });

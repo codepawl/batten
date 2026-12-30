@@ -124,6 +124,7 @@ export async function handleGitTimeTravelRoutes(
     if (!undone) {
       return reply({ error: "nothing_to_undo" }, 404);
     }
+    await ops.invalidateBranchInstances(threadId, thread.activeBranchId, { clearHibernated: true });
     let filesRestored = false;
     if (undone.checkpoint.preSnapshotRef) {
       const restoreResult = restoreTurnSnapshot(
@@ -162,6 +163,7 @@ export async function handleGitTimeTravelRoutes(
     if (!redone) {
       return reply({ error: "nothing_to_redo" }, 404);
     }
+    await ops.invalidateBranchInstances(threadId, thread.activeBranchId, { clearHibernated: true });
     let filesRestored = false;
     if (redone.checkpoint.postSnapshotRef) {
       const restoreResult = restoreTurnSnapshot(

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  buildContextBridgePacket,
   captureGitDiffSnapshot,
   forkThreadWithBridge,
   formatBridgePrompt,
@@ -87,6 +88,93 @@ describe("ContextBridge", () => {
       const markdown = store.exportMarkdown(thread.id, forked.branch.id);
       expect(markdown).toContain("Handoff: `codex-personal` -> `agy-main`");
       expect(markdown).toContain("export const version = 2;");
+    } finally {
+      store.close();
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves mid-thread turns in recentTurns and supports compactWithHistory mode", () => {
+    const repoDir = initTempGitRepo();
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const thread = store.createThread({
+        title: "Rate limit proxy",
+        workingDirectory: repoDir,
+      });
+      const u1 = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        kind: "user_message",
+        profileId: "provider-a",
+        payload: { text: "Build a rate-limit proxy service" },
+      });
+      const a1 = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        parentId: u1.id,
+        kind: "assistant_message",
+        profileId: "provider-a",
+        payload: { text: "Scaffolded proxy entrypoint." },
+      });
+      const u2 = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        parentId: a1.id,
+        kind: "user_message",
+        profileId: "provider-a",
+        payload: { text: "Add secret header rule ZEBRA99" },
+      });
+      const a2 = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        parentId: u2.id,
+        kind: "assistant_message",
+        profileId: "provider-a",
+        payload: { text: "Added ZEBRA99 header guard." },
+      });
+      const u3 = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        parentId: a2.id,
+        kind: "user_message",
+        profileId: "provider-a",
+        payload: { text: "Set rate limit to 60/min" },
+      });
+      const a3 = store.appendNode({
+        threadId: thread.id,
+        branchId: thread.activeBranchId,
+        parentId: u3.id,
+        kind: "assistant_message",
+        profileId: "provider-a",
+        payload: { text: "Configured 60/min window." },
+      });
+
+      const packet = buildContextBridgePacket({
+        store,
+        threadId: thread.id,
+        sourceBranchId: thread.activeBranchId,
+        sourceNodeId: a3.id,
+        sourceProfileId: "provider-a",
+        targetProfileId: "provider-b",
+        workingDirectory: repoDir,
+        includeGitDiff: false,
+      });
+
+      expect(packet.recentTurns.some((turn) => turn.text.includes("ZEBRA99"))).toBe(true);
+      expect(packet.recentTurns.some((turn) => turn.text.includes("60/min"))).toBe(true);
+
+      const fullPrompt = formatBridgePrompt(packet);
+      expect(fullPrompt).toContain("Recent conversation:");
+      expect(fullPrompt).toContain("ZEBRA99");
+      expect(fullPrompt).toContain("60/min");
+
+      const compactPrompt = formatBridgePrompt(packet, { compactWithHistory: true });
+      expect(compactPrompt).toContain("[Batten Context Bridge]");
+      expect(compactPrompt).toContain("provider-a -> provider-b");
+      expect(compactPrompt).not.toContain("Recent conversation:");
+      expect(compactPrompt).not.toContain("Goal:");
+      expect(compactPrompt).not.toContain("ZEBRA99");
     } finally {
       store.close();
       rmSync(repoDir, { recursive: true, force: true });

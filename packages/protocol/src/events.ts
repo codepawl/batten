@@ -232,6 +232,14 @@ export const ContextBridgePacketSchema = z.object({
   changedFiles: z.array(z.string()).default([]),
   commandOutcomes: z.array(CommandOutcomeSchema).default([]),
   openNotes: z.array(z.string()).default([]),
+  recentTurns: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        text: z.string(),
+      }),
+    )
+    .default([]),
   createdAt: z.string().datetime(),
 });
 export type ContextBridgePacket = z.infer<typeof ContextBridgePacketSchema>;
