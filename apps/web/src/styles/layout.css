@@ -1,0 +1,89 @@
+.batten-prose img {
+  cursor: zoom-in;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  margin: 0.95em 0;
+}
+
+.batten-annotator-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--fg) 14%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--fg) 14%, transparent) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+dialog.batten-annotator-dialog::backdrop {
+  background: color-mix(in srgb, var(--bg) 72%, black);
+  backdrop-filter: blur(4px);
+}
+
+html[data-panel-resizing="true"],
+html[data-panel-resizing="true"] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+html[data-font-size="compact"] {
+  font-size: 14px;
+}
+
+html[data-font-size="large"] {
+  font-size: 18px;
+}
+
+html[data-chat-width="compact"] {
+  --batten-chat-width: 680px;
+}
+
+html[data-chat-width="default"] {
+  --batten-chat-width: 780px;
+}
+
+html[data-chat-width="wide"] {
+  --batten-chat-width: 960px;
+}
+
+.batten-center-pane {
+  container-type: inline-size;
+}
+
+.batten-truncate-baseline {
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batten-scroll-strip {
+  scrollbar-width: none;
+}
+
+.batten-scroll-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.batten-scroll-strip[data-fade-left="false"][data-fade-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, black 0%, black calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, black 0%, black calc(100% - 22px), transparent 100%);
+}
+
+.batten-scroll-strip[data-fade-left="true"][data-fade-right="false"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 22px, black 100%);
+  mask-image: linear-gradient(to right, transparent 0%, black 22px, black 100%);
+}
+
+.batten-scroll-strip[data-fade-left="true"][data-fade-right="true"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 18px,
+    black calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 18px,
+    black calc(100% - 22px),
+    transparent 100%
+  );
+}

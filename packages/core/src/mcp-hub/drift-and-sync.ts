@@ -1,0 +1,378 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { TraceBus } from "../trace-bus";
+import { loadMcpConfigFile } from "./config-io";
+import { writeTomlMcpServers } from "./toml-codec";
+import type {
+  McpDriftReport,
+  McpImportResult,
+  McpServerConfig,
+  McpServerDriftEntry,
+  McpTargetDriftReport,
+  McpTargetSpec,
+  McpTargetSyncResult,
+  McpUnifiedServerEntry,
+} from "./types";
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
+}
+
+function normalizeServerForTargetDiff(
+  server: McpServerConfig,
+  isTomlTarget: boolean,
+): Record<string, unknown> {
+  if (!isTomlTarget) {
+    return server;
+  }
+  const normalized: Record<string, unknown> = {};
+  if (server.command) {
+    normalized["command"] = server.command;
+  }
+  if (Array.isArray(server.args)) {
+    normalized["args"] = server.args;
+  }
+  if (server.url) {
+    normalized["url"] = server.url;
+  }
+  if (server.env && Object.keys(server.env).length > 0) {
+    normalized["env"] = server.env;
+  }
+  const isDisabled = server.enabled === false || server["disabled"] === true;
+  if (isDisabled) {
+    normalized["enabled"] = false;
+  }
+  return normalized;
+}
+
+function diffServerKeys(
+  canonical: McpServerConfig,
+  target: McpServerConfig,
+  isTomlTarget = false,
+): string[] {
+  const left = normalizeServerForTargetDiff(canonical, isTomlTarget);
+  const right = normalizeServerForTargetDiff(target, isTomlTarget);
+  const keys = new Set<string>([...Object.keys(left), ...Object.keys(right)]);
+  const changed: string[] = [];
+  for (const key of Array.from(keys).sort()) {
+    if (stableJson(left[key]) !== stableJson(right[key])) {
+      changed.push(key);
+    }
+  }
+  return changed;
+}
+
+function formatServerCommandPreview(server: McpServerConfig): string | null {
+  if (server.url) {
+    return server.url.slice(0, 96);
+  }
+  if (server.command) {
+    const joined = [server.command, ...(server.args ?? [])].join(" ").trim();
+    return joined.length > 96 ? `${joined.slice(0, 93)}...` : joined;
+  }
+  return null;
+}
+
+function diffUnifiedEndpointKeys(left: McpServerConfig, right: McpServerConfig): string[] {
+  const changed: string[] = [];
+  if ((left.command ?? "") !== (right.command ?? "")) {
+    changed.push("command");
+  }
+  if (stableJson(left.args ?? []) !== stableJson(right.args ?? [])) {
+    changed.push("args");
+  }
+  if ((left.url ?? "") !== (right.url ?? "")) {
+    changed.push("url");
+  }
+  return changed;
+}
+
+export function checkMcpDrift(input: {
+  canonicalPath: string;
+  targets: McpTargetSpec[];
+  traceBus?: TraceBus | null;
+}): McpDriftReport {
+  const startedAt = performance.now();
+  const canonicalLoaded = loadMcpConfigFile(input.canonicalPath);
+  const canonicalNames = Object.keys(canonicalLoaded.servers).sort();
+  const targets: McpTargetDriftReport[] = [];
+  const unifiedByName = new Map<
+    string,
+    Array<{ sourceLabel: string; isCanonical: boolean; config: McpServerConfig }>
+  >();
+
+  const registerUnified = (
+    serverName: string,
+    sourceLabel: string,
+    isCanonical: boolean,
+    config: McpServerConfig,
+  ): void => {
+    const existing = unifiedByName.get(serverName);
+    if (existing) {
+      existing.push({ sourceLabel, isCanonical, config });
+    } else {
+      unifiedByName.set(serverName, [{ sourceLabel, isCanonical, config }]);
+    }
+  };
+
+  for (const name of canonicalNames) {
+    const config = canonicalLoaded.servers[name];
+    if (config) {
+      registerUnified(name, "batten", true, config);
+    }
+  }
+
+  for (const target of input.targets) {
+    const targetLoaded = loadMcpConfigFile(target.filePath);
+    const sourceLabel = target.label ?? target.id;
+    const isReadOnly = Boolean(target.readOnly);
+    const allNames = Array.from(
+      new Set([...canonicalNames, ...Object.keys(targetLoaded.servers)]),
+    ).sort();
+    const servers: McpServerDriftEntry[] = [];
+
+    const isTomlTarget = target.filePath.toLowerCase().endsWith(".toml");
+    for (const serverName of allNames) {
+      const canonicalServer = canonicalLoaded.servers[serverName];
+      const targetServer = targetLoaded.servers[serverName];
+      if (targetServer) {
+        registerUnified(serverName, sourceLabel, false, targetServer);
+      }
+      if (canonicalServer && !targetServer) {
+        servers.push({ serverName, status: "missing_in_target", changedKeys: ["*"] });
+      } else if (!canonicalServer && targetServer) {
+        servers.push({ serverName, status: "extra_in_target", changedKeys: ["*"] });
+      } else if (canonicalServer && targetServer) {
+        const changedKeys = diffServerKeys(canonicalServer, targetServer, isTomlTarget);
+        servers.push({
+          serverName,
+          status: changedKeys.length === 0 ? "in_sync" : "config_mismatch",
+          changedKeys,
+        });
+      }
+    }
+
+    targets.push({
+      id: target.id,
+      label: sourceLabel,
+      filePath: target.filePath,
+      exists: targetLoaded.exists,
+      readOnly: isReadOnly,
+      inSync: servers.every((entry) => entry.status === "in_sync"),
+      servers,
+    });
+  }
+
+  const unifiedServers: McpUnifiedServerEntry[] = Array.from(unifiedByName.entries())
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([serverName, entries]) => {
+      const sources = Array.from(new Set(entries.map((item) => item.sourceLabel)));
+      const baseline = entries[0]!;
+      const conflictKeys = new Set<string>();
+      for (const candidate of entries.slice(1)) {
+        for (const key of diffUnifiedEndpointKeys(baseline.config, candidate.config)) {
+          conflictKeys.add(key);
+        }
+      }
+      const canonicalConfig = canonicalLoaded.servers[serverName];
+      const displayConfig = canonicalConfig ?? baseline.config;
+      const inCanonical = Boolean(canonicalConfig);
+      const hasOnlyCanonical = entries.every((item) => item.isCanonical);
+      const scope: McpUnifiedServerEntry["scope"] = hasOnlyCanonical
+        ? "canonical_only"
+        : sources.length >= 2
+          ? "shared"
+          : "single_harness";
+      return {
+        serverName,
+        sources,
+        scope,
+        hasConflict: conflictKeys.size > 0,
+        changedKeys: Array.from(conflictKeys).sort(),
+        commandPreview: formatServerCommandPreview(displayConfig),
+        inCanonical,
+        enabled: displayConfig.enabled !== false,
+        transport: displayConfig.url ? "http" : "stdio",
+        command: displayConfig.command ?? null,
+        args: displayConfig.args ?? [],
+        url: displayConfig.url ?? null,
+        envKeys: Object.keys(displayConfig.env ?? {}).sort(),
+      };
+    });
+
+  const allInSync = targets.every((target) => target.inSync);
+  input.traceBus?.emit({
+    kind: "mcp_sync",
+    durationMs: Number((performance.now() - startedAt).toFixed(3)),
+    outcome: allInSync ? "in_sync" : "drift",
+    detail: `check targets=${targets.length} canonical=${canonicalNames.length} unified=${unifiedServers.length}`,
+  });
+
+  return {
+    canonicalPath: input.canonicalPath,
+    canonicalCount: canonicalNames.length,
+    allInSync,
+    targets,
+    unifiedServers,
+  };
+}
+
+export function syncMcpTargets(input: {
+  canonicalPath: string;
+  targets: McpTargetSpec[];
+  dryRun?: boolean;
+  pruneExtra?: boolean;
+  traceBus?: TraceBus | null;
+}): McpTargetSyncResult[] {
+  const startedAt = performance.now();
+  const dryRun = input.dryRun ?? true;
+  const pruneExtra = input.pruneExtra ?? false;
+  const canonicalLoaded = loadMcpConfigFile(input.canonicalPath);
+  const results: McpTargetSyncResult[] = [];
+
+  for (const target of input.targets) {
+    const isReadOnly = Boolean(target.readOnly);
+    if (isReadOnly) {
+      results.push({
+        id: target.id,
+        filePath: target.filePath,
+        applied: false,
+        added: [],
+        updated: [],
+        pruned: [],
+        unchanged: [],
+      });
+      continue;
+    }
+    const targetLoaded = loadMcpConfigFile(target.filePath);
+    const nextServers: Record<string, McpServerConfig> = { ...targetLoaded.servers };
+    const added: string[] = [];
+    const updated: string[] = [];
+    const pruned: string[] = [];
+    const unchanged: string[] = [];
+
+    const isTomlTarget = target.filePath.toLowerCase().endsWith(".toml");
+    for (const [name, canonicalServer] of Object.entries(canonicalLoaded.servers)) {
+      const existing = targetLoaded.servers[name];
+      if (!existing) {
+        added.push(name);
+        nextServers[name] = canonicalServer;
+      } else if (diffServerKeys(canonicalServer, existing, isTomlTarget).length > 0) {
+        updated.push(name);
+        nextServers[name] = canonicalServer;
+      } else {
+        unchanged.push(name);
+      }
+    }
+
+    if (pruneExtra) {
+      for (const existingName of Object.keys(targetLoaded.servers)) {
+        if (!(existingName in canonicalLoaded.servers)) {
+          pruned.push(existingName);
+          delete nextServers[existingName];
+        }
+      }
+    }
+
+    const hasChanges = added.length > 0 || updated.length > 0 || pruned.length > 0;
+    const applied = hasChanges && !dryRun;
+    if (applied) {
+      if (target.filePath.toLowerCase().endsWith(".toml")) {
+        writeTomlMcpServers(
+          target.filePath,
+          nextServers,
+          new Set([...added, ...updated, ...pruned]),
+        );
+      } else {
+        mkdirSync(dirname(target.filePath), { recursive: true });
+        const mergedRoot: Record<string, unknown> = {
+          ...targetLoaded.root,
+          mcpServers: nextServers,
+        };
+        writeFileSync(target.filePath, `${JSON.stringify(mergedRoot, null, 2)}\n`, "utf8");
+      }
+    }
+
+    results.push({
+      id: target.id,
+      filePath: target.filePath,
+      applied,
+      added,
+      updated,
+      pruned,
+      unchanged,
+    });
+  }
+
+  input.traceBus?.emit({
+    kind: "mcp_sync",
+    durationMs: Number((performance.now() - startedAt).toFixed(3)),
+    outcome: dryRun ? "dry_run" : "synced",
+    detail: `sync targets=${results.length} prune=${pruneExtra}`,
+  });
+
+  return results;
+}
+
+// Explicit 1-way import into ~/.batten/mcp.json without writing back to external harnesses.
+export function importExternalMcpServers(input: {
+  canonicalPath: string;
+  sources: McpTargetSpec[];
+  overwriteExisting?: boolean;
+  traceBus?: TraceBus | null;
+}): McpImportResult {
+  const startedAt = performance.now();
+  const canonicalLoaded = loadMcpConfigFile(input.canonicalPath);
+  const nextServers: Record<string, McpServerConfig> = { ...canonicalLoaded.servers };
+  const imported: Array<{ serverName: string; sourceId: string }> = [];
+  const skippedExisting: string[] = [];
+
+  for (const source of input.sources) {
+    const loaded = loadMcpConfigFile(source.filePath);
+    if (!loaded.exists) {
+      continue;
+    }
+    for (const [serverName, config] of Object.entries(loaded.servers)) {
+      if (serverName in nextServers && !input.overwriteExisting) {
+        if (!skippedExisting.includes(serverName)) {
+          skippedExisting.push(serverName);
+        }
+        continue;
+      }
+      nextServers[serverName] = config;
+      imported.push({ serverName, sourceId: source.id });
+    }
+  }
+
+  if (imported.length > 0) {
+    mkdirSync(dirname(input.canonicalPath), { recursive: true });
+    const nextRoot: Record<string, unknown> = {
+      ...canonicalLoaded.root,
+      mcpServers: nextServers,
+    };
+    writeFileSync(input.canonicalPath, `${JSON.stringify(nextRoot, null, 2)}\n`, "utf8");
+  }
+
+  input.traceBus?.emit({
+    kind: "mcp_sync",
+    durationMs: Number((performance.now() - startedAt).toFixed(3)),
+    outcome: imported.length > 0 ? "imported" : "unchanged",
+    detail: `import_1way sources=${input.sources.length} imported=${imported.length}`,
+  });
+
+  return {
+    canonicalPath: input.canonicalPath,
+    imported,
+    skippedExisting,
+    totalCanonical: Object.keys(nextServers).length,
+  };
+}

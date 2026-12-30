@@ -1,0 +1,116 @@
+.batten-diff-grid {
+  display: grid;
+  grid-template-columns: 2.3rem 2.3rem 1.05rem minmax(0, 1fr);
+  align-items: start;
+}
+
+.batten-diff-grid-scroll {
+  min-width: 100%;
+  width: max-content;
+}
+
+.batten-diff-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  width: 100%;
+  min-width: 0;
+}
+
+.batten-diff-split-grid-scroll {
+  min-width: 520px;
+}
+
+.batten-diff-split-cell {
+  display: grid;
+  grid-template-columns: 2.1rem 1rem minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.batten-diff-split-empty {
+  min-width: 0;
+  user-select: none;
+  background-color: color-mix(in srgb, var(--surface-2) 35%, transparent);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    color-mix(in srgb, var(--line) 32%, transparent) 5px 6px
+  );
+}
+
+.batten-diff-split-grid > * + * {
+  border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+
+.batten-diff-hunk > .batten-diff-grid:first-child,
+.batten-diff-hunk > .batten-diff-hunk-header + .batten-diff-grid,
+.batten-diff-hunk > .batten-diff-split-grid:first-child > .batten-diff-split-cell,
+.batten-diff-hunk > .batten-diff-hunk-header + .batten-diff-split-grid > .batten-diff-split-cell {
+  padding-top: 6px;
+}
+
+.batten-diff-hunk > .batten-diff-grid:last-child,
+.batten-diff-hunk > .batten-diff-split-grid:last-child > .batten-diff-split-cell {
+  padding-bottom: 6px;
+}
+
+@media (max-width: 639px) {
+  .batten-diff-split-grid.batten-diff-split-wrap {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding-block: 2px;
+  }
+
+  .batten-diff-split-grid.batten-diff-split-wrap > * + * {
+    border-left: 0;
+  }
+}
+
+.batten-diff-commented {
+  background: color-mix(in srgb, var(--info) 11%, transparent);
+  box-shadow: inset 2px 0 0 var(--info);
+}
+
+.batten-diff-add {
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.batten-diff-del {
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
+.batten-diff-move {
+  background: color-mix(in srgb, var(--info) 9.5%, transparent);
+}
+
+.batten-diff-move-banner {
+  background: color-mix(in srgb, var(--info) 11%, var(--surface-2));
+}
+
+.batten-diff-move-frame {
+  background: color-mix(in srgb, var(--info) 4%, transparent);
+}
+
+.batten-diff-word-add {
+  background: color-mix(in srgb, var(--ok) 24%, transparent);
+  border-radius: 3px;
+}
+
+.batten-diff-word-del {
+  background: color-mix(in srgb, var(--bad) 24%, transparent);
+  border-radius: 3px;
+}
+
+@keyframes batten-diff-jump-pulse {
+  0% {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--info) 75%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+}
+
+.batten-diff-jump-flash {
+  animation: batten-diff-jump-pulse 950ms ease-out;
+}
