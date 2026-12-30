@@ -55,4 +55,28 @@ describe("TurnReceiptCollector", () => {
     expect(receipt.verifySummary).toBe("1/2 checks passed");
     expect(receipt.unverifiedEditsWarning).toBe(true);
   });
+
+  test("records recalled memory attribution, frozen memory flag, and newly learned count", () => {
+    const collector = new TurnReceiptCollector();
+    collector.recordMemoryContext({
+      recalled: [
+        {
+          id: "lrn-1",
+          title: "Run typecheck after schema edits",
+          kind: "rule",
+          status: "active",
+          helpfulCount: 2,
+          harmfulCount: 0,
+        },
+      ],
+      frozenMemoryActive: true,
+    });
+    collector.recordLessonCaptured(1);
+
+    const receipt = collector.finalize("2026-12-25T16:00:00.000Z");
+    expect(receipt.frozenMemoryActive).toBe(true);
+    expect(receipt.learnedCount).toBe(1);
+    expect(receipt.recalledMemory).toHaveLength(1);
+    expect(receipt.recalledMemory?.[0]?.id).toBe("lrn-1");
+  });
 });

@@ -75,6 +75,17 @@ export function archiveLearningEntry(
   });
 }
 
+export function submitLearningFeedback(
+  entryId: string,
+  helpful: boolean,
+  reason?: string,
+): Promise<{ entry: LearningEntryItem }> {
+  return requestJson(`/api/learning/${encodeURIComponent(entryId)}/feedback`, {
+    method: "POST",
+    body: JSON.stringify({ helpful, reason }),
+  });
+}
+
 export function rollbackLearningLedger(
   ledgerId: string,
 ): Promise<{ entry: LearningEntryItem }> {

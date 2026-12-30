@@ -13,6 +13,7 @@ import {
   UndoIcon,
 } from "../Icons";
 import { ProviderLogo, type ProviderBrand } from "../ProviderLogo";
+import { ReceiptMemorySection } from "./ReceiptMemorySection";
 import { formatTimeShort } from "./timeline-mapper";
 
 export interface AssistantFooterBarProps {
@@ -47,9 +48,12 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
   });
 
   const rawReceipt = () => props.assistant.payload["receipt"] as TurnReceiptView | undefined;
+  const recalledMemory = () => rawReceipt()?.recalledMemory ?? [];
+  const learnedCount = () => rawReceipt()?.learnedCount ?? 0;
+  const hasMemoryInfo = () => recalledMemory().length > 0 || learnedCount() > 0;
   const hasReceipt = () => {
     const receipt = rawReceipt();
-    return Boolean(receipt && receipt.totalActions > 0);
+    return Boolean(receipt && (receipt.totalActions > 0 || hasMemoryInfo()));
   };
   const isReceiptExpanded = () => hasReceipt() && props.receiptExpanded;
 
@@ -99,6 +103,16 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
               ? "Unverified"
               : ""
         : "";
+    const memoryLabel =
+      recalledMemory().length > 0
+        ? `${recalledMemory().length} ${recalledMemory().length === 1 ? "rule" : "rules"}`
+        : "";
+    if (memoryLabel) {
+      parts.push(memoryLabel);
+    }
+    if (learnedCount() > 0) {
+      parts.push(`+${learnedCount()} learned`);
+    }
     return {
       parts,
       verifyLabel,
@@ -348,6 +362,13 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
                   )}
                 </For>
               </div>
+            </Show>
+            <Show when={hasMemoryInfo() || receipt().frozenMemoryActive}>
+              <ReceiptMemorySection
+                recalledMemory={recalledMemory()}
+                frozenMemoryActive={receipt().frozenMemoryActive}
+                learnedCount={learnedCount()}
+              />
             </Show>
           </div>
         )}

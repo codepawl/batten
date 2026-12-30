@@ -11,6 +11,7 @@ import type {
   CrossSessionLiveStatus,
   ExtensionManager,
   FallbackClassifier,
+  FrozenMemorySnapshot,
   FrozenMemoryStore,
   LearningEngine,
   LocalSafetyJudgeManager,
@@ -201,6 +202,7 @@ export interface DaemonMutableState {
   currentSettings: AppSettings;
   cachedQuotas: { fetchedAtMs: number; quotas: ProviderQuotaSnapshot[] } | null;
   inflightQuotas: Promise<ProviderQuotaSnapshot[]> | null;
+  frozenMemorySnapshots: Map<string, FrozenMemorySnapshot>;
   completedTurnsSinceDream: number;
   guardWarmupPromise: Promise<void> | null;
   mcpToolCatalogCache: McpToolCatalogEntry[] | null;

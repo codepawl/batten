@@ -132,6 +132,15 @@ export interface QuotedReplyState {
   rawText: string;
 }
 
+export interface TurnReceiptMemoryItem {
+  id: string;
+  title: string;
+  kind: "episode" | "rule" | "anti_pattern";
+  status: "candidate" | "active" | "archived";
+  helpfulCount: number;
+  harmfulCount: number;
+}
+
 export interface TurnReceiptView {
   filesRead: string[];
   filesEdited: Array<{ path: string; additions: number; deletions: number }>;
@@ -141,6 +150,9 @@ export interface TurnReceiptView {
   unverifiedEditsWarning: boolean;
   totalActions: number;
   recordedAt: string;
+  recalledMemory?: TurnReceiptMemoryItem[];
+  frozenMemoryActive?: boolean;
+  learnedCount?: number;
 }
 
 export interface GoalLedgerRound {

@@ -420,3 +420,8 @@ export const StageAttachmentBodySchema = z.object({
   mimeType: z.string().min(1).max(120),
   dataBase64: z.string().min(1),
 });
+
+export const LearningFeedbackBodySchema = z.object({
+  helpful: z.boolean(),
+  reason: z.string().max(400).optional(),
+});

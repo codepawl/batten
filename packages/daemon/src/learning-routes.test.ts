@@ -263,4 +263,102 @@ describe("@batten/daemon learning and skill routes", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("buildTurnSystemPromptAppend injects frozenMemoryBlock only for non-native drivers", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-frozen-all-drivers-"));
+    const frozenBlock = "<frozen-memory>\n## Agent Memory (MEMORY.md)\n- Always use bun test.\n</frozen-memory>";
+    try {
+      const acpAppend = buildTurnSystemPromptAppend({
+        profileId: "claude-acp",
+        driver: "acp",
+        prompt: "fix failing tests",
+        workingDirectory: tempDir,
+        frozenMemoryBlock: frozenBlock,
+      });
+      expect(acpAppend).toContain("Always use bun test.");
+
+      const codexAppend = buildTurnSystemPromptAppend({
+        profileId: "codex",
+        driver: "codex-rpc",
+        prompt: "fix failing tests",
+        workingDirectory: tempDir,
+        frozenMemoryBlock: frozenBlock,
+      });
+      expect(codexAppend).toContain("Always use bun test.");
+
+      const nativeAppend = buildTurnSystemPromptAppend({
+        profileId: "openai-api",
+        driver: "native-llm",
+        prompt: "fix failing tests",
+        workingDirectory: tempDir,
+        frozenMemoryBlock: frozenBlock,
+      });
+      expect(nativeAppend).not.toContain("Always use bun test.");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("POST /api/learning/:id/feedback updates helpful and harmful counters", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-feedback-route-"));
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDir,
+      databasePath: join(tempDir, "sessions.sqlite"),
+      providerDirectories: [join(tempDir, "providers")],
+    });
+    const authHeaders = {
+      Authorization: `Bearer ${daemon.token}`,
+      "Content-Type": "application/json",
+    };
+    try {
+      const createRes = await fetch(`${daemon.url}/api/learning`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          kind: "rule",
+          title: "Prefer strict types",
+          content: "Avoid any casts across protocol boundaries.",
+        }),
+      });
+      expect(createRes.status).toBe(200);
+      const created = (await createRes.json()) as {
+        entry: { id: string; helpfulCount: number; harmfulCount: number };
+      };
+      const startHelpful = created.entry.helpfulCount;
+      const startHarmful = created.entry.harmfulCount;
+
+      const helpfulRes = await fetch(`${daemon.url}/api/learning/${created.entry.id}/feedback`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ helpful: true }),
+      });
+      expect(helpfulRes.status).toBe(200);
+      const helpfulJson = (await helpfulRes.json()) as {
+        entry: { helpfulCount: number; harmfulCount: number };
+      };
+      expect(helpfulJson.entry.helpfulCount).toBe(startHelpful + 1);
+
+      const wrongRes = await fetch(`${daemon.url}/api/learning/${created.entry.id}/feedback`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ helpful: false }),
+      });
+      expect(wrongRes.status).toBe(200);
+      const wrongJson = (await wrongRes.json()) as {
+        entry: { helpfulCount: number; harmfulCount: number };
+      };
+      expect(wrongJson.entry.harmfulCount).toBe(startHarmful + 1);
+
+      const missingRes = await fetch(`${daemon.url}/api/learning/lrn-missing/feedback`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ helpful: true }),
+      });
+      expect(missingRes.status).toBe(404);
+    } finally {
+      await daemon.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

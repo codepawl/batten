@@ -13,6 +13,15 @@ export interface TurnReceiptCommand {
 
 export type TurnReceiptVerifyStatus = "passed" | "failed" | "unverified";
 
+export interface TurnReceiptMemoryItem {
+  id: string;
+  title: string;
+  kind: "episode" | "rule" | "anti_pattern";
+  status: "candidate" | "active" | "archived";
+  helpfulCount: number;
+  harmfulCount: number;
+}
+
 export interface TurnReceipt {
   filesRead: string[];
   filesEdited: TurnReceiptFileEdit[];
@@ -22,6 +31,9 @@ export interface TurnReceipt {
   unverifiedEditsWarning: boolean;
   totalActions: number;
   recordedAt: string;
+  recalledMemory?: TurnReceiptMemoryItem[];
+  frozenMemoryActive?: boolean;
+  learnedCount?: number;
 }
 
 const READ_TOOLS = new Set([
@@ -100,6 +112,25 @@ export class TurnReceiptCollector {
   private lastVerifyFailSeq = 0;
   private verifyGateStatus: TurnReceiptVerifyStatus | null = null;
   private verifyGateSummary: string | null = null;
+  private recalledMemory: TurnReceiptMemoryItem[] = [];
+  private frozenMemoryActive = false;
+  private learnedCount = 0;
+
+  recordMemoryContext(input: {
+    recalled: TurnReceiptMemoryItem[];
+    frozenMemoryActive?: boolean;
+  }): void {
+    this.recalledMemory = input.recalled.map((item) => ({ ...item }));
+    if (typeof input.frozenMemoryActive === "boolean") {
+      this.frozenMemoryActive = input.frozenMemoryActive;
+    }
+  }
+
+  recordLessonCaptured(count = 1): void {
+    if (count > 0) {
+      this.learnedCount += Math.floor(count);
+    }
+  }
 
   recordToolStarted(
     callId: string,
@@ -240,6 +271,9 @@ export class TurnReceiptCollector {
       unverifiedEditsWarning,
       totalActions,
       recordedAt,
+      ...(this.recalledMemory.length > 0 ? { recalledMemory: this.recalledMemory.map((item) => ({ ...item })) } : {}),
+      ...(this.frozenMemoryActive ? { frozenMemoryActive: true } : {}),
+      ...(this.learnedCount > 0 ? { learnedCount: this.learnedCount } : {}),
     };
   }
 }

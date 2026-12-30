@@ -65,6 +65,8 @@ export async function handleStartTurn(
     turnStartedAt,
     initialCheckpointId,
     recalledEntryIds,
+    recalledEntries,
+    frozenMemoryActive,
     previousHadAttachments,
   } = prepared.data;
 
@@ -80,6 +82,19 @@ export async function handleStartTurn(
   let lastAssistantNodeId: string | null = null;
   let lastAssistantPayload: Record<string, unknown> | null = null;
   const receiptCollector = new TurnReceiptCollector();
+  if (recalledEntries.length > 0 || frozenMemoryActive) {
+    receiptCollector.recordMemoryContext({
+      recalled: recalledEntries.map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        kind: entry.kind,
+        status: entry.status,
+        helpfulCount: entry.helpfulCount,
+        harmfulCount: entry.harmfulCount,
+      })),
+      frozenMemoryActive,
+    });
+  }
   let receivedNativePromptSuggestion = false;
   const activeSubagents = new Map<
     string,

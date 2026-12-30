@@ -4,6 +4,7 @@ import {
   buildReferencedSessionsPromptBlock,
   captureTurnSnapshot,
   extractSessionMentions,
+  type LearningEntry,
 } from "@batten/core";
 import {
   ContextBridgePacketSchema,
@@ -31,6 +32,8 @@ export interface PreparedTurnContext {
   turnStartedAt: number;
   initialCheckpointId: string;
   recalledEntryIds: string[];
+  recalledEntries: LearningEntry[];
+  frozenMemoryActive: boolean;
   previousHadAttachments: boolean;
 }
 
@@ -256,6 +259,23 @@ export async function prepareTurnExecution(
     prompt: body.prompt,
   });
   const recalledEntryIds = recalledLearning.entries.map((entry) => entry.id);
+  let frozenMemoryBlock: string | undefined;
+  let frozenMemoryActive = false;
+  if (instance.profile.driver === "native-llm") {
+    const rawMemoryState = services.memoryStore.getState();
+    frozenMemoryActive =
+      rawMemoryState.memoryText.trim().length > 0 || rawMemoryState.userText.trim().length > 0;
+  } else {
+    let snapshot = state.frozenMemorySnapshots.get(turnScopeKey);
+    if (!snapshot) {
+      snapshot = services.memoryStore.captureFrozenSnapshot();
+      state.frozenMemorySnapshots.set(turnScopeKey, snapshot);
+    }
+    if (snapshot.promptBlock.trim().length > 0) {
+      frozenMemoryBlock = snapshot.promptBlock;
+      frozenMemoryActive = true;
+    }
+  }
   const builtSystemPromptAppend = buildTurnSystemPromptAppend({
     profileId: body.profileId,
     driver: instance.profile.driver,
@@ -264,6 +284,7 @@ export async function prepareTurnExecution(
     model: body.model?.trim() || instance.profile.defaultModel,
     profile: instance.profile,
     userSystemPromptAppend: combinedUserSystemPrompt || undefined,
+    frozenMemoryBlock,
     learnedContext: recalledLearning.promptBlock || undefined,
     mode: body.mode,
     readRepoAgentsMd: Boolean(
@@ -301,6 +322,8 @@ export async function prepareTurnExecution(
       turnStartedAt,
       initialCheckpointId: initialCheckpoint.id,
       recalledEntryIds,
+      recalledEntries: recalledLearning.entries,
+      frozenMemoryActive,
       previousHadAttachments,
     },
   };

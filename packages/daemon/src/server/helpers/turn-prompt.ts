@@ -270,6 +270,7 @@ export function buildTurnSystemPromptAppend(input: {
   model?: string;
   profile?: ModelWidgetProfileInput & { defaultModel?: string };
   userSystemPromptAppend?: string;
+  frozenMemoryBlock?: string;
   learnedContext?: string;
   globalSkillsDir?: string;
   mode?: "auto" | "plan" | "ask" | "accept-edits";
@@ -279,6 +280,13 @@ export function buildTurnSystemPromptAppend(input: {
   const dynamicNotes: string[] = [
     `Runtime context: running inside batten via driver "${input.driver}" (profile "${input.profileId}").`,
   ];
+  if (
+    input.driver !== "native-llm" &&
+    input.frozenMemoryBlock &&
+    input.frozenMemoryBlock.trim().length > 0
+  ) {
+    dynamicNotes.push(input.frozenMemoryBlock.trim());
+  }
   if (input.experienceProfile === "guided") {
     dynamicNotes.push(
       "User profile: Guided. Explain outcomes in plain everyday language without unexplained technical jargon, verify your work before finishing, and phrase any ask_user choices clearly for non-specialists.",

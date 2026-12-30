@@ -10,6 +10,7 @@ import { parseJsonBody } from "../http-utils";
 import {
   CreateLearningBodySchema,
   LearningDreamBodySchema,
+  LearningFeedbackBodySchema,
   ManageSkillBodySchema,
   PutMemoryBodySchema,
   UpdateLearningBodySchema,
@@ -48,6 +49,9 @@ export async function handleMemoryLearningSkillsRoutes(
       return reply({ error: parsedBody.error }, 400);
     }
     const saved = services.memoryStore.replaceAll(parsedBody.data.target, parsedBody.data.content);
+    if (saved.ok) {
+      state.frozenMemorySnapshots.clear();
+    }
     return reply(saved, saved.ok ? 200 : 400);
   }
 
@@ -138,6 +142,26 @@ export async function handleMemoryLearningSkillsRoutes(
       return reply({ error: "Learning entry not found." }, 404);
     }
     return reply({ entry });
+  }
+
+  const learningFeedbackMatch = pathname.match(/^\/api\/learning\/([^/]+)\/feedback$/);
+  if (learningFeedbackMatch && request.method === "POST") {
+    const entryId = decodeURIComponent(learningFeedbackMatch[1]!);
+    const parsedBody = await parseJsonBody(request, LearningFeedbackBodySchema);
+    if (!parsedBody.ok) {
+      return reply({ error: parsedBody.error }, 400);
+    }
+    const existing = services.learningEngine.listEntries({ limit: 500 }).find((e) => e.id === entryId);
+    if (!existing) {
+      return reply({ error: "Learning entry not found." }, 404);
+    }
+    services.learningEngine.recordOutcomeFeedback(
+      [entryId],
+      parsedBody.data.helpful,
+      parsedBody.data.reason ?? (parsedBody.data.helpful ? "Marked helpful in chat" : "Marked unhelpful in chat"),
+    );
+    const updated = services.learningEngine.listEntries({ limit: 500 }).find((e) => e.id === entryId);
+    return reply({ entry: updated ?? existing });
   }
 
   const learningRollbackMatch = pathname.match(/^\/api\/learning\/rollback\/([^/]+)$/);

@@ -144,6 +144,7 @@ export function createDaemonContext(options: DaemonOptions = {}): DaemonContext 
     currentSettings: loadAppSettings(settingsPath),
     cachedQuotas: null,
     inflightQuotas: null,
+    frozenMemorySnapshots: new Map(),
     completedTurnsSinceDream: 0,
     guardWarmupPromise: null,
     mcpToolCatalogCache: null,

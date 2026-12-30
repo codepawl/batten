@@ -255,7 +255,7 @@ export function runTurnPostHooks(input: TurnPostHooksInput): void {
             );
           }
           if (cleanPass && encounteredErrorInTurn && firstErrorSummary) {
-            services.learningEngine.recordVerifiedLesson({
+            const lessonResult = services.learningEngine.recordVerifiedLesson({
               projectKey: resolve(workingDirectory),
               threadId,
               kind: "episode",
@@ -266,6 +266,21 @@ export function runTurnPostHooks(input: TurnPostHooksInput): void {
               verifyPassed: true,
               tamperedTests: false,
             });
+            if (lessonResult.ok && lastAssistantNodeId && lastAssistantPayload) {
+              receiptCollector.recordLessonCaptured(1);
+              const updatedReceipt = receiptCollector.finalize();
+              services.store.updateNodePayload?.(lastAssistantNodeId, {
+                ...lastAssistantPayload,
+                receipt: updatedReceipt,
+              });
+              ops.broadcast({
+                type: "turn_receipt",
+                threadId,
+                branchId,
+                nodeId: lastAssistantNodeId,
+                receipt: updatedReceipt,
+              });
+            }
           }
         }
       } catch (verifyError) {
