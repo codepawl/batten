@@ -59,12 +59,53 @@ export interface MemoryGraphColumnHeader {
   label: string;
 }
 
+export interface MemoryGraphGroup {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface MemoryGraphModel {
   viewBoxWidth: number;
   viewBoxHeight: number;
   columns: MemoryGraphColumnHeader[];
+  groups: MemoryGraphGroup[];
   nodes: MemoryGraphNode[];
   edges: MemoryGraphEdge[];
+}
+
+export function buildGroupFrame(
+  id: string,
+  label: string,
+  nodes: readonly MemoryGraphNode[],
+  padX = 12,
+  padTop = 30,
+  padBottom = 12,
+): MemoryGraphGroup | null {
+  if (nodes.length === 0) {
+    return null;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const node of nodes) {
+    if (node.x < minX) minX = node.x;
+    if (node.y < minY) minY = node.y;
+    if (node.x + node.width > maxX) maxX = node.x + node.width;
+    if (node.y + node.height > maxY) maxY = node.y + node.height;
+  }
+  return {
+    id,
+    label,
+    x: Number((minX - padX).toFixed(1)),
+    y: Number((minY - padTop).toFixed(1)),
+    width: Number((maxX - minX + padX * 2).toFixed(1)),
+    height: Number((maxY - minY + padTop + padBottom).toFixed(1)),
+  };
 }
 
 export interface MemoryGraphInput {

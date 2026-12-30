@@ -1,5 +1,6 @@
 import type { LearningEntryItem } from "./types";
 import {
+  buildGroupFrame,
   computeCubicBezierPath,
   computePortBezierPath,
   connectPorts,
@@ -8,6 +9,7 @@ import {
   projectBaseLabel,
   truncateLabel,
   type MemoryGraphEdge,
+  type MemoryGraphGroup,
   type MemoryGraphInput,
   type MemoryGraphModel,
   type MemoryGraphNode,
@@ -17,12 +19,14 @@ import {
 } from "./memory-graph-types";
 
 export {
+  buildGroupFrame,
   computeCubicBezierPath,
   computePortBezierPath,
   distributePortYs,
   estimateCharsToTokens,
   type MemoryGraphColumnHeader,
   type MemoryGraphEdge,
+  type MemoryGraphGroup,
   type MemoryGraphInput,
   type MemoryGraphMode,
   type MemoryGraphModel,
@@ -187,14 +191,39 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
     }),
   ];
 
+  const groups = [
+    buildGroupFrame(
+      "curation",
+      "Curation",
+      nodes.filter((n) => n.id === "learning-candidates" || n.id === "autodream"),
+    ),
+    buildGroupFrame(
+      "layers",
+      "Context Layers",
+      nodes.filter((n) =>
+        n.id === "frozen-memory" ||
+        n.id === "frozen-user" ||
+        n.id === "learning-active" ||
+        n.id === "skills" ||
+        n.id === "extensions",
+      ),
+    ),
+    buildGroupFrame(
+      "output",
+      "Turn Output",
+      nodes.filter((n) => n.id === "prompt-assembly"),
+    ),
+  ].filter((group): group is MemoryGraphGroup => group !== null);
+
   return {
-    viewBoxWidth: 880,
-    viewBoxHeight: 404,
+    viewBoxWidth: 888,
+    viewBoxHeight: 410,
     columns: [
       { x: 111, label: "Curation" },
       { x: 412, label: "Context Layers" },
       { x: 752, label: "Turn Output" },
     ],
+    groups,
     nodes,
     edges: rawEdges.filter((edge): edge is MemoryGraphEdge => edge !== null),
   };
@@ -394,14 +423,33 @@ export function buildKnowledgeMapGraph(input: MemoryGraphInput): MemoryGraphMode
     );
   });
 
+  const groups = [
+    buildGroupFrame(
+      "workspaces",
+      "Workspaces",
+      nodes.filter((n) => n.kind === "project"),
+    ),
+    buildGroupFrame(
+      "knowledge",
+      "Memory & Lessons",
+      nodes.filter((n) => n.kind !== "project" && n.kind !== "output"),
+    ),
+    buildGroupFrame(
+      "output",
+      "Turn Output",
+      nodes.filter((n) => n.id === "prompt-assembly"),
+    ),
+  ].filter((group): group is MemoryGraphGroup => group !== null);
+
   return {
-    viewBoxWidth: 920,
+    viewBoxWidth: 926,
     viewBoxHeight: Math.max(viewBoxHeight, promptNode.y + promptNode.height + 28),
     columns: [
       { x: 107, label: "Workspaces" },
       { x: 440, label: "Memory & Lessons" },
       { x: 804, label: "Turn Output" },
     ],
+    groups,
     nodes,
     edges,
   };

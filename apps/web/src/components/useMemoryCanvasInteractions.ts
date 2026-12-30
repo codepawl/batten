@@ -81,7 +81,8 @@ export function useMemoryCanvasInteractions(options: {
       return;
     }
     setUserMovedCamera(false);
-    setCamera(fitGraphToViewport(size.width, size.height, positionedModel().nodes, 28, true));
+    const current = positionedModel();
+    setCamera(fitGraphToViewport(size.width, size.height, current.nodes, 28, current.groups));
   };
 
   const resetZoomTo100 = () => {
@@ -114,7 +115,8 @@ export function useMemoryCanvasInteractions(options: {
     const size = viewportSize();
     if (size.width > 0 && size.height > 0) {
       setUserMovedCamera(false);
-      setCamera(fitGraphToViewport(size.width, size.height, options.model().nodes, 28, true));
+      const base = options.model();
+      setCamera(fitGraphToViewport(size.width, size.height, base.nodes, 28, base.groups));
     }
   };
 
@@ -138,8 +140,8 @@ export function useMemoryCanvasInteractions(options: {
       if (modeChanged || majorResize) {
         setUserMovedCamera(false);
       }
-      const nodes = untrack(() => positionedModel().nodes);
-      setCamera(fitGraphToViewport(size.width, size.height, nodes, 28, true));
+      const current = untrack(positionedModel);
+      setCamera(fitGraphToViewport(size.width, size.height, current.nodes, 28, current.groups));
     }
   });
 

@@ -126,6 +126,16 @@ describe("memory-graph layout engine", () => {
     }
     assertNoNodeOverlap(graph.nodes);
     assertSpacedPorts(graph.edges);
+    expect(graph.groups.map((g) => g.id)).toEqual(["curation", "layers", "output"]);
+    const pendingNode = graph.nodes.find((n) => n.id === "learning-candidates")!;
+    const curationGroup = graph.groups.find((g) => g.id === "curation")!;
+    expect(pendingNode.y - curationGroup.y).toBeLessThanOrEqual(34);
+    for (const group of graph.groups) {
+      expect(group.x).toBeGreaterThanOrEqual(0);
+      expect(group.y).toBeGreaterThanOrEqual(0);
+      expect(group.x + group.width).toBeLessThanOrEqual(graph.viewBoxWidth);
+      expect(group.y + group.height).toBeLessThanOrEqual(graph.viewBoxHeight);
+    }
     for (const edge of graph.edges) {
       expect(ids.has(edge.from)).toBe(true);
       expect(ids.has(edge.to)).toBe(true);

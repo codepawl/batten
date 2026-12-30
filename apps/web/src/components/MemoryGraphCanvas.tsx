@@ -1,12 +1,18 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { computeDotGridStyle } from "../lib/memory-canvas-camera";
 import type {
+  MemoryGraphInput,
   MemoryGraphMode,
   MemoryGraphModel,
   MemoryGraphNode,
   MemoryGraphNodeId,
   MemoryGraphNodeTone,
 } from "../lib/memory-graph";
+import {
+  buildSimulationSuggestions,
+  type MemorySimulationResult,
+  simulateMemoryTurn,
+} from "../lib/memory-simulate";
 import {
   CheckCircleIcon,
   ClockIcon,
@@ -20,11 +26,13 @@ import {
   SparkleIcon,
 } from "./Icons";
 import { MemoryCanvasContextMenu } from "./MemoryCanvasContextMenu";
+import { MemorySimulateBar } from "./MemorySimulateBar";
 import { useMemoryCanvasInteractions } from "./useMemoryCanvasInteractions";
 
 export interface MemoryGraphCanvasProps {
   mode: MemoryGraphMode;
   model: MemoryGraphModel;
+  graphInput: MemoryGraphInput;
   selectedId: MemoryGraphNodeId | null;
   dreaming: boolean;
   onChangeMode: (next: MemoryGraphMode) => void;
@@ -84,9 +92,62 @@ function markerIdForTone(tone: MemoryGraphNodeTone): string {
 
 export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
   const [hoveredId, setHoveredId] = createSignal<MemoryGraphNodeId | null>(null);
+  const [simulateOpen, setSimulateOpen] = createSignal(false);
+  const [simPrompt, setSimPrompt] = createSignal("");
+  const [simActiveQuery, setSimActiveQuery] = createSignal<string | null>(null);
+  const [simStage, setSimStage] = createSignal(4);
+  const simTimers: number[] = [];
+
+  const clearSimTimers = () => {
+    while (simTimers.length > 0) {
+      window.clearTimeout(simTimers.pop());
+    }
+  };
+  onCleanup(clearSimTimers);
+
   const canvas = useMemoryCanvasInteractions({
     mode: () => props.mode,
     model: () => props.model,
+  });
+
+  const simSuggestions = createMemo(() => buildSimulationSuggestions(props.graphInput));
+  const simResult = createMemo<MemorySimulationResult | null>(() => {
+    const query = simActiveQuery();
+    if (!simulateOpen() || query === null) {
+      return null;
+    }
+    return simulateMemoryTurn(query, props.graphInput, props.model);
+  });
+
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const playStageAnimation = () => {
+    clearSimTimers();
+    if (prefersReducedMotion()) {
+      setSimStage(4);
+      return;
+    }
+    setSimStage(1);
+    simTimers.push(window.setTimeout(() => setSimStage(2), 220));
+    simTimers.push(window.setTimeout(() => setSimStage(3), 460));
+    simTimers.push(window.setTimeout(() => setSimStage(4), 700));
+  };
+
+  const runSimulation = (promptOverride?: string) => {
+    const text = (promptOverride ?? simPrompt()).trim() || simSuggestions()[0] || "Summarize project rules";
+    setSimPrompt(text);
+    setSimActiveQuery(text);
+    playStageAnimation();
+  };
+
+  createEffect(() => {
+    // Re-evaluate simulation smoothly when switching between System Flow & Knowledge Map.
+    void props.mode;
+    if (simActiveQuery() !== null && simulateOpen()) {
+      setSimStage(4);
+    }
   });
 
   const activeFocusId = () => hoveredId() ?? props.selectedId ?? "prompt-assembly";
@@ -94,6 +155,8 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
     const focus = activeFocusId();
     return from === focus || to === focus;
   };
+  const simActiveEdgeSet = createMemo(() => new Set(simResult()?.activeEdgeIds ?? []));
+  const simActiveNodeSet = createMemo(() => new Set(simResult()?.activeNodeIds ?? []));
 
   return (
     <div class="rounded-card border border-line bg-surface overflow-hidden flex flex-col">
@@ -140,7 +203,30 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
           </div>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-sim-toggle="true"
+            aria-pressed={simulateOpen()}
+            onClick={() => {
+              const next = !simulateOpen();
+              setSimulateOpen(next);
+              if (!next) {
+                clearSimTimers();
+                setSimActiveQuery(null);
+              }
+            }}
+            class={`h-7 rounded-pill px-3 text-[12px] font-medium flex items-center gap-1.5 transition-colors ${
+              simulateOpen()
+                ? "bg-action text-action-fg"
+                : "bg-surface border border-line hover:bg-surface-hover text-fg"
+            }`}
+          >
+            <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M6 4.5v15l13-7.5-13-7.5Z" />
+            </svg>
+            <span>Simulate</span>
+          </button>
           <button
             type="button"
             onClick={() => props.onAddRule()}
@@ -160,6 +246,28 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
           </button>
         </div>
       </div>
+
+      <Show when={simulateOpen()}>
+        <MemorySimulateBar
+          prompt={simPrompt()}
+          suggestions={simSuggestions()}
+          result={simResult()}
+          animatingStage={simStage()}
+          onPromptChange={setSimPrompt}
+          onRun={runSimulation}
+          onReplay={playStageAnimation}
+          onClear={() => {
+            clearSimTimers();
+            setSimActiveQuery(null);
+          }}
+          onClose={() => {
+            clearSimTimers();
+            setSimulateOpen(false);
+            setSimActiveQuery(null);
+          }}
+          onSelectNode={(id) => props.onSelectNode(id)}
+        />
+      </Show>
 
       <div
         ref={canvas.setViewportRef}
@@ -216,38 +324,76 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
               </For>
             </defs>
 
-            <For each={canvas.positionedModel().columns}>
-              {(col) => (
-                <text
-                  x={col.x}
-                  y="24"
-                  text-anchor="middle"
-                  fill="var(--subtle)"
-                  font-size="10.5"
-                  font-weight="600"
-                  letter-spacing="0.06em"
-                  opacity={canvas.hasCustomLayout() ? 0.25 : 1}
-                  style={{ "text-transform": "uppercase" }}
-                >
-                  {col.label}
-                </text>
-              )}
-            </For>
+            <Show when={!canvas.hasCustomLayout()}>
+              <For each={canvas.positionedModel().groups}>
+                {(group) => (
+                  <g data-graph-group={group.id}>
+                    <rect
+                      x={group.x}
+                      y={group.y}
+                      width={group.width}
+                      height={group.height}
+                      rx="14"
+                      fill="color-mix(in srgb, var(--surface-2) 26%, transparent)"
+                      stroke="var(--line)"
+                      stroke-width="1"
+                      stroke-dasharray="5 4"
+                    />
+                    <text
+                      x={group.x + 12}
+                      y={group.y + 18}
+                      fill="var(--subtle)"
+                      font-size="10"
+                      font-weight="600"
+                      letter-spacing="0.06em"
+                      style={{ "text-transform": "uppercase" }}
+                    >
+                      {group.label}
+                    </text>
+                  </g>
+                )}
+              </For>
+            </Show>
 
             <For each={canvas.positionedModel().edges}>
               {(edge) => {
-                const highlighted = () => isEdgeHighlighted(edge.from, edge.to);
+                const sim = () => simResult();
+                const simEdgeActive = () => {
+                  const res = sim();
+                  if (!res) return false;
+                  const targetStage = res.nodeStages[edge.to] ?? 4;
+                  return simActiveEdgeSet().has(edge.id) && targetStage <= simStage();
+                };
+                const highlighted = () =>
+                  sim() ? simEdgeActive() : isEdgeHighlighted(edge.from, edge.to);
+                const strokeOpacity = () => {
+                  if (sim()) {
+                    return simEdgeActive() ? 0.96 : 0.14;
+                  }
+                  return highlighted() ? 0.92 : 0.28;
+                };
                 return (
-                  <path
-                    d={edge.path}
-                    fill="none"
-                    stroke={edgeStrokeColor(edge.tone)}
-                    stroke-width={highlighted() ? 2 : 1.35}
-                    stroke-dasharray={edge.dashed ? "5 4" : undefined}
-                    stroke-opacity={highlighted() ? 0.92 : 0.28}
-                    marker-end={`url(#${markerIdForTone(edge.tone)})`}
-                    class="transition-opacity duration-150"
-                  />
+                  <g>
+                    <path
+                      d={edge.path}
+                      fill="none"
+                      stroke={edgeStrokeColor(edge.tone)}
+                      stroke-width={simEdgeActive() ? 2.4 : highlighted() ? 2 : 1.35}
+                      stroke-dasharray={edge.dashed ? "5 4" : undefined}
+                      stroke-opacity={strokeOpacity()}
+                      marker-end={`url(#${markerIdForTone(edge.tone)})`}
+                      class="transition-opacity duration-200"
+                    />
+                    <Show when={simEdgeActive() && !prefersReducedMotion()}>
+                      <circle
+                        data-sim-pulse={edge.id}
+                        r="3.5"
+                        fill={edgeStrokeColor(edge.tone)}
+                      >
+                        <animateMotion dur="1.15s" repeatCount="indefinite" path={edge.path} />
+                      </circle>
+                    </Show>
+                  </g>
                 );
               }}
             </For>
@@ -257,10 +403,32 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
             {(node) => {
               const isSelected = () => props.selectedId === node.id;
               const isCompact = () => node.height <= 56;
+              const simStageForNode = () => simResult()?.nodeStages[node.id];
+              const simState = () => {
+                const res = simResult();
+                if (!res) return "none";
+                const stage = simStageForNode();
+                if (simActiveNodeSet().has(node.id) && stage !== undefined && stage <= simStage()) {
+                  return "active";
+                }
+                return "dim";
+              };
+              const nodeBorderClass = () => {
+                if (simState() === "active") {
+                  return node.tone === "info"
+                    ? "bg-surface border-info shadow-card ring-1 ring-info/25"
+                    : "bg-surface border-ok shadow-card ring-1 ring-ok/25";
+                }
+                if (isSelected()) {
+                  return "bg-surface border-fg shadow-card ring-1 ring-fg/15";
+                }
+                return "bg-surface border-line hover:border-fg/40 shadow-xs";
+              };
               return (
                 <button
                   type="button"
                   data-graph-node={node.id}
+                  data-sim-state={simState()}
                   aria-pressed={isSelected()}
                   style={{
                     left: `${node.x}px`,
@@ -278,13 +446,9 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                     }
                     props.onSelectNode(node.id);
                   }}
-                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-colors overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
+                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-all overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
                     canvas.dragMode() === "node" ? "cursor-grabbing" : "cursor-pointer"
-                  } ${
-                    isSelected()
-                      ? "bg-surface border-fg shadow-card ring-1 ring-fg/15"
-                      : "bg-surface border-line hover:border-fg/40 shadow-xs"
-                  }`}
+                  } ${simState() === "dim" ? "opacity-40" : "opacity-100"} ${nodeBorderClass()}`}
                 >
                   <div class="flex items-start justify-between gap-1.5 min-w-0">
                     <span class="flex items-center gap-1.5 min-w-0">
@@ -293,11 +457,24 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                         {node.title}
                       </span>
                     </span>
-                    <Show when={node.badge}>
+                    <Show
+                      when={simState() === "active" && simStageForNode() !== undefined}
+                      fallback={
+                        <Show when={node.badge}>
+                          <span
+                            class={`px-1.5 py-0.5 rounded-chip text-[10px] font-medium leading-none shrink-0 ${badgeClass(node.tone)}`}
+                          >
+                            {node.badge}
+                          </span>
+                        </Show>
+                      }
+                    >
                       <span
-                        class={`px-1.5 py-0.5 rounded-chip text-[10px] font-medium leading-none shrink-0 ${badgeClass(node.tone)}`}
+                        class={`w-4 h-4 rounded-pill text-[9.5px] font-mono font-semibold flex items-center justify-center shrink-0 ${
+                          node.tone === "info" ? "bg-info/15 text-info" : "bg-ok/15 text-ok"
+                        }`}
                       >
-                        {node.badge}
+                        {simStageForNode()}
                       </span>
                     </Show>
                   </div>

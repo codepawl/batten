@@ -205,6 +205,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
         <MemoryGraphCanvas
           mode={mode()}
           model={graphModel()}
+          graphInput={graphInput()}
           selectedId={panelOpen() ? selectedId() : null}
           dreaming={dreaming()}
           onChangeMode={(next) => {

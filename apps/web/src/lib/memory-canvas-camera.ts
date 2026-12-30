@@ -1,6 +1,7 @@
 import {
   computePortBezierPath,
   type MemoryGraphEdge,
+  type MemoryGraphGroup,
   type MemoryGraphModel,
   type MemoryGraphNode,
 } from "./memory-graph-types";
@@ -40,7 +41,7 @@ export function clampScale(scale: number): number {
 
 export function computeContentBounds(
   nodes: readonly MemoryGraphNode[],
-  includeColumnHeaderRoom = true,
+  includeColumnHeaderRoomOrGroups: boolean | readonly MemoryGraphGroup[] = true,
 ): ContentBounds {
   if (nodes.length === 0) {
     return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
@@ -55,7 +56,14 @@ export function computeContentBounds(
     if (node.x + node.width > maxX) maxX = node.x + node.width;
     if (node.y + node.height > maxY) maxY = node.y + node.height;
   }
-  if (includeColumnHeaderRoom) {
+  if (Array.isArray(includeColumnHeaderRoomOrGroups)) {
+    for (const group of includeColumnHeaderRoomOrGroups) {
+      if (group.x < minX) minX = group.x;
+      if (group.y < minY) minY = group.y;
+      if (group.x + group.width > maxX) maxX = group.x + group.width;
+      if (group.y + group.height > maxY) maxY = group.y + group.height;
+    }
+  } else if (includeColumnHeaderRoomOrGroups) {
     minY = Math.min(8, minY);
   }
   return {
@@ -73,9 +81,9 @@ export function fitGraphToViewport(
   viewportHeight: number,
   nodes: readonly MemoryGraphNode[],
   padding = 28,
-  includeColumnHeaderRoom = true,
+  includeColumnHeaderRoomOrGroups: boolean | readonly MemoryGraphGroup[] = true,
 ): CanvasCamera {
-  const bounds = computeContentBounds(nodes, includeColumnHeaderRoom);
+  const bounds = computeContentBounds(nodes, includeColumnHeaderRoomOrGroups);
   if (
     viewportWidth <= 0 ||
     viewportHeight <= 0 ||
