@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { WorkspaceMode } from "@batten/protocol";
 import { formatSecretLeakMessage, scanGitRepoForSecretLeaks } from "./secret-leak-gate";
+import { detectGitRepoRoot as findGitRepoRoot } from "./shared/git-root";
 import type { TraceBus } from "./trace-bus";
 
 export interface WorkspaceLease {
@@ -568,18 +569,8 @@ export function detectGitRepoRoot(directory: string): string | null {
   if (!existsSync(resolved)) {
     return null;
   }
-  const result = Bun.spawnSync(["git", "-C", resolved, "rev-parse", "--show-toplevel"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (result.exitCode !== 0) {
-    return null;
-  }
-  const topLevel = decoder.decode(result.stdout).trim();
-  if (!topLevel) {
-    return null;
-  }
-  return safeRealpath(topLevel);
+  const topLevel = findGitRepoRoot(resolved);
+  return topLevel ? safeRealpath(topLevel) : null;
 }
 
 function readManifest(manifestPath: string): SnapshotManifest {

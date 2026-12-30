@@ -12,6 +12,23 @@ import {
   scanGitCommandTargetsForSecretFiles,
   scanGitRepoForSecretLeaks,
 } from "./secret-leak-gate";
+import {
+  isInsideWorkspace,
+  normalizePlatformPath,
+  resolveRealPathOrAncestor,
+  resolveTargetAgainstBase,
+  SENSITIVE_PATH_MARKERS,
+  touchesSensitivePath,
+} from "./shared/path-containment";
+import {
+  hasUnsafeCommandSubstitution,
+  hasUnsafeRedirectionOutsideQuotes,
+  splitCommaPathsPreservingQuotes,
+  splitShellArgsPreservingQuotes,
+  splitTopLevelShellSegments,
+  stripBenignRedirections,
+  unquoteShellToken,
+} from "./shared/shell-tokens";
 
 export interface GuardEvaluation {
   available: boolean;
@@ -489,17 +506,6 @@ const SAFE_PS_FOREACH_SOURCE_RE = new RegExp(
   "i",
 );
 
-function hasUnsafeCommandSubstitution(command: string): boolean {
-  if (command.includes("$(")) {
-    return true;
-  }
-  // Allow PowerShell whitespace escapes (`n, `r, `t) inside double-quoted literals only.
-  const withoutSafePsEscapes = command.replace(/"((?:[^"`$\r\n]|`[nrt])*)"/g, (quoted) =>
-    quoted.replace(/`[nrt]/g, ""),
-  );
-  return withoutSafePsEscapes.includes("`");
-}
-
 const PIPE_TO_SHELL_PATTERN =
   /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[\s\S]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b|\b(?:invoke-expression|iex)\b/i;
 
@@ -564,225 +570,13 @@ const ONE_WAY_COMMAND_PATTERNS: Array<{ rule: string; pattern: RegExp; reason: s
   },
 ];
 
-const SENSITIVE_PATH_MARKERS = [
-  ".ssh/",
-  ".ssh\\",
-  "id_rsa",
-  "id_ed25519",
-  "credentials.json",
-  ".aws/credentials",
-  ".aws\\credentials",
-  ".gnupg/",
-  ".gnupg\\",
-  ".npmrc",
-  "secrets.env",
-  ".secrets.key",
-  "daemon.token",
-  "/etc/shadow",
-  "c:\\windows\\system32",
-];
-
 const FALLBACK_DESTRUCTIVE_PATTERN =
   /\b(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|rm\s+-rf|rmdir\s+\/s|rd\s+\/s|del\s+\/s\s+\/q|remove-item\b.*-recurse|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f[a-z]*d|format\s+[a-z]:|mkfs(?:\.[a-z0-9]+)?|dd\s+if=)\b/i;
-
-function normalizePlatformPath(rawPath: string, baseDirectory?: string): string {
-  // Strip ACP/URI-style leading slash on Windows drive paths ("/C:/repo/file.ts" -> "C:/repo/file.ts").
-  let cleaned = rawPath.replace(/^\/([a-zA-Z]:[\\/])/, "$1");
-  // Resolve drive-less Windows rooted path ("\repo\file.ts") against the workspace drive when available.
-  if (baseDirectory && /^[\\/]/.test(cleaned) && !/^[a-zA-Z]:/.test(cleaned)) {
-    const driveMatch = /^([a-zA-Z]:)/.exec(baseDirectory);
-    if (driveMatch && driveMatch[1]) {
-      cleaned = `${driveMatch[1]}${cleaned}`;
-    }
-  }
-  return cleaned;
-}
-
-function resolveRealPathOrAncestor(targetPath: string): string {
-  let current = normalize(resolve(targetPath));
-  const trailingSegments: string[] = [];
-
-  for (let depth = 0; depth < 64; depth += 1) {
-    if (existsSync(current)) {
-      try {
-        const realBase = realpathSync(current);
-        return trailingSegments.length > 0
-          ? join(realBase, ...trailingSegments.reverse())
-          : realBase;
-      } catch {
-        return trailingSegments.length > 0
-          ? join(current, ...trailingSegments.reverse())
-          : current;
-      }
-    }
-    const parent = dirname(current);
-    if (parent === current) {
-      break;
-    }
-    const baseSegment = current.slice(parent.length).replace(/^[\\/]+/, "");
-    if (baseSegment.length > 0) {
-      trailingSegments.push(baseSegment);
-    }
-    current = parent;
-  }
-
-  return normalize(resolve(targetPath));
-}
-
-function isInsideSingleRoot(targetPath: string, rootDirectory: string): boolean {
-  const cleanedRoot = normalizePlatformPath(rootDirectory);
-  const cleanedTarget = normalizePlatformPath(targetPath, cleanedRoot);
-  const resolvedRoot = resolveRealPathOrAncestor(cleanedRoot);
-  const absoluteTarget = isAbsolute(cleanedTarget)
-    ? cleanedTarget
-    : resolve(resolvedRoot, cleanedTarget);
-  const resolvedTarget = resolveRealPathOrAncestor(absoluteTarget);
-
-  const compareRoot =
-    process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
-  const compareTarget =
-    process.platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
-
-  const relativePath = relative(compareRoot, compareTarget);
-  if (relativePath === "") {
-    return true;
-  }
-  if (isAbsolute(relativePath)) {
-    return false;
-  }
-  return (
-    relativePath !== ".." &&
-    !relativePath.startsWith(`..${sep}`) &&
-    !relativePath.startsWith("../") &&
-    !relativePath.startsWith("..\\")
-  );
-}
-
-function isInsideWorkspace(
-  targetPath: string,
-  workingDirectory: string,
-  additionalDirectories: string[] = [],
-): boolean {
-  const roots = [workingDirectory, ...additionalDirectories].filter(
-    (entry) => entry.length > 0,
-  );
-  return roots.some((rootDirectory) => isInsideSingleRoot(targetPath, rootDirectory));
-}
-
-function touchesSensitivePath(command: string, targetPaths: string[]): string | null {
-  const candidates = [command, ...targetPaths].filter((entry) => entry.length > 0);
-  for (const candidate of candidates) {
-    const lowered = candidate.toLowerCase();
-    for (const marker of SENSITIVE_PATH_MARKERS) {
-      if (lowered.includes(marker)) {
-        return `Touches sensitive path matching '${marker}'.`;
-      }
-    }
-    const tokens = lowered.split(/[\s"'=,;|&><]+/);
-    for (const token of tokens) {
-      const baseName = token.split(/[/\\]/).pop() ?? token;
-      if (baseName === ".env" || (baseName.startsWith(".env.") && baseName !== ".env.example")) {
-        return "Touches a .env secret file. Require explicit approval.";
-      }
-    }
-  }
-  return null;
-}
 
 export interface ShellAnalysisResult {
   verdict: "safe" | "gray" | "risky";
   reason: string;
   ruleId?: string;
-}
-
-function stripBenignRedirections(command: string): string {
-  return command
-    .replace(/(?:^|\s)[12]>&[12](?=\s|$|[;&|])/g, " ")
-    .replace(/(?:^|\s)(?:[12]?>\s*(?:\/dev\/null|nul|\$null))(?=\s|$|[;&|])/gi, " ");
-}
-
-function splitTopLevelShellSegments(command: string): string[] {
-  const segments: string[] = [];
-  let current = "";
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
-  let braceDepth = 0;
-
-  for (let index = 0; index < command.length; index += 1) {
-    const ch = command[index]!;
-    const next = command[index + 1] ?? "";
-    const previousChar = command[index - 1] ?? "";
-
-    if (ch === "'" && !inDoubleQuote && previousChar !== "\\") {
-      inSingleQuote = !inSingleQuote;
-      current += ch;
-      continue;
-    }
-    if (ch === '"' && !inSingleQuote && previousChar !== "\\") {
-      inDoubleQuote = !inDoubleQuote;
-      current += ch;
-      continue;
-    }
-    if (!inSingleQuote && !inDoubleQuote) {
-      if (ch === "{") {
-        braceDepth += 1;
-        current += ch;
-        continue;
-      }
-      if (ch === "}") {
-        braceDepth = Math.max(0, braceDepth - 1);
-        current += ch;
-        continue;
-      }
-      if (braceDepth === 0) {
-        if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
-          const trimmed = current.trim();
-          if (trimmed.length > 0) {
-            segments.push(trimmed);
-          }
-          current = "";
-          index += 1;
-          continue;
-        }
-        if (ch === ";" || ch === "|" || ch === "\n") {
-          const trimmed = current.trim();
-          if (trimmed.length > 0) {
-            segments.push(trimmed);
-          }
-          current = "";
-          continue;
-        }
-      }
-    }
-    current += ch;
-  }
-
-  const trailing = current.trim();
-  if (trailing.length > 0) {
-    segments.push(trailing);
-  }
-  return segments;
-}
-
-function hasUnsafeRedirectionOutsideQuotes(segment: string): boolean {
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
-  for (let index = 0; index < segment.length; index += 1) {
-    const ch = segment[index]!;
-    const previousChar = segment[index - 1] ?? "";
-    if (ch === "'" && !inDoubleQuote && previousChar !== "\\") {
-      inSingleQuote = !inSingleQuote;
-      continue;
-    }
-    if (ch === '"' && !inSingleQuote && previousChar !== "\\") {
-      inDoubleQuote = !inDoubleQuote;
-      continue;
-    }
-    if (!inSingleQuote && !inDoubleQuote && (ch === ">" || ch === "<")) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function extractBraceBlocks(segment: string): string[] {
@@ -821,77 +615,6 @@ const AUTONOMOUS_INLINE_EVAL_PATTERN = /^(?:node|bun)\s+(?:-e|-p|--eval|--print)
 const RECURSIVE_DELETE_FLAG_PATTERN =
   /(?:^|\s)(?:-recurse|-r|-rf|-fr|\/s|--recursive)(?=\s|$)/i;
 const GIT_METADATA_PATH_PATTERN = /(?:^|[\\/])\.git(?:[\\/]|$)/i;
-
-function splitShellArgsPreservingQuotes(rawArgs: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let index = 0; index < rawArgs.length; index += 1) {
-    const character = rawArgs[index]!;
-    if (character === "'" && !inDouble) {
-      inSingle = !inSingle;
-      current += character;
-      continue;
-    }
-    if (character === '"' && !inSingle) {
-      inDouble = !inDouble;
-      current += character;
-      continue;
-    }
-    if (/\s/.test(character) && !inSingle && !inDouble) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = "";
-      }
-      continue;
-    }
-    current += character;
-  }
-  if (current.length > 0) {
-    tokens.push(current);
-  }
-  return tokens;
-}
-
-function splitCommaPathsPreservingQuotes(rawToken: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let index = 0; index < rawToken.length; index += 1) {
-    const character = rawToken[index]!;
-    if (character === "'" && !inDouble) {
-      inSingle = !inSingle;
-      current += character;
-      continue;
-    }
-    if (character === '"' && !inSingle) {
-      inDouble = !inDouble;
-      current += character;
-      continue;
-    }
-    if (character === "," && !inSingle && !inDouble) {
-      const cleaned = unquoteShellToken(current);
-      if (cleaned.length > 0) {
-        parts.push(cleaned);
-      }
-      current = "";
-      continue;
-    }
-    current += character;
-  }
-  const trailing = unquoteShellToken(current);
-  if (trailing.length > 0) {
-    parts.push(trailing);
-  }
-  return parts;
-}
-
-function resolveTargetAgainstBase(rawTarget: string, baseDirectory: string): string {
-  const cleaned = normalizePlatformPath(rawTarget, baseDirectory);
-  return isAbsolute(cleaned) ? resolve(cleaned) : resolve(baseDirectory, cleaned);
-}
 
 function tryResolveSafeCdTarget(
   segment: string,
@@ -1076,17 +799,6 @@ function isSafeAutonomousWorkspaceFileOp(
     }
   }
   return true;
-}
-
-function unquoteShellToken(rawToken: string): string {
-  const trimmed = rawToken.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
 }
 
 function areDirectoriesInsideWorkspace(

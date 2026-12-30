@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { TraceBus } from "./trace-bus";
+import { isWindowsStoreAliasStub } from "./shared/executable-resolver";
 
 export interface LspServerCandidate {
   command: string;
@@ -315,13 +316,13 @@ function resolveExecutableOnPath(
       const hasKnownExt = pathExts.some((ext) => lowerCandidate.endsWith(ext));
       if (hasKnownExt) {
         const direct = join(folder, candidate);
-        if (existsSync(direct)) {
+        if (existsSync(direct) && !isWindowsStoreAliasStub(direct)) {
           return direct;
         }
       }
       for (const ext of pathExts) {
         const withExt = join(folder, `${candidate}${ext}`);
-        if (existsSync(withExt)) {
+        if (existsSync(withExt) && !isWindowsStoreAliasStub(withExt)) {
           return withExt;
         }
       }

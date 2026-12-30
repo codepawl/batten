@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { formatProviderDisplayName } from "@batten/protocol";
+import { isLoopbackUrl } from "./browser-check";
 import { resolveExecutablePath, type ProviderStatus } from "./provider-loader";
 
 export type ProviderQuotaStatus =
@@ -62,19 +63,6 @@ function clampPercent(raw: number): number {
     return 0;
   }
   return Math.max(0, Math.min(100, Math.round(raw)));
-}
-
-function isLoopbackUrl(rawUrl: string | undefined): boolean {
-  if (!rawUrl) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase();
-    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
-  } catch {
-    return false;
-  }
 }
 
 function formatPlanType(rawPlan: string | undefined): string | null {
@@ -531,7 +519,7 @@ export async function probeProviderQuota(
   }
 
   if (status.profile.driver === "native-llm") {
-    if (isLoopbackUrl(status.profile.baseUrl)) {
+    if (status.profile.baseUrl && isLoopbackUrl(status.profile.baseUrl)) {
       return {
         ...baseSnapshot,
         status: "local",

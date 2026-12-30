@@ -1,6 +1,17 @@
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { AutoApprovalStrictness } from "@batten/protocol";
+import {
+  isDotEnvSecretFile,
+  SENSITIVE_PATH_MARKERS,
+} from "./shared/path-containment";
+import {
+  hasUnsafeCommandSubstitution,
+  hasUnsafeRedirectionOutsideQuotes,
+  splitCommaPathsPreservingQuotes,
+  splitShellArgsPreservingQuotes as splitArgsPreservingQuotes,
+  unquoteShellToken as unquoteToken,
+} from "./shared/shell-tokens";
 
 export const RECONSTRUCTIBLE_CACHE_DIR_NAMES = new Set([
   "__pycache__",
@@ -33,23 +44,6 @@ const DELETE_HEAD_PATTERN = /^(?:remove-item|rm|ri|del|erase|rmdir|rd|unlink)\s+
 const RECURSIVE_FLAG_PATTERN =
   /(?:^|\s)(?:-recurse|-r|-rf|-fr|\/s|--recursive)(?=\s|$)/i;
 const GIT_METADATA_PATTERN = /(?:^|[\\/])\.git(?:[\\/]|$)/i;
-const SENSITIVE_MARKERS = [
-  ".ssh/",
-  ".ssh\\",
-  "id_rsa",
-  "id_ed25519",
-  "credentials.json",
-  ".aws/credentials",
-  ".aws\\credentials",
-  ".gnupg/",
-  ".gnupg\\",
-  ".npmrc",
-  "secrets.env",
-  ".secrets.key",
-  "daemon.token",
-  "/etc/shadow",
-  "c:\\windows\\system32",
-];
 
 const MAX_COUNTED_FILES = 201;
 const decoder = new TextDecoder();
@@ -76,113 +70,6 @@ export type DeleteInspectionResult =
       rule: "destructive_command" | "sensitive_path";
       reason: string;
     };
-
-function hasUnsafeCommandSubstitution(command: string): boolean {
-  if (command.includes("$(")) {
-    return true;
-  }
-  const withoutSafePsEscapes = command.replace(/"((?:[^"`$\r\n]|`[nrt])*)"/g, (quoted) =>
-    quoted.replace(/`[nrt]/g, ""),
-  );
-  return withoutSafePsEscapes.includes("`");
-}
-
-function hasUnsafeRedirectionOutsideQuotes(segment: string): boolean {
-  let inSingle = false;
-  let inDouble = false;
-  for (let index = 0; index < segment.length; index += 1) {
-    const character = segment[index]!;
-    if (character === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (character === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (!inSingle && !inDouble && (character === ">" || character === "<")) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function unquoteToken(rawToken: string): string {
-  const trimmed = rawToken.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-function splitArgsPreservingQuotes(rawArgs: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let index = 0; index < rawArgs.length; index += 1) {
-    const character = rawArgs[index]!;
-    if (character === "'" && !inDouble) {
-      inSingle = !inSingle;
-      current += character;
-      continue;
-    }
-    if (character === '"' && !inSingle) {
-      inDouble = !inDouble;
-      current += character;
-      continue;
-    }
-    if (/\s/.test(character) && !inSingle && !inDouble) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = "";
-      }
-      continue;
-    }
-    current += character;
-  }
-  if (current.length > 0) {
-    tokens.push(current);
-  }
-  return tokens;
-}
-
-function splitCommaPathsPreservingQuotes(rawToken: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-  for (let index = 0; index < rawToken.length; index += 1) {
-    const character = rawToken[index]!;
-    if (character === "'" && !inDouble) {
-      inSingle = !inSingle;
-      current += character;
-      continue;
-    }
-    if (character === '"' && !inSingle) {
-      inDouble = !inDouble;
-      current += character;
-      continue;
-    }
-    if (character === "," && !inSingle && !inDouble) {
-      const cleaned = unquoteToken(current);
-      if (cleaned.length > 0) {
-        parts.push(cleaned);
-      }
-      current = "";
-      continue;
-    }
-    current += character;
-  }
-  const trailing = unquoteToken(current);
-  if (trailing.length > 0) {
-    parts.push(trailing);
-  }
-  return parts;
-}
 
 function normalizeDrivePath(rawPath: string): string {
   const converted = rawPath.replace(/^\/([a-zA-Z]:[\\/])/, "$1");
@@ -254,14 +141,11 @@ function findContainingRoot(targetPath: string, roots: readonly string[]): strin
 
 function matchesSensitiveTarget(rawPath: string): boolean {
   const lowered = rawPath.toLowerCase();
-  if (SENSITIVE_MARKERS.some((marker) => lowered.includes(marker))) {
+  if (SENSITIVE_PATH_MARKERS.some((marker) => lowered.includes(marker))) {
     return true;
   }
   const baseName = basename(lowered.replaceAll("\\", "/"));
-  return (
-    baseName === ".env" ||
-    (baseName.startsWith(".env.") && baseName !== ".env.example")
-  );
+  return isDotEnvSecretFile(baseName);
 }
 
 function isReconstructibleCachePath(resolvedTarget: string, containingRoot: string): boolean {

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
+import { detectGitRepoRoot } from "./shared/git-root";
 
 export interface SecretFinding {
   kind:
@@ -227,12 +228,7 @@ function resolveGitRepoRoot(directory: string): string | null {
   if (!directory.trim() || !existsSync(directory)) {
     return null;
   }
-  const result = runGitRead(directory, ["rev-parse", "--show-toplevel"]);
-  if (result.exitCode !== 0) {
-    return null;
-  }
-  const root = result.stdout.trim();
-  return root.length > 0 ? root : null;
+  return detectGitRepoRoot(directory);
 }
 
 function resolveOutgoingDiffRange(repoRoot: string): string | null {
