@@ -376,6 +376,10 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
         branchId: state.activeBranchId ?? undefined,
         ...(retryFromUserNodeId ? { retryFromUserNodeId } : {}),
         ...(isHiddenUserPrompt ? { hiddenUserPrompt: true } : {}),
+        smartMode: state.settings.smartModeEnabled,
+        backupProfileId: state.settings.escalationProfileId, backupModel: state.settings.escalationModel,
+        crossCheck: state.settings.crossCheckEnabled,
+        checkerProfileId: state.settings.criticProfileId, checkerModel: state.settings.criticModel,
       };
       const maxConflictAttempts = options?.retryOnConflict ? 6 : 0;
       for (let attempt = 0; ; attempt += 1) {

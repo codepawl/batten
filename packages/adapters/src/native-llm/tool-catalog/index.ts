@@ -5,6 +5,7 @@ import { RUNTIME_TOOL_SCHEMAS } from "./runtime-schemas";
 export const PARALLEL_SAFE_TOOLS = new Set([
   "bash_output",
   "browser_check",
+  "consult_advisor",
   "list_sessions",
   "lsp_definition",
   "lsp_diagnostics",
@@ -38,12 +39,16 @@ export function getSortedCoreTools(options?: {
   enableMemory?: boolean;
   enableSessionSearch?: boolean;
   enableSkillManage?: boolean;
+  enableAdvisor?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.focus === true && !(options.allowedTools && options.allowedTools.length > 0)) {
     return pool
       .filter((tool) => tool.name === "glob" || tool.name === "grep" || tool.name === "read")
       .sort((left, right) => left.name.localeCompare(right.name));
+  }
+  if (options?.enableAdvisor !== true) {
+    pool = pool.filter((tool) => tool.name !== "consult_advisor");
   }
   if (options?.includeToolSearch === false) {
     pool = pool.filter((tool) => tool.name !== "tool_search" && tool.name !== "mcp_call");
@@ -85,6 +90,7 @@ export function getSortedCoreTools(options?: {
     pool = pool.filter(
       (tool) =>
         tool.name === "browser_check" ||
+        (options.enableAdvisor === true && tool.name === "consult_advisor") ||
         tool.name === "glob" ||
         tool.name === "grep" ||
         tool.name === "read" ||

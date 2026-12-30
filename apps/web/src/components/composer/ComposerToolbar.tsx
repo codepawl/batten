@@ -7,7 +7,7 @@ import {
 import { Show } from "solid-js";
 import { resolveLowQuotaIndicator } from "../../lib/quota-indicator";
 import { battenStore } from "../../state/store";
-import { ArrowUpIcon, ChevronDownIcon, GaugeIcon } from "../Icons";
+import { ArrowUpIcon, ChevronDownIcon, GaugeIcon, SparkleIcon } from "../Icons";
 import { ProviderLogo } from "../ProviderLogo";
 import { QuickAddMenu } from "./QuickAddMenu";
 
@@ -67,16 +67,31 @@ export function ComposerToolbar(props: {
           }}
           class="h-7 rounded-pill px-2 sm:px-2.5 text-[12px] leading-none text-muted hover:text-fg hover:bg-surface-2 inline-flex items-center gap-1.5 transition-colors min-w-0"
         >
-          <Show when={props.activeProfile()}>
-            {(profile) => (
-              <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
-            )}
+          <Show
+            when={battenStore.state.settings.smartModeEnabled}
+            fallback={
+              <Show when={props.activeProfile()}>
+                {(profile) => (
+                  <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
+                )}
+              </Show>
+            }
+          >
+            <SparkleIcon class="w-3.5 h-3.5 text-fg shrink-0" />
           </Show>
           <span class="font-medium text-fg truncate max-w-[140px] sm:max-w-none">
-            {props.activeModelLabel()}
+            {battenStore.state.settings.smartModeEnabled ? "Smart" : props.activeModelLabel()}
           </span>
-          <Show when={supportedEffortLabel()}>
+          <Show when={!battenStore.state.settings.smartModeEnabled && supportedEffortLabel()}>
             {(label) => <span class="shrink-0">{label()}</span>}
+          </Show>
+          <Show when={battenStore.state.settings.crossCheckEnabled}>
+            <span
+              data-crosscheck-pill="true"
+              class="px-1.5 py-0.5 rounded-pill bg-surface-2 text-[10px] font-medium text-ok shrink-0 leading-none"
+            >
+              + Check
+            </span>
           </Show>
           <Show
             when={resolveLowQuotaIndicator(

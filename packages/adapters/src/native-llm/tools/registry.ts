@@ -28,6 +28,7 @@ import {
 } from "./session-tools";
 import {
   handleAskUser,
+  handleConsultAdvisor,
   handleManageTask,
   handleReadWidgetGuide,
   handleSchedule,
@@ -43,6 +44,7 @@ export const TOOL_HANDLERS: Record<NativeToolName, NativeToolHandler> = {
   bash_kill: handleBashKill,
   bash_output: handleBashOutput,
   browser_check: handleBrowserCheck,
+  consult_advisor: handleConsultAdvisor,
   edit: handleEdit,
   glob: handleGlob,
   grep: handleGrep,

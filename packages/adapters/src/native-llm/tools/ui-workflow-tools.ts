@@ -13,6 +13,52 @@ import type { AskUserQuestionItem, ToolExecutionContext, ToolExecutionResult } f
 import { defaultTitleForTier1Primitive, resolveTurnModel } from "../utils/context";
 import { parseToolArgs } from "./zod-helper";
 
+export async function handleConsultAdvisor(ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
+  const { call, input, profile, signal } = ctx;
+  const question = typeof call.arguments["question"] === "string" ? call.arguments["question"].trim() : "";
+  if (!question) {
+    return { status: "error", content: "Missing required 'question' argument.", summary: "consult_advisor invalid" };
+  }
+  if (!ctx.consultAdvisor) {
+    return {
+      status: "error",
+      content: "Advisor consultation is not configured for this session.",
+      summary: "advisor_unavailable",
+    };
+  }
+  const context = typeof call.arguments["context"] === "string" ? call.arguments["context"].trim() : undefined;
+  const files = Array.isArray(call.arguments["files"])
+    ? call.arguments["files"].filter((entry): entry is string => typeof entry === "string").slice(0, 6)
+    : undefined;
+  try {
+    const result = await ctx.consultAdvisor(
+      {
+        threadId: input.threadId,
+        branchId: input.branchId,
+        workingDirectory: input.workingDirectory,
+        currentProfileId: profile.id,
+        currentModel: resolveTurnModel(profile, input.model),
+        question,
+        context,
+        files,
+      },
+      signal,
+    );
+    const label = result.advisorModel ? `Advisor (${result.advisorModel})` : "Advisor";
+    return {
+      status: result.ok ? "ok" : "error",
+      content: result.content,
+      summary: label,
+    };
+  } catch (advisorError) {
+    return {
+      status: "error",
+      content: advisorError instanceof Error ? advisorError.message : String(advisorError),
+      summary: "advisor_failed",
+    };
+  }
+}
+
 export async function handleAskUser(ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
   const { call, input, signal } = ctx;
   const parsed = parseToolArgs(AskUserInputSchema, call.arguments, "ask_user");

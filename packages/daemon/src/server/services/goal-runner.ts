@@ -13,7 +13,13 @@ import {
   runVerifyGate,
   type VerifiedGoalRoundRecord,
 } from "@batten/core";
-import type { ReasoningEffort, RuntimeProfile, TokenUsage } from "@batten/protocol";
+import {
+  resolveBackupModel,
+  resolveCrossCheckModel,
+  type ReasoningEffort,
+  type RuntimeProfile,
+  type TokenUsage,
+} from "@batten/protocol";
 import type { DaemonContext } from "../types";
 
 export interface LaunchGoalRunParams {
@@ -120,13 +126,39 @@ export function launchGoalRun(ctx: DaemonContext, params: LaunchGoalRunParams): 
   });
 
   const executeGoalLoop = async (targetDir: string, pdrHints: string[] = []) => {
+    const readyProfiles = ops
+      .loadProviderSnapshot()
+      .statuses.filter((status) => status.ready)
+      .map((status) => status.profile);
+    const primaryModel = model ?? chosenProfile.defaultModel;
+    const backupTarget =
+      state.currentSettings.smartModeEnabled || state.currentSettings.escalationProfileId
+        ? resolveBackupModel({
+            primaryProfileId: chosenProfile.id,
+            primaryModel,
+            configuredProfileId: state.currentSettings.escalationProfileId,
+            configuredModel: state.currentSettings.escalationModel,
+            readyProfiles,
+          })
+        : null;
+    const skepticTarget = resolveCrossCheckModel({
+      builderProfileId: chosenProfile.id,
+      builderModel: primaryModel,
+      configuredProfileId:
+        state.currentSettings.criticProfileId ?? state.currentSettings.escalationProfileId,
+      configuredModel:
+        state.currentSettings.criticModel ?? state.currentSettings.escalationModel,
+      readyProfiles,
+    });
+
     const runWorkerTurn = async (
       promptText: string,
       workerModel?: string,
-      options?: { readOnly?: boolean; focus?: boolean },
+      options?: { readOnly?: boolean; focus?: boolean; profile?: RuntimeProfile },
     ) => {
-      const resolvedWorkerModel = workerModel ?? model ?? chosenProfile.defaultModel;
-      const instance = await services.driverRegistry.createInstance(chosenProfile, {
+      const targetProfile = options?.profile ?? chosenProfile;
+      const resolvedWorkerModel = workerModel ?? model ?? targetProfile.defaultModel;
+      const instance = await services.driverRegistry.createInstance(targetProfile, {
         workingDirectory: targetDir,
       });
       const editedFiles = new Set<string>();
@@ -182,8 +214,8 @@ export function launchGoalRun(ctx: DaemonContext, params: LaunchGoalRunParams): 
         tokensUsed = turnUsage.inputTokens + turnUsage.outputTokens;
         const estimate = estimateTokenCostUsd({
           model: resolvedWorkerModel,
-          driver: chosenProfile.driver,
-          profileId: chosenProfile.id,
+          driver: targetProfile.driver,
+          profileId: targetProfile.id,
           inputTokens: turnUsage.inputTokens,
           outputTokens: turnUsage.outputTokens,
           cachedTokens: turnUsage.cachedTokens,
@@ -254,7 +286,12 @@ export function launchGoalRun(ctx: DaemonContext, params: LaunchGoalRunParams): 
         if (workerInput.pdrHints && workerInput.pdrHints.length > 0) {
           parts.push(`Prior branch hints:\n${workerInput.pdrHints.join("\n")}`);
         }
-        return await runWorkerTurn(parts.join("\n\n"));
+        const escalateThisRound = workerInput.round >= 2 && Boolean(backupTarget);
+        return await runWorkerTurn(
+          parts.join("\n\n"),
+          escalateThisRound ? backupTarget!.model : undefined,
+          escalateThisRound ? { profile: backupTarget!.profile } : undefined,
+        );
       },
       runVerify: async (dir) => {
         if (abortController.signal.aborted) {
@@ -338,9 +375,13 @@ export function launchGoalRun(ctx: DaemonContext, params: LaunchGoalRunParams): 
           );
         }
         const skepticText = await runWorkerTurn(
-          `Act as a strict code skeptic. Return JSON ONLY: {"verdict":"APPROVE"|"REJECT","brokenInvariant":"...","counterexample":"...","siblingGaps":[],"styleNotes":[]}.\nGoal: ${skepticInput.goal}\nChanged files: ${skepticInput.changedFiles.join(", ")}\nDiff:\n${skepticInput.gitDiff.slice(0, 8000)}\nVerify:\n${skepticInput.verifyOutput.slice(0, 3000)}`,
-          undefined,
-          { readOnly: true, focus: true },
+          `Act as a strict code skeptic. Review ONLY the goal, diff, and verify output below (no author rationale). Return JSON ONLY: {"verdict":"APPROVE"|"REJECT","brokenInvariant":"...","counterexample":"...","siblingGaps":[],"styleNotes":[]}.\nGoal: ${skepticInput.goal}\nChanged files: ${skepticInput.changedFiles.join(", ")}\nDiff:\n${skepticInput.gitDiff.slice(0, 8000)}\nVerify:\n${skepticInput.verifyOutput.slice(0, 3000)}`,
+          skepticTarget?.model,
+          {
+            readOnly: true,
+            focus: true,
+            ...(skepticTarget ? { profile: skepticTarget.profile } : {}),
+          },
         );
         return parseSkepticJson(skepticText.summary);
       },

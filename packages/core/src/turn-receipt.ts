@@ -26,6 +26,30 @@ export interface TurnReceiptMemoryItem {
   harmfulCount: number;
 }
 
+export interface TurnReceiptEscalation {
+  fromModel: string;
+  toModel: string;
+  reason: string;
+}
+
+export interface TurnReceiptCrossCheckFinding {
+  file?: string | null;
+  line?: number | null;
+  severity: "high" | "medium" | "low";
+  summary: string;
+}
+
+export interface TurnReceiptCrossCheck {
+  checkerModel: string;
+  checkerProfileId: string;
+  verdict: "clean" | "bug" | "error";
+  summary: string;
+  findingsCount: number;
+  highFindingsCount: number;
+  autoFixed: boolean;
+  findings?: TurnReceiptCrossCheckFinding[];
+}
+
 export interface TurnReceipt {
   filesRead: string[];
   filesEdited: TurnReceiptFileEdit[];
@@ -39,6 +63,8 @@ export interface TurnReceipt {
   frozenMemoryActive?: boolean;
   learnedCount?: number;
   decisions?: TurnDecisionItem[];
+  escalation?: TurnReceiptEscalation;
+  crossCheck?: TurnReceiptCrossCheck;
 }
 
 const READ_TOOLS = new Set([
@@ -121,9 +147,22 @@ export class TurnReceiptCollector {
   private frozenMemoryActive = false;
   private learnedCount = 0;
   private decisions: TurnDecisionItem[] = [];
+  private escalation: TurnReceiptEscalation | null = null;
+  private crossCheck: TurnReceiptCrossCheck | null = null;
 
   recordDecisions(items: TurnDecisionItem[]): void {
     this.decisions = items.map((item) => ({ ...item }));
+  }
+
+  recordEscalation(info: TurnReceiptEscalation): void {
+    this.escalation = { ...info };
+  }
+
+  recordCrossCheck(info: TurnReceiptCrossCheck): void {
+    this.crossCheck = {
+      ...info,
+      ...(info.findings ? { findings: info.findings.map((entry) => ({ ...entry })) } : {}),
+    };
   }
 
   recordMemoryContext(input: {
@@ -285,6 +324,17 @@ export class TurnReceiptCollector {
       ...(this.frozenMemoryActive ? { frozenMemoryActive: true } : {}),
       ...(this.learnedCount > 0 ? { learnedCount: this.learnedCount } : {}),
       ...(this.decisions.length > 0 ? { decisions: this.decisions.map((item) => ({ ...item })) } : {}),
+      ...(this.escalation ? { escalation: { ...this.escalation } } : {}),
+      ...(this.crossCheck
+        ? {
+            crossCheck: {
+              ...this.crossCheck,
+              ...(this.crossCheck.findings
+                ? { findings: this.crossCheck.findings.map((entry) => ({ ...entry })) }
+                : {}),
+            },
+          }
+        : {}),
     };
   }
 }
@@ -294,7 +344,9 @@ export function hasTurnReceiptContent(receipt: TurnReceipt): boolean {
     receipt.totalActions > 0 ||
       (receipt.recalledMemory && receipt.recalledMemory.length > 0) ||
       (receipt.learnedCount && receipt.learnedCount > 0) ||
-      (receipt.decisions && receipt.decisions.length > 0),
+      (receipt.decisions && receipt.decisions.length > 0) ||
+      receipt.escalation ||
+      receipt.crossCheck,
   );
 }
 

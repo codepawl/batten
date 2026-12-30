@@ -65,6 +65,7 @@ export function buildTurnPromptState(params: {
     enableMemory: Boolean(memoryStore),
     enableSessionSearch: Boolean(options.searchSessions),
     enableSkillManage: Boolean(options.manageSkill),
+    enableAdvisor: Boolean(options.consultAdvisor && input.vendorOptions?.["enableAdvisor"] === true),
   });
   return { chosenModel, effectivePrompt, immutableSystemPrompt, sortedTools };
 }

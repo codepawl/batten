@@ -9,6 +9,7 @@ import {
 import type { ExecutionMode, ReasoningEffort, ThreadEvent } from "@batten/protocol";
 import { isFileMutationTool } from "../helpers/project-fs";
 import type { DaemonContext, RouteReply } from "../types";
+import { runTurnMultiModelPostStep } from "./multi-model-crosscheck";
 import { createTurnAccumulatorState, persistTurnEvent } from "./turn-persistence";
 import { runTurnPostHooks } from "./turn-post-hooks";
 import { prepareTurnExecution } from "./turn-prepare";
@@ -27,6 +28,12 @@ export interface StartTurnRequestBody {
   retryFromUserNodeId?: string;
   hiddenUserPrompt?: boolean;
   mentionedThreadIds?: string[];
+  smartMode?: boolean;
+  backupProfileId?: string | null;
+  backupModel?: string | null;
+  crossCheck?: boolean;
+  checkerProfileId?: string | null;
+  checkerModel?: string | null;
 }
 
 export async function handleStartTurn(
@@ -70,7 +77,13 @@ export async function handleStartTurn(
     recalledEntries,
     frozenMemoryActive,
     previousHadAttachments,
+    multiModelPlan,
   } = prepared.data;
+  const effectiveVendorOptions =
+    multiModelPlan.smartMode && multiModelPlan.backupTarget
+      ? { ...(body.vendorOptions ?? {}), enableAdvisor: true }
+      : body.vendorOptions;
+  let verifyHandledInTurn = false;
 
   const collectedEvents: ThreadEvent[] = [];
   const acc = createTurnAccumulatorState();
@@ -139,7 +152,7 @@ export async function handleStartTurn(
         systemPromptAppend: builtSystemPromptAppend,
         additionalDirectories: mergedDirectories.length > 0 ? mergedDirectories : undefined,
         timeoutMs: body.timeoutMs,
-        vendorOptions: body.vendorOptions,
+        vendorOptions: effectiveVendorOptions,
         workingDirectory: thread.workingDirectory,
         bridgePacket: pendingBridgePacket,
       },
@@ -450,6 +463,32 @@ export async function handleStartTurn(
         assistantNodeId: lastAssistantNodeId,
         postSnapshotRef: postSnapshot?.ref ?? null,
       });
+
+      const postStep = await runTurnMultiModelPostStep(ctx, {
+        threadId,
+        branchId,
+        workingDirectory: thread.workingDirectory,
+        profileId: body.profileId,
+        model: body.model,
+        prompt: body.prompt,
+        reasoningEffort: body.reasoningEffort,
+        instance,
+        mutatedFilesInTurn: acc.mutatedFilesInTurn,
+        finalStatus: acc.finalStatus,
+        finalErrorMessage: acc.finalErrorMessage,
+        firstErrorSummary,
+        multiModelPlan,
+        receiptCollector,
+        lastAssistantNodeId,
+        lastAssistantPayload,
+      });
+      verifyHandledInTurn = postStep.verifyHandledInTurn;
+      lastAssistantNodeId = postStep.lastAssistantNodeId;
+      lastAssistantPayload = postStep.lastAssistantPayload;
+      acc.finalStatus = postStep.finalStatus;
+      if (postStep.escalatedText) {
+        acc.assistantText = postStep.escalatedText;
+      }
     })
     .finally(() => {
       state.instanceLastActiveAt.set(`${threadId}:${branchId}:${body.profileId}`, Date.now());
@@ -479,6 +518,7 @@ export async function handleStartTurn(
         lastAssistantNodeId,
         lastAssistantPayload,
         receiptCollector,
+        alreadyVerified: verifyHandledInTurn,
       });
     });
 

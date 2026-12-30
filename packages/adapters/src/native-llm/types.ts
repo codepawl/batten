@@ -25,6 +25,7 @@ export type NativeToolName =
   | "bash_kill"
   | "bash_output"
   | "browser_check"
+  | "consult_advisor"
   | "edit"
   | "glob"
   | "grep"
@@ -295,6 +296,19 @@ export interface NativeLlmDriverOptions {
     sourceThreadId: string,
     targetThreadId: string,
   ) => { targetWorkingDirectory?: string; mentionedThreadIds?: string[] } | undefined;
+  consultAdvisor?: (
+    input: {
+      threadId: string;
+      branchId: string;
+      workingDirectory: string;
+      currentProfileId: string;
+      currentModel: string;
+      question: string;
+      context?: string;
+      files?: string[];
+    },
+    signal: AbortSignal,
+  ) => Promise<{ ok: boolean; advisorModel?: string; content: string }>;
   spillDirectory?: string;
   maskKeepRecent?: number;
 }
@@ -368,6 +382,7 @@ export interface ToolExecutionContext {
   messageSession?: NativeLlmDriverOptions["messageSession"];
   operateSession?: NativeLlmDriverOptions["operateSession"];
   getSessionApprovalContext?: NativeLlmDriverOptions["getSessionApprovalContext"];
+  consultAdvisor?: NativeLlmDriverOptions["consultAdvisor"];
   callMcpTool?: NativeLlmDriverOptions["callMcpTool"];
   resolveMcpToolCatalog: (workingDirectory?: string) => Promise<NativeMcpToolCatalogEntry[]>;
   enablePostEditDiagnostics: boolean;

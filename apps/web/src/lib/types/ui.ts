@@ -149,6 +149,22 @@ export interface TurnDecisionItem {
   file?: string;
 }
 
+export interface TurnReceiptCrossCheckView {
+  checkerModel: string;
+  checkerProfileId: string;
+  verdict: "clean" | "bug" | "error";
+  summary: string;
+  findingsCount: number;
+  highFindingsCount: number;
+  autoFixed: boolean;
+  findings?: Array<{
+    file?: string | null;
+    line?: number | null;
+    severity: "high" | "medium" | "low";
+    summary: string;
+  }>;
+}
+
 export interface TurnReceiptView {
   filesRead: string[];
   filesEdited: Array<{ path: string; additions: number; deletions: number }>;
@@ -162,6 +178,8 @@ export interface TurnReceiptView {
   frozenMemoryActive?: boolean;
   learnedCount?: number;
   decisions?: TurnDecisionItem[];
+  escalation?: { fromModel: string; toModel: string; reason: string };
+  crossCheck?: TurnReceiptCrossCheckView;
 }
 
 export interface GoalLedgerRound {

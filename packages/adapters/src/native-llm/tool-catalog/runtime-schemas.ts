@@ -2,6 +2,24 @@ import type { NativeToolDefinition } from "../types";
 
 export const RUNTIME_TOOL_SCHEMAS: NativeToolDefinition[] = [
   {
+    name: "consult_advisor",
+    description:
+      "Consult a stronger backup model (read-only) when stuck on a hard bug, subtle edge case, or architectural tradeoff, without switching the current model or breaking prompt cache. Returns concise guidance and which files to check next.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "Specific problem or question to ask the advisor." },
+        context: { type: "string", description: "Brief summary of what you tried and what failed." },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional relevant file paths (up to 6).",
+        },
+      },
+      required: ["question"],
+    },
+  },
+  {
     name: "ask_user",
     description:
       "Ask the user a clarifying question (always allows a custom typed answer) and wait indefinitely for their response. Always use this tool when asking the user to choose between options or decide what to do next instead of listing options in plain text or inventing a countdown/auto-select. Prefer asking 1 question at a time when follow-up questions depend on the user's answer (for example, goal before stack, stack before scope) so you can adapt the next question and its options to what they picked. Only batch 2 to 4 questions in 'questions' when they are genuinely independent. When offering multiple choices, put the best option first prefixed with '(Recommended) '.",

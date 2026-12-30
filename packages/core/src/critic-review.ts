@@ -39,6 +39,7 @@ export interface RunCriticInput {
   model?: string;
   effort?: ReasoningEffort;
   diffOverride?: string;
+  verifyOutput?: string;
   timeoutMs?: number;
   traceBus?: TraceBus | null;
   threadId?: string;
@@ -150,16 +151,19 @@ export function parseCriticJson(rawText: string): Record<string, unknown> | null
   return lastValidObject;
 }
 
-function buildCriticPrompt(goal: string, diffText: string): string {
-  return [
-    "Static code review ONLY. Review the git diff below against the stated goal. Do NOT call any tools or run any commands.",
+function buildCriticPrompt(goal: string, diffText: string, verifyOutput?: string): string {
+  const parts = [
+    "Static code review ONLY (blinded). Review the raw git diff below against the stated goal and real verification output. You are intentionally given NO author rationale. Do NOT call write tools or run mutating commands.",
+    "Focus ONLY on real defects: broken invariants, logic bugs, edge cases, race conditions, security leaks, or scope mismatches. Do NOT prefer shorter diffs over complete edge-case handling, and skip pure style nitpicks.",
     `Goal: ${goal}`,
     'Return ONLY valid JSON (no prose outside JSON): {"verdict":"clean"|"bug","summary":"one short sentence","findings":[{"file":"path","line":number|null,"severity":"high"|"medium"|"low","summary":"short concrete bug description"}]}',
     'If the diff satisfies the goal without real bugs, verdict MUST be "clean" and findings MUST be [].',
-    "```diff",
-    diffText.trimEnd(),
-    "```",
-  ].join("\n\n");
+  ];
+  if (verifyOutput && verifyOutput.trim().length > 0) {
+    parts.push(`Verification output:\n${verifyOutput.trim().slice(0, 4000)}`);
+  }
+  parts.push("```diff", diffText.trimEnd(), "```");
+  return parts.join("\n\n");
 }
 
 function normalizeFindings(rawFindings: unknown): CriticFinding[] {
@@ -221,7 +225,9 @@ export async function runCrossVendorCritic(input: RunCriticInput): Promise<Criti
 
   let rawResponse: string;
   try {
-    rawResponse = await input.adapter.runReview(buildCriticPrompt(input.goal, diffText), {
+    rawResponse = await input.adapter.runReview(
+      buildCriticPrompt(input.goal, diffText, input.verifyOutput),
+      {
       profileId,
       model,
       effort,

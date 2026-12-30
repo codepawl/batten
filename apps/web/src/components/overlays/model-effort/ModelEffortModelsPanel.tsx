@@ -16,7 +16,10 @@ import {
 import { ProviderLogo } from "../../ProviderLogo";
 import { isLocalProfile } from "../shared";
 import { ModelEffortFilterDrawer, type ProviderFilterOption } from "./ModelEffortFilterDrawer";
+import { ModelEffortRoleTopRows } from "./ModelEffortMultiModelSection";
 import { QuotaRing } from "./QuotaRing";
+
+export type ModelPickTarget = "session" | "smart-primary" | "smart-backup" | "critic";
 
 export interface ModelChoice {
   key: string;
@@ -31,15 +34,32 @@ export interface ModelChoice {
 export function ModelEffortModelsPanel(props: {
   modelChoices: ModelChoice[];
   providerFilterOptions: ProviderFilterOption[];
+  pickTarget?: ModelPickTarget;
+  autoCandidateLabel?: string;
   onBack: () => void;
   onSelectModel: (choice: {
     profileId: string;
     model: string;
     supportedEfforts: ReasoningEffort[];
   }) => void;
+  onSelectSmartMode?: () => void;
+  onSelectAutoForRole?: () => void;
   onOpenUsage: (focusProfileId: string) => void;
   onLayoutChange: () => void;
 }) {
+  const effectivePickTarget = () => props.pickTarget ?? "session";
+  const pickerHeaderLabel = () => {
+    switch (effectivePickTarget()) {
+      case "smart-primary":
+        return "Select Primary";
+      case "smart-backup":
+        return "Select Backup";
+      case "critic":
+        return "Select Checker";
+      default:
+        return "Select model";
+    }
+  };
   let modelSearchRef: HTMLInputElement | undefined;
   let modelListRef: HTMLDivElement | undefined;
 
@@ -52,11 +72,25 @@ export function ModelEffortModelsPanel(props: {
   const [providerTabsFadeLeft, setProviderTabsFadeLeft] = createSignal(false);
   const [providerTabsFadeRight, setProviderTabsFadeRight] = createSignal(false);
 
+  const showSmartOption = createMemo(() => {
+    if (effectivePickTarget() !== "session" || props.modelChoices.length < 2) {
+      return false;
+    }
+    if (selectedProviderFilter() !== "all" || filterReasoning() || filterImages() || filterLocal()) {
+      return false;
+    }
+    const q = modelQuery().trim().toLowerCase();
+    return q.length === 0 || "smart".includes(q) || "multi-model".includes(q) || "backup".includes(q);
+  });
+
   createEffect(() => {
     const scrollTimer = setTimeout(() => {
       props.onLayoutChange();
       modelSearchRef?.focus({ preventScroll: true });
       if (!modelListRef) {
+        return;
+      }
+      if (effectivePickTarget() === "session" && battenStore.state.settings.smartModeEnabled) {
         return;
       }
       const selected = modelListRef.querySelector<HTMLElement>('[data-selected-model="true"]');
@@ -67,6 +101,9 @@ export function ModelEffortModelsPanel(props: {
       const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
       const listRect = modelListRef.getBoundingClientRect();
       const selectedRect = selected.getBoundingClientRect();
+      if (selectedRect.top >= listRect.top && selectedRect.bottom <= listRect.bottom) {
+        return;
+      }
       const delta =
         (selectedRect.top - listRect.top - (listRect.height - selectedRect.height) / 2) / zoom;
       modelListRef.scrollTop = Math.max(0, Math.round(modelListRef.scrollTop + delta));
@@ -223,7 +260,7 @@ export function ModelEffortModelsPanel(props: {
           class="flex items-center gap-1 text-[12px] font-medium text-muted hover:text-fg transition-colors"
         >
           <ChevronLeftIcon class="w-3.5 h-3.5 shrink-0" />
-          <span>Select model</span>
+          <span>{pickerHeaderLabel()}</span>
         </button>
         <button
           type="button"
@@ -346,7 +383,14 @@ export function ModelEffortModelsPanel(props: {
           }
         >
           <div ref={modelListRef} class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pt-0.5">
-            <Show when={quickSwitchModels().length > 0}>
+            <ModelEffortRoleTopRows
+              pickTarget={effectivePickTarget()}
+              showSmartOption={showSmartOption()}
+              autoCandidateLabel={props.autoCandidateLabel}
+              onSelectSmartMode={props.onSelectSmartMode}
+              onSelectAutoForRole={props.onSelectAutoForRole}
+            />
+            <Show when={effectivePickTarget() === "session" && quickSwitchModels().length > 0}>
               <div data-model-recent-group="true" class="flex flex-col gap-0.5 pb-1">
                 <div class="px-2 py-1 flex items-center gap-2">
                   <ClockIcon class="w-3.5 h-3.5 text-muted shrink-0" />

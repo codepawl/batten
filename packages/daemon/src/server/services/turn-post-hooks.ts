@@ -38,6 +38,7 @@ export interface TurnPostHooksInput {
   lastAssistantNodeId: string | null;
   lastAssistantPayload: Record<string, unknown> | null;
   receiptCollector: TurnReceiptCollector;
+  alreadyVerified?: boolean;
 }
 
 export function runTurnPostHooks(input: TurnPostHooksInput): void {
@@ -63,6 +64,7 @@ export function runTurnPostHooks(input: TurnPostHooksInput): void {
     lastAssistantNodeId,
     lastAssistantPayload,
     receiptCollector,
+    alreadyVerified,
   } = input;
   const { config, state, services, ops } = ctx;
 
@@ -188,6 +190,7 @@ export function runTurnPostHooks(input: TurnPostHooksInput): void {
   }
 
   if (
+    !alreadyVerified &&
     finalStatus === "completed" &&
     mutatedFilesInTurn &&
     state.currentSettings.autoVerifyAfterEdit

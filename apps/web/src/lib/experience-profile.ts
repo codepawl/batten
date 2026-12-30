@@ -151,28 +151,12 @@ export function isSlashActionDefaultVisible(
   return BUILDER_SLASH_COMMANDS.has(command);
 }
 
-const GUIDED_SETTINGS_TABS = new Set<SettingsTab>([
-  "general",
-  "providers",
-  "appearance",
-  "notifications",
-  "permissions",
-]);
-
-const BUILDER_HIDDEN_SETTINGS_TABS = new Set<SettingsTab>(["environments", "storage"]);
-
 export function isSettingsTabVisible(
-  tab: SettingsTab,
-  profile: ExperienceProfile,
-  showAll: boolean,
+  _tab: SettingsTab,
+  _profile: ExperienceProfile,
+  _showAll: boolean,
 ): boolean {
-  if (showAll || profile === "pro") {
-    return true;
-  }
-  if (profile === "guided") {
-    return GUIDED_SETTINGS_TABS.has(tab);
-  }
-  return !BUILDER_HIDDEN_SETTINGS_TABS.has(tab);
+  return true;
 }
 
 export function isAdvancedGeneralSettingVisible(

@@ -9,6 +9,7 @@ import {
 } from "@batten/core";
 import { resolveEffectiveSandboxMode } from "@batten/protocol";
 import type { DaemonContext } from "../types";
+import { runAdvisorConsultation } from "./multi-model-service";
 
 export function createNativeLlmDriverForContext(ctx: DaemonContext): NativeLlmDriver {
   const { token, config, state, services, ops } = ctx;
@@ -437,5 +438,6 @@ export function createNativeLlmDriverForContext(ctx: DaemonContext): NativeLlmDr
         mentionedThreadIds: meta ? Array.from(meta.mentionedThreadIds) : [],
       };
     },
+    consultAdvisor: (advisorInput, signal) => runAdvisorConsultation(ctx, advisorInput, signal),
   });
 }

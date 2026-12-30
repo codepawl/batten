@@ -237,6 +237,80 @@ export function parseSwarmVerifierJson(rawText: string): SwarmVerifierOutcome {
   };
 }
 
+function normalizePathToken(raw: string): string {
+  return raw.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase();
+}
+
+function enforceDisjointOwnedPaths(tasks: SwarmPlannedTask[]): SwarmPlannedTask[] {
+  const claimed = new Set<string>();
+  return tasks.map((task) => {
+    const kept: string[] = [];
+    const removed: string[] = [];
+    for (const rawPath of task.ownedPaths) {
+      const normalized = normalizePathToken(rawPath);
+      if (!normalized) {
+        continue;
+      }
+      if (claimed.has(normalized)) {
+        removed.push(rawPath);
+      } else {
+        claimed.add(normalized);
+        kept.push(rawPath);
+      }
+    }
+    const prompt =
+      removed.length > 0
+        ? `${task.prompt}\n\nNote: do NOT edit these paths owned by another worker: ${removed.join(", ")}.`
+        : task.prompt;
+    return { ...task, ownedPaths: kept, prompt };
+  });
+}
+
+function extractPatchedFilePaths(patchText: string): string[] {
+  const files = new Set<string>();
+  for (const line of patchText.split(/\r?\n/)) {
+    if (line.startsWith("+++ b/")) {
+      const rel = line.slice("+++ b/".length).trim();
+      if (rel && rel !== "/dev/null") {
+        files.add(rel);
+      }
+    }
+  }
+  return Array.from(files);
+}
+
+function findOutOfLanePaths(patchedPaths: string[], ownedPaths: string[]): string[] {
+  if (ownedPaths.length === 0 || patchedPaths.length === 0) {
+    return [];
+  }
+  const normalizedOwned = ownedPaths.map(normalizePathToken);
+  return patchedPaths.filter((patched) => {
+    const normalized = normalizePathToken(patched);
+    return !normalizedOwned.some(
+      (owned) => normalized === owned || normalized.startsWith(`${owned}/`),
+    );
+  });
+}
+
+function buildAnonymizedCombinedDiff(
+  chunks: Array<{ candidateLabel: string; patchText: string; laneNote: string }>,
+  totalBudget = 24_000,
+): string {
+  if (chunks.length === 0) {
+    return "";
+  }
+  const perWorkerBudget = Math.max(1_500, Math.floor(totalBudget / chunks.length));
+  return chunks
+    .map((chunk) => {
+      const body =
+        chunk.patchText.length > perWorkerBudget
+          ? `${chunk.patchText.slice(0, perWorkerBudget)}\n... [truncated]`
+          : chunk.patchText;
+      return `### ${chunk.candidateLabel}${chunk.laneNote}\n${body}`;
+    })
+    .join("\n\n");
+}
+
 export async function runCrossVendorSwarm(
   input: RunCrossVendorSwarmInput,
 ): Promise<SwarmRunRecord> {
@@ -297,7 +371,9 @@ export async function runCrossVendorSwarm(
       signal: input.signal,
     });
     state.totalCostUsd = Number((state.totalCostUsd + (planOutcome.costUsd ?? 0)).toFixed(6));
-    plannedTasks = parseSwarmPlanJson(planOutcome.rawText, input.goal, maxParallelWorkers);
+    plannedTasks = enforceDisjointOwnedPaths(
+      parseSwarmPlanJson(planOutcome.rawText, input.goal, maxParallelWorkers),
+    );
   } catch (planError) {
     if (input.signal?.aborted) {
       return markCancelled();
@@ -341,7 +417,7 @@ export async function runCrossVendorSwarm(
   state.status = "running";
   emitUpdate();
 
-  const patchChunks: string[] = [];
+  const patchChunks: Array<{ candidateLabel: string; patchText: string; laneNote: string }> = [];
   let cursor = 0;
 
   const executeWorkerSlot = async () => {
@@ -399,15 +475,24 @@ export async function runCrossVendorSwarm(
         worker.diffFilesCount = diffSummary.diffFilesCount;
         worker.additions = diffSummary.additions;
         worker.deletions = diffSummary.deletions;
+        const patchedPaths = extractPatchedFilePaths(diffSummary.patchText);
+        const outOfLane = findOutOfLanePaths(patchedPaths, worker.ownedPaths);
+        const laneNote =
+          outOfLane.length > 0 ? ` [out-of-lane: ${outOfLane.join(", ")}]` : "";
         if (diffSummary.patchText.trim().length > 0) {
-          patchChunks.push(
-            `### Worker ${worker.role} (${worker.branchName ?? worker.id})\n${diffSummary.patchText}`,
-          );
+          patchChunks.push({
+            candidateLabel: `Candidate ${currentIndex + 1} (${worker.role})`,
+            patchText: diffSummary.patchText,
+            laneNote,
+          });
         }
 
         const verifyOutcome = await input.runVerify(worktree.worktreePath);
         worker.verifyPassed = verifyOutcome.passed;
-        worker.verifySummary = verifyOutcome.summary;
+        worker.verifySummary =
+          outOfLane.length > 0
+            ? `${verifyOutcome.summary} | Out-of-lane edits: ${outOfLane.join(", ")}`
+            : verifyOutcome.summary;
         worker.status = verifyOutcome.passed ? "passed" : "failed";
       } catch (workerError) {
         worker.status = input.signal?.aborted ? "cancelled" : "failed";
@@ -431,12 +516,18 @@ export async function runCrossVendorSwarm(
   state.status = "verifying";
   emitUpdate();
 
-  const combinedDiff = patchChunks.join("\n\n").slice(0, 24_000);
+  const combinedDiff = buildAnonymizedCombinedDiff(patchChunks, 24_000);
   let verifierOutcome: SwarmVerifierOutcome;
   try {
+    // Strip author self-summaries and branch metadata so verifier grades diff + checks blindly.
+    const blindedWorkers = state.workers.map((worker) => ({
+      ...worker,
+      summary: "",
+      branchName: null,
+    }));
     const rawVerifier = await input.runVerifier({
       goal: input.goal,
-      workers: state.workers.map((worker) => ({ ...worker })),
+      workers: blindedWorkers,
       combinedDiff,
       providerId: input.verifierProviderId,
       model: input.verifierModel,

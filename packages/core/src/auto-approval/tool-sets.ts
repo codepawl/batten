@@ -1,5 +1,6 @@
 export const READ_ONLY_TOOLS = new Set([
   "browser_check",
+  "consult_advisor",
   "read",
   "read_file",
   "read_session",

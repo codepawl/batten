@@ -17,6 +17,7 @@ import {
   buildTurnSystemPromptAppend,
 } from "../helpers/turn-prompt";
 import type { DaemonContext, RouteReply } from "../types";
+import { resolveTurnMultiModelPlan, type TurnMultiModelPlan } from "./multi-model-service";
 import type { StartTurnRequestBody } from "./turn-runner";
 
 export interface PreparedTurnContext {
@@ -35,6 +36,7 @@ export interface PreparedTurnContext {
   recalledEntries: LearningEntry[];
   frozenMemoryActive: boolean;
   previousHadAttachments: boolean;
+  multiModelPlan: TurnMultiModelPlan;
 }
 
 export async function prepareTurnExecution(
@@ -245,10 +247,20 @@ export async function prepareTurnExecution(
     callChain: [threadId],
     mentionedThreadIds: new Set(mentionedIds),
   });
+  const multiModelPlan = resolveTurnMultiModelPlan(ctx, {
+    profileId: body.profileId,
+    model: body.model?.trim() || instance.profile.defaultModel,
+    body,
+  });
+  const advisorHint =
+    multiModelPlan.smartMode && multiModelPlan.backupTarget && instance.profile.driver === "native-llm"
+      ? `Smart mode active: you may call consult_advisor when stuck on a hard bug or edge case (${multiModelPlan.backupTarget.model || multiModelPlan.backupTarget.profile.id}).`
+      : "";
   const combinedUserSystemPrompt = [
     projectConfig?.instructions?.trim() ?? "",
     compactionSummary,
     referencedSessionsBlock,
+    advisorHint,
     body.systemPromptAppend?.trim() ?? "",
   ]
     .filter((entry) => entry.length > 0)
@@ -347,6 +359,7 @@ export async function prepareTurnExecution(
       recalledEntries: recalledLearning.entries,
       frozenMemoryActive,
       previousHadAttachments,
+      multiModelPlan,
     },
   };
 }

@@ -7,16 +7,22 @@ import {
 } from "@batten/protocol";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { attachDismissHandlers } from "../../lib/dismiss";
+import { resolveMultiModelDisplay } from "../../lib/multi-model-ui";
 import {
   resolveLowQuotaIndicator,
   resolveProviderQuotaSummary,
 } from "../../lib/quota-indicator";
 import type { ReasoningEffort } from "../../lib/types";
 import { battenStore } from "../../state/store";
-import { ChevronRightIcon, GaugeIcon, ShieldIcon } from "../Icons";
+import { ChevronRightIcon, GaugeIcon, ShieldIcon, SparkleIcon } from "../Icons";
 import { ProviderLogo } from "../ProviderLogo";
 import { EffortDitherSlider } from "./model-effort/EffortDitherSlider";
-import { ModelEffortModelsPanel, type ModelChoice } from "./model-effort/ModelEffortModelsPanel";
+import {
+  ModelEffortModelsPanel,
+  type ModelChoice,
+  type ModelPickTarget,
+} from "./model-effort/ModelEffortModelsPanel";
+import { ModelEffortMultiModelSection } from "./model-effort/ModelEffortMultiModelSection";
 import { ModelEffortPermissionsPanel } from "./model-effort/ModelEffortPermissionsPanel";
 import {
   ModelEffortUsagePanel,
@@ -30,6 +36,7 @@ export function ModelEffortPopover(props: {
 }) {
   let popoverRef: HTMLDivElement | undefined;
   const [panel, setPanel] = createSignal<"main" | "models" | "permissions" | "usage">("main");
+  const [pickTarget, setPickTarget] = createSignal<ModelPickTarget>("session");
   const [usageReturnPanel, setUsageReturnPanel] = createSignal<"main" | "models">("main");
   const [usageFocusProfileId, setUsageFocusProfileId] = createSignal<string>("all");
   const [maxPopoverHeight, setMaxPopoverHeight] = createSignal<number>(420);
@@ -163,16 +170,80 @@ export function ModelEffortPopover(props: {
       "Auto",
   );
 
+  const multiModelDisplay = createMemo(() =>
+    resolveMultiModelDisplay({
+      settings: battenStore.state.settings,
+      selectedProfileId: battenStore.state.selectedProfileId,
+      selectedModel: battenStore.state.selectedModel,
+      readyProfiles: readyStatuses().map((entry) => entry.profile),
+    }),
+  );
+
+  const openModelsPicker = (target: ModelPickTarget) => {
+    setPickTarget(target);
+    setPanel("models");
+  };
+
   const handleSelectModel = (choice: {
     profileId: string;
     model: string;
     supportedEfforts: ReasoningEffort[];
   }) => {
+    const target = pickTarget();
     const clampedEffort = clampEffortToSupported(
       battenStore.state.selectedEffort,
       choice.supportedEfforts,
     );
-    battenStore.selectSessionModel(choice.profileId, choice.model, clampedEffort ?? undefined);
+    if (target === "smart-primary") {
+      battenStore.selectSessionModel(choice.profileId, choice.model, clampedEffort ?? undefined);
+      void battenStore.updateSettings({
+        smartPrimaryProfileId: choice.profileId,
+        smartPrimaryModel: choice.model || null,
+      });
+    } else if (target === "smart-backup") {
+      void battenStore.updateSettings({
+        escalationProfileId: choice.profileId,
+        escalationModel: choice.model || null,
+      });
+    } else if (target === "critic") {
+      void battenStore.updateSettings({
+        criticProfileId: choice.profileId,
+        criticModel: choice.model || null,
+      });
+    } else {
+      battenStore.selectSessionModel(choice.profileId, choice.model, clampedEffort ?? undefined);
+      if (battenStore.state.settings.smartModeEnabled) {
+        void battenStore.updateSettings({ smartModeEnabled: false });
+      }
+    }
+    setPickTarget("session");
+    setPanel("main");
+  };
+
+  const handleSelectSmartMode = () => {
+    void battenStore.updateSettings({
+      smartModeEnabled: true,
+      smartPrimaryProfileId: battenStore.state.selectedProfileId || null,
+      smartPrimaryModel: battenStore.state.selectedModel || null,
+    });
+    setPickTarget("session");
+    setPanel("main");
+  };
+
+  const handleSelectAutoForRole = () => {
+    const target = pickTarget();
+    if (target === "smart-backup") {
+      void battenStore.updateSettings({
+        escalationProfileId: null,
+        escalationModel: null,
+      });
+    } else if (target === "critic") {
+      void battenStore.updateSettings({
+        criticProfileId: null,
+        criticModel: null,
+      });
+    }
+    setPickTarget("session");
     setPanel("main");
   };
 
@@ -260,24 +331,38 @@ export function ModelEffortPopover(props: {
           <button
             type="button"
             aria-label="Select model"
-            onClick={() => setPanel("models")}
+            onClick={() => openModelsPicker("session")}
             class="batten-reveal-host w-full min-w-0 h-7 rounded-control px-1 flex items-center justify-between gap-2 text-[12px] leading-none whitespace-nowrap transition-opacity hover:opacity-75"
           >
             <span class="flex items-center gap-1.5 min-w-0">
-              <Show when={activeProfile()}>
-                {(profile) => (
-                  <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
-                )}
+              <Show
+                when={multiModelDisplay().smartEnabled}
+                fallback={
+                  <Show when={activeProfile()}>
+                    {(profile) => (
+                      <ProviderLogo profile={profile()} class="w-3.5 h-3.5 text-fg shrink-0" />
+                    )}
+                  </Show>
+                }
+              >
+                <SparkleIcon class="w-3.5 h-3.5 text-fg shrink-0" />
               </Show>
               <span class="batten-truncate-baseline leading-none">
-                <span class="font-medium text-fg">{activeModelLabel()}</span>
-                <Show when={hasEffortSlider() && activeEffortLabel()}>
+                <span class="font-medium text-fg">
+                  {multiModelDisplay().smartEnabled ? "Smart" : activeModelLabel()}
+                </span>
+                <Show when={!multiModelDisplay().smartEnabled && hasEffortSlider() && activeEffortLabel()}>
                   <span class="text-muted font-normal"> {activeEffortLabel()}</span>
                 </Show>
               </span>
             </span>
             <ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />
           </button>
+
+          <ModelEffortMultiModelSection
+            display={multiModelDisplay()}
+            onPickRole={(role) => openModelsPicker(role)}
+          />
 
           <Show when={hasEffortSlider()}>
             <EffortDitherSlider
@@ -334,8 +419,21 @@ export function ModelEffortPopover(props: {
         <ModelEffortModelsPanel
           modelChoices={modelChoices()}
           providerFilterOptions={providerFilterOptions()}
-          onBack={() => setPanel("main")}
+          pickTarget={pickTarget()}
+          autoCandidateLabel={
+            pickTarget() === "smart-backup"
+              ? multiModelDisplay().backup.label
+              : pickTarget() === "critic"
+                ? multiModelDisplay().checker.label
+                : undefined
+          }
+          onBack={() => {
+            setPickTarget("session");
+            setPanel("main");
+          }}
           onSelectModel={handleSelectModel}
+          onSelectSmartMode={handleSelectSmartMode}
+          onSelectAutoForRole={handleSelectAutoForRole}
           onOpenUsage={(focusProfileId) => openUsagePanel("models", focusProfileId)}
           onLayoutChange={updateMaxPopoverHeight}
         />

@@ -31,16 +31,12 @@ describe("experience-profile helpers", () => {
     expect(isSlashActionDefaultVisible("/schedule", "pro")).toBe(true);
   });
 
-  test("filters settings tabs without locking out users when showAll is true", () => {
+  test("shows all settings tabs unconditionally while keeping advanced general filter", () => {
     expect(isSettingsTabVisible("providers", "guided", false)).toBe(true);
-    expect(isSettingsTabVisible("mcp", "guided", false)).toBe(false);
-    expect(isSettingsTabVisible("mcp", "guided", true)).toBe(true);
-    expect(isSettingsTabVisible("environments", "builder", false)).toBe(false);
-    expect(isSettingsTabVisible("environments", "builder", true)).toBe(true);
-    expect(isSettingsTabVisible("memory", "guided", false)).toBe(false);
-    expect(isSettingsTabVisible("memory", "guided", true)).toBe(true);
-    expect(isSettingsTabVisible("memory", "builder", false)).toBe(true);
-    expect(isSettingsTabVisible("memory", "pro", false)).toBe(true);
+    expect(isSettingsTabVisible("mcp", "guided", false)).toBe(true);
+    expect(isSettingsTabVisible("environments", "builder", false)).toBe(true);
+    expect(isSettingsTabVisible("memory", "guided", false)).toBe(true);
+    expect(isSettingsTabVisible("storage", "guided", false)).toBe(true);
     expect(isSettingsTabVisible("environments", "pro", false)).toBe(true);
     expect(isAdvancedGeneralSettingVisible("guided", false)).toBe(false);
     expect(isAdvancedGeneralSettingVisible("guided", true)).toBe(true);

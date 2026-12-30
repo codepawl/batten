@@ -13,6 +13,7 @@ import {
   UndoIcon,
 } from "../Icons";
 import { ProviderLogo, type ProviderBrand } from "../ProviderLogo";
+import { ReceiptCrossCheckSection } from "./ReceiptCrossCheckSection";
 import { ReceiptDecisionsSection } from "./ReceiptDecisionsSection";
 import { ReceiptMemorySection } from "./ReceiptMemorySection";
 import { focusComposerEditor, formatTimeShort } from "./timeline-mapper";
@@ -52,10 +53,19 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
   const recalledMemory = () => rawReceipt()?.recalledMemory ?? [];
   const learnedCount = () => rawReceipt()?.learnedCount ?? 0;
   const decisions = () => rawReceipt()?.decisions ?? [];
+  const crossCheck = () => rawReceipt()?.crossCheck;
+  const escalation = () => rawReceipt()?.escalation;
   const hasMemoryInfo = () => recalledMemory().length > 0 || learnedCount() > 0;
   const hasReceipt = () => {
     const receipt = rawReceipt();
-    return Boolean(receipt && (receipt.totalActions > 0 || hasMemoryInfo() || decisions().length > 0));
+    return Boolean(
+      receipt &&
+        (receipt.totalActions > 0 ||
+          hasMemoryInfo() ||
+          decisions().length > 0 ||
+          crossCheck() ||
+          escalation()),
+    );
   };
   const isReceiptExpanded = () => hasReceipt() && props.receiptExpanded;
 
@@ -135,6 +145,13 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
             ? "decision"
             : "decisions";
       parts.push(`${decisions().length} ${noun}`);
+    }
+    if (escalation()) {
+      parts.push(`Escalated -> ${escalation()!.toModel}`);
+    }
+    if (crossCheck()) {
+      const cc = crossCheck()!;
+      parts.push(cc.autoFixed ? `Checked, fixed` : `Checked by ${cc.checkerModel}`);
     }
     return {
       parts,
@@ -402,6 +419,9 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
                 workingDirectory={props.activeThread?.workingDirectory}
                 onSwitchAlternative={handleSwitchAlternative}
               />
+            </Show>
+            <Show when={crossCheck()}>
+              {(cc) => <ReceiptCrossCheckSection crossCheck={cc()} escalation={escalation()} />}
             </Show>
           </div>
         )}

@@ -272,6 +272,12 @@ export function startTurn(
     branchId?: string;
     retryFromUserNodeId?: string;
     hiddenUserPrompt?: boolean;
+    smartMode?: boolean;
+    backupProfileId?: string | null;
+    backupModel?: string | null;
+    crossCheck?: boolean;
+    checkerProfileId?: string | null;
+    checkerModel?: string | null;
   },
 ): Promise<{ ok: boolean; status: string; userNodeId: string }> {
   return requestJson(`/api/threads/${encodeURIComponent(threadId)}/turns`, {
