@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { computeDotGridStyle } from "../lib/memory-canvas-camera";
 import type {
   MemoryGraphMode,
   MemoryGraphModel,
@@ -18,6 +19,8 @@ import {
   SlidersIcon,
   SparkleIcon,
 } from "./Icons";
+import { MemoryCanvasContextMenu } from "./MemoryCanvasContextMenu";
+import { useMemoryCanvasInteractions } from "./useMemoryCanvasInteractions";
 
 export interface MemoryGraphCanvasProps {
   mode: MemoryGraphMode;
@@ -60,34 +63,18 @@ export function renderMemoryNodeIcon(node: Pick<MemoryGraphNode, "id" | "kind" |
 }
 
 function edgeStrokeColor(tone: MemoryGraphNodeTone): string {
-  if (tone === "ok") {
-    return "var(--ok)";
-  }
-  if (tone === "info") {
-    return "var(--info)";
-  }
-  if (tone === "warn") {
-    return "var(--warn)";
-  }
-  if (tone === "bad") {
-    return "var(--bad)";
-  }
+  if (tone === "ok") return "var(--ok)";
+  if (tone === "info") return "var(--info)";
+  if (tone === "warn") return "var(--warn)";
+  if (tone === "bad") return "var(--bad)";
   return "var(--muted)";
 }
 
 function badgeClass(tone: MemoryGraphNodeTone): string {
-  if (tone === "ok") {
-    return "bg-ok/15 text-ok";
-  }
-  if (tone === "info") {
-    return "bg-info/15 text-info";
-  }
-  if (tone === "warn") {
-    return "bg-warn/15 text-warn";
-  }
-  if (tone === "bad") {
-    return "bg-bad/15 text-bad";
-  }
+  if (tone === "ok") return "bg-ok/15 text-ok";
+  if (tone === "info") return "bg-info/15 text-info";
+  if (tone === "warn") return "bg-warn/15 text-warn";
+  if (tone === "bad") return "bg-bad/15 text-bad";
   return "bg-surface-2 text-muted";
 }
 
@@ -97,24 +84,16 @@ function markerIdForTone(tone: MemoryGraphNodeTone): string {
 
 export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
   const [hoveredId, setHoveredId] = createSignal<MemoryGraphNodeId | null>(null);
+  const canvas = useMemoryCanvasInteractions({
+    mode: () => props.mode,
+    model: () => props.model,
+  });
 
   const activeFocusId = () => hoveredId() ?? props.selectedId ?? "prompt-assembly";
-
-  const isEdgeHighlighted = (from: MemoryGraphNodeId, to: MemoryGraphNodeId): boolean => {
+  const isEdgeHighlighted = (from: MemoryGraphNodeId, to: MemoryGraphNodeId) => {
     const focus = activeFocusId();
     return from === focus || to === focus;
   };
-
-  const nodeStyle = (node: MemoryGraphNode) => ({
-    left: `${(node.x / props.model.viewBoxWidth) * 100}%`,
-    top: `${(node.y / props.model.viewBoxHeight) * 100}%`,
-    width: `${(node.width / props.model.viewBoxWidth) * 100}%`,
-    height: `${(node.height / props.model.viewBoxHeight) * 100}%`,
-  });
-
-  const aspectRatioStyle = () => ({
-    "aspect-ratio": `${props.model.viewBoxWidth} / ${props.model.viewBoxHeight}`,
-  });
 
   return (
     <div class="rounded-card border border-line bg-surface overflow-hidden flex flex-col">
@@ -183,20 +162,34 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
       </div>
 
       <div
-        class="w-full overflow-x-auto"
-        style={{
-          "background-image":
-            "radial-gradient(color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px)",
-          "background-size": "18px 18px",
-        }}
+        ref={canvas.setViewportRef}
+        data-memory-canvas-viewport="true"
+        onPointerDown={canvas.handlePointerDown}
+        onPointerMove={canvas.handlePointerMove}
+        onPointerUp={canvas.finishPointer}
+        onPointerCancel={canvas.finishPointer}
+        onContextMenu={canvas.handleContextMenu}
+        onDblClick={canvas.handleDoubleClick}
+        style={computeDotGridStyle(canvas.camera())}
+        class={`relative w-full h-[460px] sm:h-[490px] overflow-hidden select-none touch-none ${
+          canvas.dragMode() === "none" ? "cursor-grab" : "cursor-grabbing"
+        }`}
       >
         <div
-          class="relative w-full min-w-[880px] select-none"
-          style={aspectRatioStyle()}
+          data-memory-canvas-world="true"
+          style={{
+            transform: `translate3d(${canvas.camera().x}px, ${canvas.camera().y}px, 0) scale(${canvas.camera().scale})`,
+            "transform-origin": "0 0",
+            width: `${canvas.positionedModel().viewBoxWidth}px`,
+            height: `${canvas.positionedModel().viewBoxHeight}px`,
+          }}
+          class="absolute top-0 left-0 will-change-transform"
         >
           <svg
-            viewBox={`0 0 ${props.model.viewBoxWidth} ${props.model.viewBoxHeight}`}
-            class="absolute inset-0 z-0 w-full h-full pointer-events-none"
+            width={canvas.positionedModel().viewBoxWidth}
+            height={canvas.positionedModel().viewBoxHeight}
+            viewBox={`0 0 ${canvas.positionedModel().viewBoxWidth} ${canvas.positionedModel().viewBoxHeight}`}
+            class="absolute inset-0 z-0 overflow-visible pointer-events-none"
             aria-hidden="true"
           >
             <defs>
@@ -217,7 +210,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
               </For>
             </defs>
 
-            <For each={props.model.columns}>
+            <For each={canvas.positionedModel().columns}>
               {(col) => (
                 <text
                   x={col.x}
@@ -227,6 +220,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                   font-size="10.5"
                   font-weight="600"
                   letter-spacing="0.06em"
+                  opacity={canvas.hasCustomLayout() ? 0.25 : 1}
                   style={{ "text-transform": "uppercase" }}
                 >
                   {col.label}
@@ -234,7 +228,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
               )}
             </For>
 
-            <For each={props.model.edges}>
+            <For each={canvas.positionedModel().edges}>
               {(edge) => {
                 const highlighted = () => isEdgeHighlighted(edge.from, edge.to);
                 return (
@@ -253,7 +247,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
             </For>
           </svg>
 
-          <For each={props.model.nodes}>
+          <For each={canvas.positionedModel().nodes}>
             {(node) => {
               const isSelected = () => props.selectedId === node.id;
               const isCompact = () => node.height <= 56;
@@ -262,13 +256,25 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                   type="button"
                   data-graph-node={node.id}
                   aria-pressed={isSelected()}
-                  style={nodeStyle(node)}
+                  style={{
+                    left: `${node.x}px`,
+                    top: `${node.y}px`,
+                    width: `${node.width}px`,
+                    height: `${node.height}px`,
+                  }}
                   onMouseEnter={() => setHoveredId(node.id)}
                   onMouseLeave={() => setHoveredId(null)}
                   onFocus={() => setHoveredId(node.id)}
                   onBlur={() => setHoveredId(null)}
-                  onClick={() => props.onSelectNode(node.id)}
-                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-all cursor-pointer overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
+                  onClick={() => {
+                    if (canvas.consumeSuppressedClick()) {
+                      return;
+                    }
+                    props.onSelectNode(node.id);
+                  }}
+                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-colors overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
+                    canvas.dragMode() === "node" ? "cursor-grabbing" : "cursor-pointer"
+                  } ${
                     isSelected()
                       ? "bg-surface border-fg shadow-card ring-1 ring-fg/15"
                       : "bg-surface border-line hover:border-fg/40 shadow-xs"
@@ -302,11 +308,85 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
             }}
           </For>
         </div>
+
+        <div
+          data-canvas-hud="true"
+          class="absolute right-3 bottom-3 z-20 inline-flex items-center gap-0.5 rounded-pill bg-surface/95 border border-line shadow-card backdrop-blur-sm p-1 text-fg"
+        >
+          <button
+            type="button"
+            aria-label="Zoom out"
+            title="Zoom out"
+            onClick={() => canvas.zoomByFactor(1 / 1.15)}
+            class="w-7 h-7 rounded-pill hover:bg-surface-2 flex items-center justify-center text-muted hover:text-fg transition-colors"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label="Reset zoom to 100%"
+            title="Reset zoom (100%)"
+            data-canvas-zoom-label="true"
+            onClick={canvas.resetZoomTo100}
+            class="h-7 px-2 rounded-pill hover:bg-surface-2 font-mono tabular-nums text-[11.5px] text-fg transition-colors"
+          >
+            {Math.round(canvas.camera().scale * 100)}%
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            title="Zoom in"
+            onClick={() => canvas.zoomByFactor(1.15)}
+            class="w-7 h-7 rounded-pill hover:bg-surface-2 flex items-center justify-center text-muted hover:text-fg transition-colors"
+          >
+            <PlusIcon class="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={canvas.fitToView}
+            class="h-7 px-2.5 rounded-pill hover:bg-surface-2 text-[11.5px] font-medium text-muted hover:text-fg transition-colors"
+          >
+            Fit
+          </button>
+          <Show when={canvas.hasCustomLayout()}>
+            <button
+              type="button"
+              data-canvas-reset-layout="true"
+              onClick={canvas.resetLayout}
+              class="h-7 px-2.5 rounded-pill bg-surface-2 hover:bg-surface-hover text-[11.5px] font-medium text-fg transition-colors"
+            >
+              Reset layout
+            </button>
+          </Show>
+        </div>
+
+        <Show when={canvas.contextMenu()}>
+          {(menu) => (
+            <MemoryCanvasContextMenu
+              x={menu().x}
+              y={menu().y}
+              viewportWidth={canvas.viewportSize().width}
+              viewportHeight={canvas.viewportSize().height}
+              targetNode={menu().node}
+              hasCustomLayout={canvas.hasCustomLayout()}
+              dreaming={props.dreaming}
+              onClose={() => canvas.setContextMenu(null)}
+              onInspectNode={(id) => props.onSelectNode(id)}
+              onFocusNode={(node) => canvas.focusNode(node)}
+              onFitView={canvas.fitToView}
+              onResetZoom={canvas.resetZoomTo100}
+              onResetLayout={canvas.resetLayout}
+              onAddRule={() => props.onAddRule()}
+              onRunDream={() => props.onRunDream()}
+            />
+          )}
+        </Show>
       </div>
 
       <div class="px-3.5 py-1.5 bg-surface-2/35 text-[11px] text-subtle flex items-center justify-between gap-2">
-        <span>Click any node to inspect, edit, promote, or roll back.</span>
-        <span class="sm:hidden">Scroll horizontally to view full map</span>
+        <span>Drag canvas or right/middle-drag to pan, scroll to zoom, drag nodes, right-click for actions.</span>
       </div>
     </div>
   );
