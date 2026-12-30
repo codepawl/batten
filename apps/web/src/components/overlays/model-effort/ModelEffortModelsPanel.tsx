@@ -7,6 +7,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   CloseIcon,
   GaugeIcon,
   SearchIcon,
@@ -347,23 +348,26 @@ export function ModelEffortModelsPanel(props: {
           <div ref={modelListRef} class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pt-0.5">
             <Show when={quickSwitchModels().length > 0}>
               <div data-model-recent-group="true" class="flex flex-col gap-0.5 pb-1">
-                <div class="px-2 py-1 text-[11px] font-medium text-subtle">Recent</div>
+                <div class="px-2 py-1 flex items-center gap-2">
+                  <ClockIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  <span class="text-[11.5px] font-medium text-muted">Recent</span>
+                </div>
                 <For each={quickSwitchModels()}>
                   {(choice) => (
                     <button
                       type="button"
                       data-recent-model={`${choice.profileId}:${choice.model}`}
                       onClick={() => props.onSelectModel(choice)}
-                      class="w-full px-2 py-1.5 rounded-control flex items-center justify-between gap-2 text-left text-fg hover:bg-surface-2 transition-colors"
+                      class="w-full pl-[30px] pr-2.5 py-1.5 rounded-control flex items-center justify-between gap-2 text-left text-fg hover:bg-surface-2 transition-colors"
                     >
-                      <span class="flex items-center gap-2 min-w-0">
+                      <span class="text-[12.5px] truncate min-w-0">{choice.modelName}</span>
+                      <span class="inline-flex items-center gap-1 text-[11px] text-muted shrink-0">
                         <ProviderLogo
                           profile={choice.profile}
-                          class="w-3.5 h-3.5 text-muted shrink-0"
+                          class="w-3 h-3 text-muted shrink-0"
                         />
-                        <span class="text-[12.5px] truncate min-w-0">{choice.modelName}</span>
+                        <span>{choice.label}</span>
                       </span>
-                      <span class="text-[11px] text-muted shrink-0">{choice.label}</span>
                     </button>
                   )}
                 </For>
