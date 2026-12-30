@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pack-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bun install --frozen-lockfile
+      - run: cargo build --release --manifest-path native/batten-exec/Cargo.toml
+      - run: bun run web:build
+      - run: bun run desktop:build
+      - run: bun run --cwd apps/desktop prepare:resources
+      - run: bun run desktop:pack:win
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path apps/desktop/release -File -Include *.exe,*.msi,*.zip
+          $lines = $files | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)" }
+          $lines | Set-Content -Path apps/desktop/release/SHA256SUMS-win.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: batten-win-x64
+          retention-days: 1
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.msi
+            apps/desktop/release/*.zip
+            apps/desktop/release/SHA256SUMS-win.txt
+
+  pack-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bun install --frozen-lockfile
+      - run: cargo build --release --manifest-path native/batten-exec/Cargo.toml
+      - run: bun run web:build
+      - run: bun run desktop:build
+      - run: bun run --cwd apps/desktop prepare:resources
+      - run: bun run desktop:pack:mac
+      - name: Generate SHA256 checksums
+        run: |
+          cd apps/desktop/release
+          shasum -a 256 *.dmg *.zip > SHA256SUMS-mac.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: batten-mac-arm64
+          retention-days: 1
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/SHA256SUMS-mac.txt
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pack-win, pack-mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist-release/batten-win-x64/*
+            dist-release/batten-mac-arm64/*

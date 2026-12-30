@@ -191,7 +191,7 @@ function runCompactionAblation(): HarnessBenchComparison {
         passed: compacted,
         latencyMs: elapsed,
         inputTokens: keptTokens,
-        cachedTokens: Math.max(0, fullTokens - keptTokens),
+        cachedTokens: 0,
         outputTokens: 0,
         costUsd: 0,
       },

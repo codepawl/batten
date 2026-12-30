@@ -197,7 +197,7 @@ export function summarizeBenchArm(arm: string, samples: BenchSampleMetrics[]): B
   const meanLatencyMs =
     totalCases > 0 ? latencies.reduce((sum, value) => sum + value, 0) / totalCases : 0;
   const cacheHitPercent =
-    totalInputTokens > 0 ? (totalCachedTokens / totalInputTokens) * 100 : 0;
+    totalInputTokens > 0 ? Math.min(100, (totalCachedTokens / totalInputTokens) * 100) : 0;
 
   return {
     arm,

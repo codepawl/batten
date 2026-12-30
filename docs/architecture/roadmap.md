@@ -11,7 +11,7 @@
 | Claude Code | Deep autonomous loop, hooks, tight Anthropic tuning | Anthropic-only, terminal-first |
 | Codex (App + CLI) | Fast Rust binary, OS kernel sandbox, default worktrees | OpenAI-only |
 | Antigravity | `/swarm` message board, `/browser`, MCP Apps, remote agents | Closed ecosystem, harder to bring open or local models |
-| t3code | Polished BYOS control plane across desktop, web, and mobile | Thin wrapper over CLIs without a native loop, `TurnReceipt`, or verification gates |
+| BYOS control planes | Polished desktop/web/mobile wrappers over CLIs | Thin wrapper over CLIs without a native loop, `TurnReceipt`, or verification gates |
 | OpenCode | Broad provider catalog, TUI and desktop, automatic LSP | Limited cross-harness orchestration and tamper-proof verification gates |
 | Pi | Minimal 4-tool core, session tree, hot-reload TypeScript extensions | Terminal DIY without a full workbench, visual diff, scheduler, or receipts |
 
