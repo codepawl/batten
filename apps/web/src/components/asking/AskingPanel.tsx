@@ -21,7 +21,6 @@ import {
   type AskingPanelSubmitMeta,
 } from "./helpers";
 import {
-  AskingPanelFooter,
   AskingPanelHeader,
   AskingSummaryChip,
 } from "./AskingPanelChrome";
@@ -367,11 +366,6 @@ export function AskingPanel(props: {
     onCleanup(() => window.removeEventListener("keydown", handleWindowKeyDown));
   });
 
-  const activeSingleOtherIndex = createMemo(() => {
-    const focused = activeQuestion();
-    return (focused?.options.length ?? 0) + 1;
-  });
-
   const renderCard = (
     questionItem: NormalizedAskQuestion,
     questionIndex: number,
@@ -391,6 +385,9 @@ export function AskingPanel(props: {
       onUpdateSelection={updateQuestionSelection}
       onSubmit={handleSubmit}
       onGoToQuestion={goToQuestion}
+      firstUnansweredIndex={firstUnansweredIndex()}
+      onSkip={() => props.onSkip?.()}
+      onPrimaryAction={handlePrimaryAction}
       onActiveOptionRef={(element) => {
         activeOptionButtonRef = element;
       }}
@@ -483,16 +480,6 @@ export function AskingPanel(props: {
 
         <Show when={!collapsedActive()}>
           {renderQuestionsList(false)}
-
-          <AskingPanelFooter
-            isMultiQuestion={isMultiQuestion()}
-            canSubmit={canSubmit()}
-            isLastQuestion={isLastQuestion()}
-            otherIndex={activeSingleOtherIndex()}
-            firstUnansweredIndex={firstUnansweredIndex()}
-            onSkip={() => props.onSkip?.()}
-            onPrimaryAction={handlePrimaryAction}
-          />
         </Show>
       </div>
     </Show>

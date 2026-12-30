@@ -122,6 +122,56 @@
   border-color: color-mix(in srgb, var(--fg) 26%, transparent);
 }
 
+.batten-asking-option {
+  --asking-bevel-top: color-mix(in srgb, var(--surface) 85%, transparent);
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+:root[data-theme="dark"] .batten-asking-option,
+[data-theme="dark"] .batten-asking-option {
+  --asking-bevel-top: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .batten-asking-option {
+    --asking-bevel-top: color-mix(in srgb, var(--fg) 10%, transparent);
+  }
+}
+
+.batten-asking-option[data-interactive="true"]:not([data-selected="true"]):hover {
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  border-color: color-mix(in srgb, var(--fg) 15%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--asking-bevel-top),
+    0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent);
+}
+
+.batten-asking-option[data-selected="true"] {
+  background: var(--surface-hover);
+  border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--asking-bevel-top),
+    0 1px 2px color-mix(in srgb, var(--fg) 8%, transparent),
+    0 2px 6px color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+.batten-asking-note-input {
+  border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent);
+  box-shadow:
+    inset 0 1px 2px color-mix(in srgb, var(--fg) 5%, transparent),
+    0 1px 0 color-mix(in srgb, var(--surface) 70%, transparent);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.batten-asking-note-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--fg) 28%, transparent);
+  box-shadow:
+    inset 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--fg) 8%, transparent);
+}
+
 [data-widget-cta-capped="true"] {
   display: none !important;
 }
