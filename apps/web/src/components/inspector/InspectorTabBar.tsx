@@ -138,6 +138,14 @@ export function InspectorTabBar(props: {
           title: "View live background turns and terminals",
           pinned,
         };
+      case "terminal":
+        return {
+          id: tabId,
+          kind,
+          label: "Terminal",
+          title: "Interactive workspace terminal",
+          pinned,
+        };
       case "new-tab":
       default:
         return {
@@ -356,6 +364,9 @@ export function InspectorTabBar(props: {
                   <FileIcon class="w-3.5 h-3.5 shrink-0 text-info" />
                 </Show>
                 <Show when={meta().kind === "background"}>
+                  <LayersIcon class="w-3.5 h-3.5 shrink-0" />
+                </Show>
+                <Show when={meta().kind === "terminal"}>
                   <TerminalIcon class="w-3.5 h-3.5 shrink-0" />
                 </Show>
                 <Show when={meta().kind === "new-tab"}>

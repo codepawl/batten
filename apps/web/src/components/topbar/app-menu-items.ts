@@ -219,16 +219,15 @@ export function buildAppMenuCategories(options: {
           },
           {
             label: "Terminal",
-            checked: canUseThreadTools && battenStore.state.terminalOpen,
+            checked:
+              canUseThreadTools &&
+              battenStore.state.inspectorOpen &&
+              battenStore.state.inspectorTab === "terminal",
             disabled: !canUseThreadTools,
             disabledReason: "Open a thread first",
             onSelect: () => {
               closeAppMenu();
-              if (!canUseThreadTools) {
-                battenStore.showToast("Open a thread to use terminal");
-                return;
-              }
-              battenStore.setState("terminalOpen", (previous) => !previous);
+              battenStore.toggleTerminalTab();
             },
           },
         ],

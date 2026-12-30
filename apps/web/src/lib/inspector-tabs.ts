@@ -35,6 +35,7 @@ export function tabKindFromId(tabId: string): InspectorTab {
     case "subagents":
     case "artifact":
     case "background":
+    case "terminal":
     case "new-tab":
       return tabId;
     default:

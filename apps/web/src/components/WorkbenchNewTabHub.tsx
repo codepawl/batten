@@ -244,7 +244,7 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       badge: "",
       icon: () => <TerminalIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
-        battenStore.setState("terminalOpen", !battenStore.state.terminalOpen);
+        battenStore.openInspectorTab("terminal");
       },
     },
   ]);

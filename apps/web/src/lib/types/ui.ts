@@ -75,7 +75,8 @@ export type InspectorTab =
   | "new-tab"
   | "file"
   | "artifact"
-  | "background";
+  | "background"
+  | "terminal";
 
 export interface ArtifactView {
   id: string;

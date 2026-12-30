@@ -1,14 +1,10 @@
 import { formatProviderDisplayName } from "@batten/protocol";
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, lazy, onCleanup, Show, Suspense } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { buildWidgetScopeKey } from "../../lib/widget-state";
 import { battenStore } from "../../state/store";
 import { ArrowDownIcon } from "../Icons";
 import { TurnRail, type TurnRailEntry } from "../TurnRail";
-
-const TerminalDrawer = lazy(() =>
-  import("../TerminalDrawer").then((mod) => ({ default: mod.TerminalDrawer })),
-);
 import { ApprovalCardList } from "./ApprovalCardList";
 import { AssistantGroupRow } from "./AssistantGroupRow";
 import { ComposerDock } from "./ComposerDock";
@@ -507,12 +503,6 @@ export function ChatCanvas() {
           </button>
         </Show>
       </div>
-
-      <Show when={battenStore.state.terminalOpen}>
-        <Suspense fallback={null}>
-          <TerminalDrawer />
-        </Suspense>
-      </Show>
 
       <ComposerDock
         activeThread={activeThread}

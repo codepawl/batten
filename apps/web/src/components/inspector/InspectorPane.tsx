@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, lazy, Show, Suspense } from "solid-js";
 import { orderInspectorTabs } from "../../lib/inspector-tabs";
 import type { SubagentRunRecord } from "../../lib/types";
 import { buildWidgetScopeKey } from "../../lib/widget-state";
@@ -15,6 +15,10 @@ import {
 } from "./InspectorSecondaryTabs";
 import { InspectorSubagentsTab } from "./InspectorSubagentsTab";
 import { InspectorTabBar } from "./InspectorTabBar";
+
+const TerminalDrawer = lazy(() =>
+  import("../TerminalDrawer").then((mod) => ({ default: mod.TerminalDrawer })),
+);
 
 export function InspectorPane() {
   const diff = () => battenStore.state.liveDiff;
@@ -99,6 +103,7 @@ export function InspectorPane() {
       { id: "subagents", show: subagentRuns().length > 0 },
       { id: "artifact", show: Boolean(battenStore.state.activeArtifactView) },
       { id: "background", show: battenStore.state.backgroundTasks.length > 0 },
+      { id: "terminal", show: battenStore.state.terminalOpen },
     ];
     for (const candidate of autoShow) {
       if (candidate.show && !dismissed.has(candidate.id) && !merged.includes(candidate.id)) {
@@ -166,6 +171,16 @@ export function InspectorPane() {
         </Show>
         <Show when={battenStore.state.inspectorTab === "subagents"}>
           <InspectorSubagentsTab runs={subagentRuns()} loading={isSubagentsLoading()} />
+        </Show>
+        <Show
+          when={
+            battenStore.state.openInspectorTabIds.includes("terminal") ||
+            battenStore.state.terminalOpen
+          }
+        >
+          <Suspense fallback={null}>
+            <TerminalDrawer active={battenStore.state.inspectorTab === "terminal"} />
+          </Suspense>
         </Show>
       </aside>
     </Show>

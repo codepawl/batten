@@ -77,6 +77,7 @@ function createBattenStore() {
   const inspectorTabs = createInspectorTabsSlice({
     state,
     setState,
+    showToast,
     refreshDiff: activity.refreshDiff,
     refreshTraces: activity.refreshTraces,
     refreshThreadTasks: activity.refreshThreadTasks,
@@ -218,6 +219,7 @@ function createBattenStore() {
     decideApproval: turnActions.decideApproval,
     submitPrompt: turnActions.submitPrompt,
     refreshProviders: activity.refreshProviders,
+    openTerminalTab: inspectorTabs.openTerminalTab,
   });
 
   const folderModals = createFolderModalsSlice({
@@ -347,6 +349,8 @@ function createBattenStore() {
     triggerRevealFile: fileViews.triggerRevealFile,
     openFileContextMenu: fileViews.openFileContextMenu,
     openInspectorTab: inspectorTabs.openInspectorTab,
+    openTerminalTab: inspectorTabs.openTerminalTab,
+    toggleTerminalTab: inspectorTabs.toggleTerminalTab,
     openInspectorNewTab: inspectorTabs.openInspectorNewTab,
     selectInspectorTab: inspectorTabs.selectInspectorTab,
     toggleInspector: inspectorTabs.toggleInspector,

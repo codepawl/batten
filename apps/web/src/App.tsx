@@ -193,11 +193,7 @@ export function App() {
       }
       if (matchesKeyboardEvent(event, resolveShortcut("toggleTerminal", bindings))) {
         event.preventDefault();
-        if (battenStore.state.view !== "thread" || !battenStore.state.activeThreadId) {
-          battenStore.showToast("Open a thread to use terminal");
-          return;
-        }
-        battenStore.setState("terminalOpen", (previous) => !previous);
+        battenStore.toggleTerminalTab();
         return;
       }
       if (matchesKeyboardEvent(event, resolveShortcut("forkThread", bindings))) {

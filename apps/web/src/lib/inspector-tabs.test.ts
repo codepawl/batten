@@ -25,7 +25,13 @@ describe("inspector-tabs helpers", () => {
     expect(first).toBe(second);
     expect(tabKindFromId(first)).toBe("file");
     expect(tabKindFromId("trace")).toBe("trace");
+    expect(tabKindFromId("terminal")).toBe("terminal");
     expect(tabKindFromId(NEW_TAB_ID)).toBe("new-tab");
+  });
+
+  test("replaces New Tab in place when opening terminal tab", () => {
+    const opened = openOrReplaceNewTab(["diff", NEW_TAB_ID], NEW_TAB_ID, "terminal");
+    expect(opened).toEqual({ openIds: ["diff", "terminal"], activeId: "terminal" });
   });
 
   test("orders pinned tabs left and preserves unpinned custom order", () => {

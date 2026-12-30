@@ -16,11 +16,12 @@ import {
 } from "../lib/inspector-tabs";
 import type { InspectorTab } from "../lib/types";
 import { writeStoredPinnedInspectorTabs } from "./dom-preferences";
-import type { BattenState, StoreSetState } from "./types";
+import type { BattenState, ShowToastFn, StoreSetState } from "./types";
 
 export interface InspectorTabsDeps {
   state: BattenState;
   setState: StoreSetState;
+  showToast: ShowToastFn;
   refreshDiff: (threadId: string) => Promise<void>;
   refreshTraces: (threadId?: string) => Promise<void>;
   refreshThreadTasks: (threadId: string) => Promise<void>;
@@ -41,6 +42,7 @@ export function createInspectorTabsSlice(deps: InspectorTabsDeps) {
   const {
     state,
     setState,
+    showToast,
     refreshDiff,
     refreshTraces,
     refreshThreadTasks,
@@ -89,9 +91,32 @@ export function createInspectorTabsSlice(deps: InspectorTabsDeps) {
       tabKind,
     );
     setState("openInspectorTabIds", next.openIds);
+    if (tabKind === "terminal") {
+      setState("terminalOpen", true);
+    }
     setState("inspectorOpen", true);
     syncActiveTabState(next.activeId);
     refreshDataForTabKind(tabKind);
+  };
+
+  const openTerminalTab = (): void => {
+    if (state.view !== "thread" || !state.activeThreadId) {
+      showToast("Open a thread to use terminal");
+      return;
+    }
+    openInspectorTab("terminal");
+  };
+
+  const toggleTerminalTab = (): void => {
+    if (state.view !== "thread" || !state.activeThreadId) {
+      showToast("Open a thread to use terminal");
+      return;
+    }
+    if (state.inspectorOpen && state.inspectorTab === "terminal") {
+      closeInspectorTab("terminal");
+      return;
+    }
+    openInspectorTab("terminal");
   };
 
   const openSubagentInspector = (subagentId: string): void => {
@@ -110,6 +135,9 @@ export function createInspectorTabsSlice(deps: InspectorTabsDeps) {
   const selectInspectorTab = (tabId: string): void => {
     if (!state.openInspectorTabIds.includes(tabId)) {
       setState("openInspectorTabIds", [...state.openInspectorTabIds, tabId]);
+    }
+    if (tabKindFromId(tabId) === "terminal") {
+      setState("terminalOpen", true);
     }
     setState("inspectorOpen", true);
     syncActiveTabState(tabId);
@@ -162,6 +190,9 @@ export function createInspectorTabsSlice(deps: InspectorTabsDeps) {
         const kind = tabKindFromId(id);
         entries.push({ id, kind });
         nextDismissed.add(id);
+        if (id === "terminal") {
+          setState("terminalOpen", false);
+        }
       }
     }
     setState("openFileViews", nextFileViews);
@@ -368,6 +399,8 @@ export function createInspectorTabsSlice(deps: InspectorTabsDeps) {
   return {
     syncActiveTabState,
     openInspectorTab,
+    openTerminalTab,
+    toggleTerminalTab,
     openSubagentInspector,
     openInspectorNewTab,
     selectInspectorTab,

@@ -59,11 +59,20 @@ export interface SettingsActionsDeps {
     },
   ) => Promise<void>;
   refreshProviders: () => Promise<void>;
+  openTerminalTab: () => void;
 }
 
 export function createSettingsActionsSlice(deps: SettingsActionsDeps) {
-  const { state, setState, showToast, openThread, decideApproval, submitPrompt, refreshProviders } =
-    deps;
+  const {
+    state,
+    setState,
+    showToast,
+    openThread,
+    decideApproval,
+    submitPrompt,
+    refreshProviders,
+    openTerminalTab,
+  } = deps;
 
   let nextTerminalCommandId = 1;
   let preferredSidebarWidth = readStoredPanelWidth("left");
@@ -275,7 +284,7 @@ export function createSettingsActionsSlice(deps: SettingsActionsDeps) {
       return;
     }
     const id = nextTerminalCommandId++;
-    setState("terminalOpen", true);
+    openTerminalTab();
     setState("pendingTerminalCommand", {
       id,
       command,

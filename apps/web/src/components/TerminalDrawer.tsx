@@ -2,17 +2,22 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import { issueWsTicket } from "../lib/api";
 import { resolveProjectDisplayDirectory } from "../lib/types";
 import { basenameOfPath, battenStore } from "../state/store";
-import { CloseIcon, ExternalIcon, TerminalIcon } from "./Icons";
+import { ExternalIcon, TerminalIcon } from "./Icons";
 import { type XtermController, XtermView } from "./XtermView";
 
 type PtyStatus = "idle" | "connecting" | "connected" | "exited" | "error";
 
-export function TerminalDrawer() {
-  const [drawerHeight, setDrawerHeight] = createSignal(240);
+export function TerminalDrawer(props: { active: boolean }) {
   const [ptyId, setPtyId] = createSignal<string | null>(null);
   const [ptyStatus, setPtyStatus] = createSignal<PtyStatus>("idle");
   const [statusMessage, setStatusMessage] = createSignal<string | null>(null);
   const [ptyThreadId, setPtyThreadId] = createSignal<string | null>(null);
+
+  const isTerminalMounted = createMemo(
+    () =>
+      battenStore.state.openInspectorTabIds.includes("terminal") ||
+      battenStore.state.terminalOpen,
+  );
 
   let ptySocket: WebSocket | null = null;
   let xtermApi: XtermController | null = null;
@@ -124,7 +129,7 @@ export function TerminalDrawer() {
     setPtyThreadId(targetThreadId);
     try {
       const ticket = await issueWsTicket();
-      if (disposed || !battenStore.state.terminalOpen || desiredThreadId() !== targetThreadId) {
+      if (disposed || !isTerminalMounted() || desiredThreadId() !== targetThreadId) {
         return;
       }
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -222,7 +227,7 @@ export function TerminalDrawer() {
   };
 
   createEffect(() => {
-    const open = battenStore.state.terminalOpen;
+    const open = isTerminalMounted();
     const threadId = desiredThreadId();
     if (open) {
       if (!ptySocket || (ptyThreadId() !== null && ptyThreadId() !== threadId)) {
@@ -237,8 +242,21 @@ export function TerminalDrawer() {
   });
 
   createEffect(() => {
+    if (!props.active) {
+      return;
+    }
+    requestAnimationFrame(() => {
+      const dims = xtermApi?.fit();
+      if (dims) {
+        handleTerminalResize(dims.cols, dims.rows);
+      }
+      xtermApi?.focus();
+    });
+  });
+
+  createEffect(() => {
     const pending = battenStore.state.pendingTerminalCommand;
-    if (!pending || !battenStore.state.terminalOpen) {
+    if (!pending || !isTerminalMounted()) {
       return;
     }
     if (ptyStatus() === "connected" && ptyId() && ptyThreadId() === desiredThreadId()) {
@@ -297,110 +315,76 @@ export function TerminalDrawer() {
     void openPtySession(desiredThreadId());
   };
 
-  const handleResizeStart = (event: PointerEvent) => {
-    const startY = event.clientY;
-    const startHeight = drawerHeight();
-    const onMove = (moveEvent: PointerEvent) => {
-      const next = Math.max(140, Math.min(560, startHeight + (startY - moveEvent.clientY)));
-      setDrawerHeight(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
   return (
-    <Show when={battenStore.state.terminalOpen}>
-      <section class="mx-6 mb-3 rounded-card border border-line bg-surface text-fg px-3 pt-2.5 pb-2 flex flex-col gap-1.5 shrink-0 relative">
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize terminal height"
-          title="Drag to resize terminal height"
-          onPointerDown={handleResizeStart}
-          class="group absolute inset-x-4 -top-1.5 h-3 cursor-row-resize flex items-center justify-center touch-none"
-        >
-          <span
-            aria-hidden="true"
-            class="w-10 h-1 rounded-pill bg-line group-hover:bg-muted transition-colors"
-          />
+    <section
+      class={
+        props.active
+          ? "flex-1 flex flex-col min-h-0 bg-surface text-fg px-3 pt-2.5 pb-2 gap-1.5"
+          : "hidden"
+      }
+    >
+      <div class="flex items-center justify-between pb-1 gap-2 shrink-0">
+        <div class="flex items-center gap-1.5 text-[12px] font-medium text-fg min-w-0">
+          <TerminalIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+          <span class="truncate">{labelText()}</span>
+          <Show when={ptyStatus() === "connecting"}>
+            <span class="text-[11px] font-normal text-muted shrink-0">Connecting...</span>
+          </Show>
+          <Show when={statusMessage()}>
+            <span class="text-[11px] font-normal text-muted shrink-0 truncate">
+              {statusMessage()}
+            </span>
+          </Show>
         </div>
-        <div class="flex items-center justify-between pb-1 gap-2">
-          <div class="flex items-center gap-1.5 text-[12px] font-medium text-fg min-w-0">
-            <TerminalIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-            <span class="truncate">{labelText()}</span>
-            <Show when={ptyStatus() === "connecting"}>
-              <span class="text-[11px] font-normal text-muted shrink-0">Connecting...</span>
-            </Show>
-            <Show when={statusMessage()}>
-              <span class="text-[11px] font-normal text-muted shrink-0 truncate">
-                {statusMessage()}
-              </span>
-            </Show>
-          </div>
-          <div class="flex items-center gap-1 shrink-0">
-            <Show when={ptyStatus() === "exited" || ptyStatus() === "error"}>
-              <button
-                type="button"
-                onClick={handleRestart}
-                class="rounded-pill border border-line px-2 py-0.5 text-[11px] text-fg hover:bg-surface-hover transition-colors"
-              >
-                Restart
-              </button>
-            </Show>
-            <Show when={ptyId()}>
-              <button
-                type="button"
-                onClick={handleSendInterrupt}
-                class="rounded-pill border border-line px-2 py-0.5 text-[11px] text-muted hover:text-fg hover:bg-surface-hover transition-colors whitespace-nowrap"
-                title="Send Ctrl+C"
-              >
-                Ctrl+C
-              </button>
-            </Show>
+        <div class="flex items-center gap-1 shrink-0">
+          <Show when={ptyStatus() === "exited" || ptyStatus() === "error"}>
             <button
               type="button"
-              onClick={() => xtermApi?.clear()}
+              onClick={handleRestart}
+              class="rounded-pill border border-line px-2 py-0.5 text-[11px] text-fg hover:bg-surface-hover transition-colors"
+            >
+              Restart
+            </button>
+          </Show>
+          <Show when={ptyId()}>
+            <button
+              type="button"
+              onClick={handleSendInterrupt}
               class="rounded-pill border border-line px-2 py-0.5 text-[11px] text-muted hover:text-fg hover:bg-surface-hover transition-colors whitespace-nowrap"
+              title="Send Ctrl+C"
             >
-              Clear
+              Ctrl+C
             </button>
-            <button
-              type="button"
-              aria-label="Open external terminal"
-              title="Open external terminal"
-              onClick={() => void battenStore.triggerOpenExternal("terminal")}
-              class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-            >
-              <ExternalIcon class="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Close terminal"
-              title="Close terminal"
-              onClick={() => battenStore.setState("terminalOpen", false)}
-              class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
-            >
-              <CloseIcon class="w-3.5 h-3.5" />
-            </button>
-          </div>
+          </Show>
+          <button
+            type="button"
+            onClick={() => xtermApi?.clear()}
+            class="rounded-pill border border-line px-2 py-0.5 text-[11px] text-muted hover:text-fg hover:bg-surface-hover transition-colors whitespace-nowrap"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            aria-label="Open external terminal"
+            title="Open external terminal"
+            onClick={() => void battenStore.triggerOpenExternal("terminal")}
+            class="w-6 h-6 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center transition-colors"
+          >
+            <ExternalIcon class="w-3.5 h-3.5" />
+          </button>
         </div>
+      </div>
 
-        <div
-          style={{ height: `${drawerHeight()}px`, "min-height": "120px" }}
-          class="flex flex-col w-full min-h-0"
-          onClick={() => xtermApi?.focus()}
-        >
-          <XtermView
-            onData={handleTerminalData}
-            onResize={handleTerminalResize}
-            onReady={handleTerminalReady}
-          />
-        </div>
-      </section>
-    </Show>
+      <div
+        class="flex-1 flex flex-col w-full min-h-0"
+        onClick={() => xtermApi?.focus()}
+      >
+        <XtermView
+          onData={handleTerminalData}
+          onResize={handleTerminalResize}
+          onReady={handleTerminalReady}
+        />
+      </div>
+    </section>
   );
 }

@@ -172,11 +172,13 @@ export function Topbar() {
           aria-label="Toggle terminal"
           title={canUseThreadTools() ? "Terminal" : "Open a thread to use terminal"}
           disabled={!canUseThreadTools()}
-          onClick={() => battenStore.setState("terminalOpen", (previous) => !previous)}
+          onClick={() => battenStore.toggleTerminalTab()}
           class={`w-7 h-7 rounded-control items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none ${
             canUseThreadTools() ? "flex" : "hidden sm:flex"
           } ${
-            canUseThreadTools() && battenStore.state.terminalOpen
+            canUseThreadTools() &&
+            battenStore.state.inspectorOpen &&
+            battenStore.state.inspectorTab === "terminal"
               ? "bg-surface-hover text-fg"
               : "text-muted hover:text-fg hover:bg-surface-hover"
           }`}

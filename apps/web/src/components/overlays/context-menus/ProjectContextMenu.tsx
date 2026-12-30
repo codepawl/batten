@@ -106,7 +106,7 @@ export function ProjectContextMenu(props: {
               onClick={() => {
                 props.closeMenu();
                 void battenStore.openThread(targetThread().id).then(() => {
-                  battenStore.setState("terminalOpen", true);
+                  battenStore.openTerminalTab();
                 });
               }}
               class="px-2 py-1 min-h-[26px] rounded-control hover:bg-surface-2 flex items-center gap-2 text-left text-fg"

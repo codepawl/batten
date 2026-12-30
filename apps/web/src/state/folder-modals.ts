@@ -252,7 +252,7 @@ export function createFolderModalsSlice(deps: FolderModalsDeps) {
     const threadId = explicitThreadId ?? state.activeThreadId;
     if (!threadId) {
       if (target === "terminal") {
-        setState("terminalOpen", true);
+        showToast("Open a thread to use terminal");
         return;
       }
       const fallbackDirectory = state.newThreadDirectory.trim();
