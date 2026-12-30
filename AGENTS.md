@@ -5,7 +5,7 @@ Local-first AI agent harness built by CodePawl. Connects external coding runtime
 ## Layout
 
 - `packages/protocol`: Zod schemas and TypeScript contracts (`RuntimeProfile`, `ThreadEvent`, `SessionNode`, `AppSettings`, `SandboxMode`, `SwarmRunRecord`).
-- `packages/core`: pure runtime engines (`AutoApprovalEngine`, `LspHub`, `FrozenMemoryStore`, `PromptCacheBoundaryRegistry`, `ExtensionManager`, `runBrowserCheck`, `bench-stats`, `WorkspaceManager`, `SqliteSessionStore`, `SchedulerEngine`, `BackgroundTaskRegistry`, `VerifyGate`, `TurnReceiptCollector`, `runCrossVendorSwarm`, `runVerifiedGoal`, `runCrossVendorCritic`, `delete-inspector`, `secret-leak-gate`, `secret-scrubber`, `web-tools`, `hooks-engine`, `TraceBus`).
+- `packages/core`: pure runtime engines (`AutoApprovalEngine`, `LspHub`, `FrozenMemoryStore`, `LearningEngine`, `SkillManager`, `PromptCacheBoundaryRegistry`, `ExtensionManager`, `runBrowserCheck`, `bench-stats`, `runLiveHarnessBench`, `WorkspaceManager`, `SqliteSessionStore`, `SchedulerEngine`, `BackgroundTaskRegistry`, `VerifyGate`, `TurnReceiptCollector`, `runCrossVendorSwarm`, `runVerifiedGoal`, `runCrossVendorCritic`, `delete-inspector`, `secret-leak-gate`, `secret-scrubber`, `web-tools`, `hooks-engine`, `TraceBus`).
 - `packages/adapters`: `DriverRegistry`, `AcpDriver`, `CodexRpcDriver`, `StreamCliDriver`, `NativeLlmDriver`, and `McpRuntimeManager`.
 - `packages/daemon`: `Bun.serve` HTTP and WebSocket daemon, `GuardClient` (persistent stdio pipe to `batten-exec`), auth/origin/cookie/ticket gates, judge runner, and static SPA serving.
 - `native/batten-exec`: Rust binary for Win32 Job Object containment, OS sandbox flags (`sandbox-status`, `--sandbox`), parallel single-open `glob`/`grep`, and persistent stdio NDJSON `guard-server`.

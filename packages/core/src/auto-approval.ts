@@ -73,6 +73,7 @@ const READ_ONLY_TOOLS = new Set([
   "read",
   "read_file",
   "read_session",
+  "session_search",
   "list_sessions",
   "lsp_definition",
   "lsp_diagnostics",

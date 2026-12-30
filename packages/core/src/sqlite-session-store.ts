@@ -523,6 +523,50 @@ export class SqliteSessionStore {
       CREATE INDEX IF NOT EXISTS index_turn_checkpoints_thread_branch
         ON turn_checkpoints(thread_id, branch_id, created_at);
 
+      CREATE TABLE IF NOT EXISTS learning_entries (
+        id TEXT PRIMARY KEY,
+        project_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        failure_signature TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        provenance TEXT NOT NULL,
+        helpful_count INTEGER NOT NULL DEFAULT 0,
+        harmful_count INTEGER NOT NULL DEFAULT 0,
+        session_ids_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'candidate',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_learning_project_status
+        ON learning_entries(project_key, status, last_used_at);
+
+      CREATE INDEX IF NOT EXISTS index_learning_signature
+        ON learning_entries(project_key, failure_signature);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS learning_entries_fts USING fts5(
+        entry_id UNINDEXED,
+        project_key UNINDEXED,
+        title,
+        content,
+        failure_signature
+      );
+
+      CREATE TABLE IF NOT EXISTS learning_ledger (
+        id TEXT PRIMARY KEY,
+        entry_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        before_json TEXT,
+        after_json TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS index_learning_ledger_entry
+        ON learning_ledger(entry_id, created_at);
+
       CREATE TABLE IF NOT EXISTS schedules (
         id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL,
@@ -1134,11 +1178,37 @@ export class SqliteSessionStore {
     };
   }
 
-  searchText(query: string, limit = 20): SearchHit[] {
+  getDatabase(): Database {
+    return this.database;
+  }
+
+  searchText(
+    query: string,
+    limit = 20,
+    options?: { threadId?: string; workingDirectory?: string },
+  ): SearchHit[] {
     const ftsQuery = escapeFtsQuery(query);
     if (!ftsQuery) {
       return [];
     }
+    const clampedLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+    const conditions: string[] = [
+      "nodes_fts MATCH ?",
+      "nodes.undone_by_checkpoint_id IS NULL",
+    ];
+    const params: Array<string | number> = [ftsQuery];
+    let joinThreads = "";
+    if (options?.workingDirectory && options.workingDirectory.trim().length > 0) {
+      joinThreads = "INNER JOIN threads ON threads.id = nodes.thread_id";
+      conditions.push("threads.working_directory = ?");
+      params.push(options.workingDirectory.trim());
+    }
+    if (options?.threadId && options.threadId.trim().length > 0) {
+      conditions.push("nodes.thread_id = ?");
+      params.push(options.threadId.trim());
+    }
+    params.push(clampedLimit);
+
     const rows = this.database
       .query(
         `SELECT nodes_fts.node_id,
@@ -1149,10 +1219,12 @@ export class SqliteSessionStore {
                 snippet(nodes_fts, 3, '[', ']', '...', 12) AS snippet
          FROM nodes_fts
          INNER JOIN nodes ON nodes.id = nodes_fts.node_id
-         WHERE nodes_fts MATCH ?
+         ${joinThreads}
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY bm25(nodes_fts), nodes.created_at DESC
          LIMIT ?`,
       )
-      .all(ftsQuery, limit) as StoredSearchRow[];
+      .all(...params) as StoredSearchRow[];
 
     return rows.map((row) => ({
       nodeId: row.node_id,
@@ -2427,6 +2499,7 @@ export class SqliteSessionStore {
         this.database
           .query("UPDATE nodes SET undone_by_checkpoint_id = ? WHERE id = ? AND undone_by_checkpoint_id IS NULL")
           .run(targetCheckpoint.id, nodeId);
+        this.database.query("DELETE FROM nodes_fts WHERE node_id = ?").run(nodeId);
       }
     });
     runUndo();
@@ -2445,6 +2518,16 @@ export class SqliteSessionStore {
     const targetCheckpoint = undone[0]!;
     let restoredCount = 0;
     const runRedo = this.database.transaction(() => {
+      const restoredRows = this.database
+        .query(
+          "SELECT id, thread_id, branch_id, search_text FROM nodes WHERE undone_by_checkpoint_id = ?",
+        )
+        .all(targetCheckpoint.id) as Array<{
+        id: string;
+        thread_id: string;
+        branch_id: string;
+        search_text: string;
+      }>;
       this.database
         .query("UPDATE turn_checkpoints SET state = 'active' WHERE id = ?")
         .run(targetCheckpoint.id);
@@ -2452,6 +2535,17 @@ export class SqliteSessionStore {
         .query("UPDATE nodes SET undone_by_checkpoint_id = NULL WHERE undone_by_checkpoint_id = ?")
         .run(targetCheckpoint.id);
       restoredCount = updateResult.changes;
+      for (const row of restoredRows) {
+        if (row.search_text && row.search_text.trim().length > 0) {
+          this.database.query("DELETE FROM nodes_fts WHERE node_id = ?").run(row.id);
+          this.database
+            .query(
+              `INSERT INTO nodes_fts (node_id, thread_id, branch_id, search_text)
+               VALUES (?, ?, ?, ?)`,
+            )
+            .run(row.id, row.thread_id, row.branch_id, row.search_text);
+        }
+      }
     });
     runRedo();
     return { checkpoint: { ...targetCheckpoint, state: "active" }, restoredCount };

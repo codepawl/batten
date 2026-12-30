@@ -866,4 +866,69 @@ describe("loadProviderProfiles and catalog", () => {
       store.close();
     }
   });
+
+  test("syncs nodes_fts on undo/redo checkpoints, scopes by workingDirectory, and ranks via bm25", () => {
+    const store = new SqliteSessionStore(":memory:");
+    try {
+      const threadA = store.createThread({ title: "A", workingDirectory: "/repo-alpha" });
+      const threadB = store.createThread({ title: "B", workingDirectory: "/repo-beta" });
+
+      const userNodeA = store.appendNode({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        kind: "user_message",
+        searchText: "nebula cache invalidation nebula nebula",
+        payload: { text: "nebula cache invalidation nebula nebula" },
+      });
+      store.appendNode({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        kind: "assistant_message",
+        searchText: "short overview mentioning nebula once in a very long sentence about unrelated database tables and migrations and indexes",
+        payload: { text: "short overview mentioning nebula once" },
+      });
+      store.appendNode({
+        threadId: threadB.id,
+        branchId: threadB.activeBranchId,
+        kind: "user_message",
+        searchText: "nebula in other project",
+        payload: { text: "nebula in other project" },
+      });
+
+      const scopedA = store.searchText("nebula", 10, { workingDirectory: "/repo-alpha" });
+      expect(scopedA).toHaveLength(2);
+      expect(scopedA[0]?.nodeId).toBe(userNodeA.id);
+
+      const scopedB = store.searchText("nebula", 10, { workingDirectory: "/repo-beta" });
+      expect(scopedB).toHaveLength(1);
+      expect(scopedB[0]?.threadId).toBe(threadB.id);
+
+      const undoNode = store.appendNode({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        kind: "user_message",
+        searchText: "zephyrcheckpointtoken",
+        payload: { text: "zephyrcheckpointtoken" },
+      });
+      store.createTurnCheckpoint({
+        threadId: threadA.id,
+        branchId: threadA.activeBranchId,
+        turnId: "turn-fts-undo",
+        userNodeId: undoNode.id,
+        preSnapshotRef: null,
+        promptText: "zephyrcheckpointtoken",
+      });
+      expect(store.searchText("zephyrcheckpointtoken")).toHaveLength(1);
+
+      const undone = store.undoLatestTurnCheckpoint(threadA.id, threadA.activeBranchId);
+      expect(undone).not.toBeNull();
+      expect(store.searchText("zephyrcheckpointtoken")).toHaveLength(0);
+
+      const redone = store.redoLatestTurnCheckpoint(threadA.id, threadA.activeBranchId);
+      expect(redone).not.toBeNull();
+      expect(store.searchText("zephyrcheckpointtoken")).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
 });

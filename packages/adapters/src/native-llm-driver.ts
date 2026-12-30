@@ -72,6 +72,7 @@ export type NativeToolName =
   | "read_session"
   | "read_widget_guide"
   | "schedule"
+  | "session_search"
   | "show_native_widget"
   | "show_widget"
   | "tool_search"
@@ -265,6 +266,12 @@ export interface NativeLlmDriverOptions {
     project?: string;
     limit?: number;
   }) => Promise<string>;
+  searchSessions?: (input: {
+    query: string;
+    threadId?: string;
+    workingDirectory?: string;
+    limit?: number;
+  }) => Promise<Array<{ threadId: string; branchId: string; kind: string; createdAt: string; snippet: string }>>;
   readSession?: (input: {
     currentThreadId: string;
     threadId: string;
@@ -357,6 +364,7 @@ const PARALLEL_SAFE_TOOLS = new Set([
   "read",
   "read_session",
   "read_widget_guide",
+  "session_search",
   "glob",
   "grep",
   "web_search",
@@ -784,6 +792,27 @@ const CORE_TOOLS: NativeToolDefinition[] = [
     },
   },
   {
+    name: "session_search",
+    description:
+      "Search past conversation turns using local SQLite FTS5 BM25 ranking (zero LLM cost). Use to recall earlier decisions, commands, or fixes from this thread or workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords or phrase to search." },
+        scope: {
+          type: "string",
+          enum: ["workspace", "thread", "all"],
+          description: "Search scope (default 'workspace').",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum hits to return (1 to 20, default 8).",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
     name: "show_native_widget",
     description:
       "Render a structured flat-JSON Tier 1 native widget (kpi_strip, comparison_table, decision_matrix, bar_line_chart, or checklist_card) in chat.",
@@ -960,14 +989,21 @@ const CORE_TOOLS: NativeToolDefinition[] = [
 
 export function getSortedCoreTools(options?: {
   readOnly?: boolean;
+  focus?: boolean;
   allowedTools?: string[];
   includeToolSearch?: boolean;
   enableTier3Widgets?: boolean;
   enableCrossSession?: boolean;
   enableLsp?: boolean;
   enableMemory?: boolean;
+  enableSessionSearch?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
+  if (options?.focus === true && !(options.allowedTools && options.allowedTools.length > 0)) {
+    return pool
+      .filter((tool) => tool.name === "glob" || tool.name === "grep" || tool.name === "read")
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }
   if (options?.includeToolSearch === false) {
     pool = pool.filter((tool) => tool.name !== "tool_search" && tool.name !== "mcp_call");
   }
@@ -995,6 +1031,9 @@ export function getSortedCoreTools(options?: {
   if (options?.enableMemory === false) {
     pool = pool.filter((tool) => tool.name !== "memory");
   }
+  if (options?.enableSessionSearch === false) {
+    pool = pool.filter((tool) => tool.name !== "session_search");
+  }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
     pool = pool.filter((tool) => allowedSet.has(tool.name));
@@ -1014,6 +1053,7 @@ export function getSortedCoreTools(options?: {
             tool.name === "lsp_symbols")) ||
         (options.enableCrossSession !== false &&
           (tool.name === "list_sessions" || tool.name === "read_session")) ||
+        (options.enableSessionSearch !== false && tool.name === "session_search") ||
         (options.includeToolSearch !== false && tool.name === "tool_search"),
     );
   }
@@ -1972,6 +2012,7 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly manageTask?: NativeLlmDriverOptions["manageTask"];
   private readonly scheduleAction?: NativeLlmDriverOptions["scheduleAction"];
   private readonly listSessions?: NativeLlmDriverOptions["listSessions"];
+  private readonly searchSessions?: NativeLlmDriverOptions["searchSessions"];
   private readonly readSession?: NativeLlmDriverOptions["readSession"];
   private readonly messageSession?: NativeLlmDriverOptions["messageSession"];
   private readonly operateSession?: NativeLlmDriverOptions["operateSession"];
@@ -2046,6 +2087,7 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.manageTask = options.manageTask;
     this.scheduleAction = options.scheduleAction;
     this.listSessions = options.listSessions;
+    this.searchSessions = options.searchSessions;
     this.readSession = options.readSession;
     this.messageSession = options.messageSession;
     this.operateSession = options.operateSession;
@@ -3141,6 +3183,51 @@ export class NativeLlmInstance implements RuntimeInstance {
       };
     }
 
+    if (call.name === "session_search") {
+      if (!this.searchSessions) {
+        return {
+          status: "error",
+          content: "Session search is not wired for this runtime.",
+          summary: "session_search_unavailable",
+        };
+      }
+      const query = typeof call.arguments["query"] === "string" ? call.arguments["query"].trim() : "";
+      if (!query) {
+        return { status: "error", content: "Missing required argument: query.", summary: "invalid_args" };
+      }
+      const rawScope = String(call.arguments["scope"] ?? "workspace");
+      const scope = rawScope === "thread" || rawScope === "all" ? rawScope : "workspace";
+      const rawLimit = typeof call.arguments["limit"] === "number" ? Math.trunc(call.arguments["limit"]) : 8;
+      const limit = Math.max(1, Math.min(20, rawLimit));
+      const hits = await this.searchSessions({
+        query,
+        limit,
+        threadId: scope === "thread" ? input.threadId : undefined,
+        workingDirectory: scope === "all" ? undefined : input.workingDirectory,
+      });
+      if (hits.length === 0) {
+        return {
+          status: "ok",
+          content: `No matching session turns found for "${query}".`,
+          summary: "session_search 0 hits",
+        };
+      }
+      const secretValues = this.getSecretValues?.() ?? [];
+      const formatted = hits
+        .map(
+          (hit, idx) =>
+            `[${idx + 1}] (${hit.kind} @ ${hit.createdAt.slice(0, 19)} | thread=${hit.threadId}) ${hit.snippet}`,
+        )
+        .join("\n");
+      const scrubbed = scrubSecrets(formatted, { exactSecrets: secretValues }).text;
+      const capped = scrubbed.length > 2_400 ? `${scrubbed.slice(0, 2_400)}\n... [truncated]` : scrubbed;
+      return {
+        status: "ok",
+        content: capped,
+        summary: `session_search ${hits.length} hit${hits.length === 1 ? "" : "s"}`,
+      };
+    }
+
     if (call.name === "mcp_call") {
       if (!this.callMcpTool) {
         return {
@@ -3725,14 +3812,17 @@ export class NativeLlmInstance implements RuntimeInstance {
     );
     const enableLsp = Boolean(this.lspHub);
     const enableMemory = Boolean(this.memoryStore);
+    const enableSessionSearch = Boolean(this.searchSessions);
     const sortedTools = getSortedCoreTools({
       readOnly: input.readOnly,
+      focus: input.focus,
       allowedTools: input.allowedTools,
       includeToolSearch,
       enableTier3Widgets,
       enableCrossSession,
       enableLsp,
       enableMemory,
+      enableSessionSearch,
     });
     if (
       this.messages.length === 0 &&

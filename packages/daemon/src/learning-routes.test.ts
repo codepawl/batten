@@ -1,0 +1,180 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LearningEngine, SkillManager, SqliteSessionStore } from "@batten/core";
+import { startBattenDaemon } from "./server";
+
+describe("@batten/daemon learning and skill routes", () => {
+  test("serves GET/POST learning, AutoDream, promote/archive/rollback, and skill rollback", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-learning-routes-"));
+    const dbPath = join(tempDir, "sessions.sqlite");
+    const projectDir = join(tempDir, "repo");
+    mkdirSync(projectDir, { recursive: true });
+
+    const seedStore = new SqliteSessionStore(dbPath);
+    const seedEngine = new LearningEngine(seedStore);
+    const candidateResult = seedEngine.recordVerifiedLesson({
+      projectKey: projectDir,
+      threadId: "seed-t1",
+      kind: "episode",
+      failureSignature: "sig:vitest-timeout",
+      title: "Raise timeout for slow db init",
+      content: "Pass timeoutMs=15000 when running cold migration tests.",
+      provenance: "verified_run",
+      verifyPassed: true,
+      tamperedTests: false,
+    });
+    expect(candidateResult.ok).toBe(true);
+    const candidateId = candidateResult.entry!.id;
+
+    // Seed two harmful-feedback duplicate candidates to exercise AutoDream consolidation.
+    const dupA = seedEngine.recordVerifiedLesson({
+      projectKey: projectDir,
+      threadId: "dup-t1",
+      kind: "episode",
+      failureSignature: "sig:bad-advice",
+      title: "Bad advice A",
+      content: "Short note",
+      provenance: "verified_run",
+      verifyPassed: true,
+    });
+    seedEngine.recordOutcomeFeedback([dupA.entry!.id], false, "regressed 1");
+    seedEngine.recordOutcomeFeedback([dupA.entry!.id], false, "regressed 2");
+    seedEngine.recordOutcomeFeedback([dupA.entry!.id], false, "regressed 3");
+    seedStore.close();
+
+    const skillManager = new SkillManager({ dataDirectory: tempDir });
+    const createdSkill = skillManager.apply({
+      slug: "check-api",
+      scope: "project",
+      action: "create",
+      projectDirectory: projectDir,
+      projectTrusted: true,
+      content: "---\nname: check-api\ndescription: Check API health\n---\n\nRun curl /health.\n",
+    });
+    expect(createdSkill.ok).toBe(true);
+    const patchedSkill = skillManager.apply({
+      slug: "check-api",
+      scope: "project",
+      action: "patch",
+      projectDirectory: projectDir,
+      projectTrusted: true,
+      oldText: "Run curl /health.",
+      text: "Run curl /health and verify HTTP 200.",
+    });
+    expect(patchedSkill.ok).toBe(true);
+    expect(readFileSync(patchedSkill.filePath!, "utf8")).toContain("verify HTTP 200");
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDir,
+      databasePath: dbPath,
+      providerDirectories: [join(import.meta.dir, "../../../templates/providers")],
+      quotaCollector: async () => [],
+    });
+
+    const authHeaders = {
+      Authorization: `Bearer ${daemon.token}`,
+      Origin: daemon.url,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      // 1. GET /api/learning
+      const listRes = await fetch(`${daemon.url}/api/learning`, { headers: authHeaders });
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as {
+        entries: Array<{ id: string; status: string }>;
+        ledger: Array<{ id: string; entryId: string; action: string }>;
+      };
+      expect(listJson.entries.some((e) => e.id === candidateId && e.status === "candidate")).toBe(true);
+      expect(listJson.ledger.length).toBeGreaterThanOrEqual(1);
+
+      // 2. POST /api/learning/:id/promote (and 404 on unknown)
+      const missingRes = await fetch(`${daemon.url}/api/learning/lrn-does-not-exist/promote`, {
+        method: "POST",
+        headers: authHeaders,
+      });
+      expect(missingRes.status).toBe(404);
+
+      const promoteRes = await fetch(`${daemon.url}/api/learning/${candidateId}/promote`, {
+        method: "POST",
+        headers: authHeaders,
+      });
+      expect(promoteRes.status).toBe(200);
+      const promotedJson = (await promoteRes.json()) as { entry: { id: string; status: string } };
+      expect(promotedJson.entry.status).toBe("active");
+
+      // 3. POST /api/learning/:id/archive
+      const archiveRes = await fetch(`${daemon.url}/api/learning/${candidateId}/archive`, {
+        method: "POST",
+        headers: authHeaders,
+      });
+      expect(archiveRes.status).toBe(200);
+      const archivedJson = (await archiveRes.json()) as { entry: { id: string; status: string } };
+      expect(archivedJson.entry.status).toBe("archived");
+
+      // 4. POST /api/learning/rollback/:ledgerId (restore prior active snapshot)
+      const afterArchiveList = (await (
+        await fetch(`${daemon.url}/api/learning`, { headers: authHeaders })
+      ).json()) as { ledger: Array<{ id: string; entryId: string; action: string }> };
+      const archiveLedger = afterArchiveList.ledger.find(
+        (item) => item.entryId === candidateId && item.action === "archive",
+      );
+      expect(archiveLedger).toBeDefined();
+      const rollbackRes = await fetch(
+        `${daemon.url}/api/learning/rollback/${archiveLedger!.id}`,
+        { method: "POST", headers: authHeaders },
+      );
+      expect(rollbackRes.status).toBe(200);
+      const rolledBackJson = (await rollbackRes.json()) as { entry: { id: string; status: string } };
+      expect(rolledBackJson.entry.status).toBe("active");
+
+      // 5. POST /api/learning/dream
+      const dreamRes = await fetch(`${daemon.url}/api/learning/dream`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ projectKey: projectDir }),
+      });
+      expect(dreamRes.status).toBe(200);
+      const dreamJson = (await dreamRes.json()) as {
+        mergedCount: number;
+        archivedStaleCount: number;
+        archivedHarmfulCount: number;
+        archivedOverflowCount: number;
+        activeRemaining: number;
+        ledgerIds: string[];
+      };
+      expect(dreamJson.archivedHarmfulCount).toBe(1);
+      expect(dreamJson.activeRemaining).toBe(1);
+      expect(dreamJson.ledgerIds.length).toBeGreaterThanOrEqual(1);
+
+      // 6. GET /api/skills/ledger
+      const skillLedgerRes = await fetch(`${daemon.url}/api/skills/ledger`, { headers: authHeaders });
+      expect(skillLedgerRes.status).toBe(200);
+      const skillLedgerJson = (await skillLedgerRes.json()) as {
+        entries: Array<{ slug: string; action: string }>;
+      };
+      expect(skillLedgerJson.entries.some((e) => e.slug === "check-api" && e.action === "patch")).toBe(
+        true,
+      );
+
+      // 7. POST /api/skills/:slug/rollback
+      const skillRollbackRes = await fetch(`${daemon.url}/api/skills/check-api/rollback`, {
+        method: "POST",
+        headers: authHeaders,
+      });
+      expect(skillRollbackRes.status).toBe(200);
+      const skillRollbackJson = (await skillRollbackRes.json()) as { ok: boolean; filePath: string };
+      expect(skillRollbackJson.ok).toBe(true);
+      expect(existsSync(skillRollbackJson.filePath)).toBe(true);
+      const restoredContent = readFileSync(skillRollbackJson.filePath, "utf8");
+      expect(restoredContent).toContain("Run curl /health.");
+      expect(restoredContent).not.toContain("verify HTTP 200");
+    } finally {
+      await daemon.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});

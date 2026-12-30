@@ -52,6 +52,7 @@ import {
   detectDefaultMcpTargets,
   detectDefaultVerifyChecks,
   detectGitRepoRoot,
+  detectTamperedTestFiles,
   discoverOpenAiModels,
   estimateNodesTokens,
   estimateTokenCostUsd,
@@ -71,6 +72,7 @@ import {
   inspectProjectHooks,
   inspectProviderStatus,
   invalidateLiveDiffCache,
+  LearningEngine,
   listAvailableShells,
   listBattenPlaybooks,
   loadMcpConfigFile,
@@ -107,6 +109,7 @@ import {
   setCanonicalMcpServerEnabled,
   setProjectHooksTrust,
   shouldTriggerBackgroundCompaction,
+  SkillManager,
   SqliteSessionStore,
   suggestCommitMessage,
   summarizeApprovalAndJudgeTelemetry,
@@ -1085,6 +1088,7 @@ export function buildTurnSystemPromptAppend(input: {
   model?: string;
   profile?: ModelWidgetProfileInput & { defaultModel?: string };
   userSystemPromptAppend?: string;
+  learnedContext?: string;
   globalSkillsDir?: string;
   mode?: "auto" | "plan" | "ask" | "accept-edits";
   readRepoAgentsMd?: boolean;
@@ -1111,6 +1115,15 @@ export function buildTurnSystemPromptAppend(input: {
   }
   if (input.userSystemPromptAppend && input.userSystemPromptAppend.trim().length > 0) {
     dynamicNotes.push(input.userSystemPromptAppend.trim());
+  }
+  if (input.learnedContext && input.learnedContext.trim().length > 0) {
+    const recalledBody = input.learnedContext
+      .replace(/^<learned-context>\s*/i, "")
+      .replace(/\s*<\/learned-context>$/i, "")
+      .trim();
+    if (recalledBody.length > 0) {
+      dynamicNotes.push(`Verified learned context:\n${recalledBody}`);
+    }
   }
   if (input.driver !== "native-llm") {
     const widgetProfile: ModelWidgetProfileInput = input.profile ?? {
@@ -1980,6 +1993,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
   const lspHub = new LspHub({ traceBus });
   const memoryStore = new FrozenMemoryStore({ dataDirectory });
   const cacheBoundaries = new PromptCacheBoundaryRegistry();
+  const learningEngine = new LearningEngine(store);
+  const skillManager = new SkillManager({ dataDirectory });
+  let completedTurnsSinceDream = 0;
   const promptSuggestionCoordinator = new PromptSuggestionCoordinator();
   const extensionManager = new ExtensionManager({ dataDirectory });
   const hasAnyExtensionFiles = (workingDirectory?: string): boolean => {
@@ -3263,6 +3279,11 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       lspHub,
       memoryStore,
       cacheBoundaries,
+      searchSessions: async (searchInput) =>
+        store.searchText(searchInput.query, searchInput.limit ?? 8, {
+          threadId: searchInput.threadId,
+          workingDirectory: searchInput.workingDirectory,
+        }),
       getSandboxMode: () =>
         resolveEffectiveSandboxMode(
           currentSettings.sandboxMode,
@@ -6124,6 +6145,87 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
         return reply(saved, saved.ok ? 200 : 400);
       }
 
+      if (pathname === "/api/learning" && request.method === "GET") {
+        const projectKeyParam = requestUrl.searchParams.get("projectKey")?.trim() || undefined;
+        const statusParam = requestUrl.searchParams.get("status")?.trim();
+        const statusFilter =
+          statusParam === "candidate" || statusParam === "active" || statusParam === "archived"
+            ? statusParam
+            : undefined;
+        const limitRaw = Number.parseInt(requestUrl.searchParams.get("limit") ?? "100", 10);
+        const limit = Number.isFinite(limitRaw) ? limitRaw : 100;
+        const entries = learningEngine.listEntries({
+          projectKey: projectKeyParam,
+          status: statusFilter,
+          limit,
+        });
+        const ledger = learningEngine.listLedger(Math.min(limit, 100));
+        return reply({ entries, ledger });
+      }
+
+      if (pathname === "/api/learning/dream" && request.method === "POST") {
+        const parsedBody = await parseJsonBody(
+          request,
+          z
+            .object({
+              projectKey: z.string().optional(),
+              staleDays: z.number().int().positive().max(365).optional(),
+              maxActivePerProject: z.number().int().positive().max(500).optional(),
+            })
+            .optional(),
+        );
+        const body = parsedBody.ok ? parsedBody.data : undefined;
+        const report = learningEngine.runAutoDreamConsolidation({
+          projectKey: body?.projectKey?.trim() || undefined,
+          staleDays: body?.staleDays,
+          maxActivePerProject: body?.maxActivePerProject,
+        });
+        return reply(report);
+      }
+
+      const learningPromoteMatch = pathname.match(/^\/api\/learning\/([^/]+)\/promote$/);
+      if (learningPromoteMatch && request.method === "POST") {
+        const entryId = decodeURIComponent(learningPromoteMatch[1]!);
+        const entry = learningEngine.promoteEntry(entryId);
+        if (!entry) {
+          return reply({ error: "Learning entry not found or cannot be promoted." }, 404);
+        }
+        return reply({ entry });
+      }
+
+      const learningArchiveMatch = pathname.match(/^\/api\/learning\/([^/]+)\/archive$/);
+      if (learningArchiveMatch && request.method === "POST") {
+        const entryId = decodeURIComponent(learningArchiveMatch[1]!);
+        const entry = learningEngine.archiveEntry(entryId);
+        if (!entry) {
+          return reply({ error: "Learning entry not found." }, 404);
+        }
+        return reply({ entry });
+      }
+
+      const learningRollbackMatch = pathname.match(/^\/api\/learning\/rollback\/([^/]+)$/);
+      if (learningRollbackMatch && request.method === "POST") {
+        const ledgerId = decodeURIComponent(learningRollbackMatch[1]!);
+        const entry = learningEngine.rollbackLedger(ledgerId);
+        if (!entry) {
+          return reply({ error: "Learning ledger entry not found or has no previous snapshot." }, 404);
+        }
+        return reply({ entry });
+      }
+
+      if (pathname === "/api/skills/ledger" && request.method === "GET") {
+        const limitRaw = Number.parseInt(requestUrl.searchParams.get("limit") ?? "50", 10);
+        const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
+        return reply({ entries: skillManager.listLedger(limit) });
+      }
+
+      const skillRollbackMatch = pathname.match(/^\/api\/skills\/([^/]+)\/rollback$/);
+      if (skillRollbackMatch && request.method === "POST") {
+        const slug = decodeURIComponent(skillRollbackMatch[1]!);
+        const result = skillManager.rollback(slug);
+        return reply(result, result.ok ? 200 : 404);
+      }
+
       if (pathname === "/api/extensions" && request.method === "GET") {
         const cwdParam = requestUrl.searchParams.get("cwd")?.trim() ?? "";
         const resolvedCwd = cwdParam ? resolve(cwdParam) : undefined;
@@ -7862,6 +7964,9 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           | undefined;
         let finalErrorMessage: string | undefined;
         let mutatedFilesInTurn = false;
+        const touchedPathsInTurn = new Set<string>();
+        let encounteredErrorInTurn = false;
+        let firstErrorSummary = "";
         let emittedFileDiffInTurn = false;
         let activeTurnId: string | null = null;
         let lastAssistantNodeId: string | null = null;
@@ -7965,6 +8070,34 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
           !pendingBridgePacket && instance.profile.driver === "native-llm"
             ? buildInitialHistoryFromBranchNodes(historySourceNodes)
             : undefined;
+        const recalledLearning = learningEngine.recallForTurn({
+          projectKey: resolve(thread.workingDirectory),
+          prompt: bodyResult.data.prompt,
+        });
+        const recalledEntryIds = recalledLearning.entries.map((entry) => entry.id);
+        const builtSystemPromptAppend = buildTurnSystemPromptAppend({
+          profileId: bodyResult.data.profileId,
+          driver: instance.profile.driver,
+          prompt: bodyResult.data.prompt,
+          workingDirectory: thread.workingDirectory,
+          model: bodyResult.data.model?.trim() || instance.profile.defaultModel,
+          profile: instance.profile,
+          userSystemPromptAppend: combinedUserSystemPrompt || undefined,
+          learnedContext: recalledLearning.promptBlock || undefined,
+          mode: bodyResult.data.mode,
+          readRepoAgentsMd: Boolean(
+            projectConfig?.readRepoAgentsMd || currentSettings.readRepoAgentsMd,
+          ),
+          experienceProfile: currentSettings.experienceProfile,
+        });
+        if (instance.profile.driver === "native-llm") {
+          const stableHeaderEnd = builtSystemPromptAppend.indexOf("\nnote:");
+          const stablePrefix =
+            stableHeaderEnd > 0
+              ? builtSystemPromptAppend.slice(0, stableHeaderEnd + 1)
+              : builtSystemPromptAppend;
+          cacheBoundaries.registerStablePrefix(stablePrefix);
+        }
         const turnPromise = instance
           .startTurn(
             {
@@ -7975,24 +8108,8 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               reasoningEffort: bodyResult.data.reasoningEffort,
               mode: effectiveMode,
               initialHistory,
-              systemPromptOverride:
-                instance.profile.driver === "native-llm"
-                  ? buildImmutableTier0Prompt()
-                  : undefined,
-              systemPromptAppend: buildTurnSystemPromptAppend({
-                profileId: bodyResult.data.profileId,
-                driver: instance.profile.driver,
-                prompt: bodyResult.data.prompt,
-                workingDirectory: thread.workingDirectory,
-                model: bodyResult.data.model?.trim() || instance.profile.defaultModel,
-                profile: instance.profile,
-                userSystemPromptAppend: combinedUserSystemPrompt || undefined,
-                mode: bodyResult.data.mode,
-                readRepoAgentsMd: Boolean(
-                  projectConfig?.readRepoAgentsMd || currentSettings.readRepoAgentsMd,
-                ),
-                experienceProfile: currentSettings.experienceProfile,
-              }),
+              systemPromptOverride: undefined,
+              systemPromptAppend: builtSystemPromptAppend,
               additionalDirectories: (() => {
                 const mergedDirectories = Array.from(
                   new Set([
@@ -8023,6 +8140,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                 receiptCollector.recordToolStarted(event.callId, event.toolName, event.arguments);
                 if (isFileMutationTool(event.toolName)) {
                   mutatedFilesInTurn = true;
+                  const pathArg =
+                    typeof event.arguments?.["path"] === "string"
+                      ? event.arguments["path"]
+                      : typeof event.arguments?.["filePath"] === "string"
+                        ? event.arguments["filePath"]
+                        : "";
+                  if (pathArg.trim().length > 0) {
+                    touchedPathsInTurn.add(pathArg.trim());
+                  }
                 }
                 store.appendNode({
                   threadId,
@@ -8062,6 +8188,12 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                   event.status === "ok" ? "ok" : "error",
                   event.exitCode,
                 );
+                if (event.status !== "ok") {
+                  encounteredErrorInTurn = true;
+                  if (!firstErrorSummary && event.summary.trim().length > 0) {
+                    firstErrorSummary = event.summary.trim().slice(0, 120);
+                  }
+                }
                 const resultPayload: Record<string, unknown> = {
                   turnId: event.turnId,
                   callId: event.callId,
@@ -8420,6 +8552,15 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
               { threadId, branchId, status: finalStatus, mutatedFilesInTurn },
               { dataDirectory, env: resolveEffectiveEnv() },
             ).catch(() => {});
+            if (finalStatus === "completed") {
+              completedTurnsSinceDream += 1;
+              if (completedTurnsSinceDream >= 10) {
+                completedTurnsSinceDream = 0;
+                void Promise.resolve()
+                  .then(() => learningEngine.runAutoDreamConsolidation())
+                  .catch(() => {});
+              }
+            }
             if (
               finalStatus === "completed" &&
               currentSettings.autoCompactEnabled &&
@@ -8537,6 +8678,32 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
                       branchId,
                       report: verifyReport,
                     });
+                    const tamperedTests = detectTamperedTestFiles(Array.from(touchedPathsInTurn));
+                    const cleanPass = verifyReport.passed && tamperedTests.length === 0;
+                    if (recalledEntryIds.length > 0) {
+                      learningEngine.recordOutcomeFeedback(
+                        recalledEntryIds,
+                        cleanPass,
+                        cleanPass
+                          ? "Verified turn checks passed"
+                          : tamperedTests.length > 0
+                            ? "Test tampering detected"
+                            : "Verified turn checks failed",
+                      );
+                    }
+                    if (cleanPass && encounteredErrorInTurn && firstErrorSummary) {
+                      learningEngine.recordVerifiedLesson({
+                        projectKey: resolve(thread.workingDirectory),
+                        threadId,
+                        kind: "episode",
+                        failureSignature: firstErrorSummary.toLowerCase().slice(0, 80),
+                        title: `Resolved: ${firstErrorSummary}`,
+                        content: `Turn resolved '${firstErrorSummary}' and passed ${passedCount}/${verifyReport.results.length} automated checks.`,
+                        provenance: "verified_run",
+                        verifyPassed: true,
+                        tamperedTests: false,
+                      });
+                    }
                   }
                 } catch (verifyError) {
                   traceBus.emit({

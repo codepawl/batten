@@ -220,6 +220,63 @@ export interface TurnReminderInput {
   dynamicNotes?: string[];
 }
 
+const CONTROL_TAG_BREAKOUT_RE = /<(\/?\s*(?:batten-reminder|frozen-memory|system|learned-context)\s*)>/gi;
+
+const PLAYBOOK_STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "when", "then",
+  "have", "will", "your", "does", "what", "how", "can", "are", "was", "not",
+  "use", "run", "fix", "add", "get", "set", "all", "new", "one", "out",
+]);
+
+export function sanitizeControlTags(text: string): string {
+  return text.replace(CONTROL_TAG_BREAKOUT_RE, "&lt;$1&gt;");
+}
+
+export function suggestMatchingPlaybooks(
+  prompt: string,
+  playbooks: BattenPlaybookEntry[],
+  maxSuggestions = 2,
+): BattenPlaybookEntry[] {
+  const promptTokens = new Set(
+    prompt
+      .toLowerCase()
+      .split(/[^a-z0-9_-]+/)
+      .filter((token) => token.length >= 3 && !PLAYBOOK_STOP_WORDS.has(token)),
+  );
+  if (promptTokens.size === 0 || playbooks.length === 0 || maxSuggestions <= 0) {
+    return [];
+  }
+  const scored: Array<{ entry: BattenPlaybookEntry; score: number }> = [];
+  for (const entry of playbooks) {
+    const slugTokens = entry.name
+      .toLowerCase()
+      .split(/[-_]+/)
+      .filter((token) => token.length >= 3 && !PLAYBOOK_STOP_WORDS.has(token));
+    const descTokens = entry.description
+      .toLowerCase()
+      .split(/[^a-z0-9_-]+/)
+      .filter((token) => token.length >= 3 && !PLAYBOOK_STOP_WORDS.has(token));
+    let score = 0;
+    for (const token of slugTokens) {
+      if (promptTokens.has(token)) {
+        score += 3;
+      }
+    }
+    const seenDesc = new Set<string>();
+    for (const token of descTokens) {
+      if (!seenDesc.has(token) && promptTokens.has(token)) {
+        seenDesc.add(token);
+        score += 1;
+      }
+    }
+    if (score >= 3) {
+      scored.push({ entry, score });
+    }
+  }
+  scored.sort((left, right) => right.score - left.score || left.entry.name.localeCompare(right.entry.name));
+  return scored.slice(0, maxSuggestions).map((item) => item.entry);
+}
+
 export function buildTurnReminder(input: TurnReminderInput): string {
   const platform = input.platform ?? process.platform;
   const shell =
@@ -236,17 +293,17 @@ export function buildTurnReminder(input: TurnReminderInput): string {
   ];
   if (input.activePlaybook) {
     lines.push(`playbook: ${input.activePlaybook.name} (${input.activePlaybook.source})`);
-    lines.push(input.activePlaybook.content.trim());
+    lines.push(sanitizeControlTags(input.activePlaybook.content.trim()));
   }
   if (input.repoInstructions) {
     lines.push(`repo_instructions_path: ${input.repoInstructions.path}`);
-    lines.push(input.repoInstructions.content);
+    lines.push(sanitizeControlTags(input.repoInstructions.content));
   }
   if (input.dynamicNotes && input.dynamicNotes.length > 0) {
     for (const note of input.dynamicNotes) {
       const trimmed = note.trim();
       if (trimmed.length > 0) {
-        lines.push(`note: ${trimmed}`);
+        lines.push(`note: ${sanitizeControlTags(trimmed)}`);
       }
     }
   }

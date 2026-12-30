@@ -449,3 +449,31 @@ export {
   type FilterPromptSuggestionContext,
   type StoredPromptSuggestion,
 } from "./prompt-suggestion";
+export {
+  LearningEngine,
+  type AutoDreamOptions,
+  type AutoDreamReport,
+  type LearningEntry,
+  type LearningKind,
+  type LearningLedgerRecord,
+  type LearningProvenance,
+  type LearningStatus,
+  type RecallForTurnInput,
+  type RecallForTurnResult,
+  type RecordLessonInput,
+  type RecordLessonResult,
+} from "./learning-store";
+export {
+  MAX_SKILL_BYTES,
+  SkillManager,
+  type SkillLedgerEntry,
+  type SkillManageInput,
+  type SkillManageResult,
+  type SkillScope,
+} from "./skill-manager";
+export {
+  runLiveHarnessBench,
+  type LiveHarnessBenchOptions,
+  type LiveHarnessBenchSummary,
+} from "./bench-runner";
+export { sanitizeControlTags, suggestMatchingPlaybooks } from "./batten-context";

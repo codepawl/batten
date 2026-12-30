@@ -797,6 +797,7 @@ export const TurnOptionsSchema = z.object({
   maxGoalRounds: z.number().int().positive().max(10).optional(),
   verifyCommand: z.string().min(1).optional(),
   readOnly: z.boolean().optional(),
+  focus: z.boolean().optional(),
   allowedTools: z.array(z.string().min(1)).optional(),
   systemPromptOverride: z.string().optional(),
   systemPromptAppend: z.string().optional(),

@@ -7,6 +7,7 @@ import {
   AcpDriver,
   CodexRpcDriver,
   DriverRegistry,
+  getSortedCoreTools,
   NativeLlmDriver,
   StreamCliDriver,
 } from "@batten/adapters";
@@ -20,6 +21,7 @@ import {
   loadProviderProfiles,
   renderHarnessBenchMarkdown,
   runCrossVendorCritic,
+  runLiveHarnessBench,
   runVerifyGate,
   SqliteSessionStore,
   syncMcpTargets,
@@ -860,7 +862,7 @@ export async function runCli(
       return;
     }
     const asJson = benchArgs.includes("--json");
-    const dryRun = benchArgs.includes("--dry-run") || true;
+    const dryRun = benchArgs.includes("--dry-run");
     const suiteFlag = readFlagValue(benchArgs, "--suite") ?? "harness";
     if (suiteFlag !== "harness" && suiteFlag !== "critic") {
       console.error(`Invalid --suite '${suiteFlag}'. Use harness or critic.`);
@@ -870,10 +872,24 @@ export async function runCli(
     const rawLayers = readFlagValue(benchArgs, "--layers");
     const layers = rawLayers
       ? rawLayers.split(",").map((entry) => entry.trim()).filter(Boolean)
-      : ["hashline", "lsp", "verifyGate", "compaction"];
+      : dryRun
+        ? ["hashline", "lsp", "verifyGate", "compaction"]
+        : ["learning", "compaction", "focusProfile"];
     const outPath = readFlagValue(benchArgs, "--out");
-    const report = buildDryRunBenchReport(suiteFlag, layers);
-    void dryRun;
+    const report = dryRun
+      ? buildDryRunBenchReport(suiteFlag, layers)
+      : (() => {
+          const fullTools = getSortedCoreTools();
+          const focusTools = getSortedCoreTools({ focus: true });
+          return runLiveHarnessBench({
+            suite: suiteFlag,
+            layers,
+            focusToolCount: focusTools.length,
+            fullToolCount: fullTools.length,
+            focusSchemaChars: JSON.stringify(focusTools).length,
+            fullSchemaChars: JSON.stringify(fullTools).length,
+          });
+        })();
     const outputText = asJson
       ? `${JSON.stringify(report, null, 2)}\n`
       : renderHarnessBenchMarkdown(report);

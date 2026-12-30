@@ -413,6 +413,7 @@ describe("NativeLlmDriver", () => {
       "lsp_symbols",
       "read",
       "read_session",
+      "session_search",
       "tool_search",
       "web_fetch",
       "web_search",
@@ -731,6 +732,13 @@ describe("NativeLlmDriver", () => {
     expect(toolNames).toContain("ask_user");
     expect(toolNames).toContain("bash_output");
     expect(toolNames).toContain("bash_kill");
+    expect(toolNames).toContain("session_search");
+
+    const fullSchemaLen = JSON.stringify(getSortedCoreTools()).length;
+    const focusTools = getSortedCoreTools({ focus: true });
+    expect(focusTools.map((tool) => tool.name)).toEqual(["glob", "grep", "read"]);
+    const focusSchemaLen = JSON.stringify(focusTools).length;
+    expect(focusSchemaLen).toBeLessThan(fullSchemaLen * 0.4);
 
     const workDir = mkdtempSync(join(tmpdir(), "batten-ask-"));
     let step = 0;
@@ -2311,6 +2319,117 @@ process.stdin.on("data", (chunk) => {
         instruction: "Predict again.",
       });
       expect(recordedRequests[2]?.messageCount).toBe(3);
+      await instance.dispose();
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps frozenMemoryBlock invariant across turns, wires session_search with scrubbing, and enforces focus profile", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-memory-focus-"));
+    try {
+      const { FrozenMemoryStore } = await import("@batten/core");
+      const memoryStore = new FrozenMemoryStore({ dataDirectory: workDirectory });
+      memoryStore.applyOperation({ target: "memory", action: "add", text: "Always use bun test." });
+
+      const capturedSystems: string[] = [];
+      const capturedTools: string[][] = [];
+      let capturedSearchOutput = "";
+      let step = 0;
+      const driver = new NativeLlmDriver({
+        memoryStore,
+        getSecretValues: () => [
+          { label: "TOKEN", value: "sk-live-secret-999999" },
+          { label: "CUSTOM_KEY", value: "my-custom-exact-secret-42" },
+        ],
+        searchSessions: async (input) => {
+          expect(input.workingDirectory).toBe(workDirectory);
+          return [
+            {
+              threadId: "t-old",
+              branchId: "main",
+              kind: "assistant_message",
+              createdAt: "2026-12-29T10:00:00.000Z",
+              snippet: "Fixed bug using token sk-live-secret-999999 and my-custom-exact-secret-42",
+            },
+          ];
+        },
+        transport: {
+          async complete(request) {
+            step += 1;
+            capturedSystems.push(request.systemPrompt ?? "");
+            capturedTools.push(request.tools.map((t) => t.name));
+            if (step === 1) {
+              return {
+                text: "",
+                reasoning: "",
+                toolCalls: [{ id: "s-1", name: "session_search", arguments: { query: "bug" } }],
+                usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+              };
+            }
+            const toolMsg = request.messages.find((m) => m.role === "tool");
+            capturedSearchOutput = toolMsg && toolMsg.role === "tool" ? toolMsg.content : "";
+            return {
+              text: "Done",
+              reasoning: "",
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheHitPercent: 0 },
+            };
+          },
+        },
+      });
+      const profile = {
+        id: "mock-mem",
+        label: "Mock Mem",
+        driver: "native-llm" as const,
+        apiFormat: "openai" as const,
+        baseUrl: "http://127.0.0.1:1/v1",
+        envKeys: [],
+        defaultModel: "mock-model",
+        models: ["mock-model"],
+        supportedEfforts: ["low" as const],
+        defaultMode: "auto" as const,
+        enabled: true,
+        capabilities: {
+          streaming: true,
+          fork: true,
+          hooks: true,
+          mcpHttp: false,
+          images: false,
+          reasoningEffort: true,
+          resume: true,
+        },
+      };
+      const instance = await driver.createInstance(profile, { workingDirectory: workDirectory });
+      await instance.startTurn(
+        {
+          threadId: "t-1",
+          branchId: "main",
+          prompt: "find previous fix",
+          workingDirectory: workDirectory,
+        },
+        () => {},
+      );
+      expect(capturedSystems[0]).toContain("Always use bun test.");
+      expect(capturedTools[0]).toContain("session_search");
+      expect(capturedSearchOutput).not.toContain("sk-live-secret-999999");
+      expect(capturedSearchOutput).not.toContain("my-custom-exact-secret-42");
+
+      // Mutate frozen memory mid-session: next turn must keep exact same system prompt for KV cache stability.
+      memoryStore.applyOperation({ target: "memory", action: "add", text: "New mid-session rule." });
+      await instance.startTurn(
+        {
+          threadId: "t-1",
+          branchId: "main",
+          prompt: "quick lookup",
+          focus: true,
+          workingDirectory: workDirectory,
+        },
+        () => {},
+      );
+      expect(capturedSystems[2]).toBe(capturedSystems[0]);
+      expect(capturedSystems[2]).not.toContain("New mid-session rule.");
+      expect(capturedTools[2]).toEqual(["glob", "grep", "read"]);
       await instance.dispose();
     } finally {
       rmSync(workDirectory, { recursive: true, force: true });

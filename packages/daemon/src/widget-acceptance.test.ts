@@ -443,6 +443,7 @@ describe("R2 frontier vs small/local gating & two-step lazy loading", () => {
       "lsp_symbols",
       "read",
       "read_session",
+      "session_search",
       "tool_search",
       "web_fetch",
       "web_search",
