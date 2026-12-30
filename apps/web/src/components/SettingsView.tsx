@@ -3765,7 +3765,7 @@ export function SettingsView() {
                         onClick={() => {
                           if (!isActive()) {
                             void battenStore.applyExperienceProfile(profileId, {
-                              applyDefaults: false,
+                              applyDefaults: true,
                             });
                           }
                         }}
@@ -3789,29 +3789,15 @@ export function SettingsView() {
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <span class="text-[12px] text-muted">
-                  Switches layout and guidance immediately without changing your saved safety or model settings.
+                  Switching options applies that level's recommended defaults immediately. You can still adjust individual settings below.
                 </span>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void battenStore.applyExperienceProfile(
-                        battenStore.state.settings.experienceProfile,
-                        { applyDefaults: true },
-                      )
-                    }
-                    class="h-7 rounded-pill bg-surface border border-line hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
-                  >
-                    Apply {getExperienceProfileMeta(battenStore.state.settings.experienceProfile).label} defaults
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => battenStore.setState("quickStartModalOpen", true)}
-                    class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
-                  >
-                    Re-run Getting Started
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => battenStore.setState("quickStartModalOpen", true)}
+                  class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[11.5px] font-medium text-fg transition-colors shrink-0"
+                >
+                  Re-run Getting Started
+                </button>
               </div>
             </div>
           </SettingsSection>

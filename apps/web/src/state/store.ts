@@ -6307,16 +6307,17 @@ function createBattenStore() {
       options?: { applyDefaults?: boolean; markOnboardingCompleted?: boolean; silent?: boolean },
     ): Promise<void> => {
       const meta = getExperienceProfileMeta(profile);
+      const shouldApplyDefaults = options?.applyDefaults !== false;
       const patch: Partial<AppSettings> = {
         experienceProfile: profile,
         ...(options?.markOnboardingCompleted ? { onboardingCompleted: true } : {}),
-        ...(options?.applyDefaults ? meta.recommendedSettings : {}),
+        ...(shouldApplyDefaults ? meta.recommendedSettings : {}),
       };
       await updateSettings(patch);
       setState("showAllSettingsTabs", false);
       if (!options?.silent) {
         showToast(
-          options?.applyDefaults
+          shouldApplyDefaults
             ? `Switched to ${meta.label} with recommended defaults`
             : `Switched to ${meta.label} mode`,
         );
