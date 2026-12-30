@@ -3,7 +3,17 @@ import {
   formatProviderDisplayName,
   type ExperienceProfile,
 } from "@batten/protocol";
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  onCleanup,
+  onMount,
+  Show,
+  Suspense,
+} from "solid-js";
 import { attachDialogBackdropDismiss } from "../../lib/dismiss";
 import {
   EXPERIENCE_PROFILE_ORDER,
@@ -13,6 +23,10 @@ import { battenStore } from "../../state/store";
 import { CheckIcon, CloseIcon, FolderIcon, SparkleIcon } from "../Icons";
 import { ProviderLogo } from "../ProviderLogo";
 
+const MemoryImportModal = lazy(() =>
+  import("../memory/MemoryImportModal").then((mod) => ({ default: mod.MemoryImportModal })),
+);
+
 export function QuickStartModal() {
   let dialogRef: HTMLDialogElement | undefined;
   const [step, setStep] = createSignal<1 | 2 | 3>(1);
@@ -20,6 +34,7 @@ export function QuickStartModal() {
     battenStore.state.settings.experienceProfile,
   );
   const [finishing, setFinishing] = createSignal(false);
+  const [importOpen, setImportOpen] = createSignal(false);
 
   const readyProviders = createMemo(() =>
     (battenStore.state.providers?.statuses ?? []).filter((entry) => entry.ready),
@@ -39,9 +54,11 @@ export function QuickStartModal() {
     const open = battenStore.state.quickStartModalOpen;
     if (open && !dialogRef.open) {
       setStep(1);
+      setImportOpen(false);
       setSelectedProfile(battenStore.state.settings.experienceProfile);
       dialogRef.showModal();
     } else if (!open && dialogRef.open) {
+      setImportOpen(false);
       dialogRef.close();
     }
   });
@@ -68,7 +85,8 @@ export function QuickStartModal() {
   };
 
   return (
-    <dialog
+    <>
+      <dialog
       ref={dialogRef}
       closedby="any"
       aria-labelledby="quick-start-title"
@@ -238,6 +256,13 @@ export function QuickStartModal() {
                 <FolderIcon class="w-3.5 h-3.5 text-muted" />
                 <span>Pick folder</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                class="h-8 rounded-pill px-3 text-[12px] text-muted hover:text-fg hover:bg-surface-hover transition-colors"
+              >
+                Import existing AI rules
+              </button>
               <Show when={battenStore.state.settings.defaultWorkingDirectory}>
                 <button
                   type="button"
@@ -293,6 +318,17 @@ export function QuickStartModal() {
           </div>
         </div>
       </div>
-    </dialog>
+      </dialog>
+      <Show when={importOpen()}>
+        <Suspense fallback={null}>
+          <MemoryImportModal
+            open={importOpen()}
+            workingDirectory={battenStore.state.settings.defaultWorkingDirectory ?? undefined}
+            onClose={() => setImportOpen(false)}
+            onImported={() => setImportOpen(false)}
+          />
+        </Suspense>
+      </Show>
+    </>
   );
 }

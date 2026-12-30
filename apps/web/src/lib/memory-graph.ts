@@ -49,6 +49,11 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
   const extToolCount = input.extensions?.tools.length ?? 0;
   const extTrusted = Boolean(input.extensions?.projectTrusted);
   const cachedTokens = estimateCharsToTokens(memoryChars + userChars);
+  const healthCounts = input.healthReport?.countsByKind;
+  const activeWarnCount = healthCounts
+    ? healthCounts.conflict + healthCounts.stale_reference + healthCounts.stale_age
+    : 0;
+  const totalHealthIssues = input.healthReport?.issueCount ?? 0;
 
   const nodes: MemoryGraphNode[] = [
     {
@@ -68,9 +73,12 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       id: "autodream",
       title: "AutoDream",
       subtitle: "Every 10 turns or manual",
-      metric: `${archivedCount} archived, ${input.ledger.length} ${input.ledger.length === 1 ? "event" : "events"}`,
+      metric:
+        totalHealthIssues > 0
+          ? `${archivedCount} archived, ${totalHealthIssues} issues`
+          : `${archivedCount} archived, ${input.ledger.length} ${input.ledger.length === 1 ? "event" : "events"}`,
       badge: "Auto",
-      tone: "neutral",
+      tone: totalHealthIssues > 0 ? "warn" : "neutral",
       x: 18,
       y: 218,
       width: 186,
@@ -107,9 +115,9 @@ export function buildSystemFlowGraph(input: MemoryGraphInput): MemoryGraphModel 
       id: "learning-active",
       title: "Active Lessons",
       subtitle: "Recalled in turn reminder",
-      metric: `${activeCount} active`,
-      badge: "Injected",
-      tone: activeCount > 0 ? "ok" : "neutral",
+      metric: activeWarnCount > 0 ? `${activeCount} active, ${activeWarnCount} warn` : `${activeCount} active`,
+      badge: activeWarnCount > 0 ? `${activeWarnCount} warn` : "Injected",
+      tone: activeWarnCount > 0 ? "warn" : activeCount > 0 ? "ok" : "neutral",
       x: 296,
       y: 186,
       width: 232,

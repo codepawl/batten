@@ -1,8 +1,14 @@
 import type {
   AutoDreamResponse,
+  BattenMemoryPack,
+  BrainImportApplyResult,
+  BrainScanResult,
   ExtensionsResponse,
   LearningEntryItem,
   LearningStateResponse,
+  MemoryHealthReport,
+  MemoryPackApplyResult,
+  MemoryPackPreviewResult,
   MemoryStateResponse,
   MemoryWriteResponse,
   SkillEntry,
@@ -161,5 +167,77 @@ export function manageSkillEntry(input: {
   return requestJson("/api/skills/manage", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+export function fetchLearningHealth(cwd?: string): Promise<MemoryHealthReport> {
+  const suffix = cwd && cwd.trim() ? `?cwd=${encodeURIComponent(cwd.trim())}` : "";
+  return requestJson(`/api/learning/health${suffix}`);
+}
+
+export function rollbackLearningBatch(
+  ledgerIds: string[],
+): Promise<{ entries: LearningEntryItem[]; rolledBackCount: number }> {
+  return requestJson("/api/learning/rollback-batch", {
+    method: "POST",
+    body: JSON.stringify({ ledgerIds }),
+  });
+}
+
+export function scanBrainImport(input?: {
+  workingDirectory?: string;
+  includeGlobal?: boolean;
+  includeStack?: boolean;
+}): Promise<BrainScanResult> {
+  return requestJson("/api/memory/import/scan", {
+    method: "POST",
+    body: JSON.stringify(input ?? { includeGlobal: true }),
+  });
+}
+
+export function applyBrainImport(input: {
+  workingDirectory?: string;
+  items: Array<{
+    candidateId: string;
+    target: "learning" | "memory" | "user" | "skill";
+    title?: string;
+    content?: string;
+    slug?: string;
+  }>;
+}): Promise<BrainImportApplyResult> {
+  return requestJson("/api/memory/import/apply", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function exportMemoryPack(input?: {
+  projectKey?: string;
+  includeArchived?: boolean;
+}): Promise<{ pack: BattenMemoryPack; redactedCount: number }> {
+  return requestJson("/api/memory/pack/export", {
+    method: "POST",
+    body: JSON.stringify(input ?? {}),
+  });
+}
+
+export function previewMemoryPack(input: {
+  pack: BattenMemoryPack;
+  workingDirectory?: string;
+}): Promise<MemoryPackPreviewResult> {
+  return requestJson("/api/memory/pack/import", {
+    method: "POST",
+    body: JSON.stringify({ ...input, mode: "preview" }),
+  });
+}
+
+export function applyMemoryPack(input: {
+  pack: BattenMemoryPack;
+  workingDirectory?: string;
+  overwriteConflicts?: boolean;
+}): Promise<MemoryPackApplyResult> {
+  return requestJson("/api/memory/pack/import", {
+    method: "POST",
+    body: JSON.stringify({ ...input, mode: "apply" }),
   });
 }

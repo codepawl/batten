@@ -2,6 +2,7 @@ import type {
   ExtensionsResponse,
   LearningEntryItem,
   LearningLedgerItem,
+  MemoryHealthReport,
   MemoryStateResponse,
   SkillLedgerItem,
 } from "./types";
@@ -114,6 +115,7 @@ export interface MemoryGraphInput {
   ledger: LearningLedgerItem[];
   skillLedger: SkillLedgerItem[];
   extensions: ExtensionsResponse | null;
+  healthReport?: MemoryHealthReport | null;
 }
 
 export interface PromptXRaySection {

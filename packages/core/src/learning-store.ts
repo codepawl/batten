@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { executeAutoDreamConsolidation } from "./learning-dream";
 import {
   escapeLearningFtsTokens,
   formatLearnedContextBlock,
@@ -22,6 +23,7 @@ import { scrubSecrets } from "./secret-scrubber";
 import type { SqliteSessionStore } from "./sqlite-session-store";
 
 export type {
+  AutoDreamChangeItem,
   AutoDreamOptions,
   AutoDreamReport,
   LearningEntry,
@@ -37,11 +39,8 @@ export type {
 
 const DEFAULT_MAX_RECALL_CHARS = 1_800;
 const DEFAULT_MAX_RECALL_ENTRIES = 3;
-const DEFAULT_STALE_DAYS = 30;
-const DEFAULT_MAX_ACTIVE_PER_PROJECT = 30;
 const MAX_TITLE_CHARS = 140;
 const MAX_CONTENT_CHARS = 900;
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export class LearningEngine {
   private readonly db: Database;
@@ -310,102 +309,15 @@ export class LearningEngine {
   }
 
   runAutoDreamConsolidation(options: AutoDreamOptions = {}): AutoDreamReport {
-    const nowMs = options.nowMs ?? Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const staleMs = (options.staleDays ?? DEFAULT_STALE_DAYS) * MS_PER_DAY;
-    const maxActive = Math.max(1, options.maxActivePerProject ?? DEFAULT_MAX_ACTIVE_PER_PROJECT);
-    const rows = options.projectKey
-      ? (this.db
-          .query("SELECT * FROM learning_entries WHERE project_key = ? AND status != 'archived'")
-          .all(options.projectKey) as StoredLearningRow[])
-      : (this.db
-          .query("SELECT * FROM learning_entries WHERE status != 'archived'")
-          .all() as StoredLearningRow[]);
-
-    const byProject = new Map<string, LearningEntry[]>();
-    for (const row of rows) {
-      const entry = mapLearningRow(row);
-      const list = byProject.get(entry.projectKey) ?? [];
-      list.push(entry);
-      byProject.set(entry.projectKey, list);
-    }
-
-    let mergedCount = 0;
-    let archivedStaleCount = 0;
-    let archivedHarmfulCount = 0;
-    let archivedOverflowCount = 0;
-    let activeRemaining = 0;
-    const ledgerIds: string[] = [];
-
-    for (const [, entries] of byProject) {
-      const keepMap = new Map<string, LearningEntry>();
-      for (const entry of entries) {
-        const key = entry.failureSignature
-          ? `sig:${normalizeLearningKey(entry.failureSignature)}`
-          : `title:${normalizeLearningKey(entry.title)}`;
-        const existing = keepMap.get(key);
-        if (!existing) {
-          keepMap.set(key, entry);
-          continue;
-        }
-        const mergedSessions = Array.from(new Set([...existing.sessionIds, ...entry.sessionIds]));
-        const promote =
-          existing.status === "candidate" &&
-          mergedSessions.length >= 2 &&
-          (existing.provenance === "verified_run" || existing.provenance === "user");
-        const updated: LearningEntry = {
-          ...existing,
-          helpfulCount: existing.helpfulCount + entry.helpfulCount,
-          harmfulCount: existing.harmfulCount + entry.harmfulCount,
-          sessionIds: mergedSessions,
-          content: entry.content.length > existing.content.length ? entry.content : existing.content,
-          status: existing.status === "active" || entry.status === "active" || promote ? "active" : "candidate",
-          updatedAt: nowIso,
-          lastUsedAt: entry.lastUsedAt > existing.lastUsedAt ? entry.lastUsedAt : existing.lastUsedAt,
-        };
-        const dupArchived: LearningEntry = { ...entry, status: "archived", updatedAt: nowIso };
-        this.persistEntry(updated);
-        this.persistEntry(dupArchived);
-        ledgerIds.push(this.appendLedger(updated.id, "dream_merge", existing, updated, `Merged ${entry.id}`));
-        ledgerIds.push(this.appendLedger(dupArchived.id, "dream_archive_duplicate", entry, dupArchived, `Merged into ${updated.id}`));
-        keepMap.set(key, updated);
-        mergedCount += 1;
-      }
-
-      const activeList: LearningEntry[] = [];
-      for (const entry of keepMap.values()) {
-        const lastUsedMs = Date.parse(entry.lastUsedAt) || nowMs;
-        if (entry.harmfulCount >= 2 && entry.harmfulCount > entry.helpfulCount) {
-          const archived: LearningEntry = { ...entry, status: "archived", updatedAt: nowIso };
-          this.persistEntry(archived);
-          ledgerIds.push(this.appendLedger(archived.id, "dream_archive_harmful", entry, archived, "Net harmful"));
-          archivedHarmfulCount += 1;
-        } else if (nowMs - lastUsedMs > staleMs && entry.helpfulCount === 0) {
-          const archived: LearningEntry = { ...entry, status: "archived", updatedAt: nowIso };
-          this.persistEntry(archived);
-          ledgerIds.push(this.appendLedger(archived.id, "dream_archive_stale", entry, archived, "Stale entry"));
-          archivedStaleCount += 1;
-        } else if (entry.status === "active") {
-          activeList.push(entry);
-        }
-      }
-
-      if (activeList.length > maxActive) {
-        activeList.sort((l, r) =>
-          (r.helpfulCount - r.harmfulCount) - (l.helpfulCount - l.harmfulCount) ||
-          r.lastUsedAt.localeCompare(l.lastUsedAt),
-        );
-        for (const entry of activeList.splice(maxActive)) {
-          const archived: LearningEntry = { ...entry, status: "archived", updatedAt: nowIso };
-          this.persistEntry(archived);
-          ledgerIds.push(this.appendLedger(archived.id, "dream_archive_overflow", entry, archived, `Cap ${maxActive}`));
-          archivedOverflowCount += 1;
-        }
-      }
-      activeRemaining += activeList.length;
-    }
-
-    return { mergedCount, archivedStaleCount, archivedHarmfulCount, archivedOverflowCount, activeRemaining, ledgerIds };
+    return executeAutoDreamConsolidation(
+      {
+        db: this.db,
+        persistEntry: (entry) => this.persistEntry(entry),
+        appendLedger: (entryId, action, before, after, reason) =>
+          this.appendLedger(entryId, action, before, after, reason),
+      },
+      options,
+    );
   }
 
   promoteEntry(entryId: string, reason = "Promoted by user"): LearningEntry | null {
@@ -479,6 +391,23 @@ export class LearningEngine {
     this.persistEntry(restored);
     this.appendLedger(restored.id, "rollback", current, restored, `Rolled back ${ledgerId}`);
     return restored;
+  }
+
+  rollbackLedgerBatch(ledgerIds: string[]): LearningEntry[] {
+    const restoredEntries: LearningEntry[] = [];
+    const seen = new Set<string>();
+    for (let i = ledgerIds.length - 1; i >= 0; i -= 1) {
+      const ledgerId = ledgerIds[i];
+      if (!ledgerId || seen.has(ledgerId)) {
+        continue;
+      }
+      seen.add(ledgerId);
+      const restored = this.rollbackLedger(ledgerId);
+      if (restored) {
+        restoredEntries.push(restored);
+      }
+    }
+    return restoredEntries;
   }
 
   listEntries(options?: { projectKey?: string; status?: LearningStatus; limit?: number }): LearningEntry[] {

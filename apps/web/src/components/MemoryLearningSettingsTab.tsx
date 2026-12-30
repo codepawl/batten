@@ -1,13 +1,15 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, lazy, onCleanup, onMount, Show, Suspense } from "solid-js";
 import {
   archiveLearningEntry,
   createLearningEntry,
   fetchExtensions,
+  fetchLearningHealth,
   fetchLearningState,
   fetchMemoryState,
   fetchSkillLedger,
   manageSkillEntry,
   promoteLearningEntry,
+  rollbackLearningBatch,
   rollbackLearningLedger,
   rollbackSkill,
   runAutoDream,
@@ -22,16 +24,21 @@ import {
   type MemoryGraphNodeId,
 } from "../lib/memory-graph";
 import type {
+  AutoDreamResponse,
   ExtensionsResponse,
   LearningEntryItem,
   LearningLedgerItem,
+  MemoryHealthReport,
   MemoryStateResponse,
   SkillLedgerItem,
 } from "../lib/types";
 import { battenStore } from "../state/store";
-import { LayersIcon, RetryIcon } from "./Icons";
+import { AlertTriangleIcon, LayersIcon, RetryIcon } from "./Icons";
 import { MemoryGraphCanvas } from "./MemoryGraphCanvas";
 import { MemoryNodeInspector } from "./MemoryNodeInspector";
+
+const MemoryImportModal = lazy(() => import("./memory/MemoryImportModal").then((m) => ({ default: m.MemoryImportModal })));
+const MemoryPackModal = lazy(() => import("./memory/MemoryPackModal").then((m) => ({ default: m.MemoryPackModal })));
 
 export interface MemoryLearningSettingsTabProps {
   activeProjectDirectory: string;
@@ -45,12 +52,16 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
   const [selectedId, setSelectedId] = createSignal<MemoryGraphNodeId>("prompt-assembly");
   const [panelOpen, setPanelOpen] = createSignal(false);
   const [showAddForm, setShowAddForm] = createSignal(false);
+  const [importModalOpen, setImportModalOpen] = createSignal(false);
+  const [packModalOpen, setPackModalOpen] = createSignal(false);
 
   const [memoryState, setMemoryState] = createSignal<MemoryStateResponse | null>(null);
   const [entries, setEntries] = createSignal<LearningEntryItem[]>([]);
   const [ledger, setLedger] = createSignal<LearningLedgerItem[]>([]);
   const [skillLedger, setSkillLedger] = createSignal<SkillLedgerItem[]>([]);
   const [extensions, setExtensions] = createSignal<ExtensionsResponse | null>(null);
+  const [healthReport, setHealthReport] = createSignal<MemoryHealthReport | null>(null);
+  const [lastDreamReport, setLastDreamReport] = createSignal<AutoDreamResponse | null>(null);
 
   const [savingMemory, setSavingMemory] = createSignal(false);
   const [dreaming, setDreaming] = createSignal(false);
@@ -59,17 +70,20 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
   const refreshAll = async () => {
     setLoading(true);
     try {
-      const [memRes, learnRes, skillsRes, extRes] = await Promise.all([
+      const cwd = props.activeProjectDirectory || undefined;
+      const [memRes, learnRes, skillsRes, extRes, healthRes] = await Promise.all([
         fetchMemoryState(),
         fetchLearningState({ limit: 100 }),
         fetchSkillLedger(40),
-        fetchExtensions(props.activeProjectDirectory || undefined),
+        fetchExtensions(cwd),
+        fetchLearningHealth(cwd).catch(() => null),
       ]);
       setMemoryState(memRes);
       setEntries(learnRes.entries);
       setLedger(learnRes.ledger);
       setSkillLedger(skillsRes.entries);
       setExtensions(extRes);
+      setHealthReport(healthRes);
     } catch (error) {
       battenStore.showToast(
         error instanceof Error ? error.message : "Failed to load memory and learning state",
@@ -97,6 +111,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
     ledger: ledger(),
     skillLedger: skillLedger(),
     extensions: extensions(),
+    healthReport: healthReport(),
   }));
 
   const graphModel = createMemo(() =>
@@ -145,6 +160,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
     setDreaming(true);
     try {
       const report = await runAutoDream();
+      setLastDreamReport(report);
       const archived =
         report.archivedStaleCount + report.archivedHarmfulCount + report.archivedOverflowCount;
       battenStore.showToast(
@@ -158,18 +174,25 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
     }
   };
 
+  const handleRollbackBatch = async (ledgerIds: string[]) => {
+    if (ledgerIds.length === 0) return;
+    await runAction("dream-batch", async () => {
+      const res = await rollbackLearningBatch(ledgerIds);
+      setLastDreamReport(null);
+      return `Undid AutoDream batch (${res.rolledBackCount} restored)`;
+    }, "Dream batch rollback failed");
+  };
+
   const openNode = (id: MemoryGraphNodeId, addForm = false) => {
     setSelectedId(id);
     setShowAddForm(addForm);
     setPanelOpen(true);
   };
-
-  const handleAddRuleClick = () => {
-    openNode("learning-active", true);
-  };
+  const handleAddRuleClick = () => openNode("learning-active", true);
 
   const frozenTokens = createMemo(() => promptXRay()[0]?.tokens ?? 0);
   const activeCount = createMemo(() => entries().filter((item) => item.status === "active").length);
+  const healthIssueCount = createMemo(() => healthReport()?.issueCount ?? 0);
   const onDemandCount = createMemo(
     () => new Set(skillLedger().map((item) => item.slug)).size + (extensions()?.tools.length ?? 0),
   );
@@ -252,14 +275,48 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
             >
               On-demand {onDemandCount()}
             </button>
+            <Show when={healthIssueCount() > 0}>
+              <button
+                type="button"
+                onClick={() => openNode("autodream", false)}
+                class="h-7 rounded-pill bg-warn/15 hover:bg-warn/20 px-2.5 text-[11.5px] font-mono tabular-nums text-warn inline-flex items-center gap-1 transition-colors"
+              >
+                <AlertTriangleIcon class="w-3 h-3 shrink-0" />
+                <span>
+                  {healthIssueCount()} health {healthIssueCount() === 1 ? "issue" : "issues"}
+                </span>
+              </button>
+            </Show>
           </div>
-          <button
-            type="button"
-            onClick={() => openNode("prompt-assembly", false)}
-            class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors shrink-0"
-          >
-            Inspect X-Ray
-          </button>
+          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setPackModalOpen(false);
+                setImportModalOpen(true);
+              }}
+              class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+            >
+              Import Brain
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImportModalOpen(false);
+                setPackModalOpen(true);
+              }}
+              class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+            >
+              Memory Pack
+            </button>
+            <button
+              type="button"
+              onClick={() => openNode("prompt-assembly", false)}
+              class="h-7 rounded-pill bg-surface-2 hover:bg-surface-hover px-3 text-[12px] font-medium text-fg transition-colors"
+            >
+              Inspect X-Ray
+            </button>
+          </div>
         </div>
 
         <MemoryNodeInspector
@@ -274,6 +331,8 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
           skillLedger={skillLedger()}
           extensions={extensions()}
           promptXRay={promptXRay()}
+          healthReport={healthReport()}
+          lastDreamReport={lastDreamReport()}
           showAddForm={showAddForm()}
           busyId={busyId()}
           savingMemory={savingMemory()}
@@ -285,56 +344,37 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
           }}
           onSaveMemory={handleSaveMemory}
           onCreateEntry={(input) =>
-            runAction(
-              "create",
-              async () => {
-                await createLearningEntry(input);
-                setSelectedId("learning-active");
-                return "Saved new active rule";
-              },
-              "Failed to create rule",
-            )
+            runAction("create", async () => {
+              await createLearningEntry(input);
+              setSelectedId("learning-active");
+              return "Saved new active rule";
+            }, "Failed to create rule")
           }
           onUpdateEntry={(entryId, patch) =>
-            runAction(
-              entryId,
-              async () => {
-                await updateLearningEntry(entryId, patch);
-                return "Updated lesson";
-              },
-              "Failed to update lesson",
-            )
+            runAction(entryId, async () => {
+              await updateLearningEntry(entryId, patch);
+              return "Updated lesson";
+            }, "Failed to update lesson")
           }
           onPromote={(entryId) =>
-            void runAction(
-              entryId,
-              async () => {
-                await promoteLearningEntry(entryId);
-                return "Promoted lesson to active";
-              },
-              "Promote failed",
-            )
+            void runAction(entryId, async () => {
+              await promoteLearningEntry(entryId);
+              return "Promoted lesson to active";
+            }, "Promote failed")
           }
           onArchive={(entryId) =>
-            void runAction(
-              entryId,
-              async () => {
-                await archiveLearningEntry(entryId);
-                return "Archived lesson";
-              },
-              "Archive failed",
-            )
+            void runAction(entryId, async () => {
+              await archiveLearningEntry(entryId);
+              return "Archived lesson";
+            }, "Archive failed")
           }
           onRollbackLedger={(ledgerId) =>
-            void runAction(
-              ledgerId,
-              async () => {
-                await rollbackLearningLedger(ledgerId);
-                return "Rolled back learning change";
-              },
-              "Rollback failed",
-            )
+            void runAction(ledgerId, async () => {
+              await rollbackLearningLedger(ledgerId);
+              return "Rolled back learning change";
+            }, "Rollback failed")
           }
+          onRollbackBatch={(ledgerIds) => void handleRollbackBatch(ledgerIds)}
           onRunDream={() => void handleRunDream()}
           onCreateSkill={(input) =>
             runAction(
@@ -369,6 +409,27 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
             )
           }
         />
+
+        <Suspense fallback={null}>
+          <Show when={importModalOpen()}>
+            <MemoryImportModal
+              open={importModalOpen()}
+              workingDirectory={props.activeProjectDirectory || undefined}
+              onClose={() => setImportModalOpen(false)}
+              onImported={(appliedCount) => {
+                if (appliedCount > 0) void refreshAll();
+              }}
+            />
+          </Show>
+          <Show when={packModalOpen()}>
+            <MemoryPackModal
+              open={packModalOpen()}
+              workingDirectory={props.activeProjectDirectory || undefined}
+              onClose={() => setPackModalOpen(false)}
+              onApplied={() => void refreshAll()}
+            />
+          </Show>
+        </Suspense>
       </Show>
     </div>
   );

@@ -451,6 +451,7 @@ export {
 } from "./prompt-suggestion";
 export {
   LearningEngine,
+  type AutoDreamChangeItem,
   type AutoDreamOptions,
   type AutoDreamReport,
   type LearningEntry,
@@ -463,6 +464,49 @@ export {
   type RecordLessonInput,
   type RecordLessonResult,
 } from "./learning-store";
+export {
+  analyzeLearningHealth,
+  type AnalyzeLearningHealthInput,
+  type MemoryHealthIssue,
+  type MemoryHealthIssueKind,
+  type MemoryHealthReport,
+  type MemoryHealthSeverity,
+} from "./learning-health";
+export {
+  applyMemoryPackImport,
+  exportMemoryPack,
+  MEMORY_PACK_SCHEMA_VERSION,
+  previewMemoryPackImport,
+  type ApplyMemoryPackInput,
+  type BattenMemoryPack,
+  type ExportMemoryPackInput,
+  type MemoryPackApplyResult,
+  type MemoryPackEntryItem,
+  type MemoryPackPreviewItem,
+  type MemoryPackPreviewResult,
+  type MemoryPackSkillItem,
+  type PreviewMemoryPackInput,
+} from "./memory-pack";
+export {
+  applyImportSelections,
+  detectRepoStackCandidates,
+  IMPORT_SOURCE_RULES,
+  scanEcosystemBrain,
+  TOOL_LABELS,
+  type ApplyCandidateSelection,
+  type ApplyImportOptions,
+  type ApplyImportReport,
+  type ApplyItemResult,
+  type ImportCandidate,
+  type ImporterToolId,
+  type ImportSecretFindingSummary,
+  type ImportSourceKind,
+  type ImportSourceScope,
+  type ImportTarget,
+  type ScanEcosystemOptions,
+  type ScanEcosystemResult,
+  type ScanEcosystemStats,
+} from "./memory-importer";
 export {
   MAX_SKILL_BYTES,
   SkillManager,

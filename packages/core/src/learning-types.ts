@@ -72,13 +72,25 @@ export interface AutoDreamOptions {
   maxActivePerProject?: number;
 }
 
+export interface AutoDreamChangeItem {
+  ledgerId: string;
+  entryId: string;
+  title: string;
+  action: string;
+  reason: string;
+  beforeStatus: LearningStatus | null;
+  afterStatus: LearningStatus | null;
+}
+
 export interface AutoDreamReport {
+  batchId: string;
   mergedCount: number;
   archivedStaleCount: number;
   archivedHarmfulCount: number;
   archivedOverflowCount: number;
   activeRemaining: number;
   ledgerIds: string[];
+  changes: AutoDreamChangeItem[];
 }
 
 export interface StoredLearningRow {

@@ -12,6 +12,7 @@ import { handleGitTimeTravelRoutes } from "./git-timetravel";
 import { handleGoalsSwarmsRoutes } from "./goals-swarms";
 import { handleMcpRoutes } from "./mcp";
 import { handleMemoryLearningSkillsRoutes } from "./memory-learning-skills";
+import { handleMemoryPackImportRoutes } from "./memory-pack-import";
 import { handlePermissionsJudgeRoutes } from "./permissions-judge";
 import { handleProjectsActivityRoutes } from "./projects-activity";
 import { handleSettingsProvidersRoutes } from "./settings-providers";
@@ -25,6 +26,7 @@ const PROTECTED_ROUTE_HANDLERS: readonly RouteHandler[] = [
   handleMcpRoutes,
   handlePermissionsJudgeRoutes,
   handleMemoryLearningSkillsRoutes,
+  handleMemoryPackImportRoutes,
   handleProjectsActivityRoutes,
   handleFsRoutes,
   handleThreadsWorkspaceRoutes,
