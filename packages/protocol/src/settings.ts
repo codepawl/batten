@@ -231,5 +231,6 @@ export const AppSettingsSchema = z.object({
   backgroundModelProfileId: z.string().nullable().default(null),
   backgroundModel: z.string().nullable().default(null),
   promptSuggestionsEnabled: z.boolean().default(true),
+  trackDesignDecisions: z.boolean().default(true),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

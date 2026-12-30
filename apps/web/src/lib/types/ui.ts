@@ -141,6 +141,13 @@ export interface TurnReceiptMemoryItem {
   harmfulCount: number;
 }
 
+export interface TurnDecisionItem {
+  topic: string;
+  chosen: string;
+  alternative: string;
+  file?: string;
+}
+
 export interface TurnReceiptView {
   filesRead: string[];
   filesEdited: Array<{ path: string; additions: number; deletions: number }>;
@@ -153,6 +160,7 @@ export interface TurnReceiptView {
   recalledMemory?: TurnReceiptMemoryItem[];
   frozenMemoryActive?: boolean;
   learnedCount?: number;
+  decisions?: TurnDecisionItem[];
 }
 
 export interface GoalLedgerRound {

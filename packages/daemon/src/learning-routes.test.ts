@@ -361,4 +361,28 @@ describe("@batten/daemon learning and skill routes", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("buildTurnSystemPromptAppend includes decision tracking hint by default and honors opt-out", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-decisions-hint-"));
+    try {
+      const enabled = buildTurnSystemPromptAppend({
+        profileId: "openai-api",
+        driver: "native-llm",
+        prompt: "update settings layout",
+        workingDirectory: tempDir,
+      });
+      expect(enabled).toContain("<batten-decisions>");
+
+      const disabled = buildTurnSystemPromptAppend({
+        profileId: "openai-api",
+        driver: "native-llm",
+        prompt: "update settings layout",
+        workingDirectory: tempDir,
+        trackDesignDecisions: false,
+      });
+      expect(disabled).not.toContain("<batten-decisions>");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

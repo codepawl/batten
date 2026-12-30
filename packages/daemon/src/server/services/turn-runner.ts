@@ -1,7 +1,9 @@
 import {
   captureTurnSnapshot,
   collectLiveDiff,
+  extractAndStripTurnDecisions,
   filterPromptSuggestion,
+  hasTurnReceiptContent,
   TurnReceiptCollector,
 } from "@batten/core";
 import type { ExecutionMode, ReasoningEffort, ThreadEvent } from "@batten/protocol";
@@ -388,30 +390,46 @@ export async function handleStartTurn(
       }
       if (acc.assistantText.length > 0 || acc.reasoningText.length > 0 || acc.finalErrorMessage) {
         const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
-        const finalText = hasStepsInTurn ? currentTextSegment.trim() : acc.assistantText;
+        const rawFinalText = hasStepsInTurn ? currentTextSegment.trim() : acc.assistantText;
+        const previewReceipt = receiptCollector.finalize();
+        const extractedFinal = extractAndStripTurnDecisions(rawFinalText, {
+          editedFiles: previewReceipt.filesEdited.map((entry) => entry.path),
+          allowUnanchored: effectiveMode === "plan" || acc.mutatedFilesInTurn,
+        });
+        const cleanedFullText = hasStepsInTurn
+          ? extractAndStripTurnDecisions(acc.assistantText, { allowUnanchored: false }).cleanText
+          : extractedFinal.cleanText;
+        if (
+          state.currentSettings.trackDesignDecisions !== false &&
+          extractedFinal.decisions.length > 0
+        ) {
+          receiptCollector.recordDecisions(extractedFinal.decisions);
+        }
+        const finalText = extractedFinal.cleanText;
         const payload: Record<string, unknown> = {
           text: finalText,
           status: acc.finalStatus,
           durationMs: turnDurationMs,
         };
-        if (hasStepsInTurn) payload["fullText"] = acc.assistantText;
+        if (hasStepsInTurn) payload["fullText"] = cleanedFullText;
         if (acc.reasoningText.length > 0) payload["reasoning"] = acc.reasoningText;
         if (acc.finalUsage) payload["usage"] = acc.finalUsage;
         if (acc.finalErrorMessage) payload["errorMessage"] = acc.finalErrorMessage;
         const finalizedReceipt = receiptCollector.finalize();
-        if (finalizedReceipt.totalActions > 0) payload["receipt"] = finalizedReceipt;
+        const hasReceiptPayload = hasTurnReceiptContent(finalizedReceipt);
+        if (hasReceiptPayload) payload["receipt"] = finalizedReceipt;
         const assistantNode = services.store.appendNode({
           threadId,
           branchId,
           kind: "assistant_message",
           profileId: body.profileId,
           model: body.model ?? null,
-          searchText: acc.assistantText,
+          searchText: cleanedFullText,
           payload,
         });
         lastAssistantNodeId = assistantNode.id;
         lastAssistantPayload = payload;
-        if (finalizedReceipt.totalActions > 0) {
+        if (hasReceiptPayload) {
           ops.broadcast({
             type: "turn_receipt",
             threadId,

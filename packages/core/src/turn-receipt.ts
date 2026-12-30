@@ -1,3 +1,7 @@
+import type { TurnDecisionItem } from "./turn-decisions";
+
+export type { TurnDecisionItem } from "./turn-decisions";
+
 export interface TurnReceiptFileEdit {
   path: string;
   additions: number;
@@ -34,6 +38,7 @@ export interface TurnReceipt {
   recalledMemory?: TurnReceiptMemoryItem[];
   frozenMemoryActive?: boolean;
   learnedCount?: number;
+  decisions?: TurnDecisionItem[];
 }
 
 const READ_TOOLS = new Set([
@@ -115,6 +120,11 @@ export class TurnReceiptCollector {
   private recalledMemory: TurnReceiptMemoryItem[] = [];
   private frozenMemoryActive = false;
   private learnedCount = 0;
+  private decisions: TurnDecisionItem[] = [];
+
+  recordDecisions(items: TurnDecisionItem[]): void {
+    this.decisions = items.map((item) => ({ ...item }));
+  }
 
   recordMemoryContext(input: {
     recalled: TurnReceiptMemoryItem[];
@@ -274,8 +284,18 @@ export class TurnReceiptCollector {
       ...(this.recalledMemory.length > 0 ? { recalledMemory: this.recalledMemory.map((item) => ({ ...item })) } : {}),
       ...(this.frozenMemoryActive ? { frozenMemoryActive: true } : {}),
       ...(this.learnedCount > 0 ? { learnedCount: this.learnedCount } : {}),
+      ...(this.decisions.length > 0 ? { decisions: this.decisions.map((item) => ({ ...item })) } : {}),
     };
   }
+}
+
+export function hasTurnReceiptContent(receipt: TurnReceipt): boolean {
+  return Boolean(
+    receipt.totalActions > 0 ||
+      (receipt.recalledMemory && receipt.recalledMemory.length > 0) ||
+      (receipt.learnedCount && receipt.learnedCount > 0) ||
+      (receipt.decisions && receipt.decisions.length > 0),
+  );
 }
 
 export function formatTurnReceiptSummary(receipt: TurnReceipt): string {

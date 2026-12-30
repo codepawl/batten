@@ -58,6 +58,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   backgroundModelProfileId: null,
   backgroundModel: null,
   promptSuggestionsEnabled: true,
+  trackDesignDecisions: true,
 };
 
 let themeSwitchFrameOne: number | null = null;

@@ -12,6 +12,7 @@ import {
 import { parseCodeSpanFileTarget, parseFileLinkHref } from "../lib/file-links";
 import { renderMathExpressionAsync } from "../lib/markdown-math-async";
 import { safeSetHTML } from "../lib/sanitize";
+import { stripStreamingDecisionTag } from "../lib/streaming-decisions";
 import {
   createSmoothStreamPacer,
   parseStreamingTailBlock,
@@ -335,7 +336,7 @@ export function StreamingMarkdown(props: StreamingMarkdownProps) {
   });
 
   const displayedText = createMemo(() =>
-    props.markdown.slice(0, displayedLength()),
+    stripStreamingDecisionTag(props.markdown.slice(0, displayedLength())),
   );
   const split = createMemo(() => splitStableMarkdownBlocks(displayedText()));
   const tailBlock = createMemo(() =>

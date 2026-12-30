@@ -209,6 +209,7 @@ export const PatchSettingsBodySchema = z.object({
   backgroundModelProfileId: z.string().nullable().optional(),
   backgroundModel: z.string().nullable().optional(),
   promptSuggestionsEnabled: z.boolean().optional(),
+  trackDesignDecisions: z.boolean().optional(),
 });
 
 export const RemoteAccessBodySchema = z.object({

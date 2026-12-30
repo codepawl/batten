@@ -1,4 +1,5 @@
 import {
+  buildDecisionTrackingPromptHint,
   buildTurnReminder,
   listBattenPlaybooks,
   readOptInRepoInstructions,
@@ -276,6 +277,7 @@ export function buildTurnSystemPromptAppend(input: {
   mode?: "auto" | "plan" | "ask" | "accept-edits";
   readRepoAgentsMd?: boolean;
   experienceProfile?: ExperienceProfile;
+  trackDesignDecisions?: boolean;
 }): string {
   const dynamicNotes: string[] = [
     `Runtime context: running inside batten via driver "${input.driver}" (profile "${input.profileId}").`,
@@ -348,6 +350,9 @@ export function buildTurnSystemPromptAppend(input: {
     Boolean(input.readRepoAgentsMd),
   );
   if (input.driver === "native-llm") {
+    if (input.trackDesignDecisions !== false) {
+      dynamicNotes.push(buildDecisionTrackingPromptHint(input.experienceProfile));
+    }
     return buildTurnReminder({
       workingDirectory: input.workingDirectory,
       mode: input.mode,
@@ -358,6 +363,9 @@ export function buildTurnSystemPromptAppend(input: {
   }
   if (repoInstructions) {
     dynamicNotes.push(repoInstructions.content);
+  }
+  if (input.trackDesignDecisions !== false) {
+    dynamicNotes.push(buildDecisionTrackingPromptHint(input.experienceProfile));
   }
   return dynamicNotes.join("\n\n");
 }

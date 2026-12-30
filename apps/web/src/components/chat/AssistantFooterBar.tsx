@@ -1,7 +1,7 @@
 import { createEffect, For, onCleanup, Show } from "solid-js";
 import { attachDismissHandlers } from "../../lib/dismiss";
 import { formatGuidedReceiptSummary } from "../../lib/experience-profile";
-import type { SessionNode, ThreadRecord, TurnReceiptView } from "../../lib/types";
+import type { SessionNode, ThreadRecord, TurnDecisionItem, TurnReceiptView } from "../../lib/types";
 import { battenStore } from "../../state/store";
 import {
   ChevronDownIcon,
@@ -13,8 +13,9 @@ import {
   UndoIcon,
 } from "../Icons";
 import { ProviderLogo, type ProviderBrand } from "../ProviderLogo";
+import { ReceiptDecisionsSection } from "./ReceiptDecisionsSection";
 import { ReceiptMemorySection } from "./ReceiptMemorySection";
-import { formatTimeShort } from "./timeline-mapper";
+import { focusComposerEditor, formatTimeShort } from "./timeline-mapper";
 
 export interface AssistantFooterBarProps {
   assistant: SessionNode;
@@ -50,12 +51,23 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
   const rawReceipt = () => props.assistant.payload["receipt"] as TurnReceiptView | undefined;
   const recalledMemory = () => rawReceipt()?.recalledMemory ?? [];
   const learnedCount = () => rawReceipt()?.learnedCount ?? 0;
+  const decisions = () => rawReceipt()?.decisions ?? [];
   const hasMemoryInfo = () => recalledMemory().length > 0 || learnedCount() > 0;
   const hasReceipt = () => {
     const receipt = rawReceipt();
-    return Boolean(receipt && (receipt.totalActions > 0 || hasMemoryInfo()));
+    return Boolean(receipt && (receipt.totalActions > 0 || hasMemoryInfo() || decisions().length > 0));
   };
   const isReceiptExpanded = () => hasReceipt() && props.receiptExpanded;
+
+  const handleSwitchAlternative = (item: TurnDecisionItem) => {
+    const fileSuffix = item.file ? ` (${item.file})` : "";
+    battenStore.setState(
+      "composerDraft",
+      `Switch "${item.topic}" from "${item.chosen}" to "${item.alternative}"${fileSuffix}.`,
+    );
+    battenStore.showToast("Drafted switch prompt, press Enter to send");
+    focusComposerEditor();
+  };
 
   const receiptSummary = () => {
     const receipt = rawReceipt();
@@ -112,6 +124,17 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
     }
     if (learnedCount() > 0) {
       parts.push(`+${learnedCount()} learned`);
+    }
+    if (decisions().length > 0) {
+      const noun =
+        battenStore.state.settings.experienceProfile === "guided"
+          ? decisions().length === 1
+            ? "choice"
+            : "choices"
+          : decisions().length === 1
+            ? "decision"
+            : "decisions";
+      parts.push(`${decisions().length} ${noun}`);
     }
     return {
       parts,
@@ -301,11 +324,14 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
             data-receipt-toggle="true"
             aria-expanded={isReceiptExpanded()}
             onClick={props.onToggleReceipt}
-            class={`inline-flex items-center gap-0.5 rounded-control px-1 py-0.5 text-[11px] hover:bg-surface-2 hover:text-fg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
+            class={`inline-flex items-center gap-1 rounded-control px-1 py-0.5 text-[11px] hover:bg-surface-2 hover:text-fg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
               receiptSummary().hasFailure ? "text-bad font-medium" : "text-subtle"
             }`}
           >
-            <span>{receiptSummary().parts.join(", ")}</span>
+            <span>
+              {receiptSummary().parts.join(", ")}
+              <Show when={receiptSummary().verifyLabel.length > 0}>{","}</Show>
+            </span>
             <Show when={receiptSummary().verifyLabel.length > 0}>
               <span
                 class={
@@ -368,6 +394,13 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
                 recalledMemory={recalledMemory()}
                 frozenMemoryActive={receipt().frozenMemoryActive}
                 learnedCount={learnedCount()}
+              />
+            </Show>
+            <Show when={decisions().length > 0}>
+              <ReceiptDecisionsSection
+                decisions={decisions()}
+                workingDirectory={props.activeThread?.workingDirectory}
+                onSwitchAlternative={handleSwitchAlternative}
               />
             </Show>
           </div>

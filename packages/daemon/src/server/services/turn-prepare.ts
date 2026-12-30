@@ -291,6 +291,7 @@ export async function prepareTurnExecution(
       projectConfig?.readRepoAgentsMd || state.currentSettings.readRepoAgentsMd,
     ),
     experienceProfile: state.currentSettings.experienceProfile,
+    trackDesignDecisions: state.currentSettings.trackDesignDecisions,
   });
   if (instance.profile.driver === "native-llm") {
     const stableHeaderEnd = builtSystemPromptAppend.indexOf("\nnote:");

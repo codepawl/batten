@@ -283,12 +283,22 @@ export {
 } from "./web-tools";
 export {
   formatTurnReceiptSummary,
+  hasTurnReceiptContent,
   TurnReceiptCollector,
+  type TurnDecisionItem,
   type TurnReceipt,
   type TurnReceiptCommand,
   type TurnReceiptFileEdit,
+  type TurnReceiptMemoryItem,
   type TurnReceiptVerifyStatus,
 } from "./turn-receipt";
+export {
+  buildDecisionTrackingPromptHint,
+  extractAndStripTurnDecisions,
+  stripStreamingDecisionTag,
+  type ExtractTurnDecisionsOptions,
+  type ExtractTurnDecisionsResult,
+} from "./turn-decisions";
 export {
   buildCompactionSummaryPrompt,
   buildDeterministicCompactionCheckpoint,

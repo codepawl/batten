@@ -276,6 +276,20 @@ export function GeneralTab() {
             }
           />
         </SettingsRow>
+        <SettingsRow
+          title="Log unasked design decisions"
+          description="Records up to 4 taste or design choices the agent made without being asked inside the turn receipt, with one-click Switch and Save preference actions."
+        >
+          <SwitchPill
+            checked={battenStore.state.settings.trackDesignDecisions}
+            label="Log unasked design decisions"
+            onToggle={() =>
+              void battenStore.updateSettings({
+                trackDesignDecisions: !battenStore.state.settings.trackDesignDecisions,
+              })
+            }
+          />
+        </SettingsRow>
         <Show
           when={isAdvancedGeneralSettingVisible(
             battenStore.state.settings.experienceProfile,
