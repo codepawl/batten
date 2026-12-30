@@ -47,17 +47,6 @@ function readInitialViewMode(): DiffViewMode {
   }
 }
 
-function readInitialHasExplicitWrap(): boolean {
-  if (typeof window === "undefined") {
-    return false;
-  }
-  try {
-    return window.localStorage.getItem(WRAP_STORAGE_KEY) !== null;
-  } catch {
-    return false;
-  }
-}
-
 function readInitialWrap(): boolean {
   if (typeof window === "undefined") {
     return false;
@@ -97,10 +86,6 @@ function formatRelativeDiffPath(filePath: string, workingDirectory?: string | nu
 export function DiffViewer(props: DiffViewerProps) {
   const [viewMode, setViewMode] = createSignal<DiffViewMode>(readInitialViewMode());
   const [wrapLines, setWrapLines] = createSignal<boolean>(readInitialWrap());
-  const [hasExplicitWrap, setHasExplicitWrap] = createSignal<boolean>(readInitialHasExplicitWrap());
-  const [isNarrowViewport, setIsNarrowViewport] = createSignal<boolean>(
-    typeof window !== "undefined" ? window.innerWidth < 1024 : false,
-  );
   const [hideFormatting, setHideFormatting] = createSignal<boolean>(true);
   const [expandedMovedOut, setExpandedMovedOut] = createSignal<Record<string, boolean>>({});
   const [pureMovedOnly, setPureMovedOnly] = createSignal<Record<string, boolean>>({});
@@ -147,14 +132,6 @@ export function DiffViewer(props: DiffViewerProps) {
     }
   });
 
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    const narrowQuery = window.matchMedia("(max-width: 1023px)");
-    setIsNarrowViewport(narrowQuery.matches);
-    const onNarrowChange = (event: MediaQueryListEvent) => setIsNarrowViewport(event.matches);
-    narrowQuery.addEventListener("change", onNarrowChange);
-    onCleanup(() => narrowQuery.removeEventListener("change", onNarrowChange));
-  }
-
   const analyzedFiles = createMemo<AnalyzedDiffFile[]>(() => analyzeDiffFiles(props.files));
 
   const isSplitTooNarrow = createMemo(
@@ -165,13 +142,7 @@ export function DiffViewer(props: DiffViewerProps) {
     viewMode() === "split" && !isSplitTooNarrow() ? "split" : "unified",
   );
 
-  const effectiveWrapLines = createMemo(() =>
-    hasExplicitWrap()
-      ? wrapLines()
-      : viewMode() === "split" || isSplitTooNarrow() || isNarrowViewport()
-        ? true
-        : wrapLines(),
-  );
+  const effectiveWrapLines = createMemo(() => wrapLines());
 
   const hasFormattingNoise = createMemo(() =>
     analyzedFiles().some((file) => file.formattingHunkCount > 0),
@@ -187,9 +158,8 @@ export function DiffViewer(props: DiffViewerProps) {
   };
 
   const toggleWrapLines = () => {
-    const nextValue = !effectiveWrapLines();
+    const nextValue = !wrapLines();
     setWrapLines(nextValue);
-    setHasExplicitWrap(true);
     try {
       window.localStorage.setItem(WRAP_STORAGE_KEY, String(nextValue));
     } catch {
