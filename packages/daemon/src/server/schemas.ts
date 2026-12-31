@@ -264,6 +264,14 @@ export const RevealFileBodySchema = z.object({
   action: z.enum(["reveal", "open"]).optional(),
 });
 
+export const WriteFileBodySchema = z.object({
+  path: z.string().min(1),
+  threadId: z.string().min(1).optional(),
+  content: z.string().max(2 * 1024 * 1024),
+  expectedMtimeMs: z.number().finite().optional(),
+  force: z.boolean().optional(),
+});
+
 export const AppendNodeBodySchema = z.object({
   branchId: z.string().min(1),
   parentId: z.string().min(1).nullable().optional(),

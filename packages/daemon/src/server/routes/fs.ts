@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative, resolve } from "node:path";
 import {
+  BINARY_FILE_EXTS,
   buildFileReadPayload,
   IMAGE_MIME_BY_EXT,
+  isPathWithinDirectory,
+  readBoundedPrefix,
   resolveLocalFileTarget,
   spawnRevealOrOpenFile,
 } from "../helpers/file-reader";
@@ -24,6 +27,7 @@ import {
   PickFolderBodySchema,
   RevealFileBodySchema,
   StageAttachmentBodySchema,
+  WriteFileBodySchema,
 } from "../schemas";
 import type { DaemonContext, RouteRequestContext } from "../types";
 
@@ -228,6 +232,67 @@ export async function handleFsRoutes(
     if (!stats.isFile()) {
       return reply({ error: "not_a_file", isDirectory: stats.isDirectory() }, 400);
     }
+    return reply(buildFileReadPayload(resolved.resolvedPath, resolved.displayPath));
+  }
+
+  if (pathname === "/api/fs/write-file" && request.method === "POST") {
+    if (!isLoopbackAddress(requestUrl.hostname)) {
+      return reply({ error: "local_host_only" }, 403);
+    }
+    const bodyResult = await parseJsonBody(request, WriteFileBodySchema);
+    if (!bodyResult.ok) {
+      return reply({ error: bodyResult.error }, 400);
+    }
+    const thread = bodyResult.data.threadId
+      ? services.store.getThread(bodyResult.data.threadId)
+      : undefined;
+    if (!thread?.workingDirectory) {
+      return reply({ error: "outside_workspace" }, 403);
+    }
+    const resolved = resolveLocalFileTarget(bodyResult.data.path, thread.workingDirectory);
+    if (!resolved) {
+      return reply({ error: "file_not_found" }, 404);
+    }
+    if (!isPathWithinDirectory(resolved.resolvedPath, thread.workingDirectory)) {
+      return reply({ error: "outside_workspace" }, 403);
+    }
+    let stats;
+    try {
+      stats = statSync(resolved.resolvedPath);
+    } catch {
+      return reply({ error: "file_not_found" }, 404);
+    }
+    if (!stats.isFile()) {
+      return reply({ error: "not_a_file", isDirectory: stats.isDirectory() }, 400);
+    }
+    const ext = extname(resolved.resolvedPath).toLowerCase();
+    if (IMAGE_MIME_BY_EXT[ext] || BINARY_FILE_EXTS.has(ext)) {
+      return reply({ error: "binary_file_not_editable" }, 415);
+    }
+    const probeBytes = readBoundedPrefix(resolved.resolvedPath, stats.size, 8192);
+    if (probeBytes.includes(0)) {
+      return reply({ error: "binary_file_not_editable" }, 415);
+    }
+    const currentMtimeMs = Math.round(stats.mtimeMs);
+    if (
+      typeof bodyResult.data.expectedMtimeMs === "number" &&
+      !bodyResult.data.force &&
+      Math.abs(currentMtimeMs - Math.round(bodyResult.data.expectedMtimeMs)) > 50
+    ) {
+      return reply(
+        { error: "file_modified_on_disk", currentMtimeMs },
+        409,
+      );
+    }
+    try {
+      writeFileSync(resolved.resolvedPath, bodyResult.data.content, "utf8");
+    } catch (writeError) {
+      return reply(
+        { error: writeError instanceof Error ? writeError.message : String(writeError) },
+        500,
+      );
+    }
+    ops.broadcast({ type: "workspace_updated", threadId: thread.id });
     return reply(buildFileReadPayload(resolved.resolvedPath, resolved.displayPath));
   }
 

@@ -82,7 +82,7 @@ export function TurnRail(props: {
     if (!railReference) {
       return;
     }
-    const rawTop = buttonElement.offsetTop - railReference.scrollTop;
+    const rawTop = railReference.offsetTop + buttonElement.offsetTop - railReference.scrollTop;
     const containerHeight = railReference.parentElement?.clientHeight ?? 480;
     const maxTop = Math.max(0, containerHeight - 156);
     setCardTop(Math.max(0, Math.min(rawTop, maxTop)));
@@ -173,7 +173,7 @@ export function TurnRail(props: {
   return (
     <Show when={props.entries().length >= 3}>
       <div
-        class="hidden sm:flex absolute left-1.5 top-5 bottom-5 z-20 items-start pointer-events-none"
+        class="hidden sm:flex absolute left-1.5 top-5 bottom-5 z-20 items-center pointer-events-none"
         onMouseLeave={scheduleClose}
       >
         <div

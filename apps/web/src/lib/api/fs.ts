@@ -163,6 +163,25 @@ export function readLocalFile(
   return requestJson(`/api/fs/read-file?${params.toString()}`);
 }
 
+export function writeLocalFile(input: {
+  path: string;
+  content: string;
+  threadId?: string | null;
+  expectedMtimeMs?: number;
+  force?: boolean;
+}): Promise<WorkspaceFileView> {
+  return requestJson("/api/fs/write-file", {
+    method: "POST",
+    body: JSON.stringify({
+      path: input.path,
+      content: input.content,
+      ...(input.threadId && input.threadId.trim() ? { threadId: input.threadId.trim() } : {}),
+      ...(typeof input.expectedMtimeMs === "number" ? { expectedMtimeMs: input.expectedMtimeMs } : {}),
+      ...(input.force ? { force: true } : {}),
+    }),
+  });
+}
+
 export function revealOrOpenFile(
   filePath: string,
   action: "reveal" | "open",

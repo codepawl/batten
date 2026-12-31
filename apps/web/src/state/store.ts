@@ -93,6 +93,7 @@ function createBattenStore() {
     openInspectorTab: inspectorTabs.openInspectorTab,
     closeInspectorTab: inspectorTabs.closeInspectorTab,
     openSettings: (tab) => navigation.openSettings(tab),
+    refreshDiff: activity.refreshDiff,
   });
 
   const widgetSync = createWidgetSyncSlice({
@@ -345,6 +346,7 @@ function createBattenStore() {
     submitNativeQuestionAnswer: workflows.submitNativeQuestionAnswer,
     openFileViewer: fileViews.openFileViewer,
     openFileLink: fileViews.openFileLink,
+    saveFileView: fileViews.saveFileView,
     closeFileView: fileViews.closeFileView,
     triggerRevealFile: fileViews.triggerRevealFile,
     openFileContextMenu: fileViews.openFileContextMenu,

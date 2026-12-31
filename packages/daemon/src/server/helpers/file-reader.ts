@@ -196,9 +196,32 @@ export function readBoundedPrefix(filePath: string, sizeBytes: number, maxBytes:
   }
 }
 
+export function isPathWithinDirectory(targetPath: string, rootDir: string): boolean {
+  let normRoot: string;
+  let normTarget: string;
+  try {
+    normRoot = realpathSync(resolve(rootDir));
+  } catch {
+    normRoot = resolve(rootDir);
+  }
+  try {
+    normTarget = realpathSync(resolve(targetPath));
+  } catch {
+    normTarget = resolve(targetPath);
+  }
+  const comparableRoot = process.platform === "win32" ? normRoot.toLowerCase() : normRoot;
+  const comparableTarget = process.platform === "win32" ? normTarget.toLowerCase() : normTarget;
+  if (comparableTarget === comparableRoot) {
+    return true;
+  }
+  const rel = relative(comparableRoot, comparableTarget);
+  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
 export function buildFileReadPayload(resolvedPath: string, displayPath: string) {
   const stats = statSync(resolvedPath);
   const sizeBytes = stats.size;
+  const mtimeMs = Math.round(stats.mtimeMs);
   const ext = extname(resolvedPath).toLowerCase();
   const name = basename(resolvedPath);
   const imageMime = IMAGE_MIME_BY_EXT[ext] ?? null;
@@ -211,6 +234,7 @@ export function buildFileReadPayload(resolvedPath: string, displayPath: string) 
       content: "",
       truncated: false,
       sizeBytes,
+      mtimeMs,
       isBinary: true,
       isImage: true,
       isMarkdown: false,
@@ -225,6 +249,7 @@ export function buildFileReadPayload(resolvedPath: string, displayPath: string) 
       content: "",
       truncated: false,
       sizeBytes,
+      mtimeMs,
       isBinary: true,
       isImage: false,
       isMarkdown: false,
@@ -242,6 +267,7 @@ export function buildFileReadPayload(resolvedPath: string, displayPath: string) 
       content: "",
       truncated: false,
       sizeBytes,
+      mtimeMs,
       isBinary: true,
       isImage: false,
       isMarkdown: false,
@@ -257,6 +283,7 @@ export function buildFileReadPayload(resolvedPath: string, displayPath: string) 
     content: rawBytes.toString("utf8"),
     truncated: sizeBytes > MAX_READ_FILE_BYTES,
     sizeBytes,
+    mtimeMs,
     isBinary: false,
     isImage: false,
     isMarkdown,

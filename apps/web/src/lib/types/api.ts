@@ -286,6 +286,7 @@ export interface WorkspaceFileView {
   content: string;
   truncated: boolean;
   sizeBytes?: number;
+  mtimeMs?: number;
   isBinary?: boolean;
   isImage?: boolean;
   isMarkdown?: boolean;

@@ -4,8 +4,9 @@ import { highlightCodeLinesInWorker, type SyntaxToken } from "../lib/markdown-cl
 import { isMacPlatform } from "../lib/platform";
 import { inferCodeFenceLang } from "../lib/timeline-groups";
 import { basenameOfPath, battenStore } from "../state/store";
+import { FileQuickEditor } from "./FileQuickEditor";
 import { FileTypeIcon } from "./FileTypeIcon";
-import { CloseIcon, CopyIcon, ExternalIcon, FolderIcon, WrapTextIcon } from "./Icons";
+import { FileViewerHeader } from "./FileViewerHeader";
 import { MarkdownBlock } from "./MarkdownBlock";
 
 function getRevealLabel(): string {
@@ -62,7 +63,10 @@ function readInitialFileWrap(): boolean {
 }
 
 export function FileViewerPanel() {
-  const [markdownMode, setMarkdownMode] = createSignal<"preview" | "source">("preview");
+  const [panelMode, setPanelMode] = createSignal<"read" | "edit">("read");
+  const [draftsByPath, setDraftsByPath] = createSignal<Record<string, string>>({});
+  const [saving, setSaving] = createSignal(false);
+  const [conflictError, setConflictError] = createSignal<string | null>(null);
   const [tokensByLine, setTokensByLine] = createSignal<SyntaxToken[][]>([]);
   const [wrapLines, setWrapLines] = createSignal<boolean>(readInitialFileWrap());
   let lastScrolledKey = "";
@@ -85,6 +89,85 @@ export function FileViewerPanel() {
     const view = fileView();
     return view ? (view.fullPath || view.path) : "";
   });
+  const canQuickEdit = createMemo(() => {
+    const view = fileView();
+    return Boolean(view && !view.error && !view.isBinary && !view.isImage && !view.truncated);
+  });
+  const currentDraft = createMemo(() => {
+    const view = fileView();
+    if (!view) {
+      return "";
+    }
+    const key = view.fullPath || view.path;
+    const savedDraft = draftsByPath()[key];
+    return savedDraft !== undefined ? savedDraft : view.content;
+  });
+  const isDirty = createMemo(() => {
+    const view = fileView();
+    if (!view) {
+      return false;
+    }
+    const key = view.fullPath || view.path;
+    const savedDraft = draftsByPath()[key];
+    return savedDraft !== undefined && savedDraft !== view.content;
+  });
+  const updateDraft = (next: string) => {
+    const key = targetPath();
+    if (!key) {
+      return;
+    }
+    setConflictError(null);
+    setDraftsByPath((previous) => ({ ...previous, [key]: next }));
+  };
+  const clearDraft = (key: string) => {
+    setConflictError(null);
+    setDraftsByPath((previous) => {
+      if (!(key in previous)) {
+        return previous;
+      }
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  };
+  const handleSave = async (force = false) => {
+    const view = fileView();
+    const key = targetPath();
+    if (!view || !key || saving()) {
+      return;
+    }
+    setSaving(true);
+    setConflictError(null);
+    try {
+      await battenStore.saveFileView(key, currentDraft(), {
+        expectedMtimeMs: view.mtimeMs,
+        force,
+      });
+      clearDraft(key);
+      battenStore.showToast("Saved");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to save file";
+      if (message === "file_modified_on_disk") {
+        setConflictError("File changed on disk since you opened it.");
+      } else if (message === "outside_workspace") {
+        battenStore.showToast("Cannot edit files outside this workspace");
+      } else if (message === "binary_file_not_editable") {
+        battenStore.showToast("Binary files cannot be edited");
+      } else {
+        battenStore.showToast(message);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+  const handleReloadFromDisk = async () => {
+    const key = targetPath();
+    if (!key) {
+      return;
+    }
+    clearDraft(key);
+    await battenStore.openFileLink(key, { forceReload: true });
+  };
   const displayName = createMemo(() => {
     const view = fileView();
     if (!view) {
@@ -108,11 +191,14 @@ export function FileViewerPanel() {
     const view = fileView();
     if (!view) {
       setTokensByLine([]);
+      setPanelMode("read");
+      setConflictError(null);
       lastScrolledKey = "";
       return;
     }
-    // Default markdown files to rendered Preview unless a specific line jump was requested.
-    setMarkdownMode(view.isMarkdown && !view.line ? "preview" : view.isMarkdown ? "source" : "source");
+    void view.fullPath;
+    setPanelMode("read");
+    setConflictError(null);
     lastScrolledKey = "";
   });
 
@@ -123,7 +209,7 @@ export function FileViewerPanel() {
       setTokensByLine([]);
       return;
     }
-    if (view.isMarkdown && markdownMode() === "preview") {
+    if (view.isMarkdown && panelMode() === "read") {
       return;
     }
     const lang = inferCodeFenceLang(view.path);
@@ -145,8 +231,8 @@ export function FileViewerPanel() {
 
   createEffect(() => {
     const view = fileView();
-    const mode = markdownMode();
-    if (!view || !view.line || (view.isMarkdown && mode === "preview")) {
+    const mode = panelMode();
+    if (!view || !view.line || mode === "edit" || view.isMarkdown) {
       return;
     }
     const scrollKey = `${view.fullPath || view.path}:${view.line}:${view.lineEnd ?? ""}:${mode}`;
@@ -172,6 +258,14 @@ export function FileViewerPanel() {
     return lineNumber >= view.line && lineNumber <= end;
   };
 
+  const activeWorkspaceDir = createMemo(() => {
+    const threadId = battenStore.state.activeThreadId;
+    if (!threadId) {
+      return null;
+    }
+    return battenStore.state.threads.find((thread) => thread.id === threadId)?.workingDirectory ?? null;
+  });
+
   return (
     <div class="flex-1 min-h-0 flex flex-col batten-fade-in select-text">
       <Show
@@ -196,111 +290,52 @@ export function FileViewerPanel() {
         >
           {(view) => (
             <>
-              <div class="px-3 py-2 min-h-[42px] flex items-center justify-between gap-2 shrink-0 bg-surface-2/30">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <FileTypeIcon path={view().path} class="w-3.5 h-3.5 shrink-0" />
-                  <span
-                    class="text-[12.5px] font-medium text-fg truncate"
-                    title={targetPath()}
-                  >
-                    {displayName()}
-                  </span>
-                  <Show when={lineRangeLabel()}>
-                    <span class="font-mono text-[11px] text-muted tabular-nums shrink-0">
-                      {lineRangeLabel()}
-                    </span>
-                  </Show>
-                </div>
-                <div class="flex items-center gap-1 shrink-0">
-                  <Show when={view().isMarkdown && !view().error}>
-                    <div class="flex items-center gap-0.5 p-0.5 rounded-pill bg-surface-2/80 mr-1">
-                      <button
-                        type="button"
-                        aria-pressed={markdownMode() === "preview"}
-                        onClick={() => setMarkdownMode("preview")}
-                        class={`px-2 py-0.5 rounded-pill text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          markdownMode() === "preview"
-                            ? "bg-surface text-fg shadow-viewport"
-                            : "text-muted hover:text-fg"
-                        }`}
-                      >
-                        Preview
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={markdownMode() === "source"}
-                        onClick={() => setMarkdownMode("source")}
-                        class={`px-2 py-0.5 rounded-pill text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          markdownMode() === "source"
-                            ? "bg-surface text-fg shadow-viewport"
-                            : "text-muted hover:text-fg"
-                        }`}
-                      >
-                        Source
-                      </button>
-                    </div>
-                  </Show>
-                  <Show when={!view().error && !view().isBinary && !view().isImage && !(view().isMarkdown && markdownMode() === "preview")}>
-                    <button
-                      type="button"
-                      data-file-wrap-toggle="true"
-                      aria-label="Toggle word wrap"
-                      aria-pressed={wrapLines()}
-                      title={wrapLines() ? "Disable word wrap" : "Wrap long lines"}
-                      onClick={toggleWrapLines}
-                      class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors cursor-pointer ${
-                        wrapLines()
-                          ? "bg-surface-hover text-fg"
-                          : "text-muted hover:text-fg hover:bg-surface-2"
-                      }`}
-                    >
-                      <WrapTextIcon class="w-3.5 h-3.5" />
-                    </button>
-                  </Show>
-                  <button
-                    type="button"
-                    aria-label="Copy path"
-                    title={`Copy path: ${targetPath()}`}
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(targetPath());
-                      battenStore.showToast("Copied path");
-                    }}
-                    class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                  >
-                    <CopyIcon class="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={getRevealLabel()}
-                    title={getRevealLabel()}
-                    onClick={() => void battenStore.triggerRevealFile(targetPath(), "reveal")}
-                    class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                  >
-                    <FolderIcon class="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Open in default app"
-                    title="Open in default app"
-                    onClick={() => void battenStore.triggerRevealFile(targetPath(), "open")}
-                    class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                  >
-                    <ExternalIcon class="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Close file viewer"
-                    title="Close file"
-                    onClick={() => battenStore.closeFileView()}
-                    class="w-7 h-7 rounded-control text-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center transition-colors"
-                  >
-                    <CloseIcon class="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
+              <FileViewerHeader
+                displayPath={view().path}
+                fullPath={targetPath()}
+                workspaceDir={activeWorkspaceDir()}
+                isMarkdown={Boolean(view().isMarkdown)}
+                canQuickEdit={canQuickEdit()}
+                showWrapToggle={
+                  !view().error &&
+                  !view().isBinary &&
+                  !view().isImage &&
+                  (panelMode() === "edit" || !view().isMarkdown)
+                }
+                panelMode={panelMode()}
+                isDirty={isDirty()}
+                wrapLines={wrapLines()}
+                lineRangeLabel={lineRangeLabel()}
+                revealLabel={getRevealLabel()}
+                onChangeMode={setPanelMode}
+                onToggleWrap={toggleWrapLines}
+                onCopyPath={() => {
+                  void navigator.clipboard?.writeText(targetPath());
+                  battenStore.showToast("Copied path");
+                }}
+                onReveal={() => void battenStore.triggerRevealFile(targetPath(), "reveal")}
+                onOpenExternal={() => void battenStore.triggerRevealFile(targetPath(), "open")}
+                onClose={() => battenStore.closeFileView()}
+              />
 
               <Show
-                when={!view().error && !view().isBinary && !view().isImage && !(view().isMarkdown && markdownMode() === "preview")}
+                when={panelMode() !== "edit" || !canQuickEdit()}
+                fallback={
+                  <FileQuickEditor
+                    value={currentDraft()}
+                    wrapLines={wrapLines()}
+                    saving={saving()}
+                    dirty={isDirty()}
+                    conflictError={conflictError()}
+                    onInput={updateDraft}
+                    onSave={(force) => void handleSave(force)}
+                    onDiscard={() => clearDraft(targetPath())}
+                    onReloadFromDisk={() => void handleReloadFromDisk()}
+                  />
+                }
+              >
+              <Show
+                when={!view().error && !view().isBinary && !view().isImage && !view().isMarkdown}
                 fallback={
                   <div class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5 batten-scroll-contain min-h-0">
                     <Show when={view().error}>
@@ -388,7 +423,7 @@ export function FileViewerPanel() {
                       </div>
                     </Show>
 
-                    <Show when={!view().error && !view().isBinary && !view().isImage && view().isMarkdown && markdownMode() === "preview"}>
+                    <Show when={!view().error && !view().isBinary && !view().isImage && view().isMarkdown}>
                       <MarkdownBlock markdown={view().content} />
                       <Show when={view().truncated}>
                         <div class="flex items-center justify-between gap-2 text-[11.5px] text-muted pt-1">
@@ -418,7 +453,15 @@ export function FileViewerPanel() {
                       {(rawLine, index) => {
                         const lineNumber = index() + 1;
                         const lineTokens = () => tokensByLine()[index()] ?? [{ content: rawLine }];
-                        return (
+                        const activeWorkspaceDir = createMemo(() => {
+    const threadId = battenStore.state.activeThreadId;
+    if (!threadId) {
+      return null;
+    }
+    return battenStore.state.threads.find((thread) => thread.id === threadId)?.workingDirectory ?? null;
+  });
+
+  return (
                           <div
                             data-line-number={lineNumber}
                             class={`flex items-start px-3 ${
@@ -474,6 +517,7 @@ export function FileViewerPanel() {
                     </div>
                   </Show>
                 </div>
+              </Show>
               </Show>
             </>
           )}

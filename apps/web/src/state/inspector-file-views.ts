@@ -1,4 +1,4 @@
-import { readLocalFile, revealOrOpenFile } from "../lib/api";
+import { readLocalFile, revealOrOpenFile, writeLocalFile } from "../lib/api";
 import {
   buildFileTabId,
   enforceMaxFileTabs,
@@ -23,10 +23,19 @@ export interface InspectorFileViewsDeps {
   openInspectorTab: (tabKind: Exclude<InspectorTab, "file" | "new-tab">) => void;
   closeInspectorTab: (tabId: string, visibleOrder?: string[]) => void;
   openSettings: (tab?: SettingsTab) => void;
+  refreshDiff: (threadId: string) => Promise<void>;
 }
 
 export function createInspectorFileViewsSlice(deps: InspectorFileViewsDeps) {
-  const { state, setState, showToast, openInspectorTab, closeInspectorTab, openSettings } = deps;
+  const {
+    state,
+    setState,
+    showToast,
+    openInspectorTab,
+    closeInspectorTab,
+    openSettings,
+    refreshDiff,
+  } = deps;
 
   const triggerRevealFile = async (
     filePath: string,
@@ -184,6 +193,57 @@ export function createInspectorFileViewsSlice(deps: InspectorFileViewsDeps) {
     await openFileLink(relativePath, { threadId });
   };
 
+  const saveFileView = async (
+    filePath: string,
+    content: string,
+    options?: { expectedMtimeMs?: number; force?: boolean },
+  ): Promise<WorkspaceFileView> => {
+    const cleanedPath = filePath.trim();
+    const threadId = state.activeThreadId;
+    const saved = await writeLocalFile({
+      path: cleanedPath,
+      content,
+      threadId,
+      expectedMtimeMs: options?.expectedMtimeMs,
+      force: options?.force,
+    });
+    const currentView = state.activeFileView;
+    const updatedRecord: WorkspaceFileView = {
+      ...saved,
+      line: currentView?.line ?? null,
+      lineEnd: currentView?.lineEnd ?? null,
+    };
+    const requestedTabId = buildFileTabId(cleanedPath);
+    const canonicalTabId = buildFileTabId(saved.fullPath || saved.path);
+    const nextViews = { ...state.openFileViews };
+    if (nextViews[requestedTabId]) {
+      nextViews[requestedTabId] = updatedRecord;
+    }
+    if (nextViews[canonicalTabId]) {
+      nextViews[canonicalTabId] = updatedRecord;
+    }
+    if (isFileTabId(state.activeInspectorTabId)) {
+      const activeOpen = state.openFileViews[state.activeInspectorTabId];
+      if (
+        activeOpen &&
+        (activeOpen.path === currentView?.path || activeOpen.fullPath === saved.fullPath)
+      ) {
+        nextViews[state.activeInspectorTabId] = updatedRecord;
+      }
+    }
+    setState("openFileViews", nextViews);
+    if (
+      currentView &&
+      (currentView.fullPath === saved.fullPath || currentView.path === cleanedPath)
+    ) {
+      setState("activeFileView", updatedRecord);
+    }
+    if (threadId) {
+      void refreshDiff(threadId);
+    }
+    return updatedRecord;
+  };
+
   const closeFileView = (): void => {
     if (isFileTabId(state.activeInspectorTabId)) {
       closeInspectorTab(state.activeInspectorTabId);
@@ -228,6 +288,7 @@ export function createInspectorFileViewsSlice(deps: InspectorFileViewsDeps) {
   return {
     openFileLink,
     openFileViewer,
+    saveFileView,
     closeFileView,
     triggerRevealFile,
     openFileContextMenu,
