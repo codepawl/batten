@@ -322,7 +322,7 @@ export function InspectorTabBar(props: {
                   }
                 }}
                 onContextMenu={handleContextMenu}
-                class={`group relative px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer select-none ${
+                class={`group relative px-1.5 pt-2 pb-2 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer select-none rounded-t-[6px] focus-visible:outline-none focus-visible:bg-surface-hover/70 ${
                   isDragging() ? "opacity-40" : ""
                 } ${
                   isActive()
@@ -389,10 +389,10 @@ export function InspectorTabBar(props: {
                       event.stopPropagation();
                       battenStore.closeInspectorTab(tabId, props.visibleTabIds);
                     }}
-                    class={`h-4 rounded-[4px] flex items-center justify-center shrink-0 transition-[width,opacity] duration-150 hover:bg-surface-hover text-muted hover:text-fg overflow-hidden ${
+                    class={`w-4 h-4 ml-0.5 rounded-[4px] flex items-center justify-center shrink-0 transition-opacity duration-150 hover:bg-surface-hover text-muted hover:text-fg cursor-pointer ${
                       isActive()
-                        ? "w-4 ml-0.5 opacity-80 hover:opacity-100"
-                        : "w-0 opacity-0 group-hover:w-4 group-hover:ml-0.5 group-hover:opacity-80 hover:!opacity-100"
+                        ? "opacity-75 hover:opacity-100"
+                        : "opacity-0 group-hover:opacity-75 group-focus-within:opacity-75 hover:!opacity-100"
                     }`}
                   >
                     <CloseIcon class="w-3 h-3 shrink-0" />

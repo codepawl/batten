@@ -5,7 +5,7 @@ import { isMacPlatform } from "../lib/platform";
 import { inferCodeFenceLang } from "../lib/timeline-groups";
 import { basenameOfPath, battenStore } from "../state/store";
 import { FileTypeIcon } from "./FileTypeIcon";
-import { CloseIcon, CopyIcon, ExternalIcon, FolderIcon } from "./Icons";
+import { CloseIcon, CopyIcon, ExternalIcon, FolderIcon, WrapTextIcon } from "./Icons";
 import { MarkdownBlock } from "./MarkdownBlock";
 
 function getRevealLabel(): string {
@@ -41,11 +41,44 @@ function formatLineRangeLabel(line: number | null | undefined, lineEnd: number |
   return `L${line}`;
 }
 
+const FILE_VIEWER_WRAP_STORAGE_KEY = "batten:file-viewer-wrap";
+
+function readInitialFileWrap(): boolean {
+  if (typeof window === "undefined") {
+    return true;
+  }
+  try {
+    const raw = window.localStorage.getItem(FILE_VIEWER_WRAP_STORAGE_KEY);
+    if (raw === "false") {
+      return false;
+    }
+    if (raw === "true") {
+      return true;
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return true;
+}
+
 export function FileViewerPanel() {
   const [markdownMode, setMarkdownMode] = createSignal<"preview" | "source">("preview");
   const [tokensByLine, setTokensByLine] = createSignal<SyntaxToken[][]>([]);
+  const [wrapLines, setWrapLines] = createSignal<boolean>(readInitialFileWrap());
   let lastScrolledKey = "";
   let lineContainerRef: HTMLDivElement | undefined;
+
+  const toggleWrapLines = () => {
+    setWrapLines((previous) => {
+      const next = !previous;
+      try {
+        window.localStorage.setItem(FILE_VIEWER_WRAP_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage write errors.
+      }
+      return next;
+    });
+  };
 
   const fileView = () => battenStore.state.activeFileView;
   const targetPath = createMemo(() => {
@@ -69,14 +102,6 @@ export function FileViewerPanel() {
       return [];
     }
     return view.content.replace(/\r\n/g, "\n").split("\n");
-  });
-  const wrapLines = createMemo(() => {
-    const view = fileView();
-    if (!view) {
-      return false;
-    }
-    const lang = inferCodeFenceLang(view.path);
-    return Boolean(view.isMarkdown || lang === "text" || lang === "markdown" || lang === "md");
   });
 
   createEffect(() => {
@@ -214,6 +239,23 @@ export function FileViewerPanel() {
                         Source
                       </button>
                     </div>
+                  </Show>
+                  <Show when={!view().error && !view().isBinary && !view().isImage && !(view().isMarkdown && markdownMode() === "preview")}>
+                    <button
+                      type="button"
+                      data-file-wrap-toggle="true"
+                      aria-label="Toggle word wrap"
+                      aria-pressed={wrapLines()}
+                      title={wrapLines() ? "Disable word wrap" : "Wrap long lines"}
+                      onClick={toggleWrapLines}
+                      class={`w-7 h-7 rounded-control flex items-center justify-center transition-colors cursor-pointer ${
+                        wrapLines()
+                          ? "bg-surface-hover text-fg"
+                          : "text-muted hover:text-fg hover:bg-surface-2"
+                      }`}
+                    >
+                      <WrapTextIcon class="w-3.5 h-3.5" />
+                    </button>
                   </Show>
                   <button
                     type="button"
@@ -367,7 +409,10 @@ export function FileViewerPanel() {
                 <div class="flex-1 min-h-0 flex flex-col p-3 gap-2">
                   <div
                     ref={lineContainerRef}
-                    class="flex-1 min-h-0 overflow-auto rounded-card bg-code-bg border border-line text-[12px] font-mono leading-[1.55] py-2 batten-scroll-contain"
+                    data-file-viewer-code="true"
+                    class={`flex-1 min-h-0 overflow-y-auto rounded-card bg-code-bg border border-line text-[12px] font-mono leading-[1.55] py-2 batten-scroll-contain ${
+                      wrapLines() ? "overflow-x-hidden" : "overflow-x-auto"
+                    }`}
                   >
                     <For each={codeLines()}>
                       {(rawLine, index) => {
