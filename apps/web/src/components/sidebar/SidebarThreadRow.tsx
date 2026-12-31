@@ -7,8 +7,8 @@ import type { DropInsertPosition, SidebarFilterState } from "../../lib/sidebar-l
 import type { ThreadRecord } from "../../lib/types";
 import { battenStore } from "../../state/store";
 import { ArchiveIcon, MoreVerticalIcon, PinIcon, WorktreeIcon } from "../Icons";
-import { ProviderLogo, resolveModelBrand, type ProviderBrand } from "../ProviderLogo";
 import type { SidebarFilterSection } from "./SidebarFilterPopover";
+import { ThreadStatusIndicator } from "./ThreadStatusIndicator";
 
 export const GENERAL_GROUP_KEY = "__general__";
 
@@ -61,7 +61,10 @@ export function computeInsertPosition(event: DragEvent): DropInsertPosition {
 }
 
 export function getThreadStatus(threadId: string): ThreadRowStatus {
-  if (battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId)) {
+  if (
+    battenStore.state.pendingApprovals.some((entry) => entry.threadId === threadId) ||
+    battenStore.state.pendingNativeQuestion?.threadId === threadId
+  ) {
     return "attention";
   }
   if (
@@ -77,18 +80,6 @@ export function getThreadStatus(threadId: string): ThreadRowStatus {
     return "done";
   }
   return "idle";
-}
-
-export function runningThreadBrand(threadId: string): ProviderBrand {
-  const live = battenStore.state.streamingTurn;
-  const activeProfileId =
-    live?.threadId === threadId ? live.profileId : battenStore.state.selectedProfileId;
-  const activeModel =
-    live?.threadId === threadId ? live.model : battenStore.state.selectedModel;
-  const matchedProfile = (battenStore.state.providers?.profiles ?? []).find(
-    (entry) => entry.id === activeProfileId,
-  );
-  return resolveModelBrand(activeModel, matchedProfile, activeProfileId);
 }
 
 export function SidebarThreadRow(props: {
@@ -294,29 +285,8 @@ export function SidebarThreadRow(props: {
             <Show when={props.thread.pinned}>
               <PinIcon class="w-3 h-3 text-subtle shrink-0" />
             </Show>
-            <Show when={status() === "running"}>
-              <span title="Running" class="inline-flex shrink-0">
-                <ProviderLogo
-                  brand={runningThreadBrand(props.thread.id)}
-                  class="w-3.5 h-3.5 text-fg/80 shrink-0 batten-breath"
-                />
-              </span>
-            </Show>
-            <Show when={status() === "error"}>
-              <span
-                role="status"
-                aria-label="Error"
-                title="Last turn failed"
-                class="w-2 h-2 rounded-pill bg-bad ring-2 ring-bad/20 shrink-0"
-              />
-            </Show>
-            <Show when={status() === "attention" || status() === "done"}>
-              <span
-                role="status"
-                aria-label={status() === "attention" ? "Needs approval" : "Completed"}
-                title={status() === "attention" ? "Needs approval" : "Completed"}
-                class="w-2 h-2 rounded-pill bg-warn ring-2 ring-warn/20 shrink-0"
-              />
+            <Show when={status() !== "idle"}>
+              <ThreadStatusIndicator status={status() as Exclude<ThreadRowStatus, "idle">} />
             </Show>
             <Show when={status() === "idle"}>
               <span class="font-mono text-[11px] text-muted tabular-nums">
