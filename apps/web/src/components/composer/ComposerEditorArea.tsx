@@ -42,7 +42,7 @@ export function ComposerEditorArea(props: {
           {(suggestion) => (
             <div
               data-prompt-suggestion="true"
-              class="pointer-events-none absolute inset-0 flex items-start gap-2 text-[13.5px] leading-relaxed text-subtle min-w-0 overflow-hidden"
+              class="pointer-events-none absolute inset-0 flex items-start gap-2 text-[13.5px] leading-relaxed text-fg/30 min-w-0 overflow-hidden"
             >
               <span class="truncate min-w-0">{suggestion()}</span>
               <button
@@ -54,7 +54,7 @@ export function ComposerEditorArea(props: {
                   event.preventDefault();
                   props.onAcceptSuggestion(suggestion());
                 }}
-                class="pointer-events-auto shrink-0 mt-0.5 rounded-chip border border-line bg-surface-2/90 hover:bg-surface-hover px-1.5 py-px font-mono text-[10px] leading-tight text-muted hover:text-fg transition-colors"
+                class="pointer-events-auto shrink-0 mt-0.5 rounded-chip border border-line/55 bg-surface-2/45 hover:bg-surface-hover px-1.5 py-px font-mono text-[10px] leading-tight text-fg/35 hover:text-fg/80 transition-colors"
               >
                 Tab
               </button>
