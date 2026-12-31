@@ -232,6 +232,7 @@ export function createNavigationSlice(deps: NavigationDeps) {
       }
       setState("gitShipStatus", null);
       setState("diffComments", []);
+      setState("quotedSnippets", []);
       if (!hasWarmCache) {
         setState("latestVerify", null);
         setState("latestCritic", null);
@@ -258,6 +259,7 @@ export function createNavigationSlice(deps: NavigationDeps) {
         syncActiveTabState(resetTabIds[0] ?? "diff");
       }
       setState("quotedReply", null);
+      setState("quotedSnippets", []);
       if (state.traceScope === "thread") {
         setState("traces", []);
       }
@@ -416,6 +418,8 @@ export function createNavigationSlice(deps: NavigationDeps) {
     setState("activeSubagentId", null);
     setState("pendingNativeQuestion", null);
     setState("quotedReply", null);
+    setState("quotedSnippets", []);
+    setState("diffComments", []);
     setState("inspectorOpen", false);
     setState("contextMenu", null);
     setState("modelPopoverOpen", false);

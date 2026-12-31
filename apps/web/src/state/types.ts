@@ -151,6 +151,7 @@ export interface BattenState {
   composerDraft: string;
   draggingThread: DraggedSessionPayload | null;
   quotedReply: QuotedReplyState | null;
+  quotedSnippets: QuotedReplyState[];
   selectedProfileId: string;
   selectedModel: string;
   selectedEffort: ReasoningEffort;

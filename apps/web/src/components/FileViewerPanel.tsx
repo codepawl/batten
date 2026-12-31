@@ -1,13 +1,14 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { buildRawFileUrl } from "../lib/api";
 import { highlightCodeLinesInWorker, type SyntaxToken } from "../lib/markdown-client";
 import { isMacPlatform } from "../lib/platform";
 import { inferCodeFenceLang } from "../lib/timeline-groups";
 import { basenameOfPath, battenStore } from "../state/store";
+import { FileCodeViewer } from "./FileCodeViewer";
 import { FileQuickEditor } from "./FileQuickEditor";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FileViewerHeader } from "./FileViewerHeader";
-import { MarkdownBlock } from "./MarkdownBlock";
+import { MarkdownReviewHost } from "./review/MarkdownReviewHost";
 
 function getRevealLabel(): string {
   if (isMacPlatform()) {
@@ -249,15 +250,6 @@ export function FileViewerPanel() {
     });
   });
 
-  const isLineHighlighted = (lineNumber: number): boolean => {
-    const view = fileView();
-    if (!view || !view.line) {
-      return false;
-    }
-    const end = view.lineEnd && view.lineEnd >= view.line ? view.lineEnd : view.line;
-    return lineNumber >= view.line && lineNumber <= end;
-  };
-
   const activeWorkspaceDir = createMemo(() => {
     const threadId = battenStore.state.activeThreadId;
     if (!threadId) {
@@ -424,7 +416,11 @@ export function FileViewerPanel() {
                     </Show>
 
                     <Show when={!view().error && !view().isBinary && !view().isImage && view().isMarkdown}>
-                      <MarkdownBlock markdown={view().content} />
+                      <MarkdownReviewHost
+                        filePath={view().path}
+                        markdown={view().content}
+                        source="file"
+                      />
                       <Show when={view().truncated}>
                         <div class="flex items-center justify-between gap-2 text-[11.5px] text-muted pt-1">
                           <span>Showing first 256 KB of {formatByteSize(view().sizeBytes)}.</span>
@@ -442,68 +438,18 @@ export function FileViewerPanel() {
                 }
               >
                 <div class="flex-1 min-h-0 flex flex-col p-3 gap-2">
-                  <div
-                    ref={lineContainerRef}
-                    data-file-viewer-code="true"
-                    class={`flex-1 min-h-0 overflow-y-auto rounded-card bg-code-bg border border-line text-[12px] font-mono leading-[1.55] py-2 batten-scroll-contain ${
-                      wrapLines() ? "overflow-x-hidden" : "overflow-x-auto"
-                    }`}
-                  >
-                    <For each={codeLines()}>
-                      {(rawLine, index) => {
-                        const lineNumber = index() + 1;
-                        const lineTokens = () => tokensByLine()[index()] ?? [{ content: rawLine }];
-                        const activeWorkspaceDir = createMemo(() => {
-    const threadId = battenStore.state.activeThreadId;
-    if (!threadId) {
-      return null;
-    }
-    return battenStore.state.threads.find((thread) => thread.id === threadId)?.workingDirectory ?? null;
-  });
-
-  return (
-                          <div
-                            data-line-number={lineNumber}
-                            class={`flex items-start px-3 ${
-                              wrapLines() ? "w-full min-w-0" : "min-w-max"
-                            } ${
-                              isLineHighlighted(lineNumber) ? "bg-info/10" : ""
-                            }`}
-                          >
-                            <span class="w-9 pr-3 text-right text-subtle select-none shrink-0 tabular-nums text-[11px] leading-[1.68]">
-                              {lineNumber}
-                            </span>
-                            <span
-                              class={
-                                wrapLines()
-                                  ? "flex-1 min-w-0 whitespace-pre-wrap break-words"
-                                  : "flex-1 whitespace-pre"
-                              }
-                            >
-                              <Show
-                                when={rawLine.length > 0}
-                                fallback={"\u200b"}
-                              >
-                                <For each={lineTokens()}>
-                                  {(token) => (
-                                    <span
-                                      style={{
-                                        color: token.color,
-                                        "font-style": token.fontStyle === 1 ? "italic" : undefined,
-                                        "font-weight": token.fontStyle === 2 ? "600" : undefined,
-                                      }}
-                                    >
-                                      {token.content}
-                                    </span>
-                                  )}
-                                </For>
-                              </Show>
-                            </span>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </div>
+                  <FileCodeViewer
+                    filePath={view().path}
+                    lines={codeLines()}
+                    tokensByLine={tokensByLine()}
+                    lang={inferCodeFenceLang(view().path)}
+                    wrapLines={wrapLines()}
+                    highlightStart={view().line}
+                    highlightEnd={view().lineEnd}
+                    containerRef={(el) => {
+                      lineContainerRef = el;
+                    }}
+                  />
                   <Show when={view().truncated}>
                     <div class="shrink-0 flex items-center justify-between gap-2 text-[11.5px] text-muted">
                       <span>Showing first 256 KB of {formatByteSize(view().sizeBytes)}.</span>

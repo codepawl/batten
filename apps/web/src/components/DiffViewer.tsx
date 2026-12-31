@@ -5,14 +5,26 @@ import {
   analyzeDiffFiles,
   detectOneSidedDiffKind,
   type AnalyzedDiffFile,
+  type AnalyzedHunk,
   type DiffLineEntry,
 } from "../lib/smart-diff";
+import { detectDiffCommentUnit } from "../lib/review-target-detector";
 import { inferCodeFenceLang } from "../lib/timeline-groups";
-import type { DiffCommentItem, LiveDiffFile } from "../lib/types";
+import type { DiffCommentItem, LiveDiffFile, QuotedReplyState } from "../lib/types";
 import { DiffHunkView, isSymbolUpdateSummary } from "./DiffHunkView";
 import { DiffToolbar, type DiffViewMode } from "./DiffToolbar";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ChevronDownIcon, ChevronRightIcon, UndoIcon } from "./Icons";
+import {
+  buildDiffCommentTarget,
+  buildDiffQuotedSnippet,
+  formatRelativeDiffPath,
+  indexDiffCommentsByLine,
+  resolveDiffRangeSelection,
+  toggleDiffCommentTargetScope,
+  type ActiveDiffCommentTarget,
+} from "./review/diff-comment-helpers";
+import { type ResolvedSelectionTarget, SelectionActionToolbar } from "./review/SelectionActionToolbar";
 
 interface DiffViewerProps {
   files: LiveDiffFile[];
@@ -23,12 +35,9 @@ interface DiffViewerProps {
   onExpandFile: (filePath: string) => void;
   onUndoFile: (filePath: string) => void;
   onRevertHunk: (filePath: string, rawHunkPatch: string) => void;
-  onAddDiffComment: (comment: {
-    filePath: string;
-    lineNumber: number;
-    codeLine: string;
-    comment: string;
-  }) => void;
+  onAddDiffComment: (comment: Omit<DiffCommentItem, "id">) => void;
+  onRemoveDiffComment?: (commentId: string) => void;
+  onQuoteSelection?: (snippet: Omit<QuotedReplyState, "id">) => void;
 }
 
 const VIEW_MODE_STORAGE_KEY = "batten-diff-view-mode";
@@ -58,31 +67,6 @@ function readInitialWrap(): boolean {
   }
 }
 
-function linePrefixForComment(line: DiffLineEntry): string {
-  if (line.kind === "add") {
-    return `+${line.text}`;
-  }
-  if (line.kind === "del") {
-    return `-${line.text}`;
-  }
-  return line.text;
-}
-
-function formatRelativeDiffPath(filePath: string, workingDirectory?: string | null): string {
-  const cleanedPath = filePath.trim().replaceAll("\\", "/");
-  const cleanedRoot = (workingDirectory ?? "").trim().replaceAll("\\", "/").replace(/\/+$/, "");
-  if (!cleanedRoot) {
-    return cleanedPath;
-  }
-  const isWindowsDrive = /^[a-zA-Z]:\//.test(cleanedRoot);
-  const comparePath = isWindowsDrive ? cleanedPath.toLowerCase() : cleanedPath;
-  const compareRoot = isWindowsDrive ? cleanedRoot.toLowerCase() : cleanedRoot;
-  if (comparePath.startsWith(`${compareRoot}/`)) {
-    return cleanedPath.slice(cleanedRoot.length + 1);
-  }
-  return cleanedPath;
-}
-
 export function DiffViewer(props: DiffViewerProps) {
   const [viewMode, setViewMode] = createSignal<DiffViewMode>(readInitialViewMode());
   const [wrapLines, setWrapLines] = createSignal<boolean>(readInitialWrap());
@@ -92,15 +76,11 @@ export function DiffViewer(props: DiffViewerProps) {
   const [expandedNoiseHunks, setExpandedNoiseHunks] = createSignal<Record<string, boolean>>({});
   const [flashedAnchorId, setFlashedAnchorId] = createSignal<string | null>(null);
   const [syntaxTokensByLine, setSyntaxTokensByLine] = createStore<Record<string, SyntaxToken[] | undefined>>({});
-  const [commentTarget, setCommentTarget] = createSignal<{
-    filePath: string;
-    lineKey: string;
-    lineNumber: number;
-    codeLine: string;
-  } | null>(null);
+  const [commentTarget, setCommentTarget] = createSignal<ActiveDiffCommentTarget | null>(null);
+  const [hoveredLineKeys, setHoveredLineKeys] = createSignal<Set<string>>(new Set());
   const isCommentLineSelected = createSelector<string, string>(() => {
     const target = commentTarget();
-    return target ? `${target.filePath}\0${target.lineKey}` : "";
+    return target ? `${target.filePath}\0${target.anchorLineKey}` : "";
   });
   const [commentDraft, setCommentDraft] = createSignal("");
   const [containerWidth, setContainerWidth] = createSignal(0);
@@ -244,19 +224,45 @@ export function DiffViewer(props: DiffViewerProps) {
     scrollTimer = setTimeout(performScroll, 30);
   };
 
-  const openLineComment = (filePath: string, line: DiffLineEntry) => {
-    const selection = window.getSelection()?.toString() ?? "";
-    if (selection.length > 0) {
+  const openLineComment = (filePath: string, hunk: AnalyzedHunk, line: DiffLineEntry) => {
+    setCommentTarget(buildDiffCommentTarget(filePath, hunk, line));
+    setCommentDraft("");
+  };
+
+  const toggleCommentScope = () => {
+    const current = commentTarget();
+    if (current) {
+      setCommentTarget(toggleDiffCommentTargetScope(current));
+    }
+  };
+
+  const handleHoverLine = (hunk: AnalyzedHunk | null, line: DiffLineEntry | null) => {
+    if (!hunk || !line) {
+      setHoveredLineKeys(new Set<string>());
       return;
     }
-    const lineNumber = line.newLineNumber ?? line.oldLineNumber ?? 1;
+    const unit = detectDiffCommentUnit(hunk, line.key);
+    setHoveredLineKeys(new Set(unit?.lineKeys ?? [line.key]));
+  };
+
+  const handleSelectionComment = (target: ResolvedSelectionTarget) => {
     setCommentTarget({
-      filePath,
-      lineKey: line.key,
-      lineNumber,
-      codeLine: linePrefixForComment(line),
+      filePath: target.filePath,
+      anchorLineKey: target.anchorKey,
+      lineStart: target.lineStart,
+      lineEnd: target.lineEnd,
+      scope: "selection",
+      label: target.lineEnd > target.lineStart ? `L${target.lineStart}-${target.lineEnd}` : `Line ${target.lineStart}`,
+      codeLine: target.codeLine,
+      selectedText: target.selectedText,
     });
     setCommentDraft("");
+  };
+
+  const handleSelectionQuote = (target: ResolvedSelectionTarget) => {
+    if (props.onQuoteSelection) {
+      props.onQuoteSelection(buildDiffQuotedSnippet(target, props.workingDirectory));
+    }
   };
 
   const submitComment = () => {
@@ -267,36 +273,20 @@ export function DiffViewer(props: DiffViewerProps) {
     }
     props.onAddDiffComment({
       filePath: target.filePath,
-      lineNumber: target.lineNumber,
+      lineNumber: target.lineStart,
+      lineEnd: target.lineEnd > target.lineStart ? target.lineEnd : undefined,
+      scope: target.scope,
+      blockLabel: target.label.replace(/\s+L\d+(?:-\d+)?$/, ""),
+      selectedText: target.selectedText,
       codeLine: target.codeLine,
       comment: note,
+      source: "diff",
     });
     setCommentTarget(null);
     setCommentDraft("");
   };
 
-  const commentsByKey = createMemo(() => {
-    const map = new Map<string, DiffCommentItem[]>();
-    const all = props.diffComments;
-    if (!all || all.length === 0) {
-      return map;
-    }
-    for (const item of all) {
-      const bucket = item.codeLine.startsWith("+")
-        ? "add"
-        : item.codeLine.startsWith("-")
-          ? "del"
-          : "ctx";
-      const lookupKey = `${item.filePath}|${item.lineNumber}|${bucket}`;
-      const existing = map.get(lookupKey);
-      if (existing) {
-        existing.push(item);
-      } else {
-        map.set(lookupKey, [item]);
-      }
-    }
-    return map;
-  });
+  const commentsByKey = createMemo(() => indexDiffCommentsByLine(props.diffComments));
 
   const getLineComments = (filePath: string, line: DiffLineEntry): DiffCommentItem[] => {
     const map = commentsByKey();
@@ -436,11 +426,15 @@ export function DiffViewer(props: DiffViewerProps) {
                         pureMovedOnly={pureMovedOnly()}
                         flashedAnchorId={flashedAnchorId()}
                         syntaxTokensByLine={syntaxTokensByLine}
-                        commentLineNumber={commentTarget()?.lineNumber ?? null}
+                        commentTarget={commentTarget()}
                         commentDraft={commentDraft()}
+                        hoveredLineKeys={hoveredLineKeys()}
                         isCommentLineSelected={isCommentLineSelected}
                         getLineComments={getLineComments}
+                        onHoverLine={handleHoverLine}
                         onOpenLineComment={openLineComment}
+                        onToggleCommentScope={toggleCommentScope}
+                        onRemoveDiffComment={props.onRemoveDiffComment}
                         onChangeCommentDraft={setCommentDraft}
                         onSubmitComment={submitComment}
                         onCancelComment={() => setCommentTarget(null)}
@@ -470,6 +464,13 @@ export function DiffViewer(props: DiffViewerProps) {
           );
         }}
       </For>
+
+      <SelectionActionToolbar
+        containerRef={() => rootRef}
+        resolveSelection={resolveDiffRangeSelection}
+        onComment={handleSelectionComment}
+        onQuote={handleSelectionQuote}
+      />
     </div>
   );
 }

@@ -339,7 +339,7 @@ export function resolveActiveQuestionPrompt(
 
 export function focusComposerEditor(): void {
   const editor = document.querySelector<HTMLElement>(
-    '[contenteditable="true"][role="textbox"]',
+    '[contenteditable][role="textbox"]',
   );
   if (!editor) {
     return;

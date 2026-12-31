@@ -86,7 +86,9 @@ export function PromptComposer(props: {
     () =>
       battenStore.state.composerDraft.trim().length > 0 ||
       battenStore.state.composerAttachments.length > 0 ||
-      battenStore.state.composerAnnotations.length > 0,
+      battenStore.state.composerAnnotations.length > 0 ||
+      battenStore.state.diffComments.length > 0 ||
+      battenStore.state.quotedSnippets.length > 0,
   );
   const placeholderText = () =>
     props.placeholder ??

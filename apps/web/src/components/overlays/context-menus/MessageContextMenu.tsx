@@ -43,7 +43,7 @@ export function MessageContextMenu(props: {
     });
     queueMicrotask(() => {
       const editor = document.querySelector<HTMLElement>(
-        '[contenteditable="true"][role="textbox"]',
+        '[contenteditable][role="textbox"]',
       );
       if (!editor) {
         return;

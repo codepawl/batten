@@ -3,7 +3,7 @@ import type { EscalatedWidgetEntry } from "../../lib/types";
 import { battenStore } from "../../state/store";
 import { ChatWidgetHost } from "../ChatWidgetHost";
 import { FileIcon, RetryIcon, StopCircleIcon, TerminalIcon } from "../Icons";
-import { MarkdownBlock } from "../MarkdownBlock";
+import { MarkdownReviewHost } from "../review/MarkdownReviewHost";
 
 export function InspectorWidgetTab(props: {
   widgets: EscalatedWidgetEntry[];
@@ -78,7 +78,11 @@ export function InspectorArtifactTab() {
               <FileIcon class="w-4 h-4 text-info shrink-0" />
               <span class="truncate">{artifact().title}</span>
             </div>
-            <MarkdownBlock markdown={artifact().markdown} />
+            <MarkdownReviewHost
+              filePath={artifact().title}
+              markdown={artifact().markdown}
+              source="artifact"
+            />
           </>
         )}
       </Show>

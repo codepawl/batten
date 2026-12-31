@@ -10,8 +10,9 @@ import {
   type DiffLineEntry,
   type MoveDescriptor,
 } from "../lib/smart-diff";
-import type { DiffCommentItem } from "../lib/types";
-import { ArrowDownIcon, ArrowUpIcon, CommentIcon, CornerDownRightIcon } from "./Icons";
+import type { DiffCommentItem, ReviewCommentScope } from "../lib/types";
+import { ArrowDownIcon, ArrowUpIcon, CommentIcon, CornerDownRightIcon, PlusIcon } from "./Icons";
+import { InlineCommentComposer, InlineSavedCommentsList } from "./review/InlineCommentComposer";
 
 export function isSymbolUpdateSummary(summary: string): boolean {
   return summary.startsWith("Updated ");
@@ -75,6 +76,18 @@ function lineBackgroundClass(line: DiffLineEntry): string {
   return "";
 }
 
+export interface DiffCommentTargetInfo {
+  filePath: string;
+  anchorLineKey: string;
+  lineStart: number;
+  lineEnd: number;
+  scope: ReviewCommentScope;
+  label: string;
+  selectedText?: string;
+  lineKeys?: string[];
+  alternate?: { scope: "line" | "block"; lineStart: number; lineEnd: number };
+}
+
 export interface DiffHunkViewProps {
   file: AnalyzedDiffFile;
   hunk: AnalyzedHunk;
@@ -87,11 +100,15 @@ export interface DiffHunkViewProps {
   pureMovedOnly: Record<string, boolean>;
   flashedAnchorId: string | null;
   syntaxTokensByLine: Record<string, SyntaxToken[] | undefined>;
-  commentLineNumber: number | null;
+  commentTarget: DiffCommentTargetInfo | null;
   commentDraft: string;
+  hoveredLineKeys: Set<string>;
   isCommentLineSelected: (key: string) => boolean;
   getLineComments: (filePath: string, line: DiffLineEntry) => DiffCommentItem[];
-  onOpenLineComment: (filePath: string, line: DiffLineEntry) => void;
+  onHoverLine: (hunk: AnalyzedHunk | null, line: DiffLineEntry | null) => void;
+  onOpenLineComment: (filePath: string, hunk: AnalyzedHunk, line: DiffLineEntry) => void;
+  onToggleCommentScope: () => void;
+  onRemoveDiffComment?: (commentId: string) => void;
   onChangeCommentDraft: (value: string) => void;
   onSubmitComment: () => void;
   onCancelComment: () => void;
@@ -189,40 +206,63 @@ export function DiffHunkView(props: DiffHunkViewProps) {
   };
 
   const renderInlineCommentForm = (filePath: string, line: DiffLineEntry | null) => (
-    <Show when={line && props.isCommentLineSelected(`${filePath}\0${line.key}`)}>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          props.onSubmitComment();
-        }}
-        class="px-3 py-1.5 bg-surface flex items-center gap-1.5 font-sans"
-      >
-        <input
-          type="text"
-          autofocus
-          value={props.commentDraft}
-          onInput={(event) => props.onChangeCommentDraft(event.currentTarget.value)}
-          placeholder={`Comment on line ${props.commentLineNumber ?? ""}...`}
-          class="flex-1 min-w-0 h-6 rounded-control border border-line bg-surface-2/50 px-2 text-[11px] text-fg outline-none focus:border-fg/40"
-        />
-        <button
-          type="submit"
-          disabled={!props.commentDraft.trim()}
-          title="Add inline comment to prompt"
-          class="h-6 px-2 rounded-pill bg-action text-action-fg text-[10.5px] font-medium disabled:opacity-40"
-        >
-          Add
-        </button>
-        <button
-          type="button"
-          title="Cancel inline comment"
-          onClick={props.onCancelComment}
-          class="h-6 px-2 rounded-pill bg-surface-2 text-muted text-[10.5px]"
-        >
-          Cancel
-        </button>
-      </form>
+    <Show when={line && props.isCommentLineSelected(`${filePath}\0${line.key}`) && props.commentTarget}>
+      {(target) => {
+        const altLabel = () => {
+          const alt = target().alternate;
+          if (!alt) {
+            return undefined;
+          }
+          return alt.scope === "block"
+            ? `Block L${alt.lineStart}-${alt.lineEnd}`
+            : `Line ${alt.lineStart}`;
+        };
+        return (
+          <InlineCommentComposer
+            targetLabel={target().label}
+            scope={target().scope}
+            selectedText={target().selectedText}
+            alternateLabel={altLabel()}
+            onToggleScope={target().alternate ? props.onToggleCommentScope : undefined}
+            draft={props.commentDraft}
+            onInput={props.onChangeCommentDraft}
+            onSubmit={props.onSubmitComment}
+            onCancel={props.onCancelComment}
+          />
+        );
+      }}
     </Show>
+  );
+
+  const isLineInActiveHoverOrTarget = (filePath: string, lineKey: string) => {
+    if (props.hoveredLineKeys.has(lineKey)) {
+      return true;
+    }
+    const target = props.commentTarget;
+    if (target && target.filePath === filePath && target.lineKeys?.includes(lineKey)) {
+      return true;
+    }
+    return false;
+  };
+
+  const renderGutterPlusButton = (filePath: string, line: DiffLineEntry) => (
+    <span class="flex items-center justify-center pt-[2px] select-none">
+      <button
+        type="button"
+        data-diff-comment-plus="true"
+        aria-label={`Comment on line ${line.newLineNumber ?? line.oldLineNumber ?? 1}`}
+        title="Comment on line or detected change block"
+        onMouseEnter={() => props.onHoverLine(props.hunk, line)}
+        onMouseLeave={() => props.onHoverLine(null, null)}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onOpenLineComment(filePath, props.hunk, line);
+        }}
+        class="batten-review-plus-btn w-4 h-4 rounded-[4px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+      >
+        <PlusIcon class="w-2.5 h-2.5" />
+      </button>
+    </span>
   );
 
   const renderUnifiedLine = (filePath: string, line: DiffLineEntry) => {
@@ -246,17 +286,19 @@ export function DiffHunkView(props: DiffHunkViewProps) {
     return (
       <>
         <div
+          data-diff-file={filePath}
+          data-diff-line-key={line.key}
+          data-diff-line-number={line.newLineNumber ?? line.oldLineNumber ?? 1}
           data-diff-commented={hasComments() ? "true" : undefined}
-          onClick={() => props.onOpenLineComment(filePath, line)}
-          title={
-            hasComments()
-              ? `Comment: ${lineComments().map((item) => item.comment).join(" | ")} (click to add another)`
-              : "Click to comment on this line"
-          }
-          class={`batten-diff-grid ${props.effectiveWrapLines ? "" : "batten-diff-grid-scroll"} cursor-pointer hover:brightness-[0.97] ${lineBackgroundClass(line)} ${
-            hasComments() ? "batten-diff-commented" : ""
+          class={`group batten-diff-grid ${props.effectiveWrapLines ? "" : "batten-diff-grid-scroll"} ${lineBackgroundClass(line)} ${
+            isLineInActiveHoverOrTarget(filePath, line.key)
+              ? "batten-review-block-hover"
+              : hasComments()
+                ? "batten-diff-commented"
+                : ""
           } ${textColor}`}
         >
+          {renderGutterPlusButton(filePath, line)}
           <span class="select-none text-right pr-1.5 text-[10px] text-subtle/80 tabular-nums leading-[1.65]">
             {line.oldLineNumber ?? ""}
           </span>
@@ -270,6 +312,10 @@ export function DiffHunkView(props: DiffHunkViewProps) {
             {renderCodeContent(filePath, line, false, lineComments)}
           </div>
         </div>
+        <InlineSavedCommentsList
+          comments={lineComments()}
+          onRemove={(id) => props.onRemoveDiffComment?.(id)}
+        />
         {renderInlineCommentForm(filePath, line)}
       </>
     );
@@ -295,17 +341,19 @@ export function DiffHunkView(props: DiffHunkViewProps) {
             : "";
     return (
       <div
+        data-diff-file={filePath}
+        data-diff-line-key={line.key}
+        data-diff-line-number={lineNumber ?? 1}
         data-diff-commented={hasComments() ? "true" : undefined}
-        onClick={() => props.onOpenLineComment(filePath, line)}
-        title={
-          hasComments()
-            ? `Comment: ${lineComments().map((item) => item.comment).join(" | ")} (click to add another)`
-            : "Click to comment on this line"
-        }
-        class={`batten-diff-split-cell cursor-pointer hover:brightness-[0.97] ${background} ${
-          hasComments() ? "batten-diff-commented" : ""
+        class={`group batten-diff-split-cell ${background} ${
+          isLineInActiveHoverOrTarget(filePath, line.key)
+            ? "batten-review-block-hover"
+            : hasComments()
+              ? "batten-diff-commented"
+              : ""
         } ${line.kind === "context" ? "text-muted" : "text-fg"}`}
       >
+        {renderGutterPlusButton(filePath, line)}
         <span class="select-none text-right pr-1.5 text-[10px] text-subtle/80 tabular-nums leading-[1.65]">
           {lineNumber ?? ""}
         </span>
@@ -516,6 +564,22 @@ export function DiffHunkView(props: DiffHunkViewProps) {
                     {renderSplitCell(props.file.filePath, row.left, "left")}
                     {renderSplitCell(props.file.filePath, row.right, "right")}
                   </div>
+                  <Show when={row.left}>
+                    {(leftLine) => (
+                      <InlineSavedCommentsList
+                        comments={props.getLineComments(props.file.filePath, leftLine())}
+                        onRemove={(id) => props.onRemoveDiffComment?.(id)}
+                      />
+                    )}
+                  </Show>
+                  <Show when={row.right && row.right !== row.left ? row.right : null}>
+                    {(rightLine) => (
+                      <InlineSavedCommentsList
+                        comments={props.getLineComments(props.file.filePath, rightLine())}
+                        onRemove={(id) => props.onRemoveDiffComment?.(id)}
+                      />
+                    )}
+                  </Show>
                   {renderInlineCommentForm(props.file.filePath, row.left)}
                   {renderInlineCommentForm(props.file.filePath, row.right)}
                 </>

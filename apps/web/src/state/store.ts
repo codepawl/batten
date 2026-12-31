@@ -329,6 +329,8 @@ function createBattenStore() {
     appendComposerDraft: turnActions.appendComposerDraft,
     addDiffComment: workflows.addDiffComment,
     removeDiffComment: workflows.removeDiffComment,
+    addQuotedSnippet: workflows.addQuotedSnippet,
+    removeQuotedSnippet: workflows.removeQuotedSnippet,
     refreshGitShipStatus: workflows.refreshGitShipStatus,
     handleRevertDiffHunk: workflows.handleRevertDiffHunk,
     confirmRevertDiffHunk: workflows.confirmRevertDiffHunk,

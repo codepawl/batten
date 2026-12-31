@@ -211,6 +211,8 @@ export function InspectorDiffTab(props: {
                 }
               }}
               onAddDiffComment={(comment) => battenStore.addDiffComment(comment)}
+              onRemoveDiffComment={(commentId) => battenStore.removeDiffComment(commentId)}
+              onQuoteSelection={(snippet) => battenStore.addQuotedSnippet(snippet)}
             />
           </Show>
         </Show>

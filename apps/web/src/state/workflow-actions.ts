@@ -20,6 +20,7 @@ import {
   timeTravelUndo,
   undoChanges,
 } from "../lib/api";
+import { formatReviewCommentRef } from "../lib/review-comments";
 import {
   buildConciseSummaryChipText,
   normalizePendingNativeQuestion,
@@ -28,6 +29,7 @@ import type {
   ConfirmModalState,
   DiffCommentItem,
   PendingNativeQuestion,
+  QuotedReplyState,
   SubmittedQuestionRecord,
   SwarmPreset,
 } from "../lib/types";
@@ -63,11 +65,48 @@ export function createWorkflowActionsSlice(deps: WorkflowActionsDeps) {
   const addDiffComment = (item: Omit<DiffCommentItem, "id">): void => {
     const id = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setState("diffComments", (previous) => [...previous, { ...item, id }]);
-    showToast(`Added comment on ${item.filePath}:${item.lineNumber}`);
+    showToast(`Added comment on ${formatReviewCommentRef(item, { basename: true })}`);
   };
 
   const removeDiffComment = (commentId: string): void => {
     setState("diffComments", (previous) => previous.filter((entry) => entry.id !== commentId));
+  };
+
+  const addQuotedSnippet = (snippet: Omit<QuotedReplyState, "id">): void => {
+    const id = `qs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const isDuplicate = state.quotedSnippets.some(
+      (entry) =>
+        entry.filePath === snippet.filePath &&
+        entry.lineStart === snippet.lineStart &&
+        entry.lineEnd === snippet.lineEnd &&
+        entry.rawText === snippet.rawText,
+    );
+    if (!isDuplicate) {
+      setState("quotedSnippets", (previous) => [...previous, { ...snippet, id }]);
+    }
+    showToast(`Quoted ${snippet.sourceLabel || "selection"}`);
+    queueMicrotask(() => {
+      const editor = document.querySelector<HTMLElement>(
+        '[contenteditable][role="textbox"]',
+      );
+      if (!editor) {
+        return;
+      }
+      editor.focus();
+      const selection = window.getSelection();
+      if (!selection) {
+        return;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+  };
+
+  const removeQuotedSnippet = (snippetId: string): void => {
+    setState("quotedSnippets", (previous) => previous.filter((entry) => entry.id !== snippetId));
   };
 
   const refreshGitShipStatus = async (threadId: string): Promise<void> => {
@@ -430,6 +469,8 @@ export function createWorkflowActionsSlice(deps: WorkflowActionsDeps) {
   return {
     addDiffComment,
     removeDiffComment,
+    addQuotedSnippet,
+    removeQuotedSnippet,
     refreshGitShipStatus,
     handleRevertDiffHunk,
     confirmRevertDiffHunk,

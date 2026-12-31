@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { attachDismissHandlers } from "../../lib/dismiss";
+import { formatReviewCommentRef } from "../../lib/review-comments";
 import { battenStore } from "../../state/store";
 import { FileTypeIcon } from "../FileTypeIcon";
 import { CloseIcon, CommentIcon, CornerDownRightIcon } from "../Icons";
@@ -31,22 +32,71 @@ export function AttachmentStrip() {
       <Show when={battenStore.state.diffComments.length > 0}>
         <div class="mx-2 mt-2 flex flex-wrap items-center gap-1.5">
           <For each={battenStore.state.diffComments}>
-            {(commentItem) => (
-              <span class="inline-flex items-center gap-1.5 rounded-pill bg-surface-2 border border-line px-2.5 py-0.5 text-[11px] text-fg max-w-full">
-                <span class="font-mono text-muted shrink-0">
-                  {commentItem.filePath}:{commentItem.lineNumber}
+            {(commentItem) => {
+              const compactRef = () => formatReviewCommentRef(commentItem, { basename: true });
+              const fullTitle = () =>
+                [
+                  formatReviewCommentRef(commentItem),
+                  commentItem.selectedText ? `"${commentItem.selectedText.slice(0, 80)}"` : "",
+                  commentItem.comment,
+                ]
+                  .filter(Boolean)
+                  .join(" - ");
+              return (
+                <span
+                  title={fullTitle()}
+                  class="inline-flex items-center gap-1.5 rounded-pill bg-surface-2 border border-line px-2.5 py-0.5 text-[11px] text-fg max-w-full"
+                >
+                  <span class="font-mono text-muted shrink-0">{compactRef()}</span>
+                  <span class="truncate max-w-[180px]">{commentItem.comment}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove comment on ${compactRef()}`}
+                    title="Remove review comment"
+                    onClick={() => battenStore.removeDiffComment(commentItem.id)}
+                    class="text-muted hover:text-fg shrink-0"
+                  >
+                    <CloseIcon class="w-3 h-3" />
+                  </button>
                 </span>
-                <span class="truncate max-w-[180px]">{commentItem.comment}</span>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={battenStore.state.quotedSnippets.length > 0}>
+        <div class="mx-2 mt-2 flex flex-col gap-1.5">
+          <For each={battenStore.state.quotedSnippets}>
+            {(snippet) => (
+              <div class="rounded-control bg-surface-2/75 px-3 py-1.5 flex items-start justify-between gap-2 text-[12px]">
+                <div class="flex items-start gap-2 min-w-0 flex-1">
+                  <CornerDownRightIcon class="w-3.5 h-3.5 text-muted shrink-0 mt-0.5" />
+                  <div class="min-w-0 flex-1 flex flex-col gap-0.5">
+                    <Show when={snippet.sourceLabel}>
+                      <span class="font-mono text-[10.5px] text-info truncate">
+                        {snippet.sourceLabel}
+                      </span>
+                    </Show>
+                    <span class="text-muted line-clamp-2 break-words leading-snug">
+                      {snippet.preview}
+                    </span>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  aria-label={`Remove diff comment on ${commentItem.filePath}:${commentItem.lineNumber}`}
-                  title="Remove diff comment"
-                  onClick={() => battenStore.removeDiffComment(commentItem.id)}
-                  class="text-muted hover:text-fg shrink-0"
+                  aria-label={`Remove quote ${snippet.sourceLabel ?? ""}`.trim()}
+                  title="Remove quote"
+                  onClick={() => {
+                    if (snippet.id) {
+                      battenStore.removeQuotedSnippet(snippet.id);
+                    }
+                  }}
+                  class="w-5 h-5 rounded-control text-muted hover:text-fg hover:bg-surface-hover flex items-center justify-center shrink-0 transition-colors"
                 >
                   <CloseIcon class="w-3 h-3" />
                 </button>
-              </span>
+              </div>
             )}
           </For>
         </div>

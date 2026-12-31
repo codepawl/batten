@@ -138,6 +138,7 @@ export function createInitialState(): BattenState {
     composerDraft: "",
     draggingThread: null,
     quotedReply: null,
+    quotedSnippets: [],
     selectedProfileId: "",
     selectedModel: "",
     selectedEffort: "medium",

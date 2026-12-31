@@ -10,8 +10,13 @@ import {
   startTurn,
 } from "../lib/api";
 import { formatAnnotationsForPrompt } from "../lib/image-annotations";
+import {
+  formatQuotedSnippetsForPrompt,
+  formatReviewCommentsForPrompt,
+} from "../lib/review-comments";
 import type { SessionModelChoice } from "../lib/session-model";
 import type { ApprovalDecisionAction, ReasoningEffort } from "../lib/types";
+import { resetComposerPendingState, restoreComposerPendingState } from "./composer-pending";
 import type { BattenState, ShowToastFn, StoreSetState } from "./types";
 
 export interface TurnActionsDeps {
@@ -92,6 +97,11 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
     }
   };
 
+  const resetComposerPending = (revokeUrls = true) =>
+    resetComposerPendingState(setState, clearComposerAttachments, clearImageAnnotations, revokeUrls);
+  const restoreComposerPending = (saved: Parameters<typeof restoreComposerPendingState>[1]) =>
+    restoreComposerPendingState(setState, saved);
+
   const submitPrompt = async (
     explicitText?: string,
     options?: {
@@ -104,7 +114,15 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
     const rawDraftText = (explicitText ?? state.composerDraft).trim();
     const pendingAttachments = explicitText ? [] : state.composerAttachments;
     const pendingAnnotations = explicitText ? [] : state.composerAnnotations;
-    if (!rawDraftText && pendingAttachments.length === 0 && pendingAnnotations.length === 0) {
+    const pendingDiffComments = explicitText ? [] : state.diffComments;
+    const pendingQuotedSnippets = explicitText ? [] : state.quotedSnippets;
+    if (
+      !rawDraftText &&
+      pendingAttachments.length === 0 &&
+      pendingAnnotations.length === 0 &&
+      pendingDiffComments.length === 0 &&
+      pendingQuotedSnippets.length === 0
+    ) {
       return;
     }
     if (
@@ -125,10 +143,7 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
       return;
     }
     if (rawDraftText === "/clear") {
-      setState("composerDraft", "");
-      setState("quotedReply", null);
-      clearComposerAttachments();
-      clearImageAnnotations();
+      resetComposerPending(true);
       return;
     }
     await flushAllPendingThreadMoves();
@@ -137,17 +152,8 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
     }
 
     const pendingQuote = explicitText ? null : state.quotedReply;
-    const pendingDiffComments = explicitText ? [] : state.diffComments;
-    const quotePrefix = pendingQuote ? `> ${pendingQuote.preview}\n\n` : "";
-    const diffCommentBlock =
-      pendingDiffComments.length > 0
-        ? `[Inline diff comments]\n${pendingDiffComments
-            .map(
-              (item) =>
-                `- ${item.filePath}:${item.lineNumber} (\`${item.codeLine.trim().slice(0, 80)}\`): ${item.comment}`,
-            )
-            .join("\n")}`
-        : "";
+    const quoteBlock = formatQuotedSnippetsForPrompt(pendingQuote, pendingQuotedSnippets);
+    const diffCommentBlock = formatReviewCommentsForPrompt(pendingDiffComments);
     const attachmentRefs = pendingAttachments
       .filter((entry) => Boolean(entry.stagedPath))
       .map((entry) =>
@@ -157,7 +163,8 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
       );
     const annotationBlock = formatAnnotationsForPrompt(pendingAnnotations);
     const promptText = [
-      quotePrefix + rawDraftText,
+      quoteBlock,
+      rawDraftText,
       diffCommentBlock,
       ...attachmentRefs,
       annotationBlock,
@@ -174,28 +181,18 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
       const behavior = options?.midTurnBehavior ?? state.settings.followUpBehavior ?? "queue";
       const activeId = state.activeThreadId;
       if (behavior === "interrupt") {
-        setState("composerDraft", "");
-        setState("quotedReply", null);
-        clearComposerAttachments();
-        clearImageAnnotations();
+        resetComposerPending(true);
         await interruptAndSendPrompt(activeId, promptText);
         return;
       }
       enqueueQueuedPrompt(activeId, promptText);
-      setState("composerDraft", "");
-      setState("quotedReply", null);
-      clearComposerAttachments();
-      clearImageAnnotations();
+      resetComposerPending(true);
       return;
     }
 
     const savedAttachments = [...pendingAttachments];
     const savedAnnotations = [...pendingAnnotations];
-    setState("composerDraft", "");
-    setState("quotedReply", null);
-    setState("diffComments", []);
-    clearComposerAttachments(false);
-    clearImageAnnotations(false);
+    resetComposerPending(false);
 
     if (state.view === "new-thread" || !state.activeThreadId) {
       const targetDir = state.newThreadDirectory.trim();
@@ -290,16 +287,14 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
           );
         }
         setState("streamingTurn", null);
-        setState("composerDraft", rawDraftText);
-        if (pendingQuote) {
-          setState("quotedReply", pendingQuote);
-        }
-        if (savedAttachments.length > 0) {
-          setState("composerAttachments", savedAttachments);
-        }
-        if (savedAnnotations.length > 0) {
-          setState("composerAnnotations", savedAnnotations);
-        }
+        restoreComposerPending({
+          text: rawDraftText,
+          quote: pendingQuote,
+          snippets: pendingQuotedSnippets,
+          diffComments: pendingDiffComments,
+          attachments: savedAttachments,
+          annotations: savedAnnotations,
+        });
         showToast(error instanceof Error ? error.message : "Failed to start thread");
       }
       return;
@@ -429,18 +424,14 @@ export function createTurnActionsSlice(deps: TurnActionsDeps) {
         }),
       );
       setState("streamingTurn", null);
-      if (!isHiddenUserPrompt) {
-        setState("composerDraft", rawDraftText);
-      }
-      if (pendingQuote) {
-        setState("quotedReply", pendingQuote);
-      }
-      if (savedAttachments.length > 0) {
-        setState("composerAttachments", savedAttachments);
-      }
-      if (savedAnnotations.length > 0) {
-        setState("composerAnnotations", savedAnnotations);
-      }
+      restoreComposerPending({
+        text: isHiddenUserPrompt ? undefined : rawDraftText,
+        quote: pendingQuote,
+        snippets: pendingQuotedSnippets,
+        diffComments: pendingDiffComments,
+        attachments: savedAttachments,
+        annotations: savedAnnotations,
+      });
       showToast(error instanceof Error ? error.message : "Failed to send prompt");
     } finally {
       localSubmittingThreadIds.delete(threadId);

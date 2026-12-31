@@ -128,9 +128,14 @@ export interface ComposerAttachment {
 }
 
 export interface QuotedReplyState {
+  id?: string;
   nodeId: string;
   preview: string;
   rawText: string;
+  sourceLabel?: string;
+  filePath?: string;
+  lineStart?: number;
+  lineEnd?: number;
 }
 
 export interface TurnReceiptMemoryItem {
@@ -228,12 +233,19 @@ export interface GoalLedgerState {
   updatedAt: string;
 }
 
+export type ReviewCommentScope = "line" | "block" | "selection";
+
 export interface DiffCommentItem {
   id: string;
   filePath: string;
   lineNumber: number;
+  lineEnd?: number;
+  scope?: ReviewCommentScope;
+  blockLabel?: string;
+  selectedText?: string;
   codeLine: string;
   comment: string;
+  source?: "diff" | "file" | "artifact";
 }
 
 export interface ToastAction {
