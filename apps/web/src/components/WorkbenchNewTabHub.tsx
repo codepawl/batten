@@ -8,13 +8,8 @@ import {
   ChecklistIcon,
   DiffIcon,
   FileIcon,
-  FolderIcon,
-  GaugeIcon,
-  GlobeIcon,
   LayersIcon,
-  PlugIcon,
   SearchIcon,
-  ShieldCheckIcon,
   StopCircleIcon,
   SubagentIcon,
   TerminalIcon,
@@ -44,33 +39,6 @@ function extractArtifactsFromNodes(): ArtifactView[] {
     });
   }
   return results.reverse();
-}
-
-function formatSearchProviderBadge(provider: string): string {
-  switch (provider) {
-    case "tavily":
-      return "Tavily";
-    case "exa":
-      return "Exa";
-    case "exa_mcp":
-      return "Exa MCP";
-    case "perplexity":
-      return "Perplexity";
-    case "brave":
-      return "Brave";
-    case "brave_html":
-      return "Brave (free)";
-    case "searxng":
-      return "SearXNG";
-    case "duckduckgo":
-      return "DuckDuckGo";
-    case "bing_rss":
-      return "Bing RSS";
-    case "disabled":
-      return "Off";
-    default:
-      return "Auto";
-  }
 }
 
 export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
@@ -181,11 +149,6 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
     );
   });
 
-  const enabledMcpCount = createMemo(() => {
-    const servers = battenStore.state.mcpDrift?.unifiedServers ?? [];
-    return servers.filter((entry) => entry.enabled !== false).length;
-  });
-
   const quickActions = createMemo(() => [
     {
       id: "diff",
@@ -249,77 +212,12 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
     },
   ]);
 
-  const workspaceShortcuts = createMemo(() => [
-    {
-      id: "mcp",
-      label: "MCP & Tools",
-      badge: enabledMcpCount() > 0 ? String(enabledMcpCount()) : "",
-      icon: () => <PlugIcon class="w-4 h-4 text-muted shrink-0" />,
-      onSelect: () => {
-        battenStore.openSettings("mcp");
-      },
-    },
-    {
-      id: "web-search",
-      label: "Web Search",
-      badge: formatSearchProviderBadge(battenStore.state.settings.webSearchProvider ?? "auto"),
-      icon: () => <GlobeIcon class="w-4 h-4 text-muted shrink-0" />,
-      onSelect: () => {
-        battenStore.openSettings("mcp");
-      },
-    },
-    {
-      id: "project",
-      label: "Project & Context",
-      badge: "",
-      icon: () => <FolderIcon class="w-4 h-4 text-muted shrink-0" />,
-      onSelect: () => {
-        const thread = activeThread();
-        if (thread?.workingDirectory && !isGeneralThread()) {
-          battenStore.openProjectSettings(thread.workingDirectory);
-        } else {
-          battenStore.openSettings("project");
-        }
-      },
-    },
-    {
-      id: "usage",
-      label: "Usage & Limits",
-      badge: "",
-      icon: () => <GaugeIcon class="w-4 h-4 text-muted shrink-0" />,
-      onSelect: () => {
-        battenStore.openSettings("usage");
-      },
-    },
-    {
-      id: "permissions",
-      label: "Permissions & Guard",
-      badge: "",
-      icon: () => <ShieldCheckIcon class="w-4 h-4 text-muted shrink-0" />,
-      onSelect: () => {
-        battenStore.openSettings("permissions");
-      },
-    },
-  ]);
-
   const filteredActions = createMemo(() => {
     const needle = normalizedQuery();
     if (!needle) {
       return quickActions();
     }
     return quickActions().filter((entry) => entry.label.toLowerCase().includes(needle));
-  });
-
-  const filteredShortcuts = createMemo(() => {
-    const needle = normalizedQuery();
-    if (!needle) {
-      return workspaceShortcuts();
-    }
-    return workspaceShortcuts().filter(
-      (entry) =>
-        entry.label.toLowerCase().includes(needle) ||
-        entry.badge.toLowerCase().includes(needle),
-    );
   });
 
   return (
@@ -349,31 +247,6 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
                   <span class="batten-truncate-baseline min-w-0">{action.label}</span>
                   <Show when={action.badge}>
                     <span class="font-mono text-[11px] text-subtle shrink-0">{action.badge}</span>
-                  </Show>
-                </span>
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-
-      <Show when={filteredShortcuts().length > 0}>
-        <div class="flex flex-col gap-0.5">
-          <div class="px-2.5 pb-0.5 text-[11.5px] font-medium text-muted">
-            Tools &amp; Workspace
-          </div>
-          <For each={filteredShortcuts()}>
-            {(shortcut) => (
-              <button
-                type="button"
-                onClick={shortcut.onSelect}
-                class="w-full px-2.5 py-1.5 rounded-control hover:bg-surface-hover flex items-center gap-2.5 text-[12.5px] text-fg text-left transition-colors"
-              >
-                {shortcut.icon()}
-                <span class="flex items-baseline justify-between gap-2 min-w-0 flex-1">
-                  <span class="batten-truncate-baseline min-w-0">{shortcut.label}</span>
-                  <Show when={shortcut.badge}>
-                    <span class="font-mono text-[11px] text-subtle shrink-0">{shortcut.badge}</span>
                   </Show>
                 </span>
               </button>
