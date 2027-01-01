@@ -10,7 +10,7 @@ Local-first AI agent harness built by CodePawl. Connects external coding runtime
 - `packages/daemon`: `Bun.serve` HTTP and WebSocket daemon, `GuardClient` (persistent stdio pipe to `batten-exec`), auth/origin/cookie/ticket gates, judge runner, and static SPA serving.
 - `native/batten-exec`: Rust binary for Win32 Job Object containment, OS sandbox flags (`sandbox-status`, `--sandbox`), parallel single-open `glob`/`grep`/`inventory`, and persistent stdio NDJSON `guard-server`.
 - `apps/cli`: `batten` CLI (`up`, `doctor`, `daemon`, `run`, `fork`, `verify`, `critic`, `audit`, `bench`, `session`, `mcp`, `trace`, `export`).
-- `apps/web`: SolidJS, Vite, and Tailwind v4 frontend (`ChatCanvas`, `InspectorPane`, `InspectorAuditTab`, `DiffViewer`, `DiffToolbar`, `DiffHunkView`, `SwarmBoardCard`, `PromptComposer`, `AskingPanel`, `SettingsView`, `TerminalDrawer`).
+- `apps/web`: SolidJS, Vite, and Tailwind v4 frontend (`src/components/ui` holds `solidcn` + `@kobalte/core` primitives: `Button`, `Input`, `Textarea`, `Select`, `DropdownMenu`, `Dialog`, `Popover`, `Tooltip`, `Tabs`, `Switch`, plus `ChatCanvas`, `InspectorPane`, `InspectorAuditTab`, `DiffViewer`, `DiffToolbar`, `DiffHunkView`, `SwarmBoardCard`, `PromptComposer`, `AskingPanel`, `SettingsView`, `TerminalDrawer`).
 - `apps/desktop`: single-renderer Electron shell with tray flush, V8 compile cache, `powerSaveBlocker`, sandboxed preload, and Windows/macOS packaging.
 - `benchmarks`: critic eval fixtures and A/B harness evaluation scripts.
 
@@ -21,7 +21,7 @@ Local-first AI agent harness built by CodePawl. Connects external coding runtime
 3. **Low-friction safety funnel**: block genuinely destructive actions, secret leaks, and out-of-workspace escapes via `batten-exec`, OS sandboxing, `delete-inspector`, and `secret-leak-gate`. Keep reversible in-workspace work smooth without redundant confirmation popups.
 4. **Rust hot paths, Bun orchestration**: keep filesystem scanning, command containment, and deterministic policy checks in `native/batten-exec` over persistent stdio (`guard-server`). Keep runtime orchestration, protocol adapters, and UI logic in TypeScript/Bun with graceful fallback when the native binary is absent.
 5. **Stable tool prefixes and synced permissions**: keep `CORE_TOOLS` strictly sorted alphabetically in `packages/adapters/src/native-llm-driver.ts` for KV prefix caching. Whenever a read-only tool is added or removed, update `READ_ONLY_TOOLS` in `packages/core/src/auto-approval.ts`, `PARALLEL_SAFE_TOOLS`, and `getSortedCoreTools({ readOnly: true })` assertions together.
-6. **Semantic UI tokens and cross-theme parity**: use Tailwind/CSS semantic tokens (`bg-surface`, `text-fg`, `text-muted`, `text-ok`, `text-bad`, `border-line`) instead of literal hex values, keep light and dark modes clean, and verify rendered changes in headless Chrome with zero console errors and zero mobile overflow.
+6. **Semantic UI tokens and cross-theme parity**: prefer `apps/web/src/components/ui` (`solidcn`/Kobalte) over raw `<select>` or hand-rolled popups, use Tailwind/CSS semantic tokens (`bg-surface`, `text-fg`, `text-muted`, `text-ok`, `text-bad`, `border-line`) instead of literal hex values, keep light and dark modes clean, and verify rendered changes in headless Chrome with zero console errors and zero mobile overflow.
 
 ## Verification Commands
 
