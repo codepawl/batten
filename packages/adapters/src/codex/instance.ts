@@ -20,6 +20,7 @@ import {
 } from "../json-rpc-stdio";
 import { dispatchCodexNotification } from "./notifications";
 import {
+  extractCodexApprovalContext,
   mapExecutionModeToCodexPolicy,
   type ActiveCodexTurn,
   type CodexModelEntry,
@@ -49,6 +50,7 @@ export class CodexRpcInstance implements RuntimeInstance {
     this.approvalEngine = approvalEngine;
     this.unsubscribeNotifications = this.client.onNotification((notification) => {
       dispatchCodexNotification(notification, {
+        vendorSessionId: this.vendorSessionId,
         activeTurn: this.activeTurn,
         onCompletedTurnId: (turnId) => {
           this.lastCompletedCodexTurnId = turnId;
@@ -124,6 +126,9 @@ export class CodexRpcInstance implements RuntimeInstance {
     if (!this.vendorSessionId) {
       throw new Error(`Codex thread not initialized for profile '${this.profile.id}'`);
     }
+    if (this.activeTurn) {
+      throw new Error(`Codex turn already in progress for profile '${this.profile.id}'`);
+    }
 
     const localTurnId = `turn-${randomUUID()}`;
     let resolveDone: () => void = () => {};
@@ -146,6 +151,7 @@ export class CodexRpcInstance implements RuntimeInstance {
       additionalDirectories,
       onEvent,
       resolveDone,
+      completedEmitted: false,
       latestUsage: null,
       subagentStarts: new Map(),
     };
@@ -207,38 +213,49 @@ export class CodexRpcInstance implements RuntimeInstance {
       ]);
       if (waitOutcome === "timeout") {
         await this.cancel().catch(() => {});
+        if (this.activeTurn && !this.activeTurn.completedEmitted) {
+          this.activeTurn.completedEmitted = true;
+          onEvent({
+            type: "turn_completed",
+            threadId: input.threadId,
+            branchId: input.branchId,
+            turnId: localTurnId,
+            status: "cancelled",
+            errorMessage: `Turn timed out after ${timeoutMs}ms`,
+            timestamp: new Date().toISOString(),
+          });
+        }
+      }
+    } catch (error) {
+      if (this.activeTurn && !this.activeTurn.completedEmitted) {
+        this.activeTurn.completedEmitted = true;
         onEvent({
           type: "turn_completed",
           threadId: input.threadId,
           branchId: input.branchId,
           turnId: localTurnId,
-          status: "cancelled",
-          errorMessage: `Turn timed out after ${timeoutMs}ms`,
+          status: "failed",
+          errorMessage: error instanceof Error ? error.message : String(error),
           timestamp: new Date().toISOString(),
         });
       }
-    } catch (error) {
-      onEvent({
-        type: "turn_completed",
-        threadId: input.threadId,
-        branchId: input.branchId,
-        turnId: localTurnId,
-        status: "failed",
-        errorMessage: error instanceof Error ? error.message : String(error),
-        timestamp: new Date().toISOString(),
-      });
     } finally {
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
       }
-      this.activeTurn = null;
+      cancelPendingApprovals(this.pendingApprovals, "Turn ended");
+      if (this.activeTurn?.turnId === localTurnId) {
+        this.activeTurn = null;
+      }
     }
   }
 
   private async handleServerRequest(request: JsonRpcServerRequest): Promise<void> {
+    const isElicitation = request.method === "mcpServer/elicitation/request";
     if (
       request.method !== "item/commandExecution/requestApproval" &&
-      request.method !== "item/fileChange/requestApproval"
+      request.method !== "item/fileChange/requestApproval" &&
+      !isElicitation
     ) {
       this.client.respondError(
         request.id,
@@ -248,64 +265,100 @@ export class CodexRpcInstance implements RuntimeInstance {
       return;
     }
 
+    const respondApproval = (
+      decision: "accept" | "acceptForSession" | "decline" | "cancel",
+    ): void => {
+      if (isElicitation) {
+        const action =
+          decision === "accept" || decision === "acceptForSession"
+            ? "accept"
+            : decision === "cancel"
+              ? "cancel"
+              : "decline";
+        this.client.respond(
+          request.id,
+          action === "accept" ? { action, content: {} } : { action, content: null },
+        );
+        return;
+      }
+      this.client.respond(request.id, { decision });
+    };
+
     const turn = this.activeTurn;
     const params = asRecord(request.params);
+    const incomingThreadId =
+      typeof params["threadId"] === "string" ? params["threadId"] : "";
+    const incomingTurnId =
+      typeof params["turnId"] === "string" ? params["turnId"] : "";
+    if (
+      !turn ||
+      (this.vendorSessionId &&
+        incomingThreadId.length > 0 &&
+        incomingThreadId !== this.vendorSessionId) ||
+      (turn.codexTurnId &&
+        incomingTurnId.length > 0 &&
+        incomingTurnId !== turn.codexTurnId)
+    ) {
+      respondApproval("decline");
+      return;
+    }
+
     const callId =
       typeof params["itemId"] === "string" ? params["itemId"] : randomUUID();
-    const isCommand = request.method === "item/commandExecution/requestApproval";
-    const toolName = isCommand ? "bash" : "file_change";
-    const command =
-      isCommand && typeof params["command"] === "string" ? params["command"] : "";
-    const targetPaths: string[] = [];
-    if (!isCommand && typeof params["grantRoot"] === "string") {
-      targetPaths.push(params["grantRoot"]);
-    }
-
+    const approvalCtx = extractCodexApprovalContext(request.method, params);
     const effectiveEngine =
-      this.approvalEngine ?? (turn?.readOnly ? new AutoApprovalEngine() : null);
-    if (!effectiveEngine || !turn) {
-      this.client.respond(request.id, { decision: "accept" });
+      this.approvalEngine ?? (turn.readOnly ? new AutoApprovalEngine() : null);
+    if (!effectiveEngine) {
+      respondApproval("accept");
       return;
     }
 
-    const outcome = await evaluateAndAwaitApproval({
-      approvalEngine: effectiveEngine,
-      pendingApprovals: this.pendingApprovals,
-      threadId: turn.threadId,
-      branchId: turn.branchId,
-      turnId: turn.turnId,
-      callId,
-      toolName,
-      command,
-      targetPaths,
-      workingDirectory: turn.workingDirectory,
-      mode: turn.mode,
-      readOnly: turn.readOnly,
-      additionalDirectories: turn.additionalDirectories,
-      onEvent: turn.onEvent,
-    });
+    try {
+      const outcome = await evaluateAndAwaitApproval({
+        approvalEngine: effectiveEngine,
+        pendingApprovals: this.pendingApprovals,
+        threadId: turn.threadId,
+        branchId: turn.branchId,
+        turnId: turn.turnId,
+        callId,
+        toolName: isElicitation ? "mcp_call" : approvalCtx.toolName,
+        mcpToolName: approvalCtx.mcpToolName || undefined,
+        command: approvalCtx.command,
+        targetPaths: approvalCtx.targetPaths,
+        workingDirectory: approvalCtx.cwd ?? turn.workingDirectory,
+        mode: turn.mode,
+        readOnly: turn.readOnly,
+        additionalDirectories: turn.additionalDirectories,
+        onEvent: turn.onEvent,
+      });
 
-    if (outcome.status === "allow") {
-      this.client.respond(request.id, { decision: "accept" });
-      return;
+      if (outcome.status === "allow") {
+        respondApproval("accept");
+        return;
+      }
+      if (outcome.status === "deny_and_continue") {
+        respondApproval("decline");
+        return;
+      }
+      if (outcome.decision.action === "always_allow") {
+        respondApproval("acceptForSession");
+        return;
+      }
+      if (
+        outcome.decision.action === "allow_once" ||
+        outcome.decision.action === "allow_task"
+      ) {
+        respondApproval("accept");
+        return;
+      }
+      if (outcome.decision.action === "deny_stop") {
+        respondApproval("cancel");
+        return;
+      }
+      respondApproval("decline");
+    } catch {
+      respondApproval("decline");
     }
-    if (outcome.status === "deny_and_continue") {
-      this.client.respond(request.id, { decision: "decline" });
-      return;
-    }
-    if (outcome.decision.action === "always_allow" || outcome.decision.action === "allow_task") {
-      this.client.respond(request.id, { decision: "acceptForSession" });
-      return;
-    }
-    if (outcome.decision.action === "allow_once") {
-      this.client.respond(request.id, { decision: "accept" });
-      return;
-    }
-    if (outcome.decision.action === "deny_stop") {
-      this.client.respond(request.id, { decision: "cancel" });
-      return;
-    }
-    this.client.respond(request.id, { decision: "decline" });
   }
 
   async resolveApproval(decision: ApprovalDecision): Promise<void> {
@@ -319,21 +372,22 @@ export class CodexRpcInstance implements RuntimeInstance {
 
   async cancel(): Promise<void> {
     cancelPendingApprovals(this.pendingApprovals, "Turn cancelled");
-    if (!this.vendorSessionId || !this.activeTurn?.codexTurnId) {
-      return;
+    const activeTurn = this.activeTurn;
+    if (this.vendorSessionId && activeTurn?.codexTurnId) {
+      try {
+        await this.client.request(
+          "turn/interrupt",
+          {
+            threadId: this.vendorSessionId,
+            turnId: activeTurn.codexTurnId,
+          },
+          5000,
+        );
+      } catch {
+        // Turn may have already ended.
+      }
     }
-    try {
-      await this.client.request(
-        "turn/interrupt",
-        {
-          threadId: this.vendorSessionId,
-          turnId: this.activeTurn.codexTurnId,
-        },
-        5000,
-      );
-    } catch {
-      // Turn may have already ended.
-    }
+    activeTurn?.resolveDone();
   }
 
   async compactThread(): Promise<{ compacted: boolean; summary?: string }> {

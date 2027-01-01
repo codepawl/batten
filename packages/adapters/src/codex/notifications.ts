@@ -9,6 +9,7 @@ import {
 } from "./protocol";
 
 export interface CodexNotificationContext {
+  vendorSessionId: string | null;
   activeTurn: ActiveCodexTurn | null;
   onCompletedTurnId: (turnId: string | null) => void;
 }
@@ -22,6 +23,15 @@ export function dispatchCodexNotification(
     return;
   }
   const params = asRecord(notification.params);
+  const incomingThreadId =
+    typeof params["threadId"] === "string" ? params["threadId"] : "";
+  if (
+    context.vendorSessionId &&
+    incomingThreadId.length > 0 &&
+    incomingThreadId !== context.vendorSessionId
+  ) {
+    return;
+  }
   const timestamp = new Date().toISOString();
 
   if (notification.method === "item/agentMessage/delta") {
@@ -61,13 +71,20 @@ export function dispatchCodexNotification(
     const tokenUsage = asRecord(params["tokenUsage"]);
     const total = asRecord(tokenUsage["total"]);
     const last = asRecord(tokenUsage["last"]);
-    const source = typeof total["inputTokens"] === "number" ? total : last;
+    const source =
+      typeof total["inputTokens"] === "number" && Number.isFinite(total["inputTokens"])
+        ? total
+        : last;
     const inputTokens =
-      typeof source["inputTokens"] === "number" ? Math.max(0, Math.round(source["inputTokens"])) : 0;
+      typeof source["inputTokens"] === "number" && Number.isFinite(source["inputTokens"])
+        ? Math.max(0, Math.round(source["inputTokens"]))
+        : 0;
     const outputTokens =
-      typeof source["outputTokens"] === "number" ? Math.max(0, Math.round(source["outputTokens"])) : 0;
+      typeof source["outputTokens"] === "number" && Number.isFinite(source["outputTokens"])
+        ? Math.max(0, Math.round(source["outputTokens"]))
+        : 0;
     const cachedTokens =
-      typeof source["cachedInputTokens"] === "number"
+      typeof source["cachedInputTokens"] === "number" && Number.isFinite(source["cachedInputTokens"])
         ? Math.max(0, Math.round(source["cachedInputTokens"]))
         : 0;
     if (inputTokens > 0 || outputTokens > 0 || cachedTokens > 0) {
@@ -238,13 +255,20 @@ export function dispatchCodexNotification(
           timestamp,
         });
       }
+      const fileChangeStatus =
+        typeof item["status"] === "string" ? item["status"] : "completed";
       turn.onEvent({
         type: "tool_finished",
         threadId: turn.threadId,
         branchId: turn.branchId,
         turnId: turn.turnId,
         callId,
-        status: "ok",
+        status:
+          fileChangeStatus === "declined"
+            ? "blocked"
+            : fileChangeStatus === "failed"
+              ? "error"
+              : "ok",
         summary: `${changes.length} file(s)`,
         timestamp,
       });
@@ -276,7 +300,7 @@ export function dispatchCodexNotification(
         branchId: turn.branchId,
         turnId: turn.turnId,
         callId,
-        status: statusText === "failed" ? "error" : "ok",
+        status: statusText === "failed" || errorText.length > 0 ? "error" : "ok",
         summary: errorText || finalOutput.slice(0, 200),
         output: finalOutput || undefined,
         outputTruncated: truncated || undefined,
@@ -332,6 +356,19 @@ export function dispatchCodexNotification(
 
   if (notification.method === "turn/completed") {
     const completedTurn = asRecord(params["turn"]);
+    const completedTurnId =
+      typeof completedTurn["id"] === "string" ? completedTurn["id"] : "";
+    if (
+      turn.codexTurnId &&
+      completedTurnId.length > 0 &&
+      completedTurnId !== turn.codexTurnId
+    ) {
+      return;
+    }
+    if (turn.completedEmitted) {
+      return;
+    }
+    turn.completedEmitted = true;
     const statusText =
       typeof completedTurn["status"] === "string"
         ? completedTurn["status"]
@@ -349,9 +386,7 @@ export function dispatchCodexNotification(
           : "completed";
     if (resolvedStatus === "completed") {
       context.onCompletedTurnId(
-        typeof completedTurn["id"] === "string"
-          ? completedTurn["id"]
-          : turn.codexTurnId,
+        completedTurnId.length > 0 ? completedTurnId : turn.codexTurnId,
       );
     }
     turn.onEvent({
