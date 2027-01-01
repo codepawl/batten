@@ -122,12 +122,20 @@
   cursor: pointer;
 }
 
-.batten-review-plus-btn:hover,
 .batten-review-plus-btn:focus-visible {
   background: var(--action);
   color: var(--action-fg);
   border-color: transparent;
   outline: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .batten-review-plus-btn:hover {
+    background: var(--action);
+    color: var(--action-fg);
+    border-color: transparent;
+    outline: none;
+  }
 }
 
 .batten-review-block-hover {

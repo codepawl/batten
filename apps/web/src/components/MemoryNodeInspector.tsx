@@ -221,7 +221,7 @@ export function MemoryNodeInspector(props: MemoryNodeInspectorProps) {
                     class="w-full rounded-control border border-line bg-surface-2/40 p-2.5 font-mono text-[12px] text-fg placeholder:text-subtle outline-none focus:border-fg/40 resize-y"
                   />
                   <div class="h-1 w-full rounded-pill bg-surface-2 overflow-hidden">
-                    <div class={`h-full transition-all ${memoryOverCap() ? "bg-bad" : "bg-info"}`} style={{ width: `${memoryRatio()}%` }} />
+                    <div class={`h-full transition-[width,background-color] ${memoryOverCap() ? "bg-bad" : "bg-info"}`} style={{ width: `${memoryRatio()}%` }} />
                   </div>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class={`text-[11.5px] font-mono tabular-nums ${memoryOverCap() ? "text-bad" : "text-muted"}`}>

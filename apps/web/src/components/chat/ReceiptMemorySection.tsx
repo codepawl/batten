@@ -81,7 +81,7 @@ export function ReceiptMemorySection(props: ReceiptMemorySectionProps) {
               return (
                 <div class="flex items-center justify-between gap-2 rounded-control bg-surface border border-line/70 px-2 py-1">
                   <div class="min-w-0 flex-1 flex items-center gap-1.5">
-                    <span class="px-1 py-px rounded bg-surface-2 text-[10px] font-sans text-muted shrink-0">
+                    <span class="px-1 py-px rounded bg-surface-2 text-[11px] font-sans text-muted shrink-0">
                       {item.kind === "anti_pattern" ? "avoid" : item.kind}
                     </span>
                     <span

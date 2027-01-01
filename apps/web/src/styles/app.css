@@ -1,5 +1,7 @@
 @import "tailwindcss";
-@import "@codepawlhq/theme/tokens.css";
+@import "./brand-fonts.css";
+@import "./brand-tokens.css";
+@import "./brand-tailwind.css";
 @import "katex/dist/katex.min.css";
 @import "./tokens.css";
 @import "./markdown.css";

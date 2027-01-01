@@ -261,7 +261,7 @@ export function ModelEffortUsagePanel(props: {
                               <span class="font-mono text-[12px] font-medium text-fg tabular-nums truncate">
                                 {formatCompactCount(summary.totalTokens)}
                               </span>
-                              <span class="font-mono text-[10px] text-muted tabular-nums truncate">
+                              <span class="font-mono text-[11px] text-muted tabular-nums truncate">
                                 {formatCompactCount(summary.inputTokens)} in, {formatCompactCount(summary.outputTokens)} out
                               </span>
                             </div>

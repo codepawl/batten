@@ -88,7 +88,7 @@ export function ComposerToolbar(props: {
           <Show when={battenStore.state.settings.crossCheckEnabled}>
             <span
               data-crosscheck-pill="true"
-              class="px-1.5 py-0.5 rounded-pill bg-surface-2 text-[10px] font-medium text-ok shrink-0 leading-none"
+              class="px-1.5 py-0.5 rounded-pill bg-surface-2 text-[11px] font-medium text-ok shrink-0 leading-none"
             >
               + Check
             </span>

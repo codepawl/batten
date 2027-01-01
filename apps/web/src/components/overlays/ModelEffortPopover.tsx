@@ -448,7 +448,7 @@ export function ModelEffortPopover(props: {
               >
                 <SparkleIcon class="w-3.5 h-3.5 text-fg shrink-0" />
               </Show>
-              <span class="batten-truncate-baseline leading-none">
+              <span class="batten-truncate-baseline leading-[1.35]">
                 <span class="font-medium text-fg">
                   {multiModelDisplay().smartEnabled ? "Smart" : activeModelLabel()}
                 </span>
@@ -488,7 +488,7 @@ export function ModelEffortPopover(props: {
               }`}
             >
               <ShieldIcon class="w-3.5 h-3.5 shrink-0" />
-              <span class="batten-truncate-baseline leading-none">
+              <span class="batten-truncate-baseline leading-[1.35]">
                 Permissions <span class="text-subtle font-normal">({activePermissionLabel()})</span>
               </span>
             </button>

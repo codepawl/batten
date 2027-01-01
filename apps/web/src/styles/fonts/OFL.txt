@@ -1,0 +1,60 @@
+SIL Open Font License, Version 1.1
+
+Copyright (c) 2027, CodePawl (https://codepawl.com)
+Built on Iosevka, Copyright (c) 2015-2026, Belleve Invis (https://github.com/be5invis/Iosevka)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this License and clearly marked as such.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Original Version
+to a new environment.
+
+"Author" refers to any designer, engineer, software copyright holder, or
+modified version author who contributes to the specimen or development
+of the Original Version.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, and to permit persons to whom the Font
+Software is furnished to do so, subject to the following conditions:
+
+1) Neither the Font Software nor any of its Modified Versions may be sold by
+themselves.
+
+2) Neither the Font Software is distributed with any other Font Software
+through any property or package.
+
+3) Neither the Font Software nor any of its Modified Versions may be used
+to extract the CodePawl Tri-Pawl logo glyph (U+E0C0 and U+10C0DE) for
+use outside CodePawl products.
+
+4) The above copyright notice and this License shall be included in all
+copies or substantial portions of the Font Software.
+
+5) THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TB OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

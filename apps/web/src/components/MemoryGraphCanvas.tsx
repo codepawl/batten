@@ -446,7 +446,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                     }
                     props.onSelectNode(node.id);
                   }}
-                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-all overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
+                  class={`absolute z-10 rounded-card border text-left px-3 py-2 flex flex-col justify-between transition-[transform,opacity,border-color,background-color] overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-fg ${
                     canvas.dragMode() === "node" ? "cursor-grabbing" : "cursor-pointer"
                   } ${simState() === "dim" ? "opacity-40" : "opacity-100"} ${nodeBorderClass()}`}
                 >
@@ -462,7 +462,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
                       fallback={
                         <Show when={node.badge}>
                           <span
-                            class={`px-1.5 py-0.5 rounded-chip text-[10px] font-medium leading-none shrink-0 ${badgeClass(node.tone)}`}
+                            class={`px-1.5 py-0.5 rounded-chip text-[11px] font-medium leading-none shrink-0 ${badgeClass(node.tone)}`}
                           >
                             {node.badge}
                           </span>

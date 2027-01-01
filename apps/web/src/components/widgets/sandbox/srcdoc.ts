@@ -1,4 +1,4 @@
-import themeTokensCss from "@codepawlhq/theme/tokens.css?raw";
+import themeTokensCss from "../../../styles/brand-tokens.css?raw";
 import type { ChatWidgetPayload } from "../../../lib/types";
 import {
   sanitizeWidgetHtmlAndCss,

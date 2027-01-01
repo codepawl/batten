@@ -338,7 +338,7 @@ export function ToolDetailCard(props: ToolDetailCardProps) {
                   title={`${source.title} (${source.domain})`}
                   class="rounded-control bg-surface-2/70 hover:bg-surface-hover px-2 py-1.5 flex items-center gap-1.5 text-[11.5px] text-fg transition-colors min-w-0"
                 >
-                  <span class="w-4 h-4 rounded-[4px] bg-surface text-muted font-mono text-[10px] font-medium flex items-center justify-center shrink-0 uppercase">
+                  <span class="w-4 h-4 rounded-[4px] bg-surface text-muted font-mono text-[11px] font-medium flex items-center justify-center shrink-0 uppercase">
                     {source.domain.charAt(0)}
                   </span>
                   <span class="truncate">{source.title}</span>

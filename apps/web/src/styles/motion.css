@@ -269,10 +269,12 @@
     border-color 160ms ease;
 }
 
-.batten-effort-track:hover .batten-effort-thumb {
-  scale: 1.13;
-  border-color: color-mix(in srgb, var(--fg) 24%, transparent);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 22%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .batten-effort-track:hover .batten-effort-thumb {
+    scale: 1.13;
+    border-color: color-mix(in srgb, var(--fg) 24%, transparent);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 22%, transparent);
+  }
 }
 
 .batten-effort-track:active .batten-effort-thumb,

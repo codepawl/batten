@@ -112,6 +112,7 @@
   --color-surface-2: var(--surface-2);
   --color-surface-hover: var(--surface-hover);
   --color-fg: var(--fg);
+  /* Tailwind utility alias: text-muted maps to ink (--muted); use bg-surface-2 or bg-secondary for surface fills. */
   --color-muted: var(--muted);
   --color-subtle: var(--subtle);
   --color-line: var(--line);

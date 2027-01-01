@@ -185,7 +185,7 @@ export function AttachmentStrip() {
                     />
                   </button>
                   <Show when={attachment.staging}>
-                    <div class="absolute inset-0 rounded-[inherit] bg-bg/55 flex items-center justify-center text-[10px] font-medium text-fg pointer-events-none">
+                    <div class="absolute inset-0 rounded-[inherit] bg-bg/55 flex items-center justify-center text-[11px] font-medium text-fg pointer-events-none">
                       ...
                     </div>
                   </Show>

@@ -224,7 +224,7 @@ export function MultiModelHoverFlyout(props: {
                       >
                         {choice.modelName}
                       </span>
-                      <span class="text-[10px] text-muted truncate">
+                      <span class="text-[11px] text-muted truncate">
                         {choice.providerName}
                       </span>
                     </span>

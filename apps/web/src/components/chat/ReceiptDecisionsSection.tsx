@@ -62,7 +62,7 @@ export function ReceiptDecisionsSection(props: ReceiptDecisionsSectionProps) {
                   </span>
                   <Show when={!isGuided() && item.file}>
                     <span
-                      class="rounded bg-surface-2 px-1.5 py-px font-mono text-[10px] text-muted truncate max-w-[180px] shrink-0"
+                      class="rounded bg-surface-2 px-1.5 py-px font-mono text-[11px] text-muted truncate max-w-[180px] shrink-0"
                       title={item.file}
                     >
                       {item.file}

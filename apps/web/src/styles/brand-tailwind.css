@@ -1,0 +1,86 @@
+/* CodePawl Tailwind v4 bridge for shadcn/ui (React) and Solid UI / solidcn (SolidJS + Kobalte).
+   Generated from tokens.json by theme/build.mjs. Do not edit directly. */
+
+:root,
+[data-theme="light"] {
+  --background: var(--bg);
+  --foreground: var(--fg);
+  --card: var(--surface);
+  --card-foreground: var(--fg);
+  --popover: var(--glass-bg);
+  --popover-foreground: var(--fg);
+  --primary: var(--action);
+  --primary-foreground: var(--action-fg);
+  --secondary: var(--surface-2);
+  --secondary-foreground: var(--fg);
+  --tw-muted: var(--surface-2);
+  --muted-foreground: rgba(13, 13, 13, 0.60);
+  --tw-accent: var(--surface-hover);
+  --accent-foreground: var(--fg);
+  --destructive: var(--bad);
+  --destructive-foreground: #ffffff;
+  --border: var(--line);
+  --input: var(--line);
+  --ring: color-mix(in srgb, var(--fg) 32%, transparent);
+  --radius: var(--radius-control);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --muted-foreground: rgba(255, 255, 255, 0.70);
+    --destructive-foreground: #111114;
+  }
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"],
+.dark {
+  --background: var(--bg);
+  --foreground: var(--fg);
+  --card: var(--surface);
+  --card-foreground: var(--fg);
+  --popover: var(--glass-bg);
+  --popover-foreground: var(--fg);
+  --primary: var(--action);
+  --primary-foreground: var(--action-fg);
+  --secondary: var(--surface-2);
+  --secondary-foreground: var(--fg);
+  --tw-muted: var(--surface-2);
+  --muted-foreground: rgba(255, 255, 255, 0.70);
+  --tw-accent: var(--surface-hover);
+  --accent-foreground: var(--fg);
+  --destructive: var(--bad);
+  --destructive-foreground: #111114;
+  --border: var(--line);
+  --input: var(--line);
+  --ring: color-mix(in srgb, var(--fg) 36%, transparent);
+  --radius: var(--radius-control);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--tw-muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--tw-accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: var(--radius-card);
+  --radius-xl: var(--radius-plate);
+  --font-sans: var(--font-text);
+  --font-mono: var(--font-mono);
+}

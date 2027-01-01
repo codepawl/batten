@@ -426,7 +426,7 @@ export function EffortDitherSlider(props: {
                   style={{
                     left: `calc(14px + (100% - 28px) * ${dotRatio()})`,
                   }}
-                  class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-1 rounded-pill bg-muted/55 pointer-events-none"
+                  class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-1 rounded-pill bg-fg/35 pointer-events-none"
                 />
               </Show>
             );

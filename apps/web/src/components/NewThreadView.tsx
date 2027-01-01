@@ -31,7 +31,7 @@ export function NewThreadView() {
             What are we working on?
           </h1>
 
-          <div class="w-full rounded-[22px] border border-line bg-surface-2/65 p-1 shadow-viewport flex flex-col">
+          <div class="w-full rounded-composer border border-line bg-surface-2/65 p-1 shadow-viewport flex flex-col">
             <ProjectContextBar />
             <PromptComposer
               placement="bottom"

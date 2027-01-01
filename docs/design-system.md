@@ -1,10 +1,10 @@
 # Batten UI and UX Design System
 
-This document locks the visual and interaction standards for `batten`. It extends `@codepawlhq/theme` (`DESIGN.md`) with app-level rules for desktop and web surfaces. Follow these rules on every UI change so screens stay consistent over time.
+This document locks the visual and interaction standards for `batten`. It extends the local vendored CodePawl theme (`~/Documents/brand/theme/DESIGN.md`, synced into `apps/web/src/styles/brand-tokens.css` and `brand-tailwind.css` via `sync-theme.mjs`) and pairs with **Solid UI / `solidcn`** (Kobalte + corvu + Tailwind v4) for shared interactive components. Follow these rules on every UI change so screens stay consistent over time.
 
 ## 1. Visual Identity and Color Roles
 
-- Use achromatic chrome across light (`#ffffff`) and dark (`#111114`) canvases.
+- Use achromatic chrome across light (`#fafafa`) and dark (`#111114`) canvases.
 - Reserve semantic colors (`ok`, `warn`, `bad`, `info`) for real runtime state, diffs, and validation messages.
 - Do not add decorative pill badges, grey square icon tiles, or colored status dots on static labels.
 - Do not use orange fills, orange CTAs, or orange focus rings in application chrome.
@@ -58,7 +58,7 @@ Keep the topbar at `44px` height with three groups and zero vertical divider lin
 
 ## 5. Typography and Optical Alignment
 
-- Use `Inter` for UI and prose. Use `JetBrains Mono` with `tabular-nums` for paths, code, shortcuts, counts, and usage metrics.
+- Use self-hosted `Pawl Sans` (vendored via `sync-theme.mjs` with fixed Vietnamese `hookAbove` and metric-matched CJK fallback stack: Sarasa UI / OS CJK / Noto Sans CJK) for UI and prose. Use `Pawl Mono` with `tabular-nums` and `calt` ligatures for paths, code, shortcuts, counts, and usage metrics.
 - Use the app type scale below.
 
 | Size | Role |

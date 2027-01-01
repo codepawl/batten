@@ -27,7 +27,7 @@ function statusDotClass(status: TraceStatus): string {
   if (status === "ok") return "bg-ok";
   if (status === "warn") return "bg-warn";
   if (status === "bad") return "bg-bad";
-  return "bg-muted";
+  return "bg-subtle";
 }
 
 function statusTextClass(status: TraceStatus): string {
@@ -180,7 +180,7 @@ export function TracePanel() {
                       <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
                         {summary().layer1Count}
                       </span>
-                      <span class="text-[10px] font-mono tabular-nums text-subtle">
+                      <span class="text-[11px] font-mono tabular-nums text-subtle">
                         {summary().avgLayer1Ms !== null ? `${summary().avgLayer1Ms}ms` : "0ms"}
                       </span>
                     </div>
@@ -189,14 +189,14 @@ export function TracePanel() {
                       <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
                         {summary().layer2Count}
                       </span>
-                      <span class="text-[10px] font-mono tabular-nums text-subtle">self-fix</span>
+                      <span class="text-[11px] font-mono tabular-nums text-subtle">self-fix</span>
                     </div>
                     <div class="rounded-control bg-surface-2/60 px-2 py-1.5 flex flex-col gap-0.5 min-w-0">
                       <span class="text-[10.5px] text-muted truncate">Judge</span>
                       <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
                         {summary().judge.calls}
                       </span>
-                      <span class="text-[10px] font-mono tabular-nums text-subtle truncate">
+                      <span class="text-[11px] font-mono tabular-nums text-subtle truncate">
                         {summary().judge.cacheHits > 0
                           ? `${summary().judge.cacheHits} cached`
                           : summary().judge.avgLatencyMs !== null
@@ -209,7 +209,7 @@ export function TracePanel() {
                       <span class="text-[13px] font-semibold font-mono tabular-nums text-fg leading-none">
                         {summary().layer3ManualCount}
                       </span>
-                      <span class="text-[10px] font-mono tabular-nums text-subtle">asked</span>
+                      <span class="text-[11px] font-mono tabular-nums text-subtle">asked</span>
                     </div>
                   </div>
                   <Show when={summary().totalDecisions > 0}>
@@ -226,7 +226,7 @@ export function TracePanel() {
                       title={`Background safety classifier (${summary().judge.lastModelLabel ?? "Safety judge"}). Your main chat model is unchanged.`}
                     >
                       <div class="flex flex-1 items-center gap-1.5 min-w-0 overflow-hidden">
-                        <span class="rounded-chip bg-surface-2 px-1.5 py-0.5 text-[10px] font-sans font-medium text-muted shrink-0">
+                        <span class="rounded-chip bg-surface-2 px-1.5 py-0.5 text-[11px] font-sans font-medium text-muted shrink-0">
                           Auto-judge
                         </span>
                         <span class="font-mono truncate min-w-0">

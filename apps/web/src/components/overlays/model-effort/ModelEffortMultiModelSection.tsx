@@ -123,7 +123,7 @@ export function ModelEffortRoleTopRows(props: {
               </span>
               <span class="flex items-center gap-1 shrink-0">
                 <Show when={battenStore.state.settings.crossCheckEnabled}>
-                  <span class="px-1.5 py-0.5 rounded-pill bg-surface-2 text-[10px] font-medium text-ok leading-none">
+                  <span class="px-1.5 py-0.5 rounded-pill bg-surface-2 text-[11px] font-medium text-ok leading-none">
                     On
                   </span>
                 </Show>

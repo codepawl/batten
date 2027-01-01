@@ -54,7 +54,7 @@ export function ComposerEditorArea(props: {
                   event.preventDefault();
                   props.onAcceptSuggestion(suggestion());
                 }}
-                class="pointer-events-auto shrink-0 mt-0.5 rounded-chip border border-line/55 bg-surface-2/45 hover:bg-surface-hover px-1.5 py-px font-mono text-[10px] leading-tight text-fg/35 hover:text-fg/80 transition-colors"
+                class="pointer-events-auto shrink-0 mt-0.5 rounded-chip border border-line/55 bg-surface-2/45 hover:bg-surface-hover px-1.5 py-px font-mono text-[11px] leading-tight text-fg/35 hover:text-fg/80 transition-colors"
               >
                 Tab
               </button>
@@ -81,7 +81,7 @@ export function ComposerEditorArea(props: {
               <span class="text-subtle">{match().prefix}</span>
               <span class="text-fg/85">{match().suffix}</span>
             </button>
-            <span class="shrink-0 font-mono text-[10px] text-subtle">Tab</span>
+            <span class="shrink-0 font-mono text-[11px] text-subtle">Tab</span>
           </div>
         )}
       </Show>

@@ -160,7 +160,7 @@ export function DiffHunkView(props: DiffHunkViewProps) {
             data-diff-comment-badge="true"
             title={`${filePath}:${lineComments()[0]?.lineNumber ?? ""} - ${commentSummary()}`}
             aria-label={`Diff comment: ${commentSummary()}`}
-            class="inline-flex items-center gap-0.5 rounded-chip bg-info/15 border border-info/30 text-info px-1 py-px mr-1.5 font-sans text-[10px] font-medium align-middle"
+            class="inline-flex items-center gap-0.5 rounded-chip bg-info/15 border border-info/30 text-info px-1 py-px mr-1.5 font-sans text-[11px] font-medium align-middle"
           >
             <CommentIcon class="w-2.5 h-2.5 shrink-0" />
             <Show when={lineComments().length > 1}>
@@ -299,10 +299,10 @@ export function DiffHunkView(props: DiffHunkViewProps) {
           } ${textColor}`}
         >
           {renderGutterPlusButton(filePath, line)}
-          <span class="select-none text-right pr-1.5 text-[10px] text-subtle/80 tabular-nums leading-[1.65]">
+          <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
             {line.oldLineNumber ?? ""}
           </span>
-          <span class="select-none text-right pr-1.5 text-[10px] text-subtle/80 tabular-nums leading-[1.65]">
+          <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
             {line.newLineNumber ?? ""}
           </span>
           <span class={`select-none text-center font-medium leading-[1.65] ${signColor}`}>
@@ -354,7 +354,7 @@ export function DiffHunkView(props: DiffHunkViewProps) {
         } ${line.kind === "context" ? "text-muted" : "text-fg"}`}
       >
         {renderGutterPlusButton(filePath, line)}
-        <span class="select-none text-right pr-1.5 text-[10px] text-subtle/80 tabular-nums leading-[1.65]">
+        <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
           {lineNumber ?? ""}
         </span>
         <span class={`select-none text-center font-medium leading-[1.65] ${signColor}`}>

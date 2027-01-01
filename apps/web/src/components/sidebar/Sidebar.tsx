@@ -242,7 +242,7 @@ export function Sidebar() {
                         >
                           <SlidersIcon class="w-3 h-3 shrink-0" />
                           <Show when={activeProjectsFilterCount() > 0}>
-                            <span class="text-[10px] font-medium tabular-nums leading-none shrink-0">
+                            <span class="text-[11px] font-medium tabular-nums leading-none shrink-0">
                               {activeProjectsFilterCount()}
                             </span>
                           </Show>
@@ -388,7 +388,7 @@ export function Sidebar() {
                         >
                           <SlidersIcon class="w-3 h-3 shrink-0" />
                           <Show when={activeConversationsFilterCount() > 0}>
-                            <span class="text-[10px] font-medium tabular-nums leading-none shrink-0">
+                            <span class="text-[11px] font-medium tabular-nums leading-none shrink-0">
                               {activeConversationsFilterCount()}
                             </span>
                           </Show>
