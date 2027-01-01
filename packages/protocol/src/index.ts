@@ -5,3 +5,4 @@ export * from "./swarm";
 export * from "./widgets";
 export * from "./model-routing";
 export * from "./audit";
+export * from "./security";

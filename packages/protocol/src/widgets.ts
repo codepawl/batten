@@ -1,5 +1,11 @@
 import { z } from "zod";
 import type { RuntimeProfile } from "./index";
+import {
+  extractUrlHostname,
+  isLoopbackBaseUrl,
+  isValidMcpServerName,
+  isValidMcpUiResourceUri,
+} from "./security";
 
 export const WIDGET_MAX_QUESTIONS = 4;
 
@@ -158,18 +164,18 @@ function validateTier3WidgetContent(
       message: "html must not be provided when kind is 'mcp_app'",
     });
   }
-  if (!input.resourceUri || !input.resourceUri.startsWith("ui://")) {
+  if (!input.resourceUri || !isValidMcpUiResourceUri(input.resourceUri)) {
     refinementContext.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["resourceUri"],
-      message: "resourceUri must start with 'ui://' when kind is 'mcp_app'",
+      message: "resourceUri must be a valid 'ui://' URI without credentials or path traversal when kind is 'mcp_app'",
     });
   }
-  if (!input.serverName || input.serverName.trim().length === 0) {
+  if (!input.serverName || !isValidMcpServerName(input.serverName)) {
     refinementContext.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["serverName"],
-      message: "serverName is required when kind is 'mcp_app'",
+      message: "serverName must be a valid MCP server identifier when kind is 'mcp_app'",
     });
   }
 }
@@ -252,9 +258,6 @@ const LOCAL_RUNTIME_PROFILE_PATTERN =
 const LOCAL_MODEL_PREFIX_PATTERN =
   /^(?:ollama|llamacpp|llama\.cpp|lmstudio|vllm|swage)\//i;
 
-const LOOPBACK_BASE_URL_PATTERN =
-  /(?:^|\/\/)(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[?::1\]?)(?::|\/|$)/i;
-
 const FRONTIER_CLOUD_HOSTS = new Set([
   "api.openai.com",
   "api.anthropic.com",
@@ -273,17 +276,6 @@ const EXPLICIT_FRONTIER_LATEST_PATTERN =
 const SMALL_CLOUD_MODEL_PATTERN =
   /\b(?:gpt-4o-mini|gpt-4\.1-mini|gpt-4\.1-nano|o3-mini|o4-mini|gemini-2\.0-flash|gemini-2\.5-flash-lite)\b/i;
 
-function extractHostname(baseUrl?: string): string {
-  if (!baseUrl) {
-    return "";
-  }
-  try {
-    return new URL(baseUrl).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
-}
-
 export function classifyModelTier(
   profile: ModelWidgetProfileInput,
   model?: string | null,
@@ -295,20 +287,10 @@ export function classifyModelTier(
     return "small_or_local";
   }
 
-  const host = extractHostname(profile.baseUrl);
-  const isLoopbackHost =
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "0.0.0.0" ||
-    host === "::1" ||
-    host === "[::1]" ||
-    host.startsWith("127.");
-  if (
-    isLoopbackHost ||
-    (!host && profile.baseUrl && LOOPBACK_BASE_URL_PATTERN.test(profile.baseUrl))
-  ) {
+  if (isLoopbackBaseUrl(profile.baseUrl)) {
     return "small_or_local";
   }
+  const host = extractUrlHostname(profile.baseUrl);
   if (
     profile.driver === "native-llm" &&
     profile.capabilities !== undefined &&

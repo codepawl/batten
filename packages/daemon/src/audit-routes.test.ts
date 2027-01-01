@@ -669,8 +669,10 @@ describe("@batten/daemon audit routes and lifecycle", () => {
 
       const bugsAttempts = seenByLens.get("bugs") ?? [];
       expect(bugsAttempts).toHaveLength(2);
+      expect(bugsAttempts[0]!.prompt).toContain("do NOT run any shell/terminal commands");
       expect(bugsAttempts[1]!.threadId).toContain("-retry1");
       expect(bugsAttempts[1]!.prompt).toContain("previous attempt returned an empty or invalid JSON response");
+      expect(bugsAttempts[1]!.prompt).toContain("Do NOT call shell/command tools");
       expect(done.run.shards.find((s) => s.lens === "bugs")?.status).toBe("completed");
       expect(done.run.shards.find((s) => s.lens === "bugs")?.findingCount).toBe(1);
       expect(done.findings.some((f) => f.title === "Recovered after retry")).toBe(true);
@@ -679,6 +681,69 @@ describe("@batten/daemon audit routes and lifecycle", () => {
       expect(securityAttempts).toHaveLength(2);
       expect(done.run.shards.find((s) => s.lens === "security")?.status).toBe("failed");
       expect(done.run.shards.find((s) => s.lens === "security")?.error).toBe("Empty worker audit response.");
+    } finally {
+      await daemon.close();
+      await removeTempDir(tempDir);
+    }
+  }, 30_000);
+
+  test("does not retry or mislabel cancelled/timed-out shards as empty worker responses", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-audit-cancelled-"));
+    const providersDir = join(tempDir, "providers");
+    const repoDir = join(tempDir, "repo");
+    mkdirSync(providersDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(join(repoDir, "index.ts"), "export const value = 1;\n", "utf8");
+    writeFileSync(
+      join(providersDir, "cancel-acp.toml"),
+      `id = "cancel-acp"\nlabel = "Cancel ACP"\ndriver = "acp"\ncommand = ["mock"]\ndefaultModel = "m"\nenabled = true\n`,
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDir,
+      databasePath: ":memory:",
+      providerDirectories: [providersDir],
+      quotaCollector: async () => [],
+    });
+    try {
+      let calls = 0;
+      const mockDriver: RuntimeDriver = {
+        kind: "acp",
+        async createInstance(profile) {
+          return {
+            profile,
+            vendorSessionId: null,
+            async startTurn(input, onEvent) {
+              calls += 1;
+              onEvent({
+                type: "turn_completed",
+                threadId: input.threadId,
+                branchId: input.branchId,
+                turnId: "t-cancel",
+                timestamp: new Date().toISOString(),
+                status: "cancelled",
+                errorMessage: "Request session/prompt timed out after 120000ms",
+              });
+            },
+            async cancel() {},
+            async resolveApproval() {},
+            async dispose() {},
+          };
+        },
+      };
+      daemon.driverRegistry.register(mockDriver);
+      const cookie = await getAuthCookie(daemon);
+      const start = await apiJson<{ run: AuditRunRecord }>(daemon, cookie, "/api/audit", {
+        method: "POST",
+        body: JSON.stringify({ workingDirectory: repoDir, profileId: "cancel-acp", lenses: ["bugs"] }),
+      });
+      expect(start.status).toBe(202);
+      const done = await waitForAudit(daemon, cookie, start.data.run.id, (r) => r.status === "ready" || r.status === "failed");
+      expect(calls).toBe(1);
+      expect(done.run.shards[0]?.status).toBe("failed");
+      expect(done.run.shards[0]?.error).toBe("Request session/prompt timed out after 120000ms");
     } finally {
       await daemon.close();
       await removeTempDir(tempDir);

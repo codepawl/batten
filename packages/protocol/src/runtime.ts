@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ApprovalDecision, ContextBridgePacket, ThreadEvent } from "./events";
+import { EnvVarNameSchema, HttpUrlSchema, isLoopbackBaseUrl } from "./security";
 
 export const DriverKindSchema = z.enum([
   "acp",
@@ -137,10 +138,10 @@ export const RuntimeProfileSchema = z
     displayName: z.string().min(1).optional(),
     driver: DriverKindSchema,
     command: z.array(z.string().min(1)).optional(),
-    baseUrl: z.string().url().optional(),
+    baseUrl: HttpUrlSchema.optional(),
     apiFormat: ApiFormatSchema.optional(),
-    apiKeyEnv: z.string().min(1).optional(),
-    envKeys: z.array(z.string().min(1)).default([]),
+    apiKeyEnv: EnvVarNameSchema.optional(),
+    envKeys: z.array(EnvVarNameSchema).default([]),
     defaultModel: z.string().default(""),
     models: z.array(z.string().min(1)).default([]),
     supportedEfforts: z.array(ReasoningEffortSchema).default([]),
@@ -185,7 +186,7 @@ export function resolveEffectiveEditFormat(
   const probe = `${profile.id} ${profile.label} ${profile.baseUrl ?? ""} ${model ?? ""}`;
   if (
     LOCAL_SMALL_PROFILE_PATTERN.test(probe) ||
-    /(?:^|\/\/)(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(profile.baseUrl ?? "")
+    isLoopbackBaseUrl(profile.baseUrl)
   ) {
     return "hashline";
   }

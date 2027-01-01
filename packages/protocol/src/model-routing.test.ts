@@ -62,6 +62,24 @@ describe("model-routing", () => {
     expect(inferVendorFamily("codex-main", "gpt-6.3-astra")).toBe("openai");
     expect(inferVendorFamily("agy-main", "gemini-helium")).toBe("google");
     expect(inferVendorFamily("claude-sub", "claude-sonnet-5")).toBe("anthropic");
+    expect(inferVendorFamily("local", "qwen3-coder:latest")).toBe("qwen");
+    expect(inferVendorFamily("local", "qwen2.5-14b-instruct")).toBe("qwen");
+    expect(inferVendorFamily("local", "llama3:8b")).toBe("meta");
+    expect(inferVendorFamily("local", "llama4")).toBe("meta");
+    expect(inferVendorFamily("proxy", "deepseekv3")).toBe("deepseek");
+    expect(inferVendorFamily("proxy", "deepseekr1")).toBe("deepseek");
+    expect(inferVendorFamily("proxy", "gpt4o")).toBe("openai");
+    expect(inferVendorFamily("proxy", "gpt5")).toBe("openai");
+    expect(inferVendorFamily("proxy", "openai/o3:latest")).toBe("openai");
+    expect(inferVendorFamily("proxy", "claude3")).toBe("anthropic");
+    expect(inferVendorFamily("proxy", "gemini2")).toBe("google");
+    expect(inferVendorFamily("proxy", "grok3")).toBe("xai");
+    expect(inferVendorFamily("proxy", "glm4")).toBe("zhipu");
+    expect(inferVendorFamily("proxy", "mistral7b")).toBe("mistral");
+    expect(inferVendorFamily("proxy", "mistralai/foo")).toBe("mistral");
+    expect(inferVendorFamily("proxy", "moonshotai/bar")).toBe("moonshot");
+    expect(inferVendorFamily("custom-x", "pedagogy-1")).toBe("custom-x");
+    expect(inferVendorFamily("custom-y", "o30-model")).toBe("custom-y");
   });
 
   test("ranks frontier models above fast/nano models", () => {

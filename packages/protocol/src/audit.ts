@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SafeRelativeAuditPathSchema } from "./security";
 
 export const AuditLensSchema = z.enum([
   "bugs",
@@ -185,7 +186,7 @@ export const AuditShardSchema = z.object({
   index: z.number().int().nonnegative(),
   moduleName: z.string(),
   dirPrefix: z.string(),
-  files: z.array(z.string()),
+  files: z.array(SafeRelativeAuditPathSchema),
   totalLoc: z.number().int().nonnegative(),
   lens: AuditLensSchema,
   status: AuditShardStatusSchema,
@@ -215,11 +216,11 @@ export const AuditFindingRecordSchema = z.object({
   rootCauseKey: z.string().min(1),
   title: z.string().min(1),
   description: z.string(),
-  file: z.string().min(1),
+  file: SafeRelativeAuditPathSchema,
   line: z.number().int().positive(),
   lineEnd: z.number().int().positive().nullable(),
   snippet: z.string(),
-  ownedPaths: z.array(z.string()),
+  ownedPaths: z.array(SafeRelativeAuditPathSchema),
   evidenceVerified: z.boolean(),
   mergedCount: z.number().int().positive(),
   lenses: z.array(AuditLensSchema),
@@ -254,7 +255,7 @@ export const AuditWaveRecordSchema = z.object({
   status: AuditWaveStatusSchema,
   swarmId: z.string().nullable(),
   findingIds: z.array(z.string()),
-  ownedPaths: z.array(z.string()),
+  ownedPaths: z.array(SafeRelativeAuditPathSchema),
   verifiedIds: z.array(z.string()),
   reopenedIds: z.array(z.string()),
   verifyPassed: z.boolean().nullable(),

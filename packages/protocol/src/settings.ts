@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ExecutionModeSchema, ExecutionStrategySchema, ReasoningEffortSchema } from "./runtime";
+import { HttpUrlSchema } from "./security";
 
 export const WorkspaceModeSchema = z.enum(["direct", "auto-worktree", "undo-snapshot"]);
 export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
@@ -227,7 +228,7 @@ export const AppSettingsSchema = z.object({
   exploreProfileId: z.string().min(1).nullable().default(null),
   exploreModel: z.string().min(1).nullable().default(null),
   webSearchProvider: WebSearchProviderSchema.default("auto"),
-  searxngUrl: z.string().min(1).nullable().default(null),
+  searxngUrl: HttpUrlSchema.nullable().default(null),
   autoCompactEnabled: z.boolean().default(true),
   compactThresholdRatio: z.number().min(0.4).max(0.95).default(0.75),
   compactionModel: z.string().min(1).nullable().default(null),

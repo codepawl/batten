@@ -266,7 +266,7 @@ function buildStandaloneShardPrompt(shard: AuditShard, inventory: AuditInventory
   return [
     `You are performing a READ-ONLY code audit on "${shard.moduleName}" (${shard.files.length} file(s), ${shard.totalLoc} LOC) through lens "${shard.lens}".`,
     LENS_GUIDANCE[shard.lens],
-    "RULES:\n1. Do NOT modify files or run mutating commands.\n2. Only report verified files and 1-based lines on disk.\n3. Return ONLY JSON: {\"findings\":[{\"title\":\"...\",\"description\":\"...\",\"file\":\"path.ts\",\"line\":1,\"priority\":\"P0|P1|P2|P3\",\"ownedPaths\":[\"path.ts\"]}]}",
+    "RULES:\n1. Do NOT modify files and do NOT run any shell/terminal commands (not even read-only commands like rg, grep, git, or ls; shell execution is denied in audit mode and terminates the turn). Use only built-in file reading tools on the listed shard files.\n2. Only report verified files and 1-based lines on disk.\n3. Return ONLY JSON: {\"findings\":[{\"title\":\"...\",\"description\":\"...\",\"file\":\"path.ts\",\"line\":1,\"priority\":\"P0|P1|P2|P3\",\"ownedPaths\":[\"path.ts\"]}]}\n4. If there are no genuine issues for this lens in these files, return {\"findings\":[]}.",
     `Shard files:\n${lines.join("\n")}`,
   ].join("\n\n");
 }
@@ -375,14 +375,18 @@ async function runStandaloneAudit(opts: {
         shard.status = "running";
         const basePrompt = buildStandaloneShardPrompt(shard, inventory);
         const maxAttempts = 2;
-        const retrySuffix =
-          '\n\nIMPORTANT: Your previous attempt returned an empty or invalid JSON response. Return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.';
+        let lastDeniedApprovalCount = 0;
 
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
           let outputText = "";
           let usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
           let turnStatus: "completed" | "cancelled" | "failed" | null = null;
           let turnError: string | null = null;
+          let deniedApprovalCount = 0;
+          const retrySuffix =
+            lastDeniedApprovalCount > 0
+              ? '\n\nIMPORTANT: Your previous attempt called a blocked tool or shell command which terminated the turn early. Do NOT call any shell/command tools (no rg, grep, git, or bash). Use ONLY file-reading tools on the listed shard files and return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.'
+              : '\n\nIMPORTANT: Your previous attempt returned an empty or invalid JSON response. Do NOT call shell/command tools. Return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.';
           try {
             const instance = await driverCtx.registry.createInstance(profile, { workingDirectory: opts.workingDirectory });
             try {
@@ -396,7 +400,7 @@ async function runStandaloneAudit(opts: {
                   mode: "plan",
                   readOnly: true,
                   focus: true,
-                  timeoutMs: 120_000,
+                  timeoutMs: 240_000,
                 },
                 (event) => {
                   if (event.type === "text_delta") {
@@ -406,6 +410,7 @@ async function runStandaloneAudit(opts: {
                     if (event.usage) usage = event.usage;
                     if (event.errorMessage) turnError = event.errorMessage;
                   } else if (event.type === "approval_requested") {
+                    deniedApprovalCount += 1;
                     void instance
                       .resolveApproval({
                         approvalId: event.request.approvalId,
@@ -429,14 +434,19 @@ async function runStandaloneAudit(opts: {
               cachedTokens: usage.cachedTokens,
             });
             totalCostUsd = Number((totalCostUsd + (est.costUsd ?? 0)).toFixed(6));
-            if (turnStatus === "failed") {
+            if (turnStatus === "failed" || turnStatus === "cancelled") {
               shard.status = "failed";
-              shard.error = turnError || "Worker turn failed.";
+              shard.error =
+                turnError ||
+                (turnStatus === "cancelled"
+                  ? "Worker turn was cancelled or timed out."
+                  : "Worker turn failed.");
               return;
             }
             const parsed = parseWorkerAuditJson(outputText);
             if (!parsed.ok) {
               if (attempt + 1 < maxAttempts) {
+                lastDeniedApprovalCount = deniedApprovalCount;
                 continue;
               }
               shard.status = "failed";

@@ -15,16 +15,16 @@ export interface CrossCheckModelResolution extends ResolvedModelTarget {
 }
 
 const VENDOR_PATTERNS: ReadonlyArray<{ family: string; pattern: RegExp }> = [
-  { family: "anthropic", pattern: /\b(?:anthropic|claude)\b/i },
-  { family: "openai", pattern: /\b(?:openai|codex|gpt-|o[134](?:[-.]|$))/i },
-  { family: "google", pattern: /\b(?:google|gemini|agy|antigravity)\b/i },
-  { family: "deepseek", pattern: /\bdeepseek\b/i },
-  { family: "mistral", pattern: /\bmistral\b/i },
-  { family: "moonshot", pattern: /\b(?:moonshot|kimi)\b/i },
-  { family: "zhipu", pattern: /\b(?:zhipu|glm|z\s*ai)\b/i },
-  { family: "qwen", pattern: /\b(?:qwen|alibaba)\b/i },
-  { family: "meta", pattern: /\bllama\b/i },
-  { family: "xai", pattern: /\b(?:xai|grok)\b/i },
+  { family: "anthropic", pattern: /(?:^|[^a-z0-9])(?:anthropic|claude)(?=$|[^a-z])/i },
+  { family: "openai", pattern: /(?:^|[^a-z0-9])(?:openai|codex|gpt(?=[-\d.])|o[134](?=$|[-.:/_\s]))/i },
+  { family: "google", pattern: /(?:^|[^a-z0-9])(?:google|gemini|agy|antigravity)(?=$|[^a-z])/i },
+  { family: "deepseek", pattern: /(?:^|[^a-z0-9])deepseek(?=$|[^a-z]|v\d|r\d)/i },
+  { family: "mistral", pattern: /(?:^|[^a-z0-9])mistral(?:ai)?(?=$|[^a-z])/i },
+  { family: "moonshot", pattern: /(?:^|[^a-z0-9])(?:moonshot(?:ai)?|kimi)(?=$|[^a-z])/i },
+  { family: "zhipu", pattern: /(?:^|[^a-z0-9])(?:zhipu(?:ai)?|glm|z\s*ai)(?=$|[^a-z])/i },
+  { family: "qwen", pattern: /(?:^|[^a-z0-9])(?:qwen|alibaba)(?=$|[^a-z])/i },
+  { family: "meta", pattern: /(?:^|[^a-z0-9])llama(?=$|[^a-z])/i },
+  { family: "xai", pattern: /(?:^|[^a-z0-9])(?:xai|grok)(?=$|[^a-z])/i },
 ];
 
 const FAST_MODEL_PATTERN = /\b(?:flash|mini|turbo|fast|instant)\b/i;

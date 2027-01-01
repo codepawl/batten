@@ -237,5 +237,27 @@ describe("@batten/protocol audit schemas", () => {
         findings: [finding],
       }).type,
     ).toBe("audit_findings_updated");
+
+    for (const unsafePath of [
+      "../secret.ts",
+      "src/../../etc/passwd",
+      "/etc/passwd",
+      "C:\\Windows\\win.ini",
+      "src/a.ts\0",
+      "src/a\n.ts",
+    ]) {
+      expect(
+        AuditFindingRecordSchema.safeParse({ ...finding, file: unsafePath }).success,
+      ).toBe(false);
+      expect(
+        AuditFindingRecordSchema.safeParse({ ...finding, ownedPaths: [unsafePath] }).success,
+      ).toBe(false);
+      expect(
+        AuditWaveRecordSchema.safeParse({ ...wave, ownedPaths: [unsafePath] }).success,
+      ).toBe(false);
+      expect(
+        AuditShardSchema.safeParse({ ...shard, files: [unsafePath] }).success,
+      ).toBe(false);
+    }
   });
 });

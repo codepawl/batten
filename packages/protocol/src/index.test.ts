@@ -52,8 +52,100 @@ describe("@batten/protocol schemas", () => {
       label: "Local Ollama",
       driver: "native-llm",
       baseUrl: "http://127.0.0.1:11434/v1",
+      apiKeyEnv: "OPENAI_API_KEY",
+      envKeys: ["OPENMATHOS_API_KEY"],
     });
     expect(ollamaProfile.baseUrl).toBe("http://127.0.0.1:11434/v1");
+
+    for (const validBaseUrl of [
+      "http://[::1]:11434/v1",
+      "http://192.168.1.40:8080/v1",
+      "https://api.openai.com/v1",
+    ]) {
+      expect(
+        RuntimeProfileSchema.safeParse({
+          id: "valid-native",
+          label: "Valid",
+          driver: "native-llm",
+          baseUrl: validBaseUrl,
+        }).success,
+      ).toBe(true);
+    }
+
+    for (const badBaseUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "https://user:pass@api.openai.com/v1",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://metadata.google.internal/computeMetadata/v1/",
+      "http://[::ffff:169.254.169.254]/latest/meta-data/",
+    ]) {
+      expect(
+        RuntimeProfileSchema.safeParse({
+          id: "bad-native",
+          label: "Bad",
+          driver: "native-llm",
+          baseUrl: badBaseUrl,
+        }).success,
+      ).toBe(false);
+    }
+
+    for (const badEnv of ["LD_PRELOAD", "NODE_OPTIONS", "PATH", "FOO=BAR", "BAD KEY"]) {
+      expect(
+        RuntimeProfileSchema.safeParse({
+          id: "bad-env",
+          label: "Bad Env",
+          driver: "native-llm",
+          baseUrl: "https://api.openai.com/v1",
+          apiKeyEnv: badEnv,
+        }).success,
+      ).toBe(false);
+      expect(
+        RuntimeProfileSchema.safeParse({
+          id: "bad-env-list",
+          label: "Bad Env List",
+          driver: "native-llm",
+          baseUrl: "https://api.openai.com/v1",
+          envKeys: [badEnv],
+        }).success,
+      ).toBe(false);
+    }
+
+    const { AppSettingsSchema, resolveEffectiveEditFormat } = require("./index") as typeof import("./index");
+    expect(AppSettingsSchema.safeParse({ searxngUrl: null }).success).toBe(true);
+    expect(AppSettingsSchema.safeParse({ searxngUrl: "http://127.0.0.1:8080" }).success).toBe(true);
+    expect(AppSettingsSchema.safeParse({ searxngUrl: "https://search.example.com" }).success).toBe(true);
+    for (const badSearx of [
+      "not-a-url",
+      "file:///etc/passwd",
+      "https://user:pass@searx.example",
+      "http://169.254.169.254/",
+    ]) {
+      expect(AppSettingsSchema.safeParse({ searxngUrl: badSearx }).success).toBe(false);
+    }
+
+    for (const loopbackUrl of [
+      "http://[::1]:11434/v1",
+      "http://0.0.0.0:11434/v1",
+      "http://[::ffff:127.0.0.1]:11434/v1",
+    ]) {
+      expect(
+        resolveEffectiveEditFormat({
+          id: "custom",
+          label: "Custom",
+          baseUrl: loopbackUrl,
+          editFormat: "auto",
+        }),
+      ).toBe("hashline");
+    }
+    expect(
+      resolveEffectiveEditFormat({
+        id: "custom",
+        label: "Custom",
+        baseUrl: "https://127.example.com/v1",
+        editFormat: "auto",
+      }),
+    ).toBe("search_replace");
   });
 
   test("validates all 10 ThreadEvent variants", () => {

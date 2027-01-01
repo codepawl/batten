@@ -251,6 +251,55 @@ describe("@batten/protocol widgets and model gating", () => {
       }).success,
     ).toBe(true);
 
+    for (const badUri of [
+      "ui://",
+      "ui://app/../../etc/passwd",
+      "ui://app/%2e%2e/secret",
+      "ui://user:pass@app/view",
+      "ui://app/view\nheader",
+    ]) {
+      expect(
+        ShowWidgetInputSchema.safeParse({
+          title: "Bad MCP URI",
+          kind: "mcp_app",
+          resourceUri: badUri,
+          serverName: "analytics",
+        }).success,
+      ).toBe(false);
+      expect(
+        Tier3ChatWidgetPayloadSchema.safeParse({
+          widgetId: "w-bad-uri",
+          tier: 3,
+          title: "Bad MCP URI",
+          kind: "mcp_app",
+          resourceUri: badUri,
+          serverName: "analytics",
+        }).success,
+      ).toBe(false);
+    }
+    for (const badServer of ["../evil", "bad server", "a/b"]) {
+      expect(
+        ChatWidgetPayloadSchema.safeParse({
+          widgetId: "w-bad-server",
+          tier: 3,
+          title: "Bad Server",
+          kind: "mcp_app",
+          resourceUri: "ui://analytics/view",
+          serverName: badServer,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      Tier3ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-good-server",
+        tier: 3,
+        title: "Valid Server",
+        kind: "mcp_app",
+        resourceUri: "ui://analytics/view",
+        serverName: "workspace-fast",
+      }).success,
+    ).toBe(true);
+
     const event = ThreadEventSchema.parse({
       threadId: "t1",
       branchId: "main",
@@ -475,6 +524,28 @@ describe("@batten/protocol widgets and model gating", () => {
           baseUrl: "https://openrouter.ai/api/v1",
         },
         "openrouter/foo/qwen3:latest",
+      ),
+    ).toBe("small_or_local");
+    expect(
+      classifyModelTier(
+        {
+          id: "numeric-prefix-public",
+          label: "Public API",
+          driver: "native-llm",
+          baseUrl: "https://127.example.com/v1",
+        },
+        "gpt-6.3-astra",
+      ),
+    ).toBe("frontier");
+    expect(
+      classifyModelTier(
+        {
+          id: "ipv4-mapped-local",
+          label: "Mapped Local",
+          driver: "native-llm",
+          baseUrl: "http://[::ffff:127.0.0.1]:11434/v1",
+        },
+        "gpt-6.3-astra",
       ),
     ).toBe("small_or_local");
   });
