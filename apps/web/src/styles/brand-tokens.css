@@ -12,9 +12,6 @@
   --proof: #c83226;
   --proof-deep: #a4241a;
   --proof-bright: #f05248;
-  --molten: #c83226;
-  --molten-deep: #a4241a;
-  --molten-glow: #f05248;
   --font-wordmark: "Pawl Sans", "Sarasa UI SC", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans", "Microsoft YaHei UI", "Malgun Gothic", system-ui, sans-serif;
   --font-wordmark-weight: 700;
   --font-display: "Pawl Sans", "Sarasa UI SC", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans", "Microsoft YaHei UI", "Malgun Gothic", system-ui, sans-serif;
@@ -57,8 +54,6 @@
   --mark-face: var(--white);
   --mark-face-shadow: var(--face-shadow);
   --mark-eye: var(--ink);
-  --mark-molten: var(--molten);
-  --mark-molten-deep: var(--molten-deep);
   --bg: #fafafa;
   --surface: #ffffff;
   --surface-2: rgba(13, 13, 13, 0.04);
@@ -71,6 +66,7 @@
   --action-fg: #ffffff;
   --signal: #c83226;
   --signal-tint: rgba(200, 50, 38, 0.08);
+  --bp-card: #ffffff;
   --ok: #2e7d4f;
   --warn: #b26a00;
   --bad: #c0392b;
@@ -112,6 +108,7 @@
     --action-fg: #0d0d0d;
     --signal: #f05248;
     --signal-tint: rgba(240, 82, 72, 0.14);
+    --bp-card: #202026;
     --ok: #5fc48a;
     --warn: #f0b34a;
     --bad: #ee7a6c;
@@ -154,6 +151,7 @@
   --action-fg: #0d0d0d;
   --signal: #f05248;
   --signal-tint: rgba(240, 82, 72, 0.14);
+  --bp-card: #202026;
   --ok: #5fc48a;
   --warn: #f0b34a;
   --bad: #ee7a6c;
@@ -194,6 +192,7 @@
   --action-fg: #ffffff;
   --signal: #c83226;
   --signal-tint: rgba(200, 50, 38, 0.08);
+  --bp-card: #ffffff;
   --ok: #2e7d4f;
   --warn: #b26a00;
   --bad: #c0392b;
