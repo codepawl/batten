@@ -373,87 +373,99 @@ async function runStandaloneAudit(opts: {
       const executeShard = async (shardIdx: number): Promise<void> => {
         const shard = shards[shardIdx]!;
         shard.status = "running";
-        let outputText = "";
-        let usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
-        let turnStatus: "completed" | "cancelled" | "failed" | null = null;
-        let turnError: string | null = null;
-        try {
-          const instance = await driverCtx.registry.createInstance(profile, { workingDirectory: opts.workingDirectory });
+        const basePrompt = buildStandaloneShardPrompt(shard, inventory);
+        const maxAttempts = 2;
+        const retrySuffix =
+          '\n\nIMPORTANT: Your previous attempt returned an empty or invalid JSON response. Return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.';
+
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          let outputText = "";
+          let usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
+          let turnStatus: "completed" | "cancelled" | "failed" | null = null;
+          let turnError: string | null = null;
           try {
-            await instance.startTurn(
-              {
-                threadId: `${runId}-${shard.id}`,
-                branchId: "main",
-                prompt: buildStandaloneShardPrompt(shard, inventory),
-                workingDirectory: opts.workingDirectory,
-                model: chosenModel,
-                mode: "plan",
-                readOnly: true,
-                focus: true,
-                timeoutMs: 120_000,
-              },
-              (event) => {
-                if (event.type === "text_delta") {
-                  outputText += event.delta;
-                } else if (event.type === "turn_completed") {
-                  turnStatus = event.status;
-                  if (event.usage) usage = event.usage;
-                  if (event.errorMessage) turnError = event.errorMessage;
-                } else if (event.type === "approval_requested") {
-                  void instance
-                    .resolveApproval({
-                      approvalId: event.request.approvalId,
-                      action: "deny_and_continue",
-                      decidedBy: "guard",
-                      decidedAt: new Date().toISOString(),
-                    })
-                    .catch(() => {});
-                }
-              },
-            );
-          } finally {
-            await instance.dispose().catch(() => {});
-          }
-          const est = estimateTokenCostUsd({
-            model: chosenModel,
-            driver: profile.driver,
-            profileId: profile.id,
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            cachedTokens: usage.cachedTokens,
-          });
-          totalCostUsd = Number((totalCostUsd + (est.costUsd ?? 0)).toFixed(6));
-          if (turnStatus === "failed") {
-            shard.status = "failed";
-            shard.error = turnError || "Worker turn failed.";
-            return;
-          }
-          const parsed = parseWorkerAuditJson(outputText);
-          if (!parsed.ok) {
-            shard.status = "failed";
-            shard.error = parsed.error ?? "Invalid worker JSON output.";
-            return;
-          }
-          let verifiedCount = 0;
-          for (const rawFinding of parsed.findings) {
-            const verified = verifyWorkerFindingOnDisk(opts.workingDirectory, rawFinding);
-            if (!verified.valid) {
-              rejectedFindingsCount += 1;
-              continue;
+            const instance = await driverCtx.registry.createInstance(profile, { workingDirectory: opts.workingDirectory });
+            try {
+              await instance.startTurn(
+                {
+                  threadId: attempt === 0 ? `${runId}-${shard.id}` : `${runId}-${shard.id}-retry${attempt}`,
+                  branchId: "main",
+                  prompt: attempt === 0 ? basePrompt : `${basePrompt}${retrySuffix}`,
+                  workingDirectory: opts.workingDirectory,
+                  model: chosenModel,
+                  mode: "plan",
+                  readOnly: true,
+                  focus: true,
+                  timeoutMs: 120_000,
+                },
+                (event) => {
+                  if (event.type === "text_delta") {
+                    outputText += event.delta;
+                  } else if (event.type === "turn_completed") {
+                    turnStatus = event.status;
+                    if (event.usage) usage = event.usage;
+                    if (event.errorMessage) turnError = event.errorMessage;
+                  } else if (event.type === "approval_requested") {
+                    void instance
+                      .resolveApproval({
+                        approvalId: event.request.approvalId,
+                        action: "deny_and_continue",
+                        decidedBy: "guard",
+                        decidedAt: new Date().toISOString(),
+                      })
+                      .catch(() => {});
+                  }
+                },
+              );
+            } finally {
+              await instance.dispose().catch(() => {});
             }
-            verifiedCount += 1;
-            workerFindings.push({
-              finding: verified.finding,
-              lens: shard.lens,
-              reportedBy: `${chosenProfileId}:${chosenModel}:${shard.lens}`,
+            const est = estimateTokenCostUsd({
+              model: chosenModel,
+              driver: profile.driver,
+              profileId: profile.id,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cachedTokens: usage.cachedTokens,
             });
+            totalCostUsd = Number((totalCostUsd + (est.costUsd ?? 0)).toFixed(6));
+            if (turnStatus === "failed") {
+              shard.status = "failed";
+              shard.error = turnError || "Worker turn failed.";
+              return;
+            }
+            const parsed = parseWorkerAuditJson(outputText);
+            if (!parsed.ok) {
+              if (attempt + 1 < maxAttempts) {
+                continue;
+              }
+              shard.status = "failed";
+              shard.error = parsed.error ?? "Invalid worker JSON output.";
+              return;
+            }
+            let verifiedCount = 0;
+            for (const rawFinding of parsed.findings) {
+              const verified = verifyWorkerFindingOnDisk(opts.workingDirectory, rawFinding);
+              if (!verified.valid) {
+                rejectedFindingsCount += 1;
+                continue;
+              }
+              verifiedCount += 1;
+              workerFindings.push({
+                finding: verified.finding,
+                lens: shard.lens,
+                reportedBy: `${chosenProfileId}:${chosenModel}:${shard.lens}`,
+              });
+            }
+            shard.status = "completed";
+            shard.findingCount = verifiedCount;
+            shard.error = null;
+            return;
+          } catch (err) {
+            shard.status = "failed";
+            shard.error = err instanceof Error ? err.message : String(err);
+            return;
           }
-          shard.status = "completed";
-          shard.findingCount = verifiedCount;
-          shard.error = null;
-        } catch (err) {
-          shard.status = "failed";
-          shard.error = err instanceof Error ? err.message : String(err);
         }
       };
 

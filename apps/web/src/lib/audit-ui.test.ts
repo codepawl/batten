@@ -69,6 +69,7 @@ function makeRun(overrides: Partial<AuditRunRecord> = {}): AuditRunRecord {
       fixing: 0,
       verified: 0,
       reopened: 0,
+      wontFix: 0,
       byPriority: { P0: 0, P1: 0, P2: 0, P3: 0 },
     },
     rejectedFindingsCount: overrides.rejectedFindingsCount ?? 0,

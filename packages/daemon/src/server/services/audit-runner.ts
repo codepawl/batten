@@ -364,139 +364,154 @@ export function startAuditRun(ctx: DaemonContext, input: StartAuditRunInput): Au
           shard.status = "running";
           broadcastRun(services.store.updateAuditRun(runId, { shards: currentShards }));
 
-          let outputText = "";
-          let usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
-          let turnStatus: "completed" | "cancelled" | "failed" | null = null;
-          let turnError: string | null = null;
-          let timedOut = false;
+          const basePrompt = buildShardAuditPrompt(shard, snapshot.inventory);
+          const maxAttempts = 2;
+          const retrySuffix =
+            '\n\nIMPORTANT: Your previous attempt returned an empty or invalid JSON response. Return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.';
 
-          try {
-            if (abortController.signal.aborted) return;
-            const activeInstance = await services.driverRegistry.createInstance(input.profile, { workingDirectory: resolvedDir });
-            if (abortController.signal.aborted) {
-              await activeInstance.dispose().catch(() => {});
-              return;
-            }
-            let shardTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
-            let onAbort: (() => void) | undefined;
+          for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+            let outputText = "";
+            let usage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
+            let turnStatus: "completed" | "cancelled" | "failed" | null = null;
+            let turnError: string | null = null;
+            let timedOut = false;
 
             try {
-              const timeoutPromise = new Promise<never>((_, reject) => {
-                shardTimeoutTimer = setTimeout(() => {
-                  timedOut = true;
-                  void activeInstance.cancel().catch(() => {});
-                  reject(new Error(`Shard timed out after ${workerTimeoutMs}ms`));
-                }, workerTimeoutMs);
-                onAbort = () => {
-                  if (shardTimeoutTimer !== undefined) clearTimeout(shardTimeoutTimer);
-                  void activeInstance.cancel().catch(() => {});
-                  reject(new Error("Audit cancelled."));
-                };
-                if (abortController.signal.aborted) {
-                  onAbort();
-                  return;
-                }
-                abortController.signal.addEventListener("abort", onAbort, { once: true });
-              });
+              if (abortController.signal.aborted) return;
+              const activeInstance = await services.driverRegistry.createInstance(input.profile, { workingDirectory: resolvedDir });
+              if (abortController.signal.aborted) {
+                await activeInstance.dispose().catch(() => {});
+                return;
+              }
+              let shardTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
+              let onAbort: (() => void) | undefined;
 
-              const turnPromise = activeInstance.startTurn(
-                {
-                  threadId: `${runId}-${shard.id}`,
-                  branchId: "main",
-                  prompt: buildShardAuditPrompt(shard, snapshot.inventory),
-                  workingDirectory: resolvedDir,
-                  model: input.model,
-                  mode: "plan",
-                  readOnly: true,
-                  focus: true,
-                  timeoutMs: workerTimeoutMs,
-                },
-                (event) => {
-                  if (event.type === "text_delta") {
-                    outputText += event.delta;
-                  } else if (event.type === "turn_completed") {
-                    turnStatus = event.status;
-                    if (event.usage) usage = event.usage;
-                    if (event.errorMessage) turnError = event.errorMessage;
-                  } else if (event.type === "approval_requested") {
-                    void activeInstance
-                      .resolveApproval({
-                        approvalId: event.request.approvalId,
-                        action: "deny_and_continue",
-                        decidedBy: "guard",
-                        decidedAt: new Date().toISOString(),
-                      })
-                      .catch(() => {});
+              try {
+                const timeoutPromise = new Promise<never>((_, reject) => {
+                  shardTimeoutTimer = setTimeout(() => {
+                    timedOut = true;
+                    void activeInstance.cancel().catch(() => {});
+                    reject(new Error(`Shard timed out after ${workerTimeoutMs}ms`));
+                  }, workerTimeoutMs);
+                  onAbort = () => {
+                    if (shardTimeoutTimer !== undefined) clearTimeout(shardTimeoutTimer);
+                    void activeInstance.cancel().catch(() => {});
+                    reject(new Error("Audit cancelled."));
+                  };
+                  if (abortController.signal.aborted) {
+                    onAbort();
+                    return;
                   }
-                },
-              );
-              turnPromise.catch(() => {});
-              await Promise.race([turnPromise, timeoutPromise]);
-            } finally {
-              if (shardTimeoutTimer !== undefined) clearTimeout(shardTimeoutTimer);
-              if (onAbort) abortController.signal.removeEventListener("abort", onAbort);
-              await activeInstance.dispose().catch(() => {});
-            }
+                  abortController.signal.addEventListener("abort", onAbort, { once: true });
+                });
 
-            const estimate = estimateTokenCostUsd({
-              model: input.model,
-              driver: input.profile.driver,
-              profileId: input.profile.id,
-              inputTokens: usage.inputTokens,
-              outputTokens: usage.outputTokens,
-              cachedTokens: usage.cachedTokens,
-            });
-            totalCostUsd = Number((totalCostUsd + (estimate.costUsd ?? 0)).toFixed(6));
+                const turnPromise = activeInstance.startTurn(
+                  {
+                    threadId: attempt === 0 ? `${runId}-${shard.id}` : `${runId}-${shard.id}-retry${attempt}`,
+                    branchId: "main",
+                    prompt: attempt === 0 ? basePrompt : `${basePrompt}${retrySuffix}`,
+                    workingDirectory: resolvedDir,
+                    model: input.model,
+                    mode: "plan",
+                    readOnly: true,
+                    focus: true,
+                    timeoutMs: workerTimeoutMs,
+                  },
+                  (event) => {
+                    if (event.type === "text_delta") {
+                      outputText += event.delta;
+                    } else if (event.type === "turn_completed") {
+                      turnStatus = event.status;
+                      if (event.usage) usage = event.usage;
+                      if (event.errorMessage) turnError = event.errorMessage;
+                    } else if (event.type === "approval_requested") {
+                      void activeInstance
+                        .resolveApproval({
+                          approvalId: event.request.approvalId,
+                          action: "deny_and_continue",
+                          decidedBy: "guard",
+                          decidedAt: new Date().toISOString(),
+                        })
+                        .catch(() => {});
+                    }
+                  },
+                );
+                turnPromise.catch(() => {});
+                await Promise.race([turnPromise, timeoutPromise]);
+              } finally {
+                if (shardTimeoutTimer !== undefined) clearTimeout(shardTimeoutTimer);
+                if (onAbort) abortController.signal.removeEventListener("abort", onAbort);
+                await activeInstance.dispose().catch(() => {});
+              }
 
-            if (baseline && checkAndRevertWorkspaceMutations(resolvedDir, baseline)) {
-              shard.status = "failed";
-              shard.findingCount = 0;
-              shard.error = "read_only_violation: worker mutated workspace files";
-            } else if (abortController.signal.aborted) {
-              return;
-            } else if (turnStatus === "failed") {
-              shard.status = "failed";
-              shard.findingCount = 0;
-              shard.error = turnError || "Worker turn failed.";
-            } else {
+              const estimate = estimateTokenCostUsd({
+                model: input.model,
+                driver: input.profile.driver,
+                profileId: input.profile.id,
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                cachedTokens: usage.cachedTokens,
+              });
+              totalCostUsd = Number((totalCostUsd + (estimate.costUsd ?? 0)).toFixed(6));
+
+              if (baseline && checkAndRevertWorkspaceMutations(resolvedDir, baseline)) {
+                shard.status = "failed";
+                shard.findingCount = 0;
+                shard.error = "read_only_violation: worker mutated workspace files";
+                break;
+              }
+              if (abortController.signal.aborted) {
+                return;
+              }
+              if (turnStatus === "failed") {
+                shard.status = "failed";
+                shard.findingCount = 0;
+                shard.error = turnError || "Worker turn failed.";
+                break;
+              }
               const parsed = parseWorkerAuditJson(outputText);
               if (!parsed.ok) {
+                if (attempt + 1 < maxAttempts) {
+                  continue;
+                }
                 shard.status = "failed";
                 shard.findingCount = 0;
                 shard.error = parsed.error ?? "Invalid worker JSON output.";
-              } else {
-                let verifiedCount = 0;
-                for (const rawFinding of parsed.findings) {
-                  const verified = verifyWorkerFindingOnDisk(resolvedDir, rawFinding);
-                  if (!verified.valid) {
-                    rejectedFindingsCount += 1;
-                    continue;
-                  }
-                  verifiedCount += 1;
-                  workerFindings.push({
-                    finding: verified.finding,
-                    lens: shard.lens,
-                    reportedBy: `${input.profile.id}:${input.model}:${shard.lens}`,
-                  });
-                }
-                shard.status = "completed";
-                shard.findingCount = verifiedCount;
-                shard.error = null;
+                break;
               }
-            }
-          } catch (shardError) {
-            if (baseline && checkAndRevertWorkspaceMutations(resolvedDir, baseline)) {
-              shard.status = "failed";
-              shard.findingCount = 0;
-              shard.error = "read_only_violation: worker mutated workspace files";
-            } else if (!abortController.signal.aborted) {
-              shard.status = "failed";
-              shard.findingCount = 0;
-              shard.error = timedOut
-                ? `Shard timed out after ${workerTimeoutMs}ms`
-                : shardError instanceof Error
-                  ? shardError.message
-                  : String(shardError);
+              let verifiedCount = 0;
+              for (const rawFinding of parsed.findings) {
+                const verified = verifyWorkerFindingOnDisk(resolvedDir, rawFinding);
+                if (!verified.valid) {
+                  rejectedFindingsCount += 1;
+                  continue;
+                }
+                verifiedCount += 1;
+                workerFindings.push({
+                  finding: verified.finding,
+                  lens: shard.lens,
+                  reportedBy: `${input.profile.id}:${input.model}:${shard.lens}`,
+                });
+              }
+              shard.status = "completed";
+              shard.findingCount = verifiedCount;
+              shard.error = null;
+              break;
+            } catch (shardError) {
+              if (baseline && checkAndRevertWorkspaceMutations(resolvedDir, baseline)) {
+                shard.status = "failed";
+                shard.findingCount = 0;
+                shard.error = "read_only_violation: worker mutated workspace files";
+              } else if (!abortController.signal.aborted) {
+                shard.status = "failed";
+                shard.findingCount = 0;
+                shard.error = timedOut
+                  ? `Shard timed out after ${workerTimeoutMs}ms`
+                  : shardError instanceof Error
+                    ? shardError.message
+                    : String(shardError);
+              }
+              break;
             }
           }
 

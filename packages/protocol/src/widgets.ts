@@ -132,6 +132,48 @@ export const ShowNativeWidgetInputSchema = z.intersection(
 
 export type ShowNativeWidgetInput = z.infer<typeof ShowNativeWidgetInputSchema>;
 
+function validateTier3WidgetContent(
+  input: {
+    kind: "html" | "svg" | "mcp_app";
+    html?: string;
+    resourceUri?: string;
+    serverName?: string;
+  },
+  refinementContext: z.RefinementCtx,
+): void {
+  if (input.kind === "html" || input.kind === "svg") {
+    if (!input.html || input.html.trim().length === 0) {
+      refinementContext.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["html"],
+        message: `html content is required when kind is '${input.kind}'`,
+      });
+    }
+    return;
+  }
+  if (input.html !== undefined) {
+    refinementContext.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["html"],
+      message: "html must not be provided when kind is 'mcp_app'",
+    });
+  }
+  if (!input.resourceUri || !input.resourceUri.startsWith("ui://")) {
+    refinementContext.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["resourceUri"],
+      message: "resourceUri must start with 'ui://' when kind is 'mcp_app'",
+    });
+  }
+  if (!input.serverName || input.serverName.trim().length === 0) {
+    refinementContext.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["serverName"],
+      message: "serverName is required when kind is 'mcp_app'",
+    });
+  }
+}
+
 export const ShowWidgetInputSchema = z
   .object({
     title: z.string().min(1).max(120),
@@ -147,39 +189,7 @@ export const ShowWidgetInputSchema = z
     hasTabsOrFilters: z.boolean().optional(),
     actions: z.array(WidgetCtaActionSchema).max(2).optional(),
   })
-  .superRefine((input, refinementContext) => {
-    if (input.kind === "html" || input.kind === "svg") {
-      if (!input.html || input.html.trim().length === 0) {
-        refinementContext.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["html"],
-          message: `html content is required when kind is '${input.kind}'`,
-        });
-      }
-      return;
-    }
-    if (input.html !== undefined) {
-      refinementContext.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["html"],
-        message: "html must not be provided when kind is 'mcp_app'",
-      });
-    }
-    if (!input.resourceUri || !input.resourceUri.startsWith("ui://")) {
-      refinementContext.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["resourceUri"],
-        message: "resourceUri must start with 'ui://' when kind is 'mcp_app'",
-      });
-    }
-    if (!input.serverName || input.serverName.trim().length === 0) {
-      refinementContext.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["serverName"],
-        message: "serverName is required when kind is 'mcp_app'",
-      });
-    }
-  });
+  .superRefine(validateTier3WidgetContent);
 
 export type ShowWidgetInput = z.infer<typeof ShowWidgetInputSchema>;
 
@@ -194,7 +204,7 @@ export const Tier1ChatWidgetPayloadSchema = z.object({
   hasTabsOrFilters: z.boolean().optional(),
 });
 
-export const Tier3ChatWidgetPayloadSchema = z.object({
+const Tier3ChatWidgetPayloadBaseSchema = z.object({
   widgetId: z.string().min(1),
   tier: z.literal(3),
   title: z.string().min(1).max(120),
@@ -211,10 +221,19 @@ export const Tier3ChatWidgetPayloadSchema = z.object({
   actions: z.array(WidgetCtaActionSchema).max(2).optional(),
 });
 
-export const ChatWidgetPayloadSchema = z.discriminatedUnion("tier", [
-  Tier1ChatWidgetPayloadSchema,
-  Tier3ChatWidgetPayloadSchema,
-]);
+export const Tier3ChatWidgetPayloadSchema =
+  Tier3ChatWidgetPayloadBaseSchema.superRefine(validateTier3WidgetContent);
+
+export const ChatWidgetPayloadSchema = z
+  .discriminatedUnion("tier", [
+    Tier1ChatWidgetPayloadSchema,
+    Tier3ChatWidgetPayloadBaseSchema,
+  ])
+  .superRefine((payload, ctx) => {
+    if (payload.tier === 3) {
+      validateTier3WidgetContent(payload, ctx);
+    }
+  });
 
 export type ChatWidgetPayload = z.infer<typeof ChatWidgetPayloadSchema>;
 
@@ -276,11 +295,20 @@ export function classifyModelTier(
     return "small_or_local";
   }
 
-  if (profile.baseUrl && LOOPBACK_BASE_URL_PATTERN.test(profile.baseUrl)) {
+  const host = extractHostname(profile.baseUrl);
+  const isLoopbackHost =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.startsWith("127.");
+  if (
+    isLoopbackHost ||
+    (!host && profile.baseUrl && LOOPBACK_BASE_URL_PATTERN.test(profile.baseUrl))
+  ) {
     return "small_or_local";
   }
-
-  const host = extractHostname(profile.baseUrl);
   if (
     profile.driver === "native-llm" &&
     profile.capabilities !== undefined &&
@@ -304,7 +332,7 @@ export function classifyModelTier(
     if (/:latest$/i.test(normalizedModel)) {
       const baseModelName = normalizedModel
         .replace(/:latest$/i, "")
-        .replace(/^[^/]+\//, "");
+        .replace(/^(?:[^/]+\/)+/, "");
       if (
         !EXPLICIT_FRONTIER_LATEST_PATTERN.test(baseModelName) ||
         SMALL_PARAMETER_SIZE_PATTERN.test(baseModelName)

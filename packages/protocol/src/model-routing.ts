@@ -63,13 +63,12 @@ export function scoreModelCapability(modelId: string, profile: RuntimeProfile): 
   if (profile.supportedEfforts.includes("xhigh") || profile.supportedEfforts.includes("max")) {
     score += 8;
   }
-  if (FRONTIER_MODEL_PATTERN.test(trimmed)) {
-    score += 25;
-  }
   if (ULTRA_FAST_MODEL_PATTERN.test(trimmed)) {
     score -= 28;
   } else if (FAST_MODEL_PATTERN.test(trimmed)) {
     score -= 20;
+  } else if (FRONTIER_MODEL_PATTERN.test(trimmed)) {
+    score += 25;
   }
   if (profile.driver === "codex-rpc" || profile.driver === "stream-cli" || profile.driver === "acp") {
     score += 6;
@@ -84,14 +83,13 @@ function listCandidateModels(readyProfiles: RuntimeProfile[]): ResolvedModelTarg
     if (!profile.enabled) {
       continue;
     }
-    const models =
-      profile.models.length > 0
-        ? [...profile.models]
-        : profile.defaultModel
-          ? [profile.defaultModel]
-          : [""];
-    if (profile.defaultModel && !models.includes(profile.defaultModel)) {
-      models.unshift(profile.defaultModel);
+    const defaultModel = profile.defaultModel.trim();
+    const models = profile.models.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+    if (defaultModel.length > 0 && !models.includes(defaultModel)) {
+      models.unshift(defaultModel);
+    }
+    if (models.length === 0) {
+      continue;
     }
     for (const model of models) {
       const key = `${profile.id}\0${model}`;

@@ -301,6 +301,7 @@ export function createEmptyAuditRunCounts(): AuditRunCounts {
     fixing: 0,
     verified: 0,
     reopened: 0,
+    wontFix: 0,
     byPriority: {
       P0: 0,
       P1: 0,
@@ -318,6 +319,7 @@ export function mapAuditRunCountsRow(row: StoredAuditRunCountsRow): AuditRunCoun
     fixing: Number(row.fixing_count ?? 0),
     verified: Number(row.verified_count ?? 0),
     reopened: Number(row.reopened_count ?? 0),
+    wontFix: Number(row.wont_fix_count ?? 0),
     byPriority: {
       P0: Number(row.p0_count ?? 0),
       P1: Number(row.p1_count ?? 0),

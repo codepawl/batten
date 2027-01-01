@@ -234,6 +234,7 @@ describe("SqliteSessionStore AuditRepo", () => {
         fixing: 0,
         verified: 0,
         reopened: 0,
+        wontFix: 0,
         byPriority: { P0: 0, P1: 0, P2: 0, P3: 0 },
       });
 
@@ -346,17 +347,32 @@ describe("SqliteSessionStore AuditRepo", () => {
           file: "src/index.ts",
           line: 30,
         },
+        {
+          id: "f-p3-wont-fix",
+          runId: run1.id,
+          threadId: "thread-1",
+          source: "ai_worker",
+          lens: "bugs",
+          priority: "P3",
+          status: "wont_fix",
+          rootCauseKey: "legacy-compat",
+          title: "Intentional fallback",
+          description: "Keep for backwards compatibility",
+          file: "src/util.ts",
+          line: 3,
+        },
       ]);
 
       const fetched = store.getAuditRun(run1.id);
       expect(fetched?.counts).toEqual({
-        total: 5,
+        total: 6,
         open: 1,
         skipped: 1,
         fixing: 1,
         verified: 1,
         reopened: 1,
-        byPriority: { P0: 1, P1: 2, P2: 1, P3: 1 },
+        wontFix: 1,
+        byPriority: { P0: 1, P1: 2, P2: 1, P3: 2 },
       });
 
       expect(store.listAuditRuns()).toHaveLength(2);

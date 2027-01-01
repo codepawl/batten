@@ -579,6 +579,7 @@ export interface StoredAuditRunCountsRow {
   fixing_count: number;
   verified_count: number;
   reopened_count: number;
+  wont_fix_count: number;
   p0_count: number;
   p1_count: number;
   p2_count: number;

@@ -9,6 +9,7 @@ import {
   ShowWidgetInputSchema,
   ThreadEventSchema,
   Tier1PrimitiveSchema,
+  Tier3ChatWidgetPayloadSchema,
   WIDGET_MAX_QUESTIONS,
 } from "./index";
 
@@ -193,6 +194,63 @@ describe("@batten/protocol widgets and model gating", () => {
     });
     expect(tier3Payload.tier).toBe(3);
 
+    expect(
+      Tier3ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-bad-html",
+        tier: 3,
+        title: "Empty HTML",
+        kind: "html",
+      }).success,
+    ).toBe(false);
+    expect(
+      ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-bad-svg",
+        tier: 3,
+        title: "Whitespace SVG",
+        kind: "svg",
+        html: "   ",
+      }).success,
+    ).toBe(false);
+    expect(
+      ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-bad-mcp-html",
+        tier: 3,
+        title: "MCP with HTML",
+        kind: "mcp_app",
+        html: "<p>nope</p>",
+        resourceUri: "ui://app/main",
+        serverName: "app",
+      }).success,
+    ).toBe(false);
+    expect(
+      Tier3ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-bad-mcp-uri",
+        tier: 3,
+        title: "MCP bad URI",
+        kind: "mcp_app",
+        resourceUri: "https://evil.example/app",
+        serverName: "app",
+      }).success,
+    ).toBe(false);
+    expect(
+      ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-bad-mcp-server",
+        tier: 3,
+        title: "MCP missing server",
+        kind: "mcp_app",
+        resourceUri: "ui://app/main",
+      }).success,
+    ).toBe(false);
+    expect(
+      Tier3ChatWidgetPayloadSchema.safeParse({
+        widgetId: "w-good-html",
+        tier: 3,
+        title: "Valid HTML",
+        kind: "html",
+        html: "<div>ok</div>",
+      }).success,
+    ).toBe(true);
+
     const event = ThreadEventSchema.parse({
       threadId: "t1",
       branchId: "main",
@@ -363,5 +421,61 @@ describe("@batten/protocol widgets and model gating", () => {
         "gpt-6.3-astra",
       ),
     ).toBe(false);
+
+    expect(
+      classifyModelTier(
+        {
+          id: "cloud-path-trick",
+          label: "Cloud API",
+          driver: "native-llm",
+          baseUrl: "https://api.example.com/127.0.0.1/v1",
+        },
+        "gpt-6.3-astra",
+      ),
+    ).toBe("frontier");
+    expect(
+      classifyModelTier(
+        {
+          id: "schemeless-local",
+          label: "Local Endpoint",
+          driver: "native-llm",
+          baseUrl: "localhost:11434",
+        },
+        "gpt-6.3-astra",
+      ),
+    ).toBe("small_or_local");
+    expect(
+      classifyModelTier(
+        {
+          id: "ipv6-local",
+          label: "IPv6 Local",
+          driver: "native-llm",
+          baseUrl: "http://[::1]:11434/v1",
+        },
+        "gpt-6.3-astra",
+      ),
+    ).toBe("small_or_local");
+    expect(
+      classifyModelTier(
+        {
+          id: "multi-ns-latest",
+          label: "OpenRouter",
+          driver: "native-llm",
+          baseUrl: "https://openrouter.ai/api/v1",
+        },
+        "openrouter/deepseek/deepseek-r1:latest",
+      ),
+    ).toBe("frontier");
+    expect(
+      classifyModelTier(
+        {
+          id: "multi-ns-small",
+          label: "OpenRouter",
+          driver: "native-llm",
+          baseUrl: "https://openrouter.ai/api/v1",
+        },
+        "openrouter/foo/qwen3:latest",
+      ),
+    ).toBe("small_or_local");
   });
 });

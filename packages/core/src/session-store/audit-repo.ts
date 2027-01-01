@@ -114,6 +114,7 @@ export class AuditRepo {
            COALESCE(SUM(CASE WHEN status = 'fixing' THEN 1 ELSE 0 END), 0) AS fixing_count,
            COALESCE(SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END), 0) AS verified_count,
            COALESCE(SUM(CASE WHEN status = 'reopened' THEN 1 ELSE 0 END), 0) AS reopened_count,
+           COALESCE(SUM(CASE WHEN status = 'wont_fix' THEN 1 ELSE 0 END), 0) AS wont_fix_count,
            COALESCE(SUM(CASE WHEN priority = 'P0' THEN 1 ELSE 0 END), 0) AS p0_count,
            COALESCE(SUM(CASE WHEN priority = 'P1' THEN 1 ELSE 0 END), 0) AS p1_count,
            COALESCE(SUM(CASE WHEN priority = 'P2' THEN 1 ELSE 0 END), 0) AS p2_count,

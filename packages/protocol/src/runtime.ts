@@ -47,6 +47,7 @@ const NON_REASONING_MODEL_PATTERN =
   /^(?:gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-3\.5|claude-3-5-haiku|claude-3-haiku|claude-3-sonnet|claude-3-opus|gemini-1\.5|gemini-2\.0-flash(?!-thinking))/i; // house-lint-disable-line code/no-old-claude-model -- matches legacy non-reasoning model IDs to hide invalid effort controls
 
 const OPENAI_THREE_TIER_REASONING_PATTERN = /^(?:o1|o3|o4)(?:[-.]|$)/i;
+const OPENAI_THREE_TIER_EFFORTS = new Set<ReasoningEffort>(["low", "medium", "high"]);
 
 export function formatEffortDisplayLabel(effort: ReasoningEffort): string {
   return EFFORT_DISPLAY_LABELS[effort];
@@ -59,7 +60,7 @@ export function resolveModelSupportedEfforts(
   if (!profile.capabilities.reasoningEffort && profile.supportedEfforts.length === 0) {
     return [];
   }
-  const normalizedModel = (model ?? "").trim().replace(/^[^/]+\//, "");
+  const normalizedModel = (model ?? "").trim().replace(/^(?:[^/]+\/)+/, "");
   if (normalizedModel.length > 0 && NON_REASONING_MODEL_PATTERN.test(normalizedModel)) {
     return [];
   }
@@ -68,11 +69,9 @@ export function resolveModelSupportedEfforts(
     let ordered = EFFORT_ORDER.filter((level) => uniqueSupported.has(level));
     if (
       normalizedModel.length > 0 &&
-      OPENAI_THREE_TIER_REASONING_PATTERN.test(normalizedModel) &&
-      !uniqueSupported.has("xhigh") &&
-      ordered.includes("max")
+      OPENAI_THREE_TIER_REASONING_PATTERN.test(normalizedModel)
     ) {
-      ordered = ordered.filter((level) => level !== "max");
+      ordered = ordered.filter((level) => OPENAI_THREE_TIER_EFFORTS.has(level));
     }
     return ordered;
   }

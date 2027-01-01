@@ -243,11 +243,21 @@ describe("@batten/protocol schemas", () => {
       },
     };
     expect(resolveModelSupportedEfforts(openAiProfile, "gpt-4o")).toEqual([]);
+    expect(resolveModelSupportedEfforts(openAiProfile, "openrouter/openai/gpt-4o")).toEqual([]);
     expect(resolveModelSupportedEfforts(openAiProfile, "openai/o3-mini")).toEqual([
       "low",
       "medium",
       "high",
     ]);
+    expect(
+      resolveModelSupportedEfforts(
+        {
+          ...openAiProfile,
+          supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+        },
+        "openrouter/openai/o3-mini",
+      ),
+    ).toEqual(["low", "medium", "high"]);
     expect(resolveModelSupportedEfforts(openAiProfile, "deepseek/deepseek-v4.1-flash")).toEqual([
       "low",
       "medium",

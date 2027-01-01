@@ -195,6 +195,7 @@ describe("@batten/protocol audit schemas", () => {
         fixing: 0,
         verified: 0,
         reopened: 0,
+        wontFix: 0,
         byPriority: { P0: 0, P1: 1, P2: 0, P3: 0 },
       },
       rejectedFindingsCount: 0,
@@ -206,6 +207,20 @@ describe("@batten/protocol audit schemas", () => {
     });
 
     expect(run.counts.byPriority.P1).toBe(1);
+    expect(run.counts.wontFix).toBe(0);
+    const legacyCounts = AuditRunRecordSchema.parse({
+      ...run,
+      counts: {
+        total: 1,
+        open: 1,
+        skipped: 0,
+        fixing: 0,
+        verified: 0,
+        reopened: 0,
+        byPriority: { P0: 0, P1: 1, P2: 0, P3: 0 },
+      },
+    }).counts;
+    expect(legacyCounts.wontFix).toBe(0);
     expect(
       AuditWsEventSchema.parse({
         type: "audit_updated",

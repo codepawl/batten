@@ -278,6 +278,7 @@ export const AuditRunCountsSchema = z.object({
   fixing: z.number().int().nonnegative(),
   verified: z.number().int().nonnegative(),
   reopened: z.number().int().nonnegative(),
+  wontFix: z.number().int().nonnegative().default(0),
   byPriority: AuditPriorityCountsSchema,
 });
 export type AuditRunCounts = z.infer<typeof AuditRunCountsSchema>;

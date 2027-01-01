@@ -73,6 +73,49 @@ describe("model-routing", () => {
     );
   });
 
+  test("does not apply frontier bonus to mini/flash/nano variants of frontier families", () => {
+    const neutral = scoreModelCapability("custom-standard-model", openMath);
+    expect(scoreModelCapability("gpt-5-mini", openMath)).toBeLessThan(neutral);
+    expect(scoreModelCapability("o3-mini", openMath)).toBeLessThan(neutral);
+    expect(scoreModelCapability("o4-mini", openMath)).toBeLessThan(neutral);
+    expect(scoreModelCapability("gemini-4-flash", openMath)).toBeLessThan(neutral);
+    expect(scoreModelCapability("gpt-5-nano", openMath)).toBeLessThan(neutral);
+    expect(scoreModelCapability("gpt-5-mini", openMath)).toBe(scoreModelCapability("custom-mini", openMath));
+    expect(scoreModelCapability("gpt-5-nano", openMath)).toBe(scoreModelCapability("custom-nano", openMath));
+  });
+
+  test("trims candidate model ids and skips profiles with no configured models", () => {
+    const emptyProfile = makeProfile({
+      id: "empty-profile",
+      driver: "native-llm",
+      defaultModel: "   ",
+      models: ["", "   "],
+    });
+    const paddedProfile = makeProfile({
+      id: "padded-profile",
+      driver: "native-llm",
+      defaultModel: "  qwen-max  ",
+      models: [" qwen-max ", "  qwen-flash  "],
+    });
+
+    const backup = resolveBackupModel({
+      primaryProfileId: "codex-main",
+      primaryModel: "gpt-6.3-astra",
+      readyProfiles: [codex, emptyProfile, paddedProfile],
+    });
+    expect(backup?.profile.id).toBe("padded-profile");
+    expect(backup?.model).toBe("qwen-max");
+
+    const explore = resolveExploreModel({
+      currentProfile: codex,
+      currentModel: "gpt-6.3-astra",
+      readyProfiles: [codex, emptyProfile],
+      preferFast: true,
+    });
+    expect(explore?.profile.id).toBe("codex-main");
+    expect(explore?.model).toBe("gpt-6.3-astra");
+  });
+
   test("resolveBackupModel honors explicit user pick and auto-picks strongest cross-vendor", () => {
     const autoPicked = resolveBackupModel({
       primaryProfileId: "openmath",

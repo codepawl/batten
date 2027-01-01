@@ -255,7 +255,7 @@ export function summarizeAuditFindings(
       fixing: run.counts.fixing,
       verified: run.counts.verified,
       reopened: run.counts.reopened,
-      wontFix: 0,
+      wontFix: run.counts.wontFix ?? 0,
       selectedCount: 0,
       actionableSelectedCount: 0,
       selectableCount: run.counts.open + run.counts.reopened + run.counts.skipped,

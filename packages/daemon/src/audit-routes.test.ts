@@ -594,4 +594,94 @@ describe("@batten/daemon audit routes and lifecycle", () => {
       await removeTempDir(tempDir);
     }
   }, 30_000);
+
+  test("retries a shard once when the worker returns an empty or invalid JSON response", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-audit-retry-"));
+    const providersDir = join(tempDir, "providers");
+    const repoDir = join(tempDir, "repo");
+    mkdirSync(providersDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(join(repoDir, "index.ts"), "export const value = 42;\n", "utf8");
+    writeFileSync(
+      join(providersDir, "retry-acp.toml"),
+      `id = "retry-acp"\nlabel = "Retry ACP"\ndriver = "acp"\ncommand = ["mock"]\ndefaultModel = "m"\nenabled = true\n`,
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDir,
+      databasePath: ":memory:",
+      providerDirectories: [providersDir],
+      quotaCollector: async () => [],
+    });
+    try {
+      const seenByLens = new Map<string, StartTurnInput[]>();
+      const mockDriver: RuntimeDriver = {
+        kind: "acp",
+        async createInstance(profile) {
+          return {
+            profile,
+            vendorSessionId: null,
+            async startTurn(input, onEvent) {
+              const lens = input.prompt.includes('lens "security"') ? "security" : "bugs";
+              const history = seenByLens.get(lens) ?? [];
+              history.push(input);
+              seenByLens.set(lens, history);
+              const ts = new Date().toISOString();
+              if (lens === "bugs") {
+                if (history.length === 1) {
+                  // Empty worker response on first attempt should trigger a single retry.
+                  onEvent({ type: "turn_completed", threadId: input.threadId, branchId: input.branchId, turnId: "t1", timestamp: ts, status: "completed" });
+                  return;
+                }
+                onEvent({
+                  type: "text_delta",
+                  threadId: input.threadId,
+                  branchId: input.branchId,
+                  turnId: "t2",
+                  timestamp: ts,
+                  delta: JSON.stringify({
+                    findings: [{ title: "Recovered after retry", description: "Found on attempt 2", file: "index.ts", line: 1, priority: "P2" }],
+                  }),
+                });
+                onEvent({ type: "turn_completed", threadId: input.threadId, branchId: input.branchId, turnId: "t2", timestamp: ts, status: "completed" });
+                return;
+              }
+              // Security shard returns empty text on both attempts -> fails after retry.
+              onEvent({ type: "turn_completed", threadId: input.threadId, branchId: input.branchId, turnId: "t-sec", timestamp: ts, status: "completed" });
+            },
+            async cancel() {},
+            async resolveApproval() {},
+            async dispose() {},
+          };
+        },
+      };
+      daemon.driverRegistry.register(mockDriver);
+      const cookie = await getAuthCookie(daemon);
+      const start = await apiJson<{ run: AuditRunRecord }>(daemon, cookie, "/api/audit", {
+        method: "POST",
+        body: JSON.stringify({ workingDirectory: repoDir, profileId: "retry-acp", lenses: ["bugs", "security"] }),
+      });
+      expect(start.status).toBe(202);
+      const done = await waitForAudit(daemon, cookie, start.data.run.id, (r) => r.status === "ready" || r.status === "failed");
+      expect(done.run.status).toBe("ready");
+
+      const bugsAttempts = seenByLens.get("bugs") ?? [];
+      expect(bugsAttempts).toHaveLength(2);
+      expect(bugsAttempts[1]!.threadId).toContain("-retry1");
+      expect(bugsAttempts[1]!.prompt).toContain("previous attempt returned an empty or invalid JSON response");
+      expect(done.run.shards.find((s) => s.lens === "bugs")?.status).toBe("completed");
+      expect(done.run.shards.find((s) => s.lens === "bugs")?.findingCount).toBe(1);
+      expect(done.findings.some((f) => f.title === "Recovered after retry")).toBe(true);
+
+      const securityAttempts = seenByLens.get("security") ?? [];
+      expect(securityAttempts).toHaveLength(2);
+      expect(done.run.shards.find((s) => s.lens === "security")?.status).toBe("failed");
+      expect(done.run.shards.find((s) => s.lens === "security")?.error).toBe("Empty worker audit response.");
+    } finally {
+      await daemon.close();
+      await removeTempDir(tempDir);
+    }
+  }, 30_000);
 });
