@@ -9,6 +9,7 @@ import {
 import {
   AutoApprovalEngine,
   loadProviderProfiles,
+  loadSecretEnvFile,
   TraceBus,
 } from "@batten/core";
 import { GuardClient } from "@batten/daemon";
@@ -40,6 +41,7 @@ export type CliDriverContextResult =
 export function createCliDriverContext(
   options: CliDriverContextOptions,
 ): CliDriverContextResult {
+  loadSecretEnvFile(join(options.dataDirectory, "secrets.env"));
   const providerDirectories = [
     join(import.meta.dir, "../../../../templates/providers"),
     join(options.dataDirectory, "providers"),

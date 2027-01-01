@@ -60,6 +60,15 @@ export function dispatchAcpNotification(
     return;
   }
 
+  if (updateType === "config_option_update") {
+    if (Array.isArray(update["configOptions"])) {
+      context.applyConfigOptions(
+        update["configOptions"] as Array<Record<string, unknown>>,
+      );
+    }
+    return;
+  }
+
   const turn = context.activeTurn;
   if (!turn) {
     return;
@@ -91,15 +100,6 @@ export function dispatchAcpNotification(
         delta,
         timestamp,
       });
-    }
-    return;
-  }
-
-  if (updateType === "config_option_update") {
-    if (Array.isArray(update["configOptions"])) {
-      context.applyConfigOptions(
-        update["configOptions"] as Array<Record<string, unknown>>,
-      );
     }
     return;
   }

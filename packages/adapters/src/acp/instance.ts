@@ -113,6 +113,9 @@ export class AcpInstance implements RuntimeInstance {
   }
 
   private applySessionResult(result: AcpNewSessionResult): void {
+    if (result.sessionId !== this.vendorSessionId) {
+      this.lastSystemPromptAppend = "";
+    }
     this.vendorSessionId = result.sessionId;
     this.availableModels = result.models?.availableModels ?? [];
     this.currentModelId = result.models?.currentModelId ?? null;
@@ -233,6 +236,9 @@ export class AcpInstance implements RuntimeInstance {
     if (!this.vendorSessionId) {
       throw new Error(`ACP session not initialized for profile '${this.profile.id}'`);
     }
+    if (this.activeTurn) {
+      throw new Error(`ACP turn already in progress for profile '${this.profile.id}'`);
+    }
 
     const turnId = `turn-${randomUUID()}`;
     const executionMode: ExecutionMode = input.readOnly ? "plan" : (input.mode ?? "auto");
@@ -257,82 +263,87 @@ export class AcpInstance implements RuntimeInstance {
       toolNamesByCallId: new Map(),
     };
 
-    const requestedModel = input.model ?? this.profile.defaultModel;
-    await this.applyTurnSettings(input, requestedModel);
-
-    onEvent({
-      type: "turn_started",
-      threadId: input.threadId,
-      branchId: input.branchId,
-      turnId,
-      profileId: this.profile.id,
-      model: this.currentModelId || requestedModel || "",
-      timestamp: new Date().toISOString(),
-    });
-
-    const timeoutMs = input.timeoutMs ?? 180000;
-    const bridgedPrompt = input.bridgePacket
-      ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
-      : input.prompt;
-    const normalizedAppend = input.systemPromptAppend?.trim() ?? "";
-    const shouldPrependNote =
-      normalizedAppend.length > 0 && normalizedAppend !== this.lastSystemPromptAppend;
-    const effectivePrompt = shouldPrependNote
-      ? `[System note]\n${normalizedAppend}\n\n${bridgedPrompt}`
-      : bridgedPrompt;
-    if (shouldPrependNote) {
-      this.lastSystemPromptAppend = normalizedAppend;
-    }
-    const promptParams: Record<string, unknown> = {
-      sessionId: this.vendorSessionId,
-      prompt: [{ type: "text", text: effectivePrompt }],
-    };
-    if (normalizedAppend.length > 0) {
-      promptParams["_meta"] = {
-        antigravity: {
-          systemPrompt: {
-            append: input.systemPromptAppend,
-          },
-        },
-      };
-    }
-
     try {
-      const promptResult = asRecord(
-        await this.client.request("session/prompt", promptParams, timeoutMs),
-      );
-      const stopReason =
-        typeof promptResult["stopReason"] === "string"
-          ? promptResult["stopReason"]
-          : "end_turn";
-      const finalUsage =
-        parseUsageRecord(promptResult["usage"]) ?? this.activeTurn?.latestUsage ?? undefined;
+      const requestedModel = input.model ?? this.profile.defaultModel;
+      await this.applyTurnSettings(input, requestedModel);
+
       onEvent({
-        type: "turn_completed",
+        type: "turn_started",
         threadId: input.threadId,
         branchId: input.branchId,
         turnId,
-        status: stopReason === "cancelled" ? "cancelled" : "completed",
-        usage: finalUsage,
+        profileId: this.profile.id,
+        model: this.currentModelId || requestedModel || "",
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const isTimeout = message.toLowerCase().includes("timed out");
-      if (isTimeout) {
-        await this.cancel().catch(() => {});
+
+      const timeoutMs = input.timeoutMs ?? 180000;
+      const bridgedPrompt = input.bridgePacket
+        ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
+        : input.prompt;
+      const normalizedAppend = input.systemPromptAppend?.trim() ?? "";
+      const shouldPrependNote =
+        normalizedAppend.length > 0 && normalizedAppend !== this.lastSystemPromptAppend;
+      const effectivePrompt = shouldPrependNote
+        ? `[System note]\n${normalizedAppend}\n\n${bridgedPrompt}`
+        : bridgedPrompt;
+      const promptParams: Record<string, unknown> = {
+        sessionId: this.vendorSessionId,
+        prompt: [{ type: "text", text: effectivePrompt }],
+      };
+      if (normalizedAppend.length > 0) {
+        promptParams["_meta"] = {
+          antigravity: {
+            systemPrompt: {
+              append: input.systemPromptAppend,
+            },
+          },
+        };
       }
-      onEvent({
-        type: "turn_completed",
-        threadId: input.threadId,
-        branchId: input.branchId,
-        turnId,
-        status: isTimeout ? "cancelled" : "failed",
-        errorMessage: message,
-        timestamp: new Date().toISOString(),
-      });
+
+      try {
+        const promptResult = asRecord(
+          await this.client.request("session/prompt", promptParams, timeoutMs),
+        );
+        if (shouldPrependNote) {
+          this.lastSystemPromptAppend = normalizedAppend;
+        }
+        const stopReason =
+          typeof promptResult["stopReason"] === "string"
+            ? promptResult["stopReason"]
+            : "end_turn";
+        const finalUsage =
+          parseUsageRecord(promptResult["usage"]) ?? this.activeTurn?.latestUsage ?? undefined;
+        onEvent({
+          type: "turn_completed",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          turnId,
+          status: stopReason === "cancelled" ? "cancelled" : "completed",
+          usage: finalUsage,
+          timestamp: new Date().toISOString(),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const isTimeout = message.toLowerCase().includes("timed out");
+        if (isTimeout) {
+          await this.cancel().catch(() => {});
+        }
+        onEvent({
+          type: "turn_completed",
+          threadId: input.threadId,
+          branchId: input.branchId,
+          turnId,
+          status: isTimeout ? "cancelled" : "failed",
+          errorMessage: message,
+          timestamp: new Date().toISOString(),
+        });
+      }
     } finally {
-      this.activeTurn = null;
+      cancelPendingApprovals(this.pendingApprovals, "Turn ended");
+      if (this.activeTurn?.turnId === turnId) {
+        this.activeTurn = null;
+      }
     }
   }
 
@@ -376,49 +387,57 @@ export class AcpInstance implements RuntimeInstance {
       }
     };
 
-    const effectiveEngine =
-      this.approvalEngine ?? (turn?.readOnly ? new AutoApprovalEngine() : null);
-    if (!effectiveEngine || !turn) {
-      respondSelected(pickOptionId(options, "allow", "allow_once"));
-      return;
-    }
-
-    const outcome = await evaluateAndAwaitApproval({
-      approvalEngine: effectiveEngine,
-      pendingApprovals: this.pendingApprovals,
-      threadId: turn.threadId,
-      branchId: turn.branchId,
-      turnId: turn.turnId,
-      callId,
-      toolName,
-      toolKind,
-      mcpToolName,
-      command,
-      targetPaths,
-      workingDirectory: turn.workingDirectory,
-      mode: turn.mode,
-      readOnly: turn.readOnly,
-      additionalDirectories: turn.additionalDirectories,
-      onEvent: turn.onEvent,
-    });
-
-    if (outcome.status === "allow") {
-      respondSelected(pickOptionId(options, "allow", "allow_once"));
-      return;
-    }
-    if (outcome.status === "deny_and_continue") {
+    if (!turn) {
       respondSelected(pickOptionId(options, "reject", "reject_once"));
       return;
     }
-    if (outcome.decision.action === "always_allow" || outcome.decision.action === "allow_task") {
-      respondSelected(pickOptionId(options, "allow", "allow_always"));
-      return;
-    }
-    if (outcome.decision.action === "allow_once") {
+    const effectiveEngine =
+      this.approvalEngine ?? (turn.readOnly ? new AutoApprovalEngine() : null);
+    if (!effectiveEngine) {
       respondSelected(pickOptionId(options, "allow", "allow_once"));
       return;
     }
-    respondSelected(pickOptionId(options, "reject", "reject_once"));
+
+    try {
+      const outcome = await evaluateAndAwaitApproval({
+        approvalEngine: effectiveEngine,
+        pendingApprovals: this.pendingApprovals,
+        threadId: turn.threadId,
+        branchId: turn.branchId,
+        turnId: turn.turnId,
+        callId,
+        toolName,
+        toolKind,
+        mcpToolName,
+        command,
+        targetPaths,
+        workingDirectory: turn.workingDirectory,
+        mode: turn.mode,
+        readOnly: turn.readOnly,
+        additionalDirectories: turn.additionalDirectories,
+        onEvent: turn.onEvent,
+      });
+
+      if (outcome.status === "allow") {
+        respondSelected(pickOptionId(options, "allow", "allow_once"));
+        return;
+      }
+      if (outcome.status === "deny_and_continue") {
+        respondSelected(pickOptionId(options, "reject", "reject_once"));
+        return;
+      }
+      if (outcome.decision.action === "always_allow" || outcome.decision.action === "allow_task") {
+        respondSelected(pickOptionId(options, "allow", "allow_always"));
+        return;
+      }
+      if (outcome.decision.action === "allow_once") {
+        respondSelected(pickOptionId(options, "allow", "allow_once"));
+        return;
+      }
+      respondSelected(pickOptionId(options, "reject", "reject_once"));
+    } catch {
+      respondSelected(pickOptionId(options, "reject", "reject_once"));
+    }
   }
 
   async resolveApproval(decision: ApprovalDecision): Promise<void> {

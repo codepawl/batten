@@ -94,16 +94,20 @@ export function parseUsageRecord(
 ): { inputTokens: number; outputTokens: number; cachedTokens: number } | null {
   const record = asRecord(value);
   const inputTokens =
-    typeof record["inputTokens"] === "number" ? Math.max(0, Math.trunc(record["inputTokens"])) : null;
+    typeof record["inputTokens"] === "number" && Number.isFinite(record["inputTokens"])
+      ? Math.max(0, Math.trunc(record["inputTokens"]))
+      : null;
   const outputTokens =
-    typeof record["outputTokens"] === "number" ? Math.max(0, Math.trunc(record["outputTokens"])) : null;
+    typeof record["outputTokens"] === "number" && Number.isFinite(record["outputTokens"])
+      ? Math.max(0, Math.trunc(record["outputTokens"]))
+      : null;
   if (inputTokens === null && outputTokens === null) {
     return null;
   }
   const cachedTokensRaw =
-    typeof record["cachedReadTokens"] === "number"
+    typeof record["cachedReadTokens"] === "number" && Number.isFinite(record["cachedReadTokens"])
       ? record["cachedReadTokens"]
-      : typeof record["cachedTokens"] === "number"
+      : typeof record["cachedTokens"] === "number" && Number.isFinite(record["cachedTokens"])
         ? record["cachedTokens"]
         : 0;
   return {
@@ -215,9 +219,17 @@ export function pickOptionId(
   if (exactMatch) {
     return exactMatch.optionId;
   }
-  const prefixMatch = options.find((option) =>
-    (option.kind ?? "").toLowerCase().startsWith(preferredPrefix),
-  );
+  const disallowAlwaysEscalation = exactPreferred === "allow_once";
+  const prefixMatch = options.find((option) => {
+    const kind = (option.kind ?? "").toLowerCase();
+    if (!kind.startsWith(preferredPrefix)) {
+      return false;
+    }
+    if (disallowAlwaysEscalation && kind.includes("always")) {
+      return false;
+    }
+    return true;
+  });
   if (prefixMatch) {
     return prefixMatch.optionId;
   }
