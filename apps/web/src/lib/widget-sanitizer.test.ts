@@ -151,13 +151,13 @@ describe("widget-sanitizer", () => {
               "--bg": "#111114",
               "--surface": "#18181c",
               "--fg": "#ffffff",
-              "--chart-1": "#fc9132",
+              "--chart-1": "#f05248",
             }
           : {
               "--bg": "#ffffff",
               "--surface": "#ffffff",
               "--fg": "#0d0d0d",
-              "--chart-1": "#fc9132",
+              "--chart-1": "#c83226",
             };
 
       const mockContext = {
@@ -190,7 +190,7 @@ describe("widget-sanitizer", () => {
     expect(lightColors.mode).toBe("light");
     expect(lightColors.bg).toBe("#ffffff");
     expect(lightColors.fg).toBe("#0d0d0d");
-    expect(lightColors.chart1).toBe("#fc9132");
+    expect(lightColors.chart1).toBe("#c83226");
 
     const darkColors = resolveHostThemeColors(createMockDocument("dark"));
     expect(darkColors.mode).toBe("dark");
