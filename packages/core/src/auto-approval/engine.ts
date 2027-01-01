@@ -1,5 +1,5 @@
 import type { AutoApprovalStrictness, ExecutionMode } from "@batten/protocol";
-import { isInsideWorkspace } from "../shared/path-containment";
+import { isInsideWorkspace, touchesSensitivePath } from "../shared/path-containment";
 import {
   checkFallbackRiskRules,
   checkReadOnlyOrUiSafeCall,
@@ -14,7 +14,14 @@ import {
   inspectDeleteCommandAcrossSegments,
   isSafeShellCommand,
 } from "./shell-analyzer";
-import { FALLBACK_DESTRUCTIVE_PATTERN, WRITE_TOOLS } from "./tool-sets";
+import {
+  FALLBACK_DESTRUCTIVE_PATTERN,
+  READ_ONLY_MCP_TOOLS,
+  READ_ONLY_TOOL_KINDS,
+  READ_ONLY_TOOLS,
+  UI_SAFE_TOOLS,
+  WRITE_TOOLS,
+} from "./tool-sets";
 import {
   AlwaysAllowRuleNotFoundError,
   type ApprovalDecisionTrace,
@@ -437,6 +444,42 @@ export class AutoApprovalEngine {
     const executionMode: ExecutionMode = input.mode ?? "auto";
     const additionalDirectories = input.additionalDirectories ?? [];
     const disabledRuleSet = new Set(this.disabledGuardRules);
+
+    if (input.readOnly === true) {
+      const normalizedMcpTool = input.mcpToolName?.trim().toLowerCase() ?? "";
+      const normalizedToolKind = input.toolKind?.trim().toLowerCase() ?? "";
+      const isReadOnlyMcpCall =
+        (normalizedTool === "call_mcp_tool" || normalizedTool === "mcp_call") &&
+        normalizedMcpTool.length > 0 &&
+        READ_ONLY_MCP_TOOLS.has(normalizedMcpTool);
+      const isReadOnlyKind =
+        normalizedTool !== "call_mcp_tool" &&
+        normalizedTool !== "mcp_call" &&
+        normalizedTool !== "bash" &&
+        !WRITE_TOOLS.has(normalizedTool) &&
+        !UI_SAFE_TOOLS.has(normalizedTool) &&
+        command.length === 0 &&
+        normalizedToolKind.length > 0 &&
+        READ_ONLY_TOOL_KINDS.has(normalizedToolKind);
+
+      if (READ_ONLY_TOOLS.has(normalizedTool) || isReadOnlyMcpCall || isReadOnlyKind) {
+        if (!disabledRuleSet.has("sensitive_path")) {
+          const sensitiveReason = touchesSensitivePath(command, targetPaths);
+          if (sensitiveReason) {
+            return makeOutcome(2, "deny_and_continue", "guarded", "sensitive_path", sensitiveReason);
+          }
+        }
+        return makeOutcome(1, "allow", "reversible", null, "Read-only tool allowed silently.");
+      }
+
+      return makeOutcome(
+        2,
+        "deny_and_continue",
+        "guarded",
+        "read_only_mode",
+        "Read-only audit mode blocks mutations and shell execution.",
+      );
+    }
 
     const secretLeakOutcome = checkSecretLeakGate(command, input.workingDirectory, disabledRuleSet);
     if (secretLeakOutcome) {

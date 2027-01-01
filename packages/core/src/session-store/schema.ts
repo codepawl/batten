@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const ALLOWED_PRAGMAS = new Set([
   "journal_mode",
@@ -292,6 +292,66 @@ export function initializeSchema(database: Database): void {
 
     CREATE INDEX IF NOT EXISTS index_background_tasks_scope
       ON background_tasks(thread_id, status, created_at);
+
+    CREATE TABLE IF NOT EXISTS audit_runs (
+      id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      working_directory TEXT NOT NULL,
+      status TEXT NOT NULL,
+      lenses_json TEXT NOT NULL,
+      driver_profile_id TEXT NOT NULL,
+      model TEXT NOT NULL,
+      snapshot_json TEXT,
+      post_snapshot_json TEXT,
+      shards_json TEXT NOT NULL DEFAULT '[]',
+      waves_json TEXT NOT NULL DEFAULT '[]',
+      rejected_findings_count INTEGER NOT NULL DEFAULT 0,
+      total_cost_usd REAL NOT NULL DEFAULT 0,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS index_audit_runs_workdir
+      ON audit_runs(working_directory, created_at);
+
+    CREATE INDEX IF NOT EXISTS index_audit_runs_thread
+      ON audit_runs(thread_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS audit_findings (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES audit_runs(id) ON DELETE CASCADE,
+      thread_id TEXT,
+      source TEXT NOT NULL,
+      lens TEXT NOT NULL,
+      priority TEXT NOT NULL,
+      status TEXT NOT NULL,
+      selected INTEGER NOT NULL DEFAULT 1,
+      root_cause_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      file TEXT NOT NULL,
+      line INTEGER NOT NULL,
+      line_end INTEGER,
+      snippet TEXT NOT NULL DEFAULT '',
+      owned_paths_json TEXT NOT NULL DEFAULT '[]',
+      evidence_verified INTEGER NOT NULL DEFAULT 1,
+      merged_count INTEGER NOT NULL DEFAULT 1,
+      lenses_json TEXT NOT NULL DEFAULT '[]',
+      reported_by_json TEXT NOT NULL DEFAULT '[]',
+      swarm_id TEXT,
+      wave_index INTEGER,
+      reopened_reason TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS index_audit_findings_run
+      ON audit_findings(run_id, priority, status, file, line);
+
+    CREATE INDEX IF NOT EXISTS index_audit_findings_root_cause
+      ON audit_findings(run_id, root_cause_key);
   `);
 
   // Idempotent column upgrades for pre-versioned existing databases.

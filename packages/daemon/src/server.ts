@@ -80,12 +80,23 @@ export function startBattenDaemon(options: DaemonOptions = {}): RunningDaemon {
       controller.abort();
     }
     state.activeSwarmControllers.clear();
+    for (const [, controller] of state.activeAuditControllers) {
+      controller.abort();
+    }
+    state.activeAuditControllers.clear();
     if (state.activeGoalPromises.size > 0) {
       await Promise.race([
         Promise.allSettled(Array.from(state.activeGoalPromises.values())),
         new Promise((resolveWait) => setTimeout(resolveWait, 2000)),
       ]);
       state.activeGoalPromises.clear();
+    }
+    if (state.activeAuditPromises.size > 0) {
+      await Promise.race([
+        Promise.allSettled(Array.from(state.activeAuditPromises.values())),
+        new Promise((resolveWait) => setTimeout(resolveWait, 2000)),
+      ]);
+      state.activeAuditPromises.clear();
     }
     for (const [, pending] of state.pendingQuestions) {
       pending.resolve("Daemon shutting down.");

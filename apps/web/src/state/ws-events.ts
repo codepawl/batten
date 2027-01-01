@@ -8,6 +8,8 @@ import { sanitizeWidgetHtmlAndCss } from "../lib/widget-sanitizer";
 import type {
   AppSettings,
   ApprovalRequest,
+  AuditFindingRecord,
+  AuditRunRecord,
   BackgroundTaskRecord,
   ChatWidgetPayload,
   CriticReviewResult,
@@ -77,6 +79,11 @@ export interface WsEventsDeps {
   drainQueuedPromptsForThread: (threadId: string) => Promise<void>;
   reconcileQueuedPrompts: () => Promise<void>;
   dispatchSystemNotification: (payload: SystemNotificationPayload) => Promise<boolean>;
+  handleAuditWsUpdated: (run: AuditRunRecord) => void;
+  handleAuditFindingsWsUpdated: (
+    runId: string,
+    findings: readonly AuditFindingRecord[],
+  ) => void;
 }
 
 export function createWsEventsSlice(deps: WsEventsDeps) {
@@ -95,6 +102,8 @@ export function createWsEventsSlice(deps: WsEventsDeps) {
     escalateWidget,
     reconcileQueuedPrompts,
     dispatchSystemNotification,
+    handleAuditWsUpdated,
+    handleAuditFindingsWsUpdated,
   } = deps;
 
   let socketHandle: { close: () => void } | null = null;
@@ -266,6 +275,23 @@ export function createWsEventsSlice(deps: WsEventsDeps) {
             ...existing.filter((entry) => entry.id !== swarm.id),
           ].slice(0, 10);
         }),
+      );
+      return;
+    }
+
+    if (eventType === "audit_updated" && event["run"]) {
+      handleAuditWsUpdated(event["run"] as AuditRunRecord);
+      return;
+    }
+
+    if (
+      eventType === "audit_findings_updated" &&
+      typeof event["runId"] === "string" &&
+      Array.isArray(event["findings"])
+    ) {
+      handleAuditFindingsWsUpdated(
+        event["runId"],
+        event["findings"] as AuditFindingRecord[],
       );
       return;
     }

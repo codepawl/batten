@@ -29,6 +29,33 @@ Run repository verification checks configured in .batten/verify.toml.`,
   critic: `Usage: batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
 
 Run a cross-vendor AI review over uncommitted workspace changes.`,
+  audit: `Usage: batten audit <run|list|show|select|skip|fix> [...]
+
+Whole-repo audit ledger and batch remediation:
+  batten audit run [--cwd <dir>] [--profile <id>] [--model <id>] [--lenses <bugs,missing_features,security,perf_bloat>] [--hotspot-loc <n>] [--min-shard-files <n>] [--max-shard-files <n>] [--max-shard-loc <n>] [--static-only] [--wait] [--fail-on <P0|P1|P2|P3>] [--standalone] [--data-dir <dir>] [--db <path>] [--json]
+  batten audit list [--cwd <dir>] [--limit <n>] [--data-dir <dir>] [--db <path>] [--json]
+  batten audit show <runId> [--status <s>] [--priority <p>] [--lens <l>] [--data-dir <dir>] [--db <path>] [--json]
+  batten audit select <runId> <findingId...> [--data-dir <dir>] [--db <path>] [--json]
+  batten audit skip <runId> <findingId...> [--data-dir <dir>] [--db <path>] [--json]
+  batten audit fix <runId> [--findings <id1,id2>] [--thread <threadId>] [--preset guided|balanced|pro] [--waves] [--wait] [--data-dir <dir>] [--json]`,
+  "audit run": `Usage: batten audit run [--cwd <dir>] [--profile <id>] [--model <id>] [--lenses <bugs,missing_features,security,perf_bloat>] [--hotspot-loc <n>] [--min-shard-files <n>] [--max-shard-files <n>] [--max-shard-loc <n>] [--static-only] [--wait] [--fail-on <P0|P1|P2|P3>] [--standalone] [--data-dir <dir>] [--db <path>] [--json]
+
+Run a whole-repo audit via the running daemon or --standalone in-process.`,
+  "audit list": `Usage: batten audit list [--cwd <dir>] [--limit <n>] [--data-dir <dir>] [--db <path>] [--json]
+
+List persisted audit runs from the daemon or local SQLite database.`,
+  "audit show": `Usage: batten audit show <runId> [--status <s>] [--priority <p>] [--lens <l>] [--data-dir <dir>] [--db <path>] [--json]
+
+Inspect an audit run and its verified findings.`,
+  "audit select": `Usage: batten audit select <runId> <findingId...> [--data-dir <dir>] [--db <path>] [--json]
+
+Mark findings as selected (open) for remediation.`,
+  "audit skip": `Usage: batten audit skip <runId> <findingId...> [--data-dir <dir>] [--db <path>] [--json]
+
+Mark findings as skipped in the audit ledger.`,
+  "audit fix": `Usage: batten audit fix <runId> [--findings <id1,id2>] [--thread <threadId>] [--preset guided|balanced|pro] [--waves] [--wait] [--data-dir <dir>] [--json]
+
+Dispatch selected findings to Swarm remediation (or --waves for Layer 4 wave remediation) via the running daemon.`,
   mcp: `Usage: batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
 
 Check MCP configuration drift or sync canonical MCP servers to target clients.`,
@@ -77,6 +104,7 @@ Usage:
   batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
   batten bench [--suite harness|critic] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
   batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
+  batten audit <run|list|show|select|skip|fix> [...] [--data-dir <dir>] [--db <path>] [--json]
   batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
   batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
 `);

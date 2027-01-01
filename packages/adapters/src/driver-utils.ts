@@ -30,6 +30,7 @@ export interface EvaluateAndAwaitApprovalInput {
   targetPaths: string[];
   workingDirectory: string;
   mode: ExecutionMode;
+  readOnly?: boolean;
   additionalDirectories: string[];
   onEvent: (event: ThreadEvent) => void;
   emitBlockedEvent?: boolean;
@@ -60,6 +61,7 @@ export async function evaluateAndAwaitApproval(
     targetPaths: input.targetPaths,
     workingDirectory: input.workingDirectory,
     mode: input.mode,
+    readOnly: input.readOnly,
     additionalDirectories: input.additionalDirectories,
   });
 

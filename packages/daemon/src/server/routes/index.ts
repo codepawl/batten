@@ -6,6 +6,7 @@ import type {
   RouteRequestContext,
   WsConnectionData,
 } from "../types";
+import { handleAuditRoutes } from "./audit";
 import { handleNetworkRoutes, handlePublicAuthRoutes } from "./auth-network";
 import { handleFsRoutes } from "./fs";
 import { handleGitTimeTravelRoutes } from "./git-timetravel";
@@ -34,6 +35,7 @@ const PROTECTED_ROUTE_HANDLERS: readonly RouteHandler[] = [
   handleTurnsCompactionRoutes,
   handleGitTimeTravelRoutes,
   handleGoalsSwarmsRoutes,
+  handleAuditRoutes,
 ];
 
 export function createHttpRequestHandler(ctx: DaemonContext) {

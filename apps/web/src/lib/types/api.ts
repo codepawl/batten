@@ -460,3 +460,23 @@ export interface GitShipStatusResponse {
   remoteUrl: string | null;
   suggestedMessage: string;
 }
+
+export type {
+  AuditFindingRecord,
+  AuditFindingSource,
+  AuditFindingStatus,
+  AuditInventory,
+  AuditLens,
+  AuditPriority,
+  AuditPriorityCounts,
+  AuditRunCounts,
+  AuditRunRecord,
+  AuditRunStatus,
+  AuditShard,
+  AuditShardStatus,
+  AuditSnapshot,
+  AuditWaveCriticVerdict,
+  AuditWaveRecord,
+  AuditWaveStatus,
+  StaticCheckFinding,
+} from "@batten/protocol";

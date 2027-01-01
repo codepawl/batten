@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { printHelp } from "./cli/help";
+import { runAuditCommand } from "./commands/audit";
 import {
   runBenchCommand,
   runCriticCommand,
@@ -28,6 +29,7 @@ const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
   verify: runVerifyCommand,
   bench: runBenchCommand,
   critic: runCriticCommand,
+  audit: runAuditCommand,
   mcp: runMcpCommand,
   trace: runTraceCommand,
 };

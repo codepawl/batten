@@ -17,6 +17,7 @@ export const BUILTIN_ACTIONS: BuiltinActionItem[] = [
   { command: "/code", name: "code", description: "Targeted edit with sibling pattern sweep", source: "Action", immediate: false },
   { command: "/goal", name: "goal", description: "Verified goal loop (--rounds, --budget, --minutes, --fork)", source: "Action", immediate: false },
   { command: "/swarm", name: "swarm", description: "Cross-vendor parallel worktree swarm with merge gates", source: "Action", immediate: false },
+  { command: "/audit", name: "audit", description: "Whole-repo read-only audit & finding ledger", source: "Action", immediate: true },
   { command: "/loop", name: "loop", description: "Recurring background check (auto-expires in 72h)", source: "Action", immediate: false },
   { command: "/schedule", name: "schedule", description: "Create or manage background schedules", source: "Action", immediate: true },
   { command: "/undo", name: "undo", description: "Undo last turn and restore files + prompt", source: "Action", immediate: true },

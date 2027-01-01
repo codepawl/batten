@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   AgentSoundPresetSchema,
   ApprovalDecisionActionSchema,
+  AuditFindingStatusSchema,
+  AuditPrioritySchema,
   AutoApprovalStrictnessSchema,
   AutoJudgeBackendSchema,
   DefaultShellSchema,
@@ -447,4 +449,58 @@ export const StageAttachmentBodySchema = z.object({
 export const LearningFeedbackBodySchema = z.object({
   helpful: z.boolean(),
   reason: z.string().max(400).optional(),
+});
+
+export const StartAuditBodySchema = z.object({
+  threadId: z.string().min(1).optional(),
+  workingDirectory: z.string().trim().min(1).optional(),
+  profileId: z.string().min(1).optional(),
+  driverProfileId: z.string().min(1).optional(),
+  model: OptionalNonEmptyModelSchema,
+  lenses: z.array(z.string().min(1)).max(8).optional(),
+  hotspotLoc: z.number().int().positive().max(100_000).optional(),
+  minShardFiles: z.number().int().positive().max(200).optional(),
+  maxShardFiles: z.number().int().positive().max(200).optional(),
+  maxShardLoc: z.number().int().positive().max(200_000).optional(),
+  staticOnly: z.boolean().optional(),
+  workerTimeoutMs: z.number().int().positive().max(600_000).optional(),
+  maxConcurrency: z.number().int().min(1).max(8).optional(),
+});
+
+export const PatchAuditFindingBodySchema = z.object({
+  selected: z.boolean().optional(),
+  status: AuditFindingStatusSchema.optional(),
+  priority: AuditPrioritySchema.optional(),
+  reopenedReason: z.string().max(1000).nullable().optional(),
+});
+
+export const BulkAuditFindingsBodySchema = z.object({
+  findingIds: z.array(z.string().min(1)).min(1).max(5000),
+  selected: z.boolean(),
+});
+
+export const AuditHandoffSwarmBodySchema = z.object({
+  findingIds: z.array(z.string().min(1)).max(5000).optional(),
+  threadId: z.string().min(1).optional(),
+  preset: SwarmPresetSchema.optional(),
+  maxParallelWorkers: z.number().int().min(1).max(6).optional(),
+  plannerProviderId: z.string().min(1).optional(),
+  plannerModel: z.string().min(1).optional(),
+  workerProviderId: z.string().min(1).optional(),
+  workerModel: z.string().min(1).optional(),
+  verifierProviderId: z.string().min(1).optional(),
+  verifierModel: z.string().min(1).optional(),
+});
+
+export const AuditRemediateBodySchema = z.object({
+  findingIds: z.array(z.string().min(1)).max(5000).optional(),
+  threadId: z.string().min(1).optional(),
+  preset: SwarmPresetSchema.optional(),
+  maxParallelWorkers: z.number().int().min(1).max(8).optional(),
+  plannerProviderId: z.string().min(1).optional(),
+  plannerModel: z.string().min(1).optional(),
+  workerProviderId: z.string().min(1).optional(),
+  workerModel: z.string().min(1).optional(),
+  verifierProviderId: z.string().min(1).optional(),
+  verifierModel: z.string().min(1).optional(),
 });

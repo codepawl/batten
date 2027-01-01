@@ -2,6 +2,7 @@ import { createRoot } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { ToastAction } from "../lib/types";
 import { createActivityDataSlice } from "./activity-data";
+import { createAuditActionsSlice } from "./audit-actions";
 import { createBootstrapSlice } from "./bootstrap";
 import { createComposerMediaSlice } from "./composer-media";
 import { createInitialState } from "./initial-state";
@@ -112,6 +113,14 @@ function createBattenStore() {
     openThread: (threadId, options) => navigation.openThread(threadId, options),
   });
 
+  const auditActions = createAuditActionsSlice({
+    state,
+    setState,
+    showToast,
+    isScratchDirectory: projects.isScratchDirectory,
+    openInspectorTab: inspectorTabs.openInspectorTab,
+  });
+
   const navigation = createNavigationSlice({
     state,
     setState,
@@ -127,6 +136,7 @@ function createBattenStore() {
     syncActiveTabState: inspectorTabs.syncActiveTabState,
     refreshActivity: activity.refreshActivity,
     refreshDiff: activity.refreshDiff,
+    refreshAuditForThread: auditActions.refreshAuditForThread,
     refreshThreadTasks: activity.refreshThreadTasks,
     refreshTraces: activity.refreshTraces,
     refreshProviders: activity.refreshProviders,
@@ -171,6 +181,7 @@ function createBattenStore() {
     startGoal: workflows.startGoal,
     triggerVerify: workflows.triggerVerify,
     triggerCritic: workflows.triggerCritic,
+    startAudit: auditActions.startAudit,
     handleQuickFork: projects.handleQuickFork,
   });
 
@@ -262,6 +273,8 @@ function createBattenStore() {
     drainQueuedPromptsForThread: promptQueue.drainQueuedPromptsForThread,
     reconcileQueuedPrompts: promptQueue.reconcileQueuedPrompts,
     dispatchSystemNotification: settingsActions.dispatchSystemNotification,
+    handleAuditWsUpdated: auditActions.handleAuditWsUpdated,
+    handleAuditFindingsWsUpdated: auditActions.handleAuditFindingsWsUpdated,
   });
 
   const bootstrap = createBootstrapSlice({
@@ -309,6 +322,17 @@ function createBattenStore() {
     resolveThreadTitle: projects.resolveThreadTitle,
     applyExperienceProfile: settingsActions.applyExperienceProfile,
     refreshDiff: activity.refreshDiff,
+    getActiveThreadAuditRuns: auditActions.getActiveThreadAuditRuns,
+    getActiveAuditRun: auditActions.getActiveAuditRun,
+    getActiveAuditFindings: auditActions.getActiveAuditFindings,
+    refreshAuditForThread: auditActions.refreshAuditForThread,
+    selectAuditRun: auditActions.selectAuditRun,
+    startAudit: auditActions.startAudit,
+    cancelAudit: auditActions.cancelAudit,
+    toggleFindingSelected: auditActions.toggleFindingSelected,
+    bulkSelectFindings: auditActions.bulkSelectFindings,
+    handoffToSwarm: auditActions.handoffToSwarm,
+    startWaveRemediation: auditActions.startWaveRemediation,
     prefetchThread: threadCache.prefetchThread,
     refreshTraces: activity.refreshTraces,
     setTraceScope: activity.setTraceScope,

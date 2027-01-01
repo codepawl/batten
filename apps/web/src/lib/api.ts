@@ -23,3 +23,4 @@ export * from "./api/settings";
 export * from "./api/providers";
 export * from "./api/mcp";
 export * from "./api/memory";
+export * from "./api/audit";

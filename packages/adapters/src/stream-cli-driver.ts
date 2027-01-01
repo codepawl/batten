@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { basename } from "node:path";
 import { formatBridgePrompt } from "@batten/core";
 import {
   clampEffortToSupported,
@@ -25,6 +26,12 @@ function asRecord(value: unknown): Record<string, unknown> {
     return value as Record<string, unknown>;
   }
   return {};
+}
+
+export function normalizeStreamCliExecutableName(executable: string): string {
+  return basename(executable.replace(/\\/g, "/"))
+    .toLowerCase()
+    .replace(/\.(?:exe|cmd|bat)$/i, "");
 }
 
 function buildWrappedCommand(
@@ -105,6 +112,20 @@ export class StreamCliInstance implements RuntimeInstance {
       argv.push("--resume", this.vendorSessionId);
     }
 
+    const exeBase = normalizeStreamCliExecutableName(argv[0] ?? "");
+    if (exeBase === "claude") {
+      if ((input.readOnly || input.mode === "plan") && !argv.includes("--permission-mode")) {
+        argv.push("--permission-mode", "plan");
+      }
+      if (
+        input.readOnly &&
+        !argv.includes("--disallowedTools") &&
+        !argv.includes("--disallowed-tools")
+      ) {
+        argv.push("--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash");
+      }
+    }
+
     const bridgedPrompt = input.bridgePacket
       ? `${formatBridgePrompt(input.bridgePacket)}\n\n${input.prompt}`
       : input.prompt;
@@ -114,11 +135,15 @@ export class StreamCliInstance implements RuntimeInstance {
         : bridgedPrompt;
 
     const wrappedArgv = buildWrappedCommand(argv, this.guardBinaryPath);
+    const spawnEnv = input.readOnly
+      ? { ...process.env, BATTEN_READ_ONLY: "1" }
+      : undefined;
     const subprocess = Bun.spawn(wrappedArgv, {
       cwd: input.workingDirectory,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
+      ...(spawnEnv ? { env: spawnEnv } : {}),
     });
     this.activeSubprocess = subprocess;
 

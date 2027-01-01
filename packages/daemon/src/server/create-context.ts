@@ -164,6 +164,8 @@ export function createDaemonContext(options: DaemonOptions = {}): DaemonContext 
     activeGoalPromises: new Map(),
     threadSwarms: new Map(),
     activeSwarmControllers: new Map(),
+    activeAuditControllers: new Map(),
+    activeAuditPromises: new Map(),
     activeCompactions: new Set(),
     pendingQuestions: new Map(),
     pendingApprovals: new Map(),
@@ -193,6 +195,12 @@ export function createDaemonContext(options: DaemonOptions = {}): DaemonContext 
   const reconciledGoals = store.reconcileInterruptedGoalRuns();
   if (reconciledGoals > 0) {
     process.stdout.write(`[batten] Paused ${reconciledGoals} interrupted goal run(s) on boot.\n`);
+  }
+  const reconciledAudits = store.reconcileInterruptedAudits();
+  if (reconciledAudits.runs > 0 || reconciledAudits.findings > 0) {
+    process.stdout.write(
+      `[batten] Reconciled ${reconciledAudits.runs} interrupted audit run(s) and ${reconciledAudits.findings} fixing finding(s) on boot.\n`,
+    );
   }
 
   const traceBus =

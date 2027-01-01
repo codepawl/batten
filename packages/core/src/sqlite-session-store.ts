@@ -2,6 +2,8 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
+  AuditFindingRecord,
+  AuditRunRecord,
   ExecutionMode,
   ProjectConfig,
   ReasoningEffort,
@@ -10,6 +12,7 @@ import type {
   ThreadTaskStatus,
 } from "@batten/protocol";
 import type { ScheduleRecord, ScheduleStatus } from "./scheduler";
+import { AuditRepo } from "./session-store/audit-repo";
 import { CheckpointRepo } from "./session-store/checkpoint-repo";
 import { OpsRepo } from "./session-store/ops-repo";
 import { ProjectTaskRepo } from "./session-store/project-task-repo";
@@ -28,15 +31,23 @@ import { ThreadNodeRepo } from "./session-store/thread-node-repo";
 import type {
   AppendNodeInput,
   BranchRecord,
+  CreateAuditRunInput,
   CreateThreadInput,
   ForkBranchInput,
   GoalRunRecord,
+  ListAuditFindingsFilter,
+  ListAuditRunsFilter,
   PendingWakeupRecord,
   PersistedBackgroundTaskRecord,
+  ReconcileInterruptedAuditsResult,
   SearchHit,
   ThreadRecord,
+  TransitionAuditFindingsInput,
   TurnCheckpointRecord,
+  UpdateAuditFindingPatch,
+  UpdateAuditRunPatch,
   UpdateThreadPatch,
+  UpsertAuditFindingInput,
   UsageSummary,
 } from "./session-store/types";
 import { summarizeUsage } from "./session-store/usage-analytics";
@@ -44,21 +55,29 @@ import { summarizeUsage } from "./session-store/usage-analytics";
 export type {
   AppendNodeInput,
   BranchRecord,
+  CreateAuditRunInput,
   CreateThreadInput,
   ForkBranchInput,
   GoalRunRecord,
+  ListAuditFindingsFilter,
+  ListAuditRunsFilter,
   ModelUsageSummary,
   PendingWakeupRecord,
   PersistedBackgroundTaskRecord,
   ProviderUsageSummary,
   RecentUsageEntry,
+  ReconcileInterruptedAuditsResult,
   SearchHit,
   ThreadRecord,
   ToolActivityBucket,
   ToolActivitySummary,
   TopThreadUsage,
+  TransitionAuditFindingsInput,
   TurnCheckpointRecord,
+  UpdateAuditFindingPatch,
+  UpdateAuditRunPatch,
   UpdateThreadPatch,
+  UpsertAuditFindingInput,
   UsageSummary,
   UsageTimeBucket,
 } from "./session-store/types";
@@ -70,6 +89,7 @@ export class SqliteSessionStore {
   private readonly projectTasks: ProjectTaskRepo;
   private readonly checkpoints: CheckpointRepo;
   private readonly ops: OpsRepo;
+  private readonly audits: AuditRepo;
 
   constructor(databasePath: string) {
     this.databasePath = databasePath;
@@ -85,6 +105,7 @@ export class SqliteSessionStore {
       this.threads.getBranchNodes(threadId, branchId, includeUndone),
     );
     this.ops = new OpsRepo(this.database);
+    this.audits = new AuditRepo(this.database);
   }
 
   getPragmaValue(pragmaName: string): unknown {
@@ -386,6 +407,66 @@ export class SqliteSessionStore {
 
   reconcileInterruptedBackgroundTasks(): number {
     return this.ops.reconcileInterruptedBackgroundTasks();
+  }
+
+  createAuditRun(input: CreateAuditRunInput): AuditRunRecord {
+    return this.audits.createAuditRun(input);
+  }
+
+  updateAuditRun(runId: string, patch: UpdateAuditRunPatch): AuditRunRecord | null {
+    return this.audits.updateAuditRun(runId, patch);
+  }
+
+  getAuditRun(runId: string): AuditRunRecord | null {
+    return this.audits.getAuditRun(runId);
+  }
+
+  listAuditRuns(filter?: ListAuditRunsFilter): AuditRunRecord[] {
+    return this.audits.listAuditRuns(filter);
+  }
+
+  deleteAuditRun(runId: string): boolean {
+    return this.audits.deleteAuditRun(runId);
+  }
+
+  upsertAuditFindings(findings: UpsertAuditFindingInput[]): AuditFindingRecord[] {
+    return this.audits.upsertAuditFindings(findings);
+  }
+
+  listAuditFindings(runId: string, filter?: ListAuditFindingsFilter): AuditFindingRecord[] {
+    return this.audits.listAuditFindings(runId, filter);
+  }
+
+  getAuditFinding(findingId: string, runId?: string): AuditFindingRecord | null {
+    return this.audits.getAuditFinding(findingId, runId);
+  }
+
+  updateAuditFinding(
+    findingId: string,
+    patch: UpdateAuditFindingPatch,
+    runId?: string,
+  ): AuditFindingRecord | null {
+    return this.audits.updateAuditFinding(findingId, patch, runId);
+  }
+
+  bulkSelectAuditFindings(
+    runId: string,
+    findingIds: string[],
+    selected: boolean,
+  ): AuditFindingRecord[] {
+    return this.audits.bulkSelectAuditFindings(runId, findingIds, selected);
+  }
+
+  transitionAuditFindingsStatus(
+    runId: string,
+    findingIds: string[],
+    input: TransitionAuditFindingsInput,
+  ): AuditFindingRecord[] {
+    return this.audits.transitionAuditFindingsStatus(runId, findingIds, input);
+  }
+
+  reconcileInterruptedAudits(): ReconcileInterruptedAuditsResult {
+    return this.audits.reconcileInterruptedAudits();
   }
 
   private measureDatabaseBytes(): number {

@@ -10,6 +10,7 @@ import {
   FileIcon,
   LayersIcon,
   SearchIcon,
+  ShieldAlertIcon,
   StopCircleIcon,
   SubagentIcon,
   TerminalIcon,
@@ -149,6 +150,10 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
     );
   });
 
+  const activeAuditFindingCount = createMemo(
+    () => battenStore.getActiveAuditRun()?.counts.total ?? 0,
+  );
+
   const quickActions = createMemo(() => [
     {
       id: "diff",
@@ -157,6 +162,15 @@ export function WorkbenchNewTabHub(props: { subagents: SubagentRunRecord[] }) {
       icon: () => <DiffIcon class="w-4 h-4 text-muted shrink-0" />,
       onSelect: () => {
         battenStore.openInspectorTab("diff");
+      },
+    },
+    {
+      id: "audit",
+      label: "Repo Audit",
+      badge: activeAuditFindingCount() > 0 ? String(activeAuditFindingCount()) : "",
+      icon: () => <ShieldAlertIcon class="w-4 h-4 text-muted shrink-0" />,
+      onSelect: () => {
+        battenStore.openInspectorTab("audit");
       },
     },
     {

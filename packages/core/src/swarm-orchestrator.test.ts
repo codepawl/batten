@@ -379,4 +379,97 @@ describe("swarm-orchestrator", () => {
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  test("supports preplannedTasks without invoking runPlanner while preserving disjoint ownedPaths", async () => {
+    const repoDir = initTempGitRepo();
+    const dataDir = mkdtempSync(join(tmpdir(), "batten-swarm-preplanned-"));
+    const manager = new WorkspaceManager({ dataDirectory: dataDir });
+    const dispatchedRoles: string[] = [];
+
+    try {
+      const result = await runCrossVendorSwarm({
+        threadId: "thread-swarm-preplanned",
+        branchId: "main",
+        goal: "Run deterministic wave tasks",
+        preset: "builder_balanced",
+        plannerProviderId: "p1",
+        plannerModel: "m1",
+        workerProviderId: "p2",
+        workerModel: "m2",
+        verifierProviderId: "p1",
+        verifierModel: "m3",
+        maxParallelWorkers: 2,
+        preplannedTasks: [
+          {
+            role: "wave-0-task-0",
+            title: "Fix A",
+            prompt: "Create alpha.ts",
+            ownedPaths: ["alpha.ts", "shared.ts"],
+          },
+          {
+            role: "wave-0-task-1",
+            title: "Fix B",
+            prompt: "Create beta.ts",
+            ownedPaths: ["shared.ts", "beta.ts"],
+          },
+          {
+            role: "wave-0-task-2",
+            title: "Ignored over cap",
+            prompt: "Create gamma.ts",
+            ownedPaths: ["gamma.ts"],
+          },
+        ],
+        createWorktree: async (workerId) => {
+          const lease = manager.acquire({
+            threadId: `thread-swarm-preplanned-${workerId}`,
+            workingDirectory: repoDir,
+            requestedMode: "auto-worktree",
+          });
+          return {
+            worktreeThreadId: lease.threadId,
+            worktreePath: lease.effectiveDirectory,
+            branchName: lease.branchName,
+          };
+        },
+        runWorker: async (workerInput) => {
+          dispatchedRoles.push(workerInput.task.role);
+          const fileName = workerInput.task.role === "wave-0-task-0" ? "alpha.ts" : "beta.ts";
+          writeFileSync(join(workerInput.worktreeDirectory, fileName), "export const ok = 1;\n", "utf8");
+          commitAllInWorktree(workerInput.worktreeDirectory, `fix ${fileName}`);
+          return { summary: `Fixed ${fileName}` };
+        },
+        inspectDiff: async (dir) => {
+          const target = existsSync(join(dir, "alpha.ts")) ? "alpha.ts" : "beta.ts";
+          return {
+            diffFilesCount: 1,
+            additions: 1,
+            deletions: 0,
+            patchText: `+++ b/${target}\n+export const ok = 1;`,
+          };
+        },
+        runVerify: async () => ({ passed: true, summary: "ok" }),
+        runVerifier: async () => ({ verdict: "pass", summary: "clean" }),
+        mergeWorktree: async (worktreeThreadId) => {
+          manager.mergeWorktree(worktreeThreadId);
+        },
+        releaseWorktree: async (worktreeThreadId) => {
+          manager.release(worktreeThreadId, { force: true });
+        },
+      });
+
+      expect(result.status).toBe("completed");
+      expect(dispatchedRoles.sort()).toEqual(["wave-0-task-0", "wave-0-task-1"]);
+      expect(result.workers).toHaveLength(2);
+      expect(result.workers[1]?.ownedPaths).toEqual(["beta.ts"]);
+      expect(result.workers[1]?.prompt).toContain("do NOT edit");
+      expect(existsSync(join(repoDir, "alpha.ts"))).toBe(true);
+      expect(existsSync(join(repoDir, "beta.ts"))).toBe(true);
+    } finally {
+      for (const lease of manager.listLeases()) {
+        manager.release(lease.threadId, { force: true });
+      }
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

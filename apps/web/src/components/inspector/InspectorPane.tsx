@@ -7,6 +7,7 @@ import { FileViewerPanel } from "../FileViewerPanel";
 import { GoalAndTasksPanel } from "../GoalAndTasksPanel";
 import { TracePanel } from "../TracePanel";
 import { WorkbenchNewTabHub } from "../WorkbenchNewTabHub";
+import { InspectorAuditTab } from "./InspectorAuditTab";
 import { InspectorDiffTab } from "./InspectorDiffTab";
 import {
   InspectorArtifactTab,
@@ -88,10 +89,15 @@ export function InspectorPane() {
     );
   });
 
+  const activeAuditRun = createMemo(() => battenStore.getActiveAuditRun());
+  const auditRunExists = createMemo(() => battenStore.getActiveThreadAuditRuns().length > 0);
+  const auditFindingCount = createMemo(() => activeAuditRun()?.counts.total ?? 0);
+
   const visibleInspectorTabIds = createMemo(() => {
     const dismissed = new Set(battenStore.state.dismissedInspectorTabIds);
     const merged: string[] = [...battenStore.state.openInspectorTabIds];
     const autoShow: Array<{ id: string; show: boolean }> = [
+      { id: "audit", show: auditRunExists() },
       {
         id: "tasks",
         show:
@@ -135,6 +141,7 @@ export function InspectorPane() {
           visibleTabIds={visibleInspectorTabIds()}
           isDiffInitialLoading={isDiffInitialLoading()}
           fileCount={fileCount()}
+          auditFindingCount={auditFindingCount()}
           escalatedWidgetCount={escalatedWidgets().length}
         />
 
@@ -144,6 +151,10 @@ export function InspectorPane() {
           isChecksLoading={isChecksLoading()}
           fileCount={fileCount()}
         />
+
+        <Show when={battenStore.state.inspectorTab === "audit"}>
+          <InspectorAuditTab />
+        </Show>
 
         <Show when={battenStore.state.inspectorTab === "trace"}>
           <TracePanel />

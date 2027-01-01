@@ -1320,4 +1320,99 @@ describe("AutoApprovalEngine", () => {
       rmSync(workDirectory, { recursive: true, force: true });
     }
   });
+
+  test("readOnly mode hard-denies mutations, shell, and UI-write tools even with alwaysAllow or repeated calls", async () => {
+    const workDirectory = mkdtempSync(join(tmpdir(), "batten-readonly-aa-"));
+    try {
+      const engine = new AutoApprovalEngine({
+        guardEvaluator: createFakeGuard((command) => {
+          if (command.startsWith("python ")) {
+            return { action: "deny", rule: "bare_python", reason: "Use uv" };
+          }
+          return { action: "allow", rule: null, reason: null };
+        }),
+        initialAlwaysAllowedKeys: [
+          "prefix:bun test",
+          "cmd:git push origin main",
+          "tool:edit_file",
+          "tool:write",
+          "tool:bash",
+          "tool:memory",
+        ],
+      });
+
+      engine.allowTaskRule("t-ro", "main", "tool:edit_file");
+      engine.allowTaskRule("t-ro", "main", "prefix:bun test");
+
+      for (const allowedCall of [
+        { toolName: "read", targetPaths: [join(workDirectory, "src", "index.ts")] },
+        { toolName: "read_file", targetPaths: [join(workDirectory, "README.md")] },
+        { toolName: "grep" },
+        { toolName: "glob" },
+        { toolName: "mcp_call", mcpToolName: "ws_search" },
+        { toolName: "call_mcp_tool", mcpToolName: "ws_glob" },
+        { toolName: "custom_reader", toolKind: "read", command: "" },
+        { toolName: "custom_searcher", toolKind: "search", command: "" },
+      ]) {
+        const outcome = await engine.evaluate({
+          threadId: "t-ro",
+          branchId: "main",
+          workingDirectory: workDirectory,
+          mode: "auto",
+          readOnly: true,
+          ...allowedCall,
+        });
+        expect(outcome.layer).toBe(1);
+        expect(outcome.outcome).toBe("allow");
+      }
+
+      const sensitiveRead = await engine.evaluate({
+        threadId: "t-ro",
+        branchId: "main",
+        toolName: "read_file",
+        targetPaths: [join(workDirectory, ".env")],
+        workingDirectory: workDirectory,
+        mode: "auto",
+        readOnly: true,
+      });
+      expect(sensitiveRead.outcome).toBe("deny_and_continue");
+      expect(sensitiveRead.rule).toBe("sensitive_path");
+
+      const blockedCalls = [
+        { toolName: "bash", command: "bun test" },
+        { toolName: "bash", command: "git push origin main" },
+        { toolName: "bash", command: "python test.py" },
+        { toolName: "edit", targetPaths: [join(workDirectory, "a.ts")] },
+        { toolName: "edit_file", targetPaths: [join(workDirectory, "a.ts")] },
+        { toolName: "write", targetPaths: [join(workDirectory, "b.ts")] },
+        { toolName: "write_file", targetPaths: [join(workDirectory, "b.ts")] },
+        { toolName: "file_change", targetPaths: [join(workDirectory, "c.ts")] },
+        { toolName: "memory" },
+        { toolName: "schedule" },
+        { toolName: "update_tasks" },
+        { toolName: "mcp_call", mcpToolName: "deploy_prod", toolKind: "read" },
+        { toolName: "bash", toolKind: "read", command: "" },
+        { toolName: "custom_reader", toolKind: "read", command: "rm -rf /" },
+      ];
+
+      for (const blockedCall of blockedCalls) {
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const outcome = await engine.evaluate({
+            threadId: "t-ro",
+            branchId: "main",
+            workingDirectory: workDirectory,
+            mode: "auto",
+            sandboxMode: "workspace-write",
+            readOnly: true,
+            ...blockedCall,
+          });
+          expect(outcome.layer).toBe(2);
+          expect(outcome.outcome).toBe("deny_and_continue");
+          expect(outcome.rule).toBe("read_only_mode");
+        }
+      }
+    } finally {
+      rmSync(workDirectory, { recursive: true, force: true });
+    }
+  });
 });

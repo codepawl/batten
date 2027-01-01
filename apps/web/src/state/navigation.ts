@@ -60,6 +60,7 @@ export interface NavigationDeps {
   syncActiveTabState: (tabId: string) => void;
   refreshActivity: () => Promise<void>;
   refreshDiff: (threadId: string) => Promise<void>;
+  refreshAuditForThread: (threadId: string) => Promise<void>;
   refreshThreadTasks: (threadId: string) => Promise<void>;
   refreshTraces: (threadId?: string) => Promise<void>;
   refreshProviders: () => Promise<void>;
@@ -86,6 +87,7 @@ export function createNavigationSlice(deps: NavigationDeps) {
     syncActiveTabState,
     refreshActivity,
     refreshDiff,
+    refreshAuditForThread,
     refreshThreadTasks,
     refreshTraces,
     refreshProviders,
@@ -231,6 +233,7 @@ export function createNavigationSlice(deps: NavigationDeps) {
         setState("diffLoading", true);
       }
       setState("gitShipStatus", null);
+      setState("activeProjectInspection", null);
       setState("diffComments", []);
       setState("quotedSnippets", []);
       if (!hasWarmCache) {
@@ -398,6 +401,7 @@ export function createNavigationSlice(deps: NavigationDeps) {
     }
     if (requestId === activeThreadLoadId) {
       void refreshDiff(threadId);
+      void refreshAuditForThread(threadId);
       void refreshThreadTasks(threadId);
       if (state.inspectorOpen && state.inspectorTab === "trace") {
         void refreshTraces(threadId);
@@ -411,6 +415,7 @@ export function createNavigationSlice(deps: NavigationDeps) {
     setState("activeBranchId", null);
     setState("nodes", []);
     setState("liveDiff", null);
+    setState("activeProjectInspection", null);
     setState("diffLoading", false);
     setState("tracesLoading", false);
     setState("latestVerify", null);

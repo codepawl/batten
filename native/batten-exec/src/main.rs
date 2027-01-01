@@ -1,9 +1,14 @@
 mod guards;
+mod inventory;
 mod job;
 mod sandbox;
 mod search;
 
 use guards::{evaluate_request, GuardRequest, GUARD_NAMES};
+use inventory::{
+    collect_inventory, run_inventory, InventoryOptions, DEFAULT_HOTSPOT_LOC, DEFAULT_MAX_FILES,
+    DEFAULT_MAX_SYMBOLS_PER_FILE, DEFAULT_MAX_TODOS,
+};
 use job::{prepare_command, wait_for_parent_exit, JobObject, PriorityClass};
 use sandbox::{detect_sandbox_capability, prepare_sandboxed_command, SandboxMode};
 use search::{collect_glob, collect_grep, run_glob, run_grep};
@@ -17,7 +22,7 @@ use std::time::Instant;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcommand) = args.first() else {
-        eprintln!("usage: batten-exec <--version|guards|guard-server|sandbox-status|glob|grep|run ...>");
+        eprintln!("usage: batten-exec <--version|guards|guard-server|sandbox-status|glob|grep|inventory|run ...>");
         return ExitCode::from(2);
     };
 
@@ -39,6 +44,7 @@ fn main() -> ExitCode {
         }
         "glob" => run_glob(&args[1..]),
         "grep" => run_grep(&args[1..]),
+        "inventory" => run_inventory(&args[1..]),
         "guard-server" => run_guard_server(),
         "run" => run_contained(&args[1..]),
         other => {
@@ -167,6 +173,66 @@ fn dispatch_server_line(trimmed: &str) -> String {
                     "ok": true,
                     "matches": matches,
                     "truncated": truncated,
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string(),
+                Err(error_message) => serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": error_message,
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string(),
+            }
+        }
+        Some("inventory") => {
+            let started = Instant::now();
+            let id = parsed
+                .get("id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let root = parsed
+                .get("root")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if root.is_empty() {
+                return serde_json::json!({
+                    "id": id,
+                    "ok": false,
+                    "error": "missing root",
+                    "duration_us": started.elapsed().as_micros() as u64
+                })
+                .to_string();
+            }
+            let options = InventoryOptions {
+                hotspot_loc: parsed
+                    .get("hotspot_loc")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| (v as usize).max(1))
+                    .unwrap_or(DEFAULT_HOTSPOT_LOC),
+                max_files: parsed
+                    .get("max_files")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| (v as usize).max(1))
+                    .unwrap_or(DEFAULT_MAX_FILES),
+                max_symbols_per_file: parsed
+                    .get("max_symbols_per_file")
+                    .or_else(|| parsed.get("max_symbols"))
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize)
+                    .unwrap_or(DEFAULT_MAX_SYMBOLS_PER_FILE),
+                max_todos: parsed
+                    .get("max_todos")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize)
+                    .unwrap_or(DEFAULT_MAX_TODOS),
+            };
+            match collect_inventory(Path::new(root), options) {
+                Ok(inventory_data) => serde_json::json!({
+                    "id": id,
+                    "ok": true,
+                    "inventory": inventory_data,
                     "duration_us": started.elapsed().as_micros() as u64
                 })
                 .to_string(),
@@ -452,6 +518,50 @@ mod tests {
         .expect("parse unknown");
         assert_eq!(unknown_reply["ok"], false);
         assert_eq!(unknown_reply["id"], "u-1");
+
+        let inv_line = serde_json::json!({
+            "op": "inventory",
+            "id": "inv-1",
+            "root": root_str,
+            "hotspot_loc": 1,
+            "max_files": 100,
+            "max_symbols_per_file": 16,
+            "max_todos": 50
+        })
+        .to_string();
+        let inv_reply: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line(&inv_line)).expect("parse inventory");
+        assert_eq!(inv_reply["id"], "inv-1");
+        assert_eq!(inv_reply["ok"], true);
+        assert_eq!(inv_reply["inventory"]["summary"]["totalFiles"], 1);
+        assert_eq!(inv_reply["inventory"]["summary"]["hotspotCount"], 1);
+        assert_eq!(inv_reply["inventory"]["files"][0]["symbols"][0]["name"], "token");
+
+        let inv_zero_line = serde_json::json!({
+            "op": "inventory",
+            "id": "inv-zero",
+            "root": root_str,
+            "hotspot_loc": 0,
+            "max_files": 0
+        })
+        .to_string();
+        let inv_zero_reply: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line(&inv_zero_line)).expect("parse inv zero");
+        assert_eq!(inv_zero_reply["id"], "inv-zero");
+        assert_eq!(inv_zero_reply["ok"], true);
+        assert_eq!(inv_zero_reply["inventory"]["hotspotThresholdLoc"], 1);
+        assert_eq!(inv_zero_reply["inventory"]["summary"]["totalFiles"], 1);
+
+        let inv_err_line = serde_json::json!({
+            "op": "inventory",
+            "id": "inv-err",
+            "root": ""
+        })
+        .to_string();
+        let inv_err_reply: serde_json::Value =
+            serde_json::from_str(&dispatch_server_line(&inv_err_line)).expect("parse inv err");
+        assert_eq!(inv_err_reply["id"], "inv-err");
+        assert_eq!(inv_err_reply["ok"], false);
 
         let _ = fs::remove_dir_all(&root);
     }

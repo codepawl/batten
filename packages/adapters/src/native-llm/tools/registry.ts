@@ -1,3 +1,4 @@
+import { AutoApprovalEngine } from "@batten/core";
 import type { ExecutionMode } from "@batten/protocol";
 import type {
   NativeToolHandler,
@@ -84,7 +85,10 @@ export async function executeToolWithGate(
       : undefined;
   const targetPaths = resolvedPath ? [resolvedPath] : [];
 
-  if (ctx.approvalEngine) {
+  const effectiveApprovalEngine =
+    ctx.approvalEngine ?? (input.readOnly === true ? new AutoApprovalEngine() : null);
+
+  if (effectiveApprovalEngine) {
     const targetThreadId =
       (call.name === "message_session" || call.name === "operate_session") &&
       typeof call.arguments["threadId"] === "string"
@@ -108,7 +112,7 @@ export async function executeToolWithGate(
           }
         : undefined;
     const activeSandboxMode = ctx.getSandboxMode?.() ?? "off";
-    const evaluated = await ctx.approvalEngine.evaluate({
+    const evaluated = await effectiveApprovalEngine.evaluate({
       threadId: input.threadId,
       branchId: input.branchId,
       toolName: call.name,
@@ -117,6 +121,7 @@ export async function executeToolWithGate(
       targetPaths,
       workingDirectory: input.workingDirectory,
       mode: executionMode,
+      readOnly: input.readOnly,
       sandboxMode: activeSandboxMode,
       additionalDirectories: input.additionalDirectories,
       ...(crossSessionContext ? { crossSessionContext } : {}),

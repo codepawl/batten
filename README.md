@@ -21,6 +21,7 @@ Most agent memory tools act like a black box: rules go in silently, rot over tim
 | --- | --- |
 | **Multi-driver runtime** | `acp`, `codex-rpc`, `stream-cli`, and `native-llm` (API + Ollama/llama.cpp/`swage`) with automatic `ContextBridge` handoffs mid-thread. |
 | **Verified `/goal` & `/swarm`** | Bounded `/goal` loops with `VerifyGate`, test-tampering detection, skeptic review, and snapshot rollbacks; parallel isolated Git worktree `/swarm` across distinct providers. |
+| **Whole-repo `/audit` & Batch Remediation** | `batten-exec inventory` zero-token repo snapshot, full-output static check parsing, driver-agnostic sharded read-only map-reduce audit across 4 lenses (`bugs`, `missing_features`, `security`, `perf_bloat`) with disk `file:line` validation, persistent SQLite Finding Ledger + root-cause Synthesizer, selectable Audit tab UI & `batten audit` CLI, Swarm handoff, and disjoint-`ownedPaths` wave remediation. |
 | **Atomic `/undo` & `/redo`** | Git-tree snapshots via temporary `GIT_INDEX_FILE` roll back files and timeline turns together without touching your real index or stash. |
 | **Rust guard & sandbox (`batten-exec`)** | Persistent stdio `guard-server` for parallel `.gitignore`-aware `glob`/`grep`, Win32 Job Object containment, and `--sandbox off|read-only|workspace-write|network-off`. |
 | **3-tier UX (`Guided`, `Builder`, `Pro`)** | One unified engine adapts wording, defaults, and progressive disclosure across chat, composer, sidebar, and settings without locking out features. |
@@ -66,11 +67,11 @@ batten up
 ## Workspace Layout
 
 - `packages/protocol`: Zod schemas and TypeScript contracts.
-- `packages/core`: `SqliteSessionStore`, `FrozenMemoryStore`, `LearningEngine`, `learning-health`, `memory-importer`, `memory-pack`, `SkillManager`, `LspHub`, `AutoApprovalEngine`, `WorkspaceManager`, `SchedulerEngine`, `BackgroundTaskRegistry`, `TurnReceiptCollector`, `verified-goal`, `runCrossVendorSwarm`, `web-tools`, and `TraceBus`.
+- `packages/core`: `SqliteSessionStore`, `FrozenMemoryStore`, `LearningEngine`, `learning-health`, `memory-importer`, `memory-pack`, `SkillManager`, `LspHub`, `AutoApprovalEngine`, `WorkspaceManager`, `SchedulerEngine`, `BackgroundTaskRegistry`, `TurnReceiptCollector`, `verified-goal`, `runCrossVendorSwarm`, `audit` (inventory/shards/synthesizer/remediation), `web-tools`, and `TraceBus`.
 - `packages/adapters`: `DriverRegistry`, `AcpDriver`, `CodexRpcDriver`, `StreamCliDriver`, `NativeLlmDriver`, and `McpRuntimeManager`.
 - `packages/daemon`: Authenticated Bun HTTP/WS daemon, `GuardClient`, turn orchestration, memory/import/pack routes, and static SPA serving.
-- `native/batten-exec`: Rust binary for Job Object containment, OS sandboxing, parallel `glob`/`grep`, and persistent NDJSON `guard-server`.
-- `apps/cli`: `batten` CLI (`up`, `doctor`, `daemon`, `run`, `fork`, `verify`, `critic`, `bench`, `session`, `mcp`, `trace`, `export`).
+- `native/batten-exec`: Rust binary for Job Object containment, OS sandboxing, parallel `glob`/`grep`/`inventory`, and persistent NDJSON `guard-server`.
+- `apps/cli`: `batten` CLI (`up`, `doctor`, `daemon`, `run`, `fork`, `verify`, `critic`, `audit`, `bench`, `session`, `mcp`, `trace`, `export`).
 - `apps/web`: SolidJS, Vite, and Tailwind v4 UI (code-split boot chunk ~412 KB).
 - `apps/desktop`: Single-renderer Electron shell with tray flush, V8 compile cache, `powerSaveBlocker`, and cross-OS packaging.
 

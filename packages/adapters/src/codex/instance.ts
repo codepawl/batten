@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { formatBridgePrompt, type AutoApprovalEngine } from "@batten/core";
+import { AutoApprovalEngine, formatBridgePrompt } from "@batten/core";
 import type {
   ApprovalDecision,
   ExecutionMode,
@@ -25,6 +25,8 @@ import {
   type CodexModelEntry,
 } from "./protocol";
 
+type CodexActiveTurn = ActiveCodexTurn & { readOnly: boolean };
+
 export class CodexRpcInstance implements RuntimeInstance {
   readonly profile: RuntimeProfile;
   vendorSessionId: string | null = null;
@@ -33,7 +35,7 @@ export class CodexRpcInstance implements RuntimeInstance {
   private readonly client: JsonRpcStdioClient;
   private readonly approvalEngine: AutoApprovalEngine | null;
   private readonly pendingApprovals = new Map<string, PendingApprovalWaiter>();
-  private activeTurn: ActiveCodexTurn | null = null;
+  private activeTurn: CodexActiveTurn | null = null;
   private lastCompletedCodexTurnId: string | null = null;
   private readonly unsubscribeNotifications: () => void;
 
@@ -129,7 +131,7 @@ export class CodexRpcInstance implements RuntimeInstance {
       resolveDone = resolve;
     });
 
-    const executionMode: ExecutionMode = input.mode ?? "auto";
+    const executionMode: ExecutionMode = input.readOnly ? "plan" : (input.mode ?? "auto");
     const additionalDirectories = input.additionalDirectories ?? [];
     const approvalPolicy = mapExecutionModeToCodexPolicy(executionMode);
 
@@ -140,6 +142,7 @@ export class CodexRpcInstance implements RuntimeInstance {
       codexTurnId: null,
       workingDirectory: input.workingDirectory,
       mode: executionMode,
+      readOnly: Boolean(input.readOnly),
       additionalDirectories,
       onEvent,
       resolveDone,
@@ -258,13 +261,15 @@ export class CodexRpcInstance implements RuntimeInstance {
       targetPaths.push(params["grantRoot"]);
     }
 
-    if (!this.approvalEngine || !turn) {
+    const effectiveEngine =
+      this.approvalEngine ?? (turn?.readOnly ? new AutoApprovalEngine() : null);
+    if (!effectiveEngine || !turn) {
       this.client.respond(request.id, { decision: "accept" });
       return;
     }
 
     const outcome = await evaluateAndAwaitApproval({
-      approvalEngine: this.approvalEngine,
+      approvalEngine: effectiveEngine,
       pendingApprovals: this.pendingApprovals,
       threadId: turn.threadId,
       branchId: turn.branchId,
@@ -275,6 +280,7 @@ export class CodexRpcInstance implements RuntimeInstance {
       targetPaths,
       workingDirectory: turn.workingDirectory,
       mode: turn.mode,
+      readOnly: turn.readOnly,
       additionalDirectories: turn.additionalDirectories,
       onEvent: turn.onEvent,
     });

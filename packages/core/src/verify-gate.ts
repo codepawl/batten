@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { ReasoningEffortSchema, type CommandOutcome } from "@batten/protocol";
+import { ReasoningEffortSchema, type CommandOutcome, type StaticCheckFinding } from "@batten/protocol";
+import { parseStaticCheckOutput } from "./audit/static-checks";
 import type { TraceBus } from "./trace-bus";
 
 export const VerifyCheckConfigSchema = z.object({
@@ -40,6 +41,7 @@ export interface VerifyCheckResult {
   timedOut: boolean;
   durationMs: number;
   outputTail: string;
+  findings: StaticCheckFinding[];
 }
 
 export interface VerifyGateReport {
@@ -204,7 +206,8 @@ async function runSingleCheck(
   check: VerifyCheckConfig,
   workingDirectory: string,
 ): Promise<VerifyCheckResult> {
-  const checkCwd = check.cwd ? resolve(workingDirectory, check.cwd) : resolve(workingDirectory);
+  const workspaceRoot = resolve(workingDirectory);
+  const checkCwd = check.cwd ? resolve(workspaceRoot, check.cwd) : workspaceRoot;
   const startedAt = performance.now();
   let timedOut = false;
 
@@ -233,6 +236,7 @@ async function runSingleCheck(
     const stderrText = decoder.decode(stderrBytes);
     const combinedOutput = [stdoutText, stderrText].filter((part) => part.trim().length > 0).join("\n");
     const passed = !timedOut && exitCode === 0;
+    const findings = parseStaticCheckOutput(check.name, combinedOutput, checkCwd, workspaceRoot);
     return {
       name: check.name,
       command: check.command,
@@ -242,10 +246,22 @@ async function runSingleCheck(
       timedOut,
       durationMs: Number((performance.now() - startedAt).toFixed(3)),
       outputTail: tailOutput(combinedOutput),
+      findings,
     };
   } finally {
     clearTimeout(timeoutHandle);
   }
+}
+
+export async function runVerifyChecks(
+  checks: VerifyCheckConfig[],
+  workingDirectory: string,
+): Promise<VerifyCheckResult[]> {
+  const results: VerifyCheckResult[] = [];
+  for (const check of checks) {
+    results.push(await runSingleCheck(check, workingDirectory));
+  }
+  return results;
 }
 
 export async function runVerifyGate(input: RunVerifyGateInput): Promise<VerifyGateReport> {

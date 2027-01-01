@@ -1,9 +1,10 @@
+import { parseAuditSlashCommand } from "../lib/audit-ui";
 import {
   parseGoalSlashCommand,
   parseLoopSlashCommand,
   parseSwarmSlashCommand,
 } from "../lib/slash-parsers";
-import type { InspectorTab, SettingsTab, SwarmPreset } from "../lib/types";
+import type { AuditLens, AuditRunRecord, InspectorTab, SettingsTab, SwarmPreset } from "../lib/types";
 import type { BattenState, ShowToastFn, StoreSetState } from "./types";
 
 export interface SlashCommandsDeps {
@@ -54,6 +55,11 @@ export interface SlashCommandsDeps {
   ) => Promise<void>;
   triggerVerify: (threadId: string) => Promise<void>;
   triggerCritic: (threadId: string) => Promise<void>;
+  startAudit: (options?: {
+    lenses?: AuditLens[];
+    hotspotLoc?: number;
+    staticOnly?: boolean;
+  }) => Promise<AuditRunRecord | null>;
   handleQuickFork: (input: {
     threadId: string;
     fromNodeId?: string;
@@ -79,6 +85,7 @@ export function createSlashCommandHandler(deps: SlashCommandsDeps) {
     startGoal,
     triggerVerify,
     triggerCritic,
+    startAudit,
     handleQuickFork,
   } = deps;
 
@@ -204,6 +211,25 @@ export function createSlashCommandHandler(deps: SlashCommandsDeps) {
       if (state.activeThreadId) {
         openInspectorTab("diff");
         await triggerCritic(state.activeThreadId);
+      }
+      return true;
+    }
+    if (rawDraftText === "/audit" || rawDraftText.startsWith("/audit ")) {
+      const parsedAudit = parseAuditSlashCommand(rawDraftText);
+      if (!parsedAudit.ok) {
+        showToast(parsedAudit.error);
+        return true;
+      }
+      setState("composerDraft", "");
+      if (state.activeThreadId) {
+        openInspectorTab("audit");
+        await startAudit({
+          staticOnly: parsedAudit.staticOnly,
+          lenses: parsedAudit.lenses,
+          hotspotLoc: parsedAudit.hotspotLoc,
+        });
+      } else {
+        showToast("Open or create a thread first to run /audit");
       }
       return true;
     }

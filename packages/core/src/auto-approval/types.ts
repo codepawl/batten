@@ -31,6 +31,7 @@ export interface AutoApprovalInput {
   targetPaths?: string[];
   workingDirectory: string;
   mode?: ExecutionMode;
+  readOnly?: boolean;
   sandboxMode?: EffectiveSandboxMode;
   additionalDirectories?: string[];
   crossSessionContext?: {

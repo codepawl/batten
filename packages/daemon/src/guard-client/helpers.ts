@@ -5,6 +5,8 @@ import type {
   GuardGlobResult,
   GuardGrepInput,
   GuardGrepResult,
+  GuardInventoryInput,
+  GuardInventoryResult,
   WireGuardResponse,
 } from "./types";
 
@@ -38,6 +40,15 @@ export function unavailableGrepResult(roundTripMs = 0): GuardGrepResult {
     available: false,
     matches: [],
     truncated: false,
+    durationUs: 0,
+    roundTripMs,
+  };
+}
+
+export function unavailableInventoryResult(roundTripMs = 0): GuardInventoryResult {
+  return {
+    available: false,
+    inventory: null,
     durationUs: 0,
     roundTripMs,
   };
@@ -108,6 +119,22 @@ export function buildGrepResultFromWire(
   };
 }
 
+export function buildInventoryResultFromWire(
+  parsed: WireGuardResponse,
+  durationUs: number,
+  roundTripMs: number,
+): GuardInventoryResult {
+  if (!parsed.ok || !parsed.inventory) {
+    return unavailableInventoryResult(roundTripMs);
+  }
+  return {
+    available: true,
+    inventory: parsed.inventory,
+    durationUs,
+    roundTripMs,
+  };
+}
+
 export function buildGuardResultFromWire(
   parsed: WireGuardResponse,
   durationUs: number,
@@ -161,5 +188,20 @@ export function serializeGrepRequest(
     pattern: input.pattern,
     case_sensitive: Boolean(input.caseSensitive),
     limit: input.limit ?? 200,
+  })}\n`;
+}
+
+export function serializeInventoryRequest(
+  requestId: string,
+  input: GuardInventoryInput,
+): string {
+  return `${JSON.stringify({
+    op: "inventory",
+    id: requestId,
+    root: input.root,
+    hotspot_loc: input.hotspotLoc ?? 400,
+    max_files: input.maxFiles ?? 5000,
+    max_symbols_per_file: input.maxSymbolsPerFile ?? 32,
+    max_todos: input.maxTodos ?? 500,
   })}\n`;
 }

@@ -222,6 +222,8 @@ export interface DaemonMutableState {
   activeGoalPromises: Map<string, Promise<void>>;
   threadSwarms: Map<string, SwarmRunRecord[]>;
   activeSwarmControllers: Map<string, AbortController>;
+  activeAuditControllers: Map<string, AbortController>;
+  activeAuditPromises: Map<string, Promise<void>>;
   activeCompactions: Set<string>;
   pendingQuestions: Map<string, PendingQuestionEntry>;
   pendingApprovals: Map<string, PendingApprovalEntry>;

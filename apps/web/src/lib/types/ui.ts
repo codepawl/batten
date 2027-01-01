@@ -68,6 +68,7 @@ export type SettingsTab =
 
 export type InspectorTab =
   | "diff"
+  | "audit"
   | "trace"
   | "subagents"
   | "tasks"

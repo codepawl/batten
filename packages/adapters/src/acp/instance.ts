@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { formatBridgePrompt, type AutoApprovalEngine } from "@batten/core";
+import { AutoApprovalEngine, formatBridgePrompt } from "@batten/core";
 import {
   clampEffortToSupported,
   ReasoningEffortSchema,
@@ -35,6 +35,8 @@ import {
   type ActiveTurnState,
 } from "./protocol";
 
+type AcpActiveTurn = ActiveTurnState & { readOnly: boolean };
+
 export class AcpInstance implements RuntimeInstance {
   readonly profile: RuntimeProfile;
   vendorSessionId: string | null = null;
@@ -45,7 +47,7 @@ export class AcpInstance implements RuntimeInstance {
   private readonly client: JsonRpcStdioClient;
   private readonly approvalEngine: AutoApprovalEngine | null;
   private readonly pendingApprovals = new Map<string, PendingApprovalWaiter>();
-  private activeTurn: ActiveTurnState | null = null;
+  private activeTurn: AcpActiveTurn | null = null;
   private lastTurnMeta: AcpLastTurnMeta | null = null;
   private currentModelId: string | null = null;
   private lastSystemPromptAppend = "";
@@ -214,9 +216,10 @@ export class AcpInstance implements RuntimeInstance {
       }
     }
 
-    if (input.mode) {
+    const effectiveMode = input.readOnly ? "plan" : input.mode;
+    if (effectiveMode) {
       try {
-        await this.setConfigOption("mode", mapExecutionModeToAcp(input.mode));
+        await this.setConfigOption("mode", mapExecutionModeToAcp(effectiveMode));
       } catch {
         // Mode is still enforced locally by AutoApprovalEngine.
       }
@@ -232,7 +235,7 @@ export class AcpInstance implements RuntimeInstance {
     }
 
     const turnId = `turn-${randomUUID()}`;
-    const executionMode: ExecutionMode = input.mode ?? "auto";
+    const executionMode: ExecutionMode = input.readOnly ? "plan" : (input.mode ?? "auto");
     const additionalDirectories = input.additionalDirectories ?? [];
     this.lastTurnMeta = {
       threadId: input.threadId,
@@ -246,6 +249,7 @@ export class AcpInstance implements RuntimeInstance {
       turnId,
       workingDirectory: input.workingDirectory,
       mode: executionMode,
+      readOnly: Boolean(input.readOnly),
       additionalDirectories,
       onEvent,
       latestUsage: null,
@@ -372,13 +376,15 @@ export class AcpInstance implements RuntimeInstance {
       }
     };
 
-    if (!this.approvalEngine || !turn) {
+    const effectiveEngine =
+      this.approvalEngine ?? (turn?.readOnly ? new AutoApprovalEngine() : null);
+    if (!effectiveEngine || !turn) {
       respondSelected(pickOptionId(options, "allow", "allow_once"));
       return;
     }
 
     const outcome = await evaluateAndAwaitApproval({
-      approvalEngine: this.approvalEngine,
+      approvalEngine: effectiveEngine,
       pendingApprovals: this.pendingApprovals,
       threadId: turn.threadId,
       branchId: turn.branchId,
@@ -391,6 +397,7 @@ export class AcpInstance implements RuntimeInstance {
       targetPaths,
       workingDirectory: turn.workingDirectory,
       mode: turn.mode,
+      readOnly: turn.readOnly,
       additionalDirectories: turn.additionalDirectories,
       onEvent: turn.onEvent,
     });

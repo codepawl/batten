@@ -29,6 +29,7 @@ export function tabKindFromId(tabId: string): InspectorTab {
   }
   switch (tabId) {
     case "diff":
+    case "audit":
     case "trace":
     case "tasks":
     case "widget":

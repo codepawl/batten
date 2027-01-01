@@ -14,6 +14,8 @@ import type {
   ApprovalRequest,
   ApprovalTelemetrySummary,
   ArtifactView,
+  AuditFindingRecord,
+  AuditRunRecord,
   BackgroundTaskRecord,
   BranchRecord,
   ComposerAttachment,
@@ -121,6 +123,12 @@ export interface BattenState {
   schedules: ScheduleRecord[];
   activeGoalsByThread: Record<string, GoalLedgerState>;
   swarmsByThread: Record<string, SwarmRunRecord[]>;
+  auditRunsByKey: Record<string, AuditRunRecord[]>;
+  activeAuditRunIdByKey: Record<string, string>;
+  auditFindingsByRunId: Record<string, AuditFindingRecord[]>;
+  auditLoading: boolean;
+  auditActionPending: boolean;
+  activeProjectInspection: ProjectInspection | null;
   promptSuggestionsByThread: Record<
     string,
     { branchId: string; turnId: string | null; text: string } | null

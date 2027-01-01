@@ -1,4 +1,12 @@
 import type {
+  AuditFindingSource,
+  AuditFindingStatus,
+  AuditLens,
+  AuditPriority,
+  AuditRunStatus,
+  AuditShard,
+  AuditSnapshot,
+  AuditWaveRecord,
   NodeKind,
   ReasoningEffort,
   WorkspaceMode,
@@ -410,4 +418,169 @@ export interface StoredBackgroundTaskRow {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+}
+
+export interface CreateAuditRunInput {
+  id?: string;
+  threadId?: string | null;
+  workingDirectory: string;
+  status?: AuditRunStatus;
+  lenses: AuditLens[];
+  driverProfileId: string;
+  model: string;
+  snapshot?: AuditSnapshot | null;
+  postSnapshot?: AuditSnapshot | null;
+  shards?: AuditShard[];
+  waves?: AuditWaveRecord[];
+  rejectedFindingsCount?: number;
+  totalCostUsd?: number;
+  error?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  completedAt?: string | null;
+}
+
+export interface UpdateAuditRunPatch {
+  threadId?: string | null;
+  status?: AuditRunStatus;
+  lenses?: AuditLens[];
+  driverProfileId?: string;
+  model?: string;
+  snapshot?: AuditSnapshot | null;
+  postSnapshot?: AuditSnapshot | null;
+  shards?: AuditShard[];
+  waves?: AuditWaveRecord[];
+  rejectedFindingsCount?: number;
+  totalCostUsd?: number;
+  error?: string | null;
+  completedAt?: string | null;
+}
+
+export interface ListAuditRunsFilter {
+  threadId?: string;
+  workingDirectory?: string;
+  scope?: "exact" | "project";
+  status?: AuditRunStatus;
+  limit?: number;
+}
+
+export interface UpsertAuditFindingInput {
+  id?: string;
+  runId: string;
+  threadId?: string | null;
+  source: AuditFindingSource;
+  lens: AuditLens;
+  priority: AuditPriority;
+  status?: AuditFindingStatus;
+  selected?: boolean;
+  rootCauseKey: string;
+  title: string;
+  description: string;
+  file: string;
+  line: number;
+  lineEnd?: number | null;
+  snippet?: string;
+  ownedPaths?: string[];
+  evidenceVerified?: boolean;
+  mergedCount?: number;
+  lenses?: AuditLens[];
+  reportedBy?: string[];
+  swarmId?: string | null;
+  waveIndex?: number | null;
+  reopenedReason?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ListAuditFindingsFilter {
+  status?: AuditFindingStatus | AuditFindingStatus[];
+  priority?: AuditPriority | AuditPriority[];
+  lens?: AuditLens | AuditLens[];
+  selected?: boolean;
+}
+
+export interface UpdateAuditFindingPatch {
+  selected?: boolean;
+  status?: AuditFindingStatus;
+  priority?: AuditPriority;
+  swarmId?: string | null;
+  waveIndex?: number | null;
+  reopenedReason?: string | null;
+  description?: string;
+  ownedPaths?: string[];
+}
+
+export interface TransitionAuditFindingsInput {
+  status: AuditFindingStatus;
+  selected?: boolean;
+  swarmId?: string | null;
+  waveIndex?: number | null;
+  reopenedReason?: string | null;
+}
+
+export interface ReconcileInterruptedAuditsResult {
+  runs: number;
+  findings: number;
+}
+
+export interface StoredAuditRunRow {
+  id: string;
+  thread_id: string | null;
+  working_directory: string;
+  status: string;
+  lenses_json: string;
+  driver_profile_id: string;
+  model: string;
+  snapshot_json: string | null;
+  post_snapshot_json: string | null;
+  shards_json: string;
+  waves_json: string;
+  rejected_findings_count: number;
+  total_cost_usd: number;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface StoredAuditFindingRow {
+  id: string;
+  run_id: string;
+  thread_id: string | null;
+  source: string;
+  lens: string;
+  priority: string;
+  status: string;
+  selected: number;
+  root_cause_key: string;
+  title: string;
+  description: string;
+  file: string;
+  line: number;
+  line_end: number | null;
+  snippet: string;
+  owned_paths_json: string;
+  evidence_verified: number;
+  merged_count: number;
+  lenses_json: string;
+  reported_by_json: string;
+  swarm_id: string | null;
+  wave_index: number | null;
+  reopened_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoredAuditRunCountsRow {
+  run_id: string;
+  total: number;
+  open_count: number;
+  skipped_count: number;
+  fixing_count: number;
+  verified_count: number;
+  reopened_count: number;
+  p0_count: number;
+  p1_count: number;
+  p2_count: number;
+  p3_count: number;
 }

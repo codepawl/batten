@@ -5,22 +5,27 @@ import {
   buildGlobResultFromWire,
   buildGrepResultFromWire,
   buildGuardResultFromWire,
+  buildInventoryResultFromWire,
   parseWireResponseLine,
   percentile,
   roundElapsedMs,
   serializeCheckRequest,
   serializeGlobRequest,
   serializeGrepRequest,
+  serializeInventoryRequest,
   unavailableGlobResult,
   unavailableGrepResult,
   unavailableGuardResult,
+  unavailableInventoryResult,
 } from "./guard-client/helpers";
 import {
   DEFAULT_GUARD_REQUEST_TIMEOUT_MS,
+  DEFAULT_INVENTORY_REQUEST_TIMEOUT_MS,
   DEFAULT_MAX_RESPAWNS_PER_WINDOW,
   DEFAULT_RESPAWN_WINDOW_MS,
   DEFAULT_SEARCH_REQUEST_TIMEOUT_MS,
   MAX_LATENCY_SAMPLES,
+  type GuardAuditInventory,
   type GuardCheckInput,
   type GuardCheckResult,
   type GuardClientOptions,
@@ -28,11 +33,20 @@ import {
   type GuardGlobResult,
   type GuardGrepInput,
   type GuardGrepResult,
+  type GuardInventoryFileEntry,
+  type GuardInventoryHotspot,
+  type GuardInventoryInput,
+  type GuardInventoryResult,
+  type GuardInventorySummary,
+  type GuardInventorySymbol,
+  type GuardInventoryTodo,
+  type GuardInventoryTreeDir,
   type GuardMetrics,
   type PendingGuardRequest,
 } from "./guard-client/types";
 
 export type {
+  GuardAuditInventory,
   GuardCheckInput,
   GuardCheckResult,
   GuardClientOptions,
@@ -40,6 +54,14 @@ export type {
   GuardGlobResult,
   GuardGrepInput,
   GuardGrepResult,
+  GuardInventoryFileEntry,
+  GuardInventoryHotspot,
+  GuardInventoryInput,
+  GuardInventoryResult,
+  GuardInventorySummary,
+  GuardInventorySymbol,
+  GuardInventoryTodo,
+  GuardInventoryTreeDir,
   GuardMetrics,
 } from "./guard-client/types";
 
@@ -230,6 +252,17 @@ export class GuardClient {
       return;
     }
 
+    if (waiter.kind === "inventory") {
+      this.emitTrace({
+        tool: waiter.tool,
+        durationMs: roundTripMs,
+        outcome: parsed.ok ? "ok" : "error",
+        error: parsed.ok ? undefined : parsed.error,
+      });
+      waiter.resolve(buildInventoryResultFromWire(parsed, durationUs, roundTripMs));
+      return;
+    }
+
     this.recordLatency(roundTripMs);
     const result = buildGuardResultFromWire(parsed, durationUs, roundTripMs);
     this.emitTrace({
@@ -251,6 +284,10 @@ export class GuardClient {
       }
       if (waiter.kind === "grep") {
         waiter.resolve(unavailableGrepResult(elapsedMs));
+        continue;
+      }
+      if (waiter.kind === "inventory") {
+        waiter.resolve(unavailableInventoryResult(elapsedMs));
         continue;
       }
       this.errorCount += 1;
@@ -336,12 +373,13 @@ export class GuardClient {
   }
 
   private async sendSearchRequest<T>(
-    kind: "glob" | "grep",
+    kind: "glob" | "grep" | "inventory",
     requestId: string,
     wirePayload: string,
     makeFallback: (elapsedMs: number) => T,
+    minTimeoutMs = DEFAULT_SEARCH_REQUEST_TIMEOUT_MS,
   ): Promise<T> {
-    const timeoutMs = Math.max(this.requestTimeoutMs, DEFAULT_SEARCH_REQUEST_TIMEOUT_MS);
+    const timeoutMs = Math.max(this.requestTimeoutMs, minTimeoutMs);
     return new Promise<T>((resolve, reject) => {
       const startedAt = performance.now();
       const timer = setTimeout(() => {
@@ -393,6 +431,21 @@ export class GuardClient {
       requestId,
       serializeGrepRequest(requestId, input),
       unavailableGrepResult,
+    );
+  }
+
+  async inventory(input: GuardInventoryInput): Promise<GuardInventoryResult> {
+    const startState = this.ensureStarted();
+    if (startState !== "ready" || !this.subprocess) {
+      return unavailableInventoryResult(0);
+    }
+    const requestId = randomUUID();
+    return this.sendSearchRequest(
+      "inventory",
+      requestId,
+      serializeInventoryRequest(requestId, input),
+      unavailableInventoryResult,
+      DEFAULT_INVENTORY_REQUEST_TIMEOUT_MS,
     );
   }
 

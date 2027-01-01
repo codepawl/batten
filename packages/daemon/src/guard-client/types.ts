@@ -46,6 +46,78 @@ export interface GuardGrepResult {
   roundTripMs: number;
 }
 
+export interface GuardInventoryInput {
+  root: string;
+  hotspotLoc?: number;
+  maxFiles?: number;
+  maxSymbolsPerFile?: number;
+  maxTodos?: number;
+}
+
+export interface GuardInventorySymbol {
+  name: string;
+  kind: string;
+  line: number;
+}
+
+export interface GuardInventoryFileEntry {
+  path: string;
+  dir: string;
+  loc: number;
+  bytes: number;
+  language: string;
+  isHotspot: boolean;
+  symbols: GuardInventorySymbol[];
+}
+
+export interface GuardInventoryTreeDir {
+  dir: string;
+  fileCount: number;
+  totalLoc: number;
+  hotspotCount: number;
+}
+
+export interface GuardInventoryHotspot {
+  path: string;
+  loc: number;
+  bytes: number;
+  language: string;
+}
+
+export interface GuardInventoryTodo {
+  file: string;
+  line: number;
+  kind: "TODO" | "FIXME" | "HACK" | "XXX";
+  text: string;
+}
+
+export interface GuardInventorySummary {
+  totalFiles: number;
+  totalLoc: number;
+  totalBytes: number;
+  hotspotCount: number;
+  todoCount: number;
+  truncated: boolean;
+  languages: Record<string, { files: number; loc: number }>;
+}
+
+export interface GuardAuditInventory {
+  root: string;
+  hotspotThresholdLoc: number;
+  summary: GuardInventorySummary;
+  tree: GuardInventoryTreeDir[];
+  files: GuardInventoryFileEntry[];
+  hotspots: GuardInventoryHotspot[];
+  todos: GuardInventoryTodo[];
+}
+
+export interface GuardInventoryResult {
+  available: boolean;
+  inventory: GuardAuditInventory | null;
+  durationUs: number;
+  roundTripMs: number;
+}
+
 export interface GuardClientOptions {
   traceBus?: TraceBus | null;
   requestTimeoutMs?: number;
@@ -66,7 +138,7 @@ export interface GuardMetrics {
 }
 
 export interface PendingGuardRequest {
-  kind: "guard" | "glob" | "grep";
+  kind: "guard" | "glob" | "grep" | "inventory";
   startedAt: number;
   tool: string;
   timer: ReturnType<typeof setTimeout>;
@@ -83,12 +155,14 @@ export interface WireGuardResponse {
   ok?: boolean;
   files?: string[];
   matches?: string[];
+  inventory?: GuardAuditInventory | null;
   truncated?: boolean;
   error?: string;
 }
 
 export const DEFAULT_GUARD_REQUEST_TIMEOUT_MS = 3000;
 export const DEFAULT_SEARCH_REQUEST_TIMEOUT_MS = 10_000;
+export const DEFAULT_INVENTORY_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_RESPAWNS_PER_WINDOW = 5;
 export const DEFAULT_RESPAWN_WINDOW_MS = 60_000;
 export const MAX_LATENCY_SAMPLES = 512;

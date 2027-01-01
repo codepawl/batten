@@ -119,6 +119,7 @@ export {
 export {
   detectDefaultVerifyChecks,
   loadVerifyConfig,
+  runVerifyChecks,
   runVerifyGate,
   VerifyCheckConfigSchema,
   VerifyConfigSchema,
@@ -131,6 +132,7 @@ export {
   type VerifyCriticConfig,
   type VerifyGateReport,
 } from "./verify-gate";
+export * from "./audit/index.js";
 export {
   captureTurnSnapshot,
   collectLiveDiff,

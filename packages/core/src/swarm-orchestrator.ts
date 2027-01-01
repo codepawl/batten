@@ -49,9 +49,10 @@ export interface RunCrossVendorSwarmInput {
   verifierProviderId: string;
   verifierModel: string;
   maxParallelWorkers?: number;
+  preplannedTasks?: SwarmPlannedTask[];
   signal?: AbortSignal;
   onUpdate?: (snapshot: SwarmRunRecord) => void;
-  runPlanner: (input: {
+  runPlanner?: (input: {
     goal: string;
     maxWorkers: number;
     providerId: string;
@@ -84,10 +85,7 @@ export interface RunCrossVendorSwarmInput {
 function cloneRunRecord(record: SwarmRunRecord): SwarmRunRecord {
   return {
     ...record,
-    workers: record.workers.map((worker) => ({
-      ...worker,
-      ownedPaths: [...worker.ownedPaths],
-    })),
+    workers: record.workers.map((worker) => ({ ...worker, ownedPaths: [...worker.ownedPaths] })),
     mergedBranches: [...record.mergedBranches],
     blockedBranches: [...record.blockedBranches],
   };
@@ -96,28 +94,11 @@ function cloneRunRecord(record: SwarmRunRecord): SwarmRunRecord {
 function buildFallbackTasks(fallbackGoal: string, maxWorkers: number): SwarmPlannedTask[] {
   const safeMax = Math.max(1, maxWorkers);
   if (safeMax === 1) {
-    return [
-      {
-        role: "builder",
-        title: "Implement goal",
-        prompt: fallbackGoal,
-        ownedPaths: [],
-      },
-    ];
+    return [{ role: "builder", title: "Implement goal", prompt: fallbackGoal, ownedPaths: [] }];
   }
   return [
-    {
-      role: "core-worker",
-      title: "Core implementation",
-      prompt: `Handle the primary implementation changes for: ${fallbackGoal}`,
-      ownedPaths: [],
-    },
-    {
-      role: "verify-worker",
-      title: "Tests and edge cases",
-      prompt: `Add targeted verification, tests, or edge-case fixes for: ${fallbackGoal}`,
-      ownedPaths: [],
-    },
+    { role: "core-worker", title: "Core implementation", prompt: `Handle the primary implementation changes for: ${fallbackGoal}`, ownedPaths: [] },
+    { role: "verify-worker", title: "Tests and edge cases", prompt: `Add targeted verification, tests, or edge-case fixes for: ${fallbackGoal}`, ownedPaths: [] },
   ].slice(0, safeMax);
 }
 
@@ -363,17 +344,26 @@ export async function runCrossVendorSwarm(
 
   let plannedTasks: SwarmPlannedTask[];
   try {
-    const planOutcome = await input.runPlanner({
-      goal: input.goal,
-      maxWorkers: maxParallelWorkers,
-      providerId: input.plannerProviderId,
-      model: input.plannerModel,
-      signal: input.signal,
-    });
-    state.totalCostUsd = Number((state.totalCostUsd + (planOutcome.costUsd ?? 0)).toFixed(6));
-    plannedTasks = enforceDisjointOwnedPaths(
-      parseSwarmPlanJson(planOutcome.rawText, input.goal, maxParallelWorkers),
-    );
+    if (input.preplannedTasks && input.preplannedTasks.length > 0) {
+      plannedTasks = enforceDisjointOwnedPaths(
+        input.preplannedTasks.slice(0, maxParallelWorkers),
+      );
+    } else {
+      if (!input.runPlanner) {
+        throw new Error("Either preplannedTasks or runPlanner must be provided.");
+      }
+      const planOutcome = await input.runPlanner({
+        goal: input.goal,
+        maxWorkers: maxParallelWorkers,
+        providerId: input.plannerProviderId,
+        model: input.plannerModel,
+        signal: input.signal,
+      });
+      state.totalCostUsd = Number((state.totalCostUsd + (planOutcome.costUsd ?? 0)).toFixed(6));
+      plannedTasks = enforceDisjointOwnedPaths(
+        parseSwarmPlanJson(planOutcome.rawText, input.goal, maxParallelWorkers),
+      );
+    }
   } catch (planError) {
     if (input.signal?.aborted) {
       return markCancelled();

@@ -149,4 +149,54 @@ required = true
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("parses file:line findings at byte 0 of >2,000-char output while capping outputTail", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-verify-full-parse-"));
+    try {
+      mkdirSync(join(tempDir, ".batten"), { recursive: true });
+      const bunBin = JSON.stringify(process.execPath);
+      const script = [
+        "console.log('src/early.ts(12,4): error TS2322: Early type mismatch');",
+        "console.error('src/mid.ts:44:2: error [no-undef] Late lint issue');",
+        "console.log('X'.repeat(3200));",
+        "process.exit(1);",
+      ].join(" ");
+
+      writeFileSync(
+        join(tempDir, ".batten", "verify.toml"),
+        `
+[[checks]]
+name = "typecheck"
+command = [${bunBin}, "-e", ${JSON.stringify(script)}]
+required = true
+`,
+        "utf8",
+      );
+
+      const report = await runVerifyGate({ workingDirectory: tempDir });
+      expect(report.passed).toBe(false);
+      const check = report.results[0]!;
+      expect(check.outputTail.length).toBeLessThanOrEqual(2000);
+      expect(check.outputTail).not.toContain("Early type mismatch");
+      expect(check.findings.length).toBe(2);
+      expect(check.findings[0]).toMatchObject({
+        tool: "typecheck",
+        file: "src/early.ts",
+        line: 12,
+        column: 4,
+        code: "TS2322",
+        severity: "error",
+      });
+      expect(check.findings[1]).toMatchObject({
+        tool: "typecheck",
+        file: "src/mid.ts",
+        line: 44,
+        column: 2,
+        code: "no-undef",
+        severity: "error",
+      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

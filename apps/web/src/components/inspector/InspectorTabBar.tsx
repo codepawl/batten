@@ -17,6 +17,7 @@ import {
   LayersIcon,
   PinIcon,
   PlusIcon,
+  ShieldAlertIcon,
   SubagentIcon,
   TerminalIcon,
 } from "../Icons";
@@ -25,6 +26,7 @@ export function InspectorTabBar(props: {
   visibleTabIds: string[];
   isDiffInitialLoading: boolean;
   fileCount: number;
+  auditFindingCount: number;
   escalatedWidgetCount: number;
 }) {
   let tabStripRef: HTMLDivElement | undefined;
@@ -82,6 +84,17 @@ export function InspectorTabBar(props: {
           kind,
           label: props.isDiffInitialLoading ? "Diff" : `Diff (${props.fileCount})`,
           title: "View file changes and checks",
+          pinned,
+        };
+      case "audit":
+        return {
+          id: tabId,
+          kind,
+          label:
+            props.auditFindingCount > 0
+              ? `Audit (${props.auditFindingCount})`
+              : "Audit",
+          title: "View whole-repo audit ledger and batch remediation",
           pinned,
         };
       case "trace":
@@ -344,6 +357,9 @@ export function InspectorTabBar(props: {
                 </Show>
                 <Show when={meta().kind === "diff"}>
                   <DiffIcon class="w-3.5 h-3.5 shrink-0" />
+                </Show>
+                <Show when={meta().kind === "audit"}>
+                  <ShieldAlertIcon class="w-3.5 h-3.5 shrink-0" />
                 </Show>
                 <Show when={meta().kind === "trace"}>
                   <ActivityIcon class="w-3.5 h-3.5 shrink-0" />

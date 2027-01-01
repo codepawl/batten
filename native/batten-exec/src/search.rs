@@ -9,9 +9,9 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-const SKIP_DIR_NAMES: &[&str] = &[".git", "node_modules", ".next", "dist", "target", ".worktrees"];
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-const BINARY_PROBE_BYTES: usize = 4096;
+pub(crate) const SKIP_DIR_NAMES: &[&str] = &[".git", "node_modules", ".next", "dist", "target", ".worktrees"];
+pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const BINARY_PROBE_BYTES: usize = 4096;
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 2000;
 const MAX_SEARCH_THREADS: usize = 8;
@@ -28,14 +28,14 @@ struct GrepOutput {
     truncated: bool,
 }
 
-fn search_thread_count() -> usize {
+pub(crate) fn search_thread_count() -> usize {
     std::thread::available_parallelism()
         .map(|count| count.get().min(MAX_SEARCH_THREADS))
         .unwrap_or(4)
         .max(2)
 }
 
-fn normalize_relative(root: &Path, candidate: &Path) -> String {
+pub(crate) fn normalize_relative(root: &Path, candidate: &Path) -> String {
     let relative = candidate.strip_prefix(root).unwrap_or(candidate);
     relative.to_string_lossy().replace('\\', "/")
 }
@@ -75,7 +75,7 @@ fn glob_to_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
     RegexBuilder::new(&source).case_insensitive(true).build()
 }
 
-fn build_walker(root: &Path) -> WalkBuilder {
+pub(crate) fn build_walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)

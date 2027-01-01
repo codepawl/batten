@@ -28,6 +28,8 @@ export interface StartSwarmRunInput {
   verifierProfile: RuntimeProfile;
   verifierModel: string;
   maxParallelWorkers: number;
+  onComplete?: (swarm: SwarmRunRecord) => void | Promise<void>;
+  onError?: (error: Error) => void | Promise<void>;
 }
 
 export function startSwarmRun(ctx: DaemonContext, input: StartSwarmRunInput): SwarmRunRecord {
@@ -147,6 +149,13 @@ export function startSwarmRun(ctx: DaemonContext, input: StartSwarmRunInput): Sw
   };
   upsertSwarmSnapshot(initialRecord);
 
+  const baseCommitProc = Bun.spawnSync(["git", "-C", workingDirectory, "rev-parse", "HEAD"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const baseCommitSha =
+    baseCommitProc.exitCode === 0 ? new TextDecoder().decode(baseCommitProc.stdout).trim() : null;
+
   void runCrossVendorSwarm({
     id: swarmId,
     threadId,
@@ -230,15 +239,43 @@ export function startSwarmRun(ctx: DaemonContext, input: StartSwarmRunInput): Sw
     },
     inspectDiff: async (worktreeDirectory) => {
       const diffReport = collectLiveDiff(worktreeDirectory);
-      return {
-        diffFilesCount: diffReport.files.length,
-        additions: diffReport.files.reduce((sum, entry) => sum + entry.additions, 0),
-        deletions: diffReport.files.reduce((sum, entry) => sum + entry.deletions, 0),
-        patchText: diffReport.files
-          .map((entry) => entry.patch)
-          .join("\n")
-          .slice(0, 8000),
-      };
+      if (diffReport.files.length > 0) {
+        return {
+          diffFilesCount: diffReport.files.length,
+          additions: diffReport.files.reduce((sum, entry) => sum + entry.additions, 0),
+          deletions: diffReport.files.reduce((sum, entry) => sum + entry.deletions, 0),
+          patchText: diffReport.files
+            .map((entry) => entry.patch)
+            .join("\n")
+            .slice(0, 8000),
+        };
+      }
+      if (baseCommitSha) {
+        const numstatProc = Bun.spawnSync(
+          ["git", "-C", worktreeDirectory, "diff", "--numstat", baseCommitSha, "HEAD"],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        const patchProc = Bun.spawnSync(
+          ["git", "-C", worktreeDirectory, "diff", "--diff-algorithm=histogram", baseCommitSha, "HEAD"],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        if (numstatProc.exitCode === 0 && patchProc.exitCode === 0) {
+          const numstatText = new TextDecoder().decode(numstatProc.stdout).trim();
+          const patchText = new TextDecoder().decode(patchProc.stdout).slice(0, 8000);
+          const rows = numstatText ? numstatText.split(/\r?\n/).filter((l) => l.trim().length > 0) : [];
+          let additions = 0;
+          let deletions = 0;
+          for (const row of rows) {
+            const parts = row.split(/\t+/);
+            const add = Number.parseInt(parts[0] ?? "0", 10);
+            const del = Number.parseInt(parts[1] ?? "0", 10);
+            if (Number.isFinite(add)) additions += add;
+            if (Number.isFinite(del)) deletions += del;
+          }
+          return { diffFilesCount: rows.length, additions, deletions, patchText };
+        }
+      }
+      return { diffFilesCount: 0, additions: 0, deletions: 0, patchText: "" };
     },
     runVerify: async (worktreeDirectory) => {
       const report = await runVerifyGate({
@@ -294,7 +331,7 @@ export function startSwarmRun(ctx: DaemonContext, input: StartSwarmRunInput): Sw
       services.workspaceManager.release(worktreeThreadId, { force: true });
     },
   })
-    .then((finalRecord) => {
+    .then(async (finalRecord) => {
       state.activeSwarmControllers.delete(`${threadId}:${swarmId}`);
       if (
         finalRecord.status === "completed" &&
@@ -315,28 +352,43 @@ export function startSwarmRun(ctx: DaemonContext, input: StartSwarmRunInput): Sw
           tamperedTests: false,
         });
       }
-      services.store.appendNode({
-        threadId,
-        branchId,
-        kind: "system_note",
-        profileId: plannerProfile.id,
-        model: plannerModel,
-        searchText: `swarm ${finalRecord.status} ${finalRecord.goal}`,
-        payload: {
-          text: `Swarm ${finalRecord.status}: ${finalRecord.mergedBranches.length} merged, ${finalRecord.blockedBranches.length} blocked. ${finalRecord.verifierSummary ?? ""}`.trim(),
-          swarmId: finalRecord.id,
-        },
-      });
+      try {
+        services.store.appendNode({
+          threadId,
+          branchId,
+          kind: "system_note",
+          profileId: plannerProfile.id,
+          model: plannerModel,
+          searchText: `swarm ${finalRecord.status} ${finalRecord.goal}`,
+          payload: {
+            text: `Swarm ${finalRecord.status}: ${finalRecord.mergedBranches.length} merged, ${finalRecord.blockedBranches.length} blocked. ${finalRecord.verifierSummary ?? ""}`.trim(),
+            swarmId: finalRecord.id,
+          },
+        });
+      } catch {
+        // Store may already be closed during daemon shutdown.
+      }
+      try {
+        await input.onComplete?.(finalRecord);
+      } catch {
+        // Do not propagate hook errors as swarm execution errors.
+      }
     })
-    .catch((swarmError) => {
+    .catch(async (swarmError) => {
       state.activeSwarmControllers.delete(`${threadId}:${swarmId}`);
+      const err = swarmError instanceof Error ? swarmError : new Error(String(swarmError));
       upsertSwarmSnapshot({
         ...initialRecord,
         status: "failed",
-        error: swarmError instanceof Error ? swarmError.message : String(swarmError),
+        error: err.message,
         updatedAt: new Date().toISOString(),
         completedAt: new Date().toISOString(),
       });
+      try {
+        await input.onError?.(err);
+      } catch {
+        // Ignore hook error on failure path.
+      }
     });
 
   return initialRecord;

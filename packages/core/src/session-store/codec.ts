@@ -1,4 +1,15 @@
 import type {
+  AuditFindingRecord,
+  AuditFindingSource,
+  AuditFindingStatus,
+  AuditLens,
+  AuditPriority,
+  AuditRunCounts,
+  AuditRunRecord,
+  AuditRunStatus,
+  AuditShard,
+  AuditSnapshot,
+  AuditWaveRecord,
   ExecutionMode,
   NodeKind,
   ProjectConfig,
@@ -14,6 +25,9 @@ import type {
   GoalRunRecord,
   PendingWakeupRecord,
   PersistedBackgroundTaskRecord,
+  StoredAuditFindingRow,
+  StoredAuditRunCountsRow,
+  StoredAuditRunRow,
   StoredBackgroundTaskRow,
   StoredBranchRow,
   StoredGoalRunRow,
@@ -265,5 +279,106 @@ export function mapBackgroundTaskRow(
     createdAt: row.created_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
+  };
+}
+
+function parseJsonValue<T>(raw: string | null, fallback: T): T {
+  if (!raw) {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function createEmptyAuditRunCounts(): AuditRunCounts {
+  return {
+    total: 0,
+    open: 0,
+    skipped: 0,
+    fixing: 0,
+    verified: 0,
+    reopened: 0,
+    byPriority: {
+      P0: 0,
+      P1: 0,
+      P2: 0,
+      P3: 0,
+    },
+  };
+}
+
+export function mapAuditRunCountsRow(row: StoredAuditRunCountsRow): AuditRunCounts {
+  return {
+    total: Number(row.total ?? 0),
+    open: Number(row.open_count ?? 0),
+    skipped: Number(row.skipped_count ?? 0),
+    fixing: Number(row.fixing_count ?? 0),
+    verified: Number(row.verified_count ?? 0),
+    reopened: Number(row.reopened_count ?? 0),
+    byPriority: {
+      P0: Number(row.p0_count ?? 0),
+      P1: Number(row.p1_count ?? 0),
+      P2: Number(row.p2_count ?? 0),
+      P3: Number(row.p3_count ?? 0),
+    },
+  };
+}
+
+export function mapAuditRunRow(
+  row: StoredAuditRunRow,
+  counts?: AuditRunCounts,
+): AuditRunRecord {
+  return {
+    id: row.id,
+    threadId: row.thread_id ?? null,
+    workingDirectory: row.working_directory,
+    status: row.status as AuditRunStatus,
+    lenses: parseJsonValue<AuditLens[]>(row.lenses_json, []),
+    driverProfileId: row.driver_profile_id,
+    model: row.model,
+    snapshot: parseJsonValue<AuditSnapshot | null>(row.snapshot_json, null),
+    postSnapshot: parseJsonValue<AuditSnapshot | null>(row.post_snapshot_json, null),
+    shards: parseJsonValue<AuditShard[]>(row.shards_json, []),
+    waves: parseJsonValue<AuditWaveRecord[]>(row.waves_json, []),
+    counts: counts ?? createEmptyAuditRunCounts(),
+    rejectedFindingsCount: Number(row.rejected_findings_count ?? 0),
+    totalCostUsd: Number(row.total_cost_usd ?? 0),
+    error: row.error ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    completedAt: row.completed_at ?? null,
+  };
+}
+
+export function mapAuditFindingRow(row: StoredAuditFindingRow): AuditFindingRecord {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    threadId: row.thread_id ?? null,
+    source: row.source as AuditFindingSource,
+    lens: row.lens as AuditLens,
+    priority: row.priority as AuditPriority,
+    status: row.status as AuditFindingStatus,
+    selected: row.selected === 1,
+    rootCauseKey: row.root_cause_key,
+    title: row.title,
+    description: row.description,
+    file: row.file,
+    line: Number(row.line),
+    lineEnd: row.line_end !== null && row.line_end !== undefined ? Number(row.line_end) : null,
+    snippet: row.snippet ?? "",
+    ownedPaths: parseStringArrayJson(row.owned_paths_json),
+    evidenceVerified: row.evidence_verified === 1,
+    mergedCount: Number(row.merged_count ?? 1),
+    lenses: parseJsonValue<AuditLens[]>(row.lenses_json, []),
+    reportedBy: parseStringArrayJson(row.reported_by_json),
+    swarmId: row.swarm_id ?? null,
+    waveIndex: row.wave_index !== null && row.wave_index !== undefined ? Number(row.wave_index) : null,
+    reopenedReason: row.reopened_reason ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
