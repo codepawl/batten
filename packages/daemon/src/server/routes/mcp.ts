@@ -13,6 +13,8 @@ import { parseJsonBody, parseOptionalJsonBody } from "../http-utils";
 import { GenericRecordBodySchema, McpSyncBodySchema } from "../schemas";
 import type { DaemonContext, RouteRequestContext } from "../types";
 
+const lastDriftTraceByCtx = new WeakMap<DaemonContext, Map<string, string>>();
+
 export async function handleMcpRoutes(
   ctx: DaemonContext,
   req: RouteRequestContext,
@@ -22,11 +24,26 @@ export async function handleMcpRoutes(
 
   if (pathname === "/api/mcp/drift" && request.method === "GET") {
     try {
+      const startedAt = performance.now();
       const report = checkMcpDrift({
         canonicalPath: config.mcpCanonicalPath,
         targets: config.mcpTargets,
-        traceBus: services.traceBus,
       });
+      const signature = `${report.allInSync}:${report.canonicalCount}:${report.targets.length}:${report.unifiedServers.length}`;
+      let byPath = lastDriftTraceByCtx.get(ctx);
+      if (!byPath) {
+        byPath = new Map<string, string>();
+        lastDriftTraceByCtx.set(ctx, byPath);
+      }
+      if (byPath.get(config.mcpCanonicalPath) !== signature) {
+        byPath.set(config.mcpCanonicalPath, signature);
+        services.traceBus.emit({
+          kind: "mcp_sync",
+          durationMs: Number((performance.now() - startedAt).toFixed(3)),
+          outcome: report.allInSync ? "in_sync" : "drift",
+          detail: `check targets=${report.targets.length} canonical=${report.canonicalCount} unified=${report.unifiedServers.length}`,
+        });
+      }
       return reply({ report });
     } catch (mcpError) {
       return reply(

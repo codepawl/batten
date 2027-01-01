@@ -14,7 +14,9 @@ export const PARALLEL_SAFE_TOOLS = new Set([
   "read",
   "read_session",
   "read_widget_guide",
+  "repo_inventory",
   "session_search",
+  "spawn_reader",
   "glob",
   "grep",
   "web_search",
@@ -40,6 +42,7 @@ export function getSortedCoreTools(options?: {
   enableSessionSearch?: boolean;
   enableSkillManage?: boolean;
   enableAdvisor?: boolean;
+  enableSpawnReader?: boolean;
 }): NativeToolDefinition[] {
   let pool = CORE_TOOLS;
   if (options?.focus === true && !(options.allowedTools && options.allowedTools.length > 0)) {
@@ -83,6 +86,9 @@ export function getSortedCoreTools(options?: {
   if (options?.enableSkillManage === false) {
     pool = pool.filter((tool) => tool.name !== "skill_manage");
   }
+  if (options?.enableSpawnReader === false) {
+    pool = pool.filter((tool) => tool.name !== "spawn_reader");
+  }
   if (options?.allowedTools && options.allowedTools.length > 0) {
     const allowedSet = new Set(options.allowedTools.map((name) => name.trim().toLowerCase()));
     pool = pool.filter((tool) => allowedSet.has(tool.name));
@@ -94,6 +100,8 @@ export function getSortedCoreTools(options?: {
         tool.name === "glob" ||
         tool.name === "grep" ||
         tool.name === "read" ||
+        tool.name === "repo_inventory" ||
+        (options.enableSpawnReader !== false && tool.name === "spawn_reader") ||
         tool.name === "web_fetch" ||
         tool.name === "web_search" ||
         (options.enableLsp !== false &&

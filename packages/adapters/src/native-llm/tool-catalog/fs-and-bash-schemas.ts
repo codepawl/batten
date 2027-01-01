@@ -185,8 +185,40 @@ export const FS_AND_BASH_TOOL_SCHEMAS: NativeToolDefinition[] = [
         path: { type: "string", description: "File path relative to workspace or absolute." },
         startLine: { type: "integer", description: "1-based start line (inclusive)." },
         endLine: { type: "integer", description: "1-based end line (inclusive)." },
+        force: { type: "boolean", description: "Bypass active-window read dedup and re-read from disk." },
       },
       required: ["path"],
+    },
+  },
+  {
+    name: "repo_inventory",
+    description:
+      "Return a zero-token structural snapshot of the repository (file counts, LOC by language, top hotspots with symbols, top directories, and TODO/FIXME count).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Optional subdirectory relative to workspace." },
+        hotspotLoc: { type: "integer", description: "Minimum LOC to flag a file as a hotspot (default 400)." },
+        maxHotspots: { type: "integer", description: "Max hotspot entries to show (default 15, max 40)." },
+      },
+    },
+  },
+  {
+    name: "spawn_reader",
+    description:
+      "Run an isolated read-only subagent to inspect a slice of the repository (using glob, grep, read, repo_inventory) and return a concise summary without bloating the main context window.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Focused read-only research question for the subagent." },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional relevant file or directory hints (up to 10).",
+        },
+        maxSteps: { type: "integer", description: "Max tool steps for the reader subagent (4 to 16, default 10)." },
+      },
+      required: ["prompt"],
     },
   },
   {

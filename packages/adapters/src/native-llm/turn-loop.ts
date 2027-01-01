@@ -66,6 +66,7 @@ export function buildTurnPromptState(params: {
     enableSessionSearch: Boolean(options.searchSessions),
     enableSkillManage: Boolean(options.manageSkill),
     enableAdvisor: Boolean(options.consultAdvisor && input.vendorOptions?.["enableAdvisor"] === true),
+    enableSpawnReader: options.enableSpawnReader !== false,
   });
   return { chosenModel, effectivePrompt, immutableSystemPrompt, sortedTools };
 }

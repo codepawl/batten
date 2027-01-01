@@ -278,16 +278,28 @@ export async function handleRead(ctx: ToolExecutionContext): Promise<ToolExecuti
   if (!resolvedPath || !existsSync(resolvedPath)) {
     return { status: "error", content: `File not found: ${rawPath}`, summary: "file_not_found" };
   }
+  const forceRead = call.arguments["force"] === true;
+  const hasStartArg = typeof call.arguments["startLine"] === "number";
+  const hasEndArg = typeof call.arguments["endLine"] === "number";
+  const requestedStart = hasStartArg ? Math.max(1, Math.trunc(call.arguments["startLine"] as number)) : 1;
+  const requestedEnd = hasEndArg
+    ? Math.max(requestedStart, Math.trunc(call.arguments["endLine"] as number))
+    : Number.MAX_SAFE_INTEGER;
+  const requestedFullFile = !hasStartArg && !hasEndArg;
+  if (!forceRead && ctx.checkReadCache) {
+    const hit = ctx.checkReadCache(resolvedPath, requestedStart, requestedEnd, requestedFullFile);
+    if (hit) {
+      return {
+        status: "ok",
+        content: `[Already read ${rawPath}:${hit.start}-${hit.end} (${hit.linesCount} lines) with no edits since; content is still in your active context. Pass force: true to re-read from disk.]`,
+        summary: `read ${rawPath} (cached)`,
+      };
+    }
+  }
   const rawText = readFileSync(resolvedPath, "utf8");
   const lines = rawText.split(/\r?\n/);
-  const start =
-    typeof call.arguments["startLine"] === "number"
-      ? Math.max(1, Math.trunc(call.arguments["startLine"]))
-      : 1;
-  const end =
-    typeof call.arguments["endLine"] === "number"
-      ? Math.min(lines.length, Math.trunc(call.arguments["endLine"]))
-      : lines.length;
+  const start = requestedStart;
+  const end = hasEndArg ? Math.min(lines.length, requestedEnd) : lines.length;
   const slice = lines.slice(start - 1, end).join("\n");
   const effectiveFormat = resolveEffectiveEditFormat(
     profile,
@@ -296,6 +308,8 @@ export async function handleRead(ctx: ToolExecutionContext): Promise<ToolExecuti
   const formattedSlice =
     effectiveFormat === "hashline" ? formatWithHashlines(slice, start) : slice;
   const capped = capLinesAndBytes(formattedSlice, MAX_READ_LINES, MAX_READ_BYTES);
+  const fullFileCovered = start === 1 && end >= lines.length && capped === formattedSlice;
+  ctx.recordReadCache?.(resolvedPath, start, end, lines.length, fullFileCovered);
   return { status: "ok", content: capped, summary: `read ${rawPath}` };
 }
 
@@ -309,6 +323,7 @@ export async function handleWrite(ctx: ToolExecutionContext): Promise<ToolExecut
   mkdirSync(dirname(resolvedPath), { recursive: true });
   const content = call.arguments["content"];
   writeFileSync(resolvedPath, content, "utf8");
+  ctx.bumpEditEpoch?.(resolvedPath);
   const diff = computeSimpleDiff(before, content);
   onEvent({
     type: "file_diff",
@@ -378,6 +393,7 @@ export async function handleEdit(ctx: ToolExecutionContext): Promise<ToolExecuti
   }
   ctx.onBeforeFileMutate?.(input.threadId, resolvedPath);
   writeFileSync(resolvedPath, after, "utf8");
+  ctx.bumpEditEpoch?.(resolvedPath);
   const diff = computeSimpleDiff(before, after);
   onEvent({
     type: "file_diff",

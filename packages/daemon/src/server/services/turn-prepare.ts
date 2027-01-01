@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   buildContextBridgePacket,
   buildReferencedSessionsPromptBlock,
@@ -47,7 +47,7 @@ export async function prepareTurnExecution(
   body: StartTurnRequestBody,
   reply: RouteReply,
 ): Promise<{ ok: true; data: PreparedTurnContext } | { ok: false; response: Response }> {
-  const { state, services, ops } = ctx;
+  const { config, state, services, ops } = ctx;
   const branchId = body.branchId ?? activeBranchId;
   const turnScopeKey = `${threadId}:${branchId}`;
   if (state.activeTurns.has(turnScopeKey)) {
@@ -271,7 +271,12 @@ export async function prepareTurnExecution(
     projectConfig?.defaultMode ??
     (state.currentSettings.defaultMode !== "auto" ? state.currentSettings.defaultMode : undefined);
   const turnStartedAt = performance.now();
-  const preSnapshot = captureTurnSnapshot(workingDirectory, threadId);
+  const safeSnapshotDir = threadId.replace(/[^a-zA-Z0-9_-]/g, "_") || "thread";
+  const preSnapshot = captureTurnSnapshot(
+    workingDirectory,
+    threadId,
+    join(config.dataDirectory, "tmp", "snapshots", safeSnapshotDir),
+  );
   const initialCheckpoint = services.store.createTurnCheckpoint({
     threadId,
     branchId,

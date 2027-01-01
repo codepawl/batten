@@ -35,6 +35,7 @@ export function createNativeLlmDriverForContext(ctx: DaemonContext): NativeLlmDr
     nativeSearch: {
       glob: (searchInput) => guardClient.glob(searchInput),
       grep: (searchInput) => guardClient.grep(searchInput),
+      inventory: (invInput) => guardClient.inventory(invInput),
     },
     lspHub,
     memoryStore,

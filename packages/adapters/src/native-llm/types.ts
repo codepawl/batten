@@ -42,11 +42,13 @@ export type NativeToolName =
   | "read"
   | "read_session"
   | "read_widget_guide"
+  | "repo_inventory"
   | "schedule"
   | "session_search"
   | "show_native_widget"
   | "show_widget"
   | "skill_manage"
+  | "spawn_reader"
   | "tool_search"
   | "update_tasks"
   | "web_fetch"
@@ -138,7 +140,12 @@ export interface NativeLlmDriverOptions {
       caseSensitive?: boolean;
       limit?: number;
     }) => Promise<{ available: boolean; matches: string[]; truncated: boolean }>;
+    inventory?: (input: {
+      root: string;
+      hotspotLoc?: number;
+    }) => Promise<{ available: boolean; inventory?: unknown; error?: string }>;
   };
+  enableSpawnReader?: boolean;
   lspHub?: LspHub | null;
   memoryStore?: FrozenMemoryStore | null;
   cacheBoundaries?: PromptCacheBoundaryRegistry | null;
@@ -311,6 +318,7 @@ export interface NativeLlmDriverOptions {
   ) => Promise<{ ok: boolean; advisorModel?: string; content: string }>;
   spillDirectory?: string;
   maskKeepRecent?: number;
+  maskTriggerChars?: number;
 }
 
 export interface BackgroundBashJob {
@@ -392,6 +400,23 @@ export interface ToolExecutionContext {
   getActiveSubprocess: () => Bun.Subprocess<"ignore", "pipe", "pipe"> | null;
   getWidgetGuideReadAtStep: () => number | null;
   setWidgetGuideReadAtStep: (step: number | null) => void;
+  checkReadCache?: (
+    resolvedPath: string,
+    start: number,
+    end: number,
+    fullFile: boolean,
+  ) => { start: number; end: number; linesCount: number } | null;
+  recordReadCache?: (
+    resolvedPath: string,
+    start: number,
+    end: number,
+    linesCount: number,
+    fullFile: boolean,
+  ) => void;
+  bumpEditEpoch?: (resolvedPath: string) => void;
+  clearReadCache?: () => void;
+  enableSpawnReader?: boolean;
+  driverOptionsSnapshot?: Omit<NativeLlmDriverOptions, "maxToolSteps">;
   scrubOutputText: (text: string) => string;
   requestUserApproval: (
     input: StartTurnInput,

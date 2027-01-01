@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   captureTurnSnapshot,
   collectLiveDiff,
@@ -356,7 +356,12 @@ export function launchGoalRun(ctx: DaemonContext, params: LaunchGoalRunParams): 
         }
       },
       captureSnapshot: async (dir) => {
-        const snap = captureTurnSnapshot(dir, threadId);
+        const safeSnapshotDir = threadId.replace(/[^a-zA-Z0-9_-]/g, "_") || "thread";
+        const snap = captureTurnSnapshot(
+          dir,
+          threadId,
+          join(config.dataDirectory, "tmp", "snapshots", safeSnapshotDir),
+        );
         if (snap) {
           snapshots.set(snap.ref, snap.ref);
           return snap.ref;
@@ -365,7 +370,7 @@ export function launchGoalRun(ctx: DaemonContext, params: LaunchGoalRunParams): 
       },
       rollbackSnapshot: async (dir, snapshotId) => {
         if (snapshotId.startsWith("git-tree:")) {
-          restoreTurnSnapshot(dir, snapshotId);
+          restoreTurnSnapshot(dir, snapshotId, join(config.dataDirectory, "tmp", "snapshots", "restore"));
         }
       },
       runSkeptic: async (skepticInput) => {

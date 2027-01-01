@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { detectGitRepoRoot } from "./git-ship";
@@ -13,59 +13,67 @@ export function captureTurnSnapshot(
   snapshotRoot?: string,
 ): TurnSnapshotResult | null {
   const repoRoot = detectGitRepoRoot(workingDirectory);
+  if (!repoRoot) {
+    return null;
+  }
   const safeThreadId = threadId.replace(/[^a-zA-Z0-9_-]/g, "_") || "thread";
   const baseDir = snapshotRoot ?? join(homedir(), ".batten", "tmp", "snapshots", safeThreadId);
-  mkdirSync(baseDir, { recursive: true });
   const createdAt = new Date().toISOString();
 
-  if (repoRoot) {
-    const untrackedCheck = Bun.spawnSync(
-      ["git", "-C", repoRoot, "ls-files", "--others", "--exclude-standard"],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    const untrackedLines = decoder
-      .decode(untrackedCheck.stdout)
-      .split(/\r?\n/)
-      .filter((line) => line.length > 0);
-    if (untrackedLines.length <= MAX_SNAPSHOT_UNTRACKED_FILES) {
-      const tempIndexPath = join(baseDir, `index-${randomUUID()}`);
-      const realIndexPath = join(repoRoot, ".git", "index");
-      try {
-        if (existsSync(realIndexPath)) {
-          copyFileSync(realIndexPath, tempIndexPath);
-        }
-        const envWithTempIndex = { ...process.env, GIT_INDEX_FILE: tempIndexPath };
-        const addResult = Bun.spawnSync(["git", "-C", repoRoot, "add", "-A"], {
-          env: envWithTempIndex,
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        if (addResult.exitCode === 0) {
-          const treeResult = Bun.spawnSync(["git", "-C", repoRoot, "write-tree"], {
-            env: envWithTempIndex,
-            stdout: "pipe",
-            stderr: "pipe",
-          });
-          const treeSha = decoder.decode(treeResult.stdout).trim();
-          if (treeResult.exitCode === 0 && /^[0-9a-f]{40}$/i.test(treeSha)) {
-            return {
-              ref: `git-tree:${treeSha}`,
-              mode: "git-tree",
-              createdAt,
-            };
-          }
-        }
-      } catch {
-        // Fall through to lightweight null if temp index fails.
-      } finally {
-        try {
-          if (existsSync(tempIndexPath)) {
-            unlinkSync(tempIndexPath);
-          }
-        } catch {
-          // Ignore temp index cleanup failure.
-        }
+  const untrackedCheck = Bun.spawnSync(
+    ["git", "-C", repoRoot, "ls-files", "--others", "--exclude-standard"],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const untrackedLines = decoder
+    .decode(untrackedCheck.stdout)
+    .split(/\r?\n/)
+    .filter((line) => line.length > 0);
+  if (untrackedLines.length > MAX_SNAPSHOT_UNTRACKED_FILES) {
+    return null;
+  }
+
+  mkdirSync(baseDir, { recursive: true });
+  const tempIndexPath = join(baseDir, `index-${randomUUID()}`);
+  const realIndexPath = join(repoRoot, ".git", "index");
+  try {
+    if (existsSync(realIndexPath)) {
+      copyFileSync(realIndexPath, tempIndexPath);
+    }
+    const envWithTempIndex = { ...process.env, GIT_INDEX_FILE: tempIndexPath };
+    const addResult = Bun.spawnSync(["git", "-C", repoRoot, "add", "-A"], {
+      env: envWithTempIndex,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (addResult.exitCode === 0) {
+      const treeResult = Bun.spawnSync(["git", "-C", repoRoot, "write-tree"], {
+        env: envWithTempIndex,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const treeSha = decoder.decode(treeResult.stdout).trim();
+      if (treeResult.exitCode === 0 && /^[0-9a-f]{40}$/i.test(treeSha)) {
+        return {
+          ref: `git-tree:${treeSha}`,
+          mode: "git-tree",
+          createdAt,
+        };
       }
+    }
+  } catch {
+    // Fall through to lightweight null if temp index fails.
+  } finally {
+    try {
+      if (existsSync(tempIndexPath)) {
+        unlinkSync(tempIndexPath);
+      }
+    } catch {
+      // Ignore temp index cleanup failure.
+    }
+    try {
+      rmdirSync(baseDir);
+    } catch {
+      // Keep directory if non-empty or concurrently in use.
     }
   }
   return null;
@@ -144,6 +152,11 @@ export function restoreTurnSnapshot(
       }
     } catch {
       // Ignore temp index cleanup failure.
+    }
+    try {
+      rmdirSync(baseDir);
+    } catch {
+      // Keep directory if non-empty or concurrently in use.
     }
   }
 }

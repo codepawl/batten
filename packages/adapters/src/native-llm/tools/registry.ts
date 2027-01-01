@@ -20,6 +20,7 @@ import {
   handleLspReferences,
   handleLspSymbols,
 } from "./lsp-tools";
+import { handleRepoInventory, handleSpawnReader } from "./research-tools";
 import {
   handleListSessions,
   handleMessageSession,
@@ -62,11 +63,13 @@ export const TOOL_HANDLERS: Record<NativeToolName, NativeToolHandler> = {
   read: handleRead,
   read_session: handleReadSession,
   read_widget_guide: handleReadWidgetGuide,
+  repo_inventory: handleRepoInventory,
   schedule: handleSchedule,
   session_search: handleSessionSearch,
   show_native_widget: handleShowNativeWidget,
   show_widget: handleShowWidget,
   skill_manage: handleSkillManage,
+  spawn_reader: handleSpawnReader,
   tool_search: handleToolSearch,
   update_tasks: handleUpdateTasks,
   web_fetch: handleWebFetch,

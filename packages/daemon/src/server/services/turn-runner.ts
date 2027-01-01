@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   captureTurnSnapshot,
   collectLiveDiff,
@@ -174,6 +175,7 @@ export async function handleStartTurn(
           profileId: body.profileId,
           model: body.model,
           maxToolOutputChars: config.maxToolOutputChars,
+          blobDirectory: join(config.dataDirectory, "tmp", "blobs"),
           onTextDelta: (textEvent) => {
             currentTextSegment += textEvent.delta;
           },
@@ -458,7 +460,12 @@ export async function handleStartTurn(
         state.redirectCancelThreads.delete(threadId);
         services.store.reconcileInterruptedTurns(cancelReason, threadId);
       }
-      const postSnapshot = captureTurnSnapshot(thread.workingDirectory, threadId);
+      const safeSnapshotDir = threadId.replace(/[^a-zA-Z0-9_-]/g, "_") || "thread";
+      const postSnapshot = captureTurnSnapshot(
+        thread.workingDirectory,
+        threadId,
+        join(config.dataDirectory, "tmp", "snapshots", safeSnapshotDir),
+      );
       services.store.completeTurnCheckpoint(initialCheckpointId, {
         assistantNodeId: lastAssistantNodeId,
         postSnapshotRef: postSnapshot?.ref ?? null,

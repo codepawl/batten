@@ -131,6 +131,7 @@ export async function handleBash(ctx: ToolExecutionContext): Promise<ToolExecuti
       watchCooldownSeconds,
     });
     if (started.finished) {
+      ctx.clearReadCache?.();
       const exitCode = started.exitCode ?? 0;
       return {
         status: exitCode === 0 ? "ok" : "error",
@@ -139,6 +140,7 @@ export async function handleBash(ctx: ToolExecutionContext): Promise<ToolExecuti
         exitCode,
       };
     }
+    ctx.clearReadCache?.();
     return {
       status: "ok",
       content: `Started background task ${started.taskId} (${started.status ?? "running"})${started.logPath ? `, log: ${started.logPath}` : ""}.`,
@@ -274,6 +276,7 @@ export async function handleBash(ctx: ToolExecutionContext): Promise<ToolExecuti
       call.id,
       ctx.spillDirectory,
     );
+    ctx.clearReadCache?.();
     if (timedOut) {
       return {
         status: "error",

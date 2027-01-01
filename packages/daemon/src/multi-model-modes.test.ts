@@ -118,9 +118,13 @@ describe("2-axis multi-model modes (Smart + independent Cross-Check)", () => {
           : "provider-fast";
         const body = (await req.json()) as {
           model?: string;
+          max_tokens?: number;
           messages?: Array<{ role?: string; content?: unknown }>;
           tools?: Array<{ function?: { name?: string } }>;
         };
+        if (body.max_tokens === 64) {
+          return buildSseTextResponse("");
+        }
         const tools = Array.isArray(body.tools) ? body.tools : [];
         const hasAdvisorTool = tools.some((t) => t.function?.name === "consult_advisor");
         const serialized = JSON.stringify(body.messages ?? []);

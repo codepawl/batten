@@ -1,5 +1,6 @@
 import type { SqliteSessionStore, TurnReceiptCollector } from "@batten/core";
 import type { ThreadEvent, TokenUsage } from "@batten/protocol";
+import { sanitizeToolArgsForStorage, spillEmbeddedImageBlobs } from "./blob-spill";
 
 export interface TurnEventAccumulatorState {
   assistantText: string;
@@ -21,6 +22,7 @@ export interface PersistTurnEventOptions {
   profileId: string;
   model: string | null | undefined;
   maxToolOutputChars: number;
+  blobDirectory?: string;
   onToolStarted?: (event: Extract<ThreadEvent, { type: "tool_started" }>) => void;
   onToolFinished?: (event: Extract<ThreadEvent, { type: "tool_finished" }>) => void;
   onFileDiff?: (event: Extract<ThreadEvent, { type: "file_diff" }>) => void;
@@ -76,6 +78,7 @@ export function persistTurnEvent(
     profileId,
     model,
     maxToolOutputChars,
+    blobDirectory,
   } = options;
 
   if (event.type === "text_delta") {
@@ -102,7 +105,7 @@ export function persistTurnEvent(
         turnId: event.turnId,
         callId: event.callId,
         toolName: event.toolName,
-        arguments: event.arguments,
+        arguments: sanitizeToolArgsForStorage(event.arguments, blobDirectory),
       },
     });
     options.onToolStarted?.(event);
@@ -115,8 +118,16 @@ export function persistTurnEvent(
   if (event.type === "tool_finished") {
     const buffered = state.toolOutputs.get(event.callId);
     state.toolOutputs.delete(event.callId);
-    const resolvedOutput = event.output ?? buffered?.text;
-    const resolvedTruncated = event.outputTruncated ?? buffered?.truncated ?? false;
+    const rawOutput = event.output ?? buffered?.text;
+    let resolvedOutput = rawOutput
+      ? spillEmbeddedImageBlobs(rawOutput, blobDirectory).text
+      : undefined;
+    let resolvedTruncated = event.outputTruncated ?? buffered?.truncated ?? false;
+    if (resolvedOutput && resolvedOutput.length > maxToolOutputChars) {
+      resolvedOutput = resolvedOutput.slice(-maxToolOutputChars);
+      resolvedTruncated = true;
+    }
+    const safeSummary = spillEmbeddedImageBlobs(event.summary, blobDirectory).text;
     receiptCollector.recordToolFinished(
       event.callId,
       event.status === "ok" ? "ok" : "error",
@@ -127,7 +138,7 @@ export function persistTurnEvent(
       callId: event.callId,
       status: event.status,
       exitCode: event.exitCode,
-      summary: event.summary,
+      summary: safeSummary,
     };
     if (resolvedOutput && resolvedOutput.length > 0) {
       resultPayload["output"] = resolvedOutput;
@@ -144,7 +155,7 @@ export function persistTurnEvent(
       kind: "tool_result",
       profileId,
       model: model ?? null,
-      searchText: event.summary,
+      searchText: safeSummary,
       payload: resultPayload,
     });
     options.onToolFinished?.(event);

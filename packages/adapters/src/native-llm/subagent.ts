@@ -35,6 +35,7 @@ export async function runIsolatedNativeSubagent(
   const startedAt = performance.now();
   const instance = new NativeLlmInstance(input.profile, {
     ...input.driverOptions,
+    enableSpawnReader: false,
     maxToolSteps: input.maxToolSteps ?? 8,
   });
   let text = "";
@@ -60,8 +61,8 @@ export async function runIsolatedNativeSubagent(
 
   try {
     const allowedTools = input.allowBash
-      ? ["bash", "glob", "grep", "read"]
-      : ["glob", "grep", "read"];
+      ? ["bash", "glob", "grep", "read", "repo_inventory"]
+      : ["glob", "grep", "read", "repo_inventory"];
     await instance.startTurn(
       {
         threadId: subagentThreadId,

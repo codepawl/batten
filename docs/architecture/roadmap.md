@@ -2,7 +2,14 @@
 
 ## Positioning
 
-`batten` is a verifiable, multi-model, local-first AI agent harness. It unites external coding subscriptions (`acp`, `codex-rpc`, `stream-cli`) and self-hosted or API models (`native-llm`) under one protocol, one SQLite WAL session DAG, real verification gates (`VerifyGate`, `TurnReceipt`, `CrossVendorCritic`), and a progressive 3-tier interface (`Guided`, `Builder`, `Pro`) so non-specialists, builders, and power engineers can all use the same core harness without friction.
+`batten` is a local agent harness engineered so the same model catches more bugs, forgets less on long tasks, wastes fewer tokens, and proves every fix before shipping, across Claude, Codex, Gemini, API, and local models.
+
+## Core Principles
+
+1. **Whole-repo coverage without missed sites**: zero-token repo inventory, sharded read-only `/audit` across 4 lenses, disk `file:line` validation, and disjoint-`ownedPaths` wave fixes.
+2. **Structured state outside chat**: audit ledger, task state, turn receipts, and project notes live in SQLite and files rather than drifting out of chat history.
+3. **Proof before "done" with instant undo**: real `VerifyGate` checks, test-tampering rollback, blinded `CrossVendorCritic` diff review, `TurnReceipt`, and atomic Git-tree `/undo`.
+4. **Token discipline across any model**: run models you already pay for, keep KV prompt caches warm, guide smaller/local models with `hashline` + Auto-LSP, and escalate only when stuck.
 
 ## Competitive Landscape
 
@@ -10,6 +17,7 @@
 | --- | --- | --- |
 | Claude Code | Deep autonomous loop, hooks, tight Anthropic tuning | Anthropic-only, terminal-first |
 | Codex (App + CLI) | Fast Rust binary, OS kernel sandbox, default worktrees | OpenAI-only |
+| Capy (Captains) | Cloud microVMs, persistent Captain coordinators, Slack/Linear digest | Single-model harness depth, blinded cross-vendor verification, zero cloud VM cost, local + Tailscale ownership |
 | Antigravity | `/swarm` message board, `/browser`, MCP Apps, remote agents | Closed ecosystem, harder to bring open or local models |
 | BYOS control planes | Polished desktop/web/mobile wrappers over CLIs | Thin wrapper over CLIs without a native loop, `TurnReceipt`, or verification gates |
 | OpenCode | Broad provider catalog, TUI and desktop, automatic LSP | Limited cross-harness orchestration and tamper-proof verification gates |
@@ -87,3 +95,24 @@ Verified directly from `NousResearch/hermes-agent` (`tools/memory_tool.py`, `too
 - **Sharded read-only map-reduce audit (Layer 2):** Daemon-level `/audit` partitions multi-module repos into bounded 10-25 file shards across 4 lenses (`bugs`, `missing_features`, `security`, `perf_bloat`), enforces `readOnly: true` across all 4 drivers (`acp`, `codex-rpc`, `stream-cli`, `native-llm`), and verifies cited `file:line` evidence on disk before accepting findings.
 - **Persistent ledger, Synthesizer, Web UI & CLI (Layer 3):** SQLite `SCHEMA_VERSION = 2` adds `audit_runs` and `audit_findings`, root-cause Synthesizer deduplicates findings with `P0`-`P3` priorities and `ownedPaths`, `InspectorAuditTab` + `/audit` expose the selectable ledger table, and `batten audit <run|list|show|select|skip|fix>` brings the workflow to the CLI.
 - **Swarm handoff & wave remediation (Layer 4):** `POST /api/audit/:runId/handoff-swarm` ("Fix selected in Swarm") and `POST /api/audit/:runId/remediate` run disjoint-`ownedPaths` waves through `VerifyGate` and `CrossVendorCritic` with ledger status transitions (`open|reopened -> fixing -> verified|reopened`) and a final deterministic verification snapshot.
+
+## Next Waves
+
+### Wave 7: Kill Mid-Turn Amnesia, Re-Reads, Bloat & Missed Siblings (7A/7B/7C + hygiene shipped)
+- **Measured local baselines (2027-01-01 audit over 1,176 AGY transcripts, 101 Codex sessions / 2.46 GB, and `~/.batten`):** 20.20% true blind `read_file` re-reads (9,646 / 47,755), 1,118 3x `read_file` streaks, Codex 972.81 MB max session (60.5% `custom_tool_call_output`, 1,061.06 MB containing `data:image/` base64), 1,694 empty orphaned dirs in `~/.batten/tmp/snapshots/`, and `mcp_sync` emitting 1,900 / 2,772 trace events (1,305 `drift`).
+- **Shipped hygiene fixes:** `captureTurnSnapshot` now checks for a Git repo before `mkdirSync` and removes empty snapshot dirs in `finally` (daemon passes `dataDirectory/tmp/snapshots`), and `GET /api/mcp/drift` emits `mcp_sync` traces only when drift state changes.
+- **Shipped Wave 7A (retention, dedup, oscillation breaker):** `maskOldToolObservations` preserves compact distilled outlines (symbols, paths, error tails) with a 32 KB default trigger in `NativeLlmInstance`; active-window read dedup prevents blind re-reads (invalidated on `edit`/`write`/`bash` or `force: true`); failure-signature oscillation breaker nudges at 3 and stops at 6 distinct failing calls hitting the same error signature.
+- **Shipped Wave 7B (blob spill & output caps):** `persistTurnEvent` spills embedded `data:image/` base64 blobs (`>= 4 KB`) to disk under `dataDirectory/tmp/blobs` and enforces `maxToolOutputChars` on direct `tool_finished` outputs.
+- **Shipped Wave 7C (normal-turn research tools):** exposed `repo_inventory` and `spawn_reader` (`runIsolatedNativeSubagent` with recursion blocked via `enableSpawnReader: false`) as parallel-safe read-only tools in `CORE_TOOLS` and `READ_ONLY_TOOLS` (`focus` stays minimal at `["glob", "grep", "read"]`).
+- **Remaining in Wave 7:** `LspHub` workspace diagnostics and post-edit sibling reference reminders; compact `inventory` dossier injection for external CLIs (`acp`, `codex-rpc`, `stream-cli`).
+
+### Wave 8: Model-Multiplier Benchmark (`batten bench` v2)
+- Run same-model head-to-head evals (frontier + smaller/local models) comparing a raw loop vs `batten` across 4 real multi-file suites:
+  1. Whole-repo bug hunt (recall and fabricated-finding rate).
+  2. Cross-file sibling refactor (missed call-site rate).
+  3. Long-horizon 20+ step debug/fix (constraint retention and pass rate).
+  4. Token and cost efficiency (total tokens, KV cache hit, USD per passing fix).
+
+### Wave 9: Local Persistent Coordinator & Live Digest
+- Connect `/swarm`, `/audit`, `SchedulerEngine`, and `cross-session` into long-lived file/SQLite-backed coordinators that survive across days and sessions.
+- Present a single "Only what needs you" Live Digest with 1-line steering across local and Tailscale-paired machines, backed by `/audit` and blinded cross-vendor verification.

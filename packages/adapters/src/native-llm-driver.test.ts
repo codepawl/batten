@@ -192,8 +192,10 @@ describe("NativeLlmDriver", () => {
         "grep",
         "manage_task",
         "read",
+        "repo_inventory",
         "schedule",
         "show_native_widget",
+        "spawn_reader",
         "update_tasks",
         "web_fetch",
         "web_search",
@@ -414,7 +416,9 @@ describe("NativeLlmDriver", () => {
       "lsp_symbols",
       "read",
       "read_session",
+      "repo_inventory",
       "session_search",
+      "spawn_reader",
       "tool_search",
       "web_fetch",
       "web_search",
@@ -492,7 +496,7 @@ describe("NativeLlmDriver", () => {
     expect(subResult.status).toBe("completed");
     expect(subResult.toolCallsCount).toBe(2);
     expect(subResult.usage.cacheHitPercent).toBe(81.8);
-    expect(seenToolNames[0]).toEqual(["glob", "grep", "read"]);
+    expect(seenToolNames[0]).toEqual(["glob", "grep", "read", "repo_inventory"]);
     rmSync(workDir, { recursive: true, force: true });
   });
 

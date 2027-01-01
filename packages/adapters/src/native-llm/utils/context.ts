@@ -74,10 +74,79 @@ export function computeCacheHitPercent(usage: TokenUsage): number {
   return Math.round((usage.cachedTokens / usage.inputTokens) * 1000) / 10;
 }
 
+const MAX_OUTLINE_CHARS = 360;
+const READ_SYMBOL_RE =
+  /^(?:\s*(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|type|interface|enum)|pub(?:\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|const|type)|(?:async\s+)?(?:def|class)|#{1,3})\s+[^\r\n]{1,72})/;
+const BASH_SUMMARY_RE = /\b(?:error|fail(?:ed|ure)?|pass(?:ed)?|spilled|full log saved to|exit\s+\d+)\b/i;
+
+function buildDistilledOutline(toolName: string, content: string): string {
+  const lines = content.split(/\r?\n/).map((line) => line.trimEnd());
+  const hints: string[] = [];
+  if (toolName === "read") {
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed && READ_SYMBOL_RE.test(trimmed)) {
+        hints.push(trimmed.slice(0, 68));
+        if (hints.length >= 8) {
+          break;
+        }
+      }
+    }
+    if (hints.length === 0) {
+      const nonEmpty = lines.map((line) => line.trim()).filter(Boolean);
+      if (nonEmpty.length > 0) {
+        hints.push(nonEmpty[0]!.slice(0, 80));
+        if (nonEmpty.length > 1) {
+          hints.push(`... ${nonEmpty[nonEmpty.length - 1]!.slice(0, 80)}`);
+        }
+      }
+    }
+  } else if (toolName === "grep" || toolName === "glob") {
+    const uniquePaths = new Set<string>();
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const pathPart = toolName === "grep" ? (trimmed.split(":", 1)[0] ?? trimmed) : trimmed;
+      if (pathPart) {
+        uniquePaths.add(pathPart.slice(0, 64));
+        if (uniquePaths.size >= 6) {
+          break;
+        }
+      }
+    }
+    if (uniquePaths.size > 0) {
+      hints.push(`paths(${uniquePaths.size}+): ${Array.from(uniquePaths).join(", ")}`);
+    }
+  } else if (toolName === "bash") {
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed && BASH_SUMMARY_RE.test(trimmed)) {
+        hints.push(trimmed.slice(0, 80));
+        if (hints.length >= 4) {
+          break;
+        }
+      }
+    }
+    const lastNonEmpty = [...lines].reverse().find((line) => line.trim().length > 0)?.trim();
+    if (lastNonEmpty && !hints.includes(lastNonEmpty.slice(0, 80))) {
+      hints.push(`tail: ${lastNonEmpty.slice(0, 80)}`);
+    }
+  }
+  const joined = hints.join(" | ").trim();
+  if (!joined) {
+    return "";
+  }
+  return joined.length > MAX_OUTLINE_CHARS ? `${joined.slice(0, MAX_OUTLINE_CHARS - 3)}...` : joined;
+}
+
 export function maskOldToolObservations(
   messages: NativeMessage[],
   keepRecent = DEFAULT_MASK_KEEP_RECENT,
+  options?: { triggerChars?: number },
 ): NativeMessage[] {
+  const triggerChars = options?.triggerChars ?? MASK_TOTAL_TRIGGER_CHARS;
   const toolIndices: number[] = [];
   let totalToolChars = 0;
   for (let index = 0; index < messages.length; index += 1) {
@@ -87,7 +156,7 @@ export function maskOldToolObservations(
       totalToolChars += message.content.length;
     }
   }
-  if (toolIndices.length <= keepRecent || totalToolChars < MASK_TOTAL_TRIGGER_CHARS) {
+  if (toolIndices.length <= keepRecent || totalToolChars < triggerChars) {
     return messages;
   }
   const maskCutoff = toolIndices.length - keepRecent;
@@ -100,9 +169,11 @@ export function maskOldToolObservations(
       return message;
     }
     const lineCount = message.content.split(/\r?\n/).length;
+    const outline = buildDistilledOutline(message.toolName, message.content);
+    const suffix = outline ? ` | outline: ${outline}` : "";
     return {
       ...message,
-      content: `[masked tool output: ${message.toolName} (${message.content.length} chars, ${lineCount} lines), re-read if needed]`,
+      content: `[masked tool output: ${message.toolName} (${message.content.length} chars, ${lineCount} lines), re-read if needed${suffix}]`,
     };
   });
 }

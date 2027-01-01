@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceBus } from "./trace-bus";
 import {
+  captureTurnSnapshot,
   collectLiveDiff,
   collectLiveDiffAsync,
   invalidateLiveDiffCache,
@@ -252,6 +253,27 @@ describe("WorkspaceManager", () => {
     } finally {
       invalidateLiveDiffCache(repoDir);
       rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  test("captureTurnSnapshot leaves no empty snapshot dir on non-git or git repos", () => {
+    const nonGitDir = mkdtempSync(join(tmpdir(), "batten-ws-nongit-"));
+    const repoDir = initTempGitRepo();
+    const snapParent = mkdtempSync(join(tmpdir(), "batten-ws-snaproot-"));
+    const nonGitSnapDir = join(snapParent, "non-git-thread");
+    const gitSnapDir = join(snapParent, "git-thread");
+    try {
+      const nonGitSnap = captureTurnSnapshot(nonGitDir, "t-nongit", nonGitSnapDir);
+      expect(nonGitSnap).toBeNull();
+      expect(existsSync(nonGitSnapDir)).toBe(false);
+
+      const gitSnap = captureTurnSnapshot(repoDir, "t-git", gitSnapDir);
+      expect(gitSnap?.ref).toMatch(/^git-tree:[0-9a-f]{40}$/);
+      expect(existsSync(gitSnapDir)).toBe(false);
+    } finally {
+      rmSync(nonGitDir, { recursive: true, force: true });
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(snapParent, { recursive: true, force: true });
     }
   });
 });

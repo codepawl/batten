@@ -42,8 +42,39 @@ import {
 } from "./utils/context";
 
 const DEFAULT_MAX_TOOL_STEPS = Number.POSITIVE_INFINITY;
+const DEFAULT_MASK_TRIGGER_CHARS = 32_000;
 const DOOM_LOOP_NUDGE_THRESHOLD = 3;
 const DOOM_LOOP_STOP_THRESHOLD = 6;
+
+function normalizeReadCacheKey(filePath: string): string {
+  const resolved = resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function extractStepErrorSignature(messages: NativeMessage[], startIndex: number): string {
+  for (let index = startIndex; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (!message || message.role !== "tool" || !message.isError) {
+      continue;
+    }
+    const firstLine =
+      message.content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) ?? "error";
+    const normalized = firstLine.replace(/\d+/g, "#").slice(0, 100);
+    return `${message.toolName}:${normalized}`;
+  }
+  return "";
+}
+
+interface ReadCacheEntry {
+  start: number;
+  end: number;
+  linesCount: number;
+  fullFile: boolean;
+  toolSeq: number;
+}
 
 export class NativeLlmInstance implements RuntimeInstance {
   readonly profile: RuntimeProfile;
@@ -59,7 +90,10 @@ export class NativeLlmInstance implements RuntimeInstance {
   private readonly mcpToolCatalog: NativeMcpToolCatalogEntry[];
   private readonly enablePostEditDiagnostics: boolean;
   private readonly maskKeepRecent: number;
+  private readonly maskTriggerChars: number;
   private readonly messages: NativeMessage[] = [];
+  private readonly readCache = new Map<string, { editEpoch: number; entries: ReadCacheEntry[] }>();
+  private readonly editEpochs = new Map<string, number>();
   private readonly backgroundJobs = new Map<string, BackgroundBashJob>();
   private readonly pendingApprovals = new Map<string, PendingApprovalWaiter>();
   private activeAbortController: AbortController | null = null;
@@ -97,6 +131,77 @@ export class NativeLlmInstance implements RuntimeInstance {
     this.mcpToolCatalog = options.mcpToolCatalog ?? [];
     this.enablePostEditDiagnostics = options.enablePostEditDiagnostics ?? true;
     this.maskKeepRecent = Math.max(1, options.maskKeepRecent ?? DEFAULT_MASK_KEEP_RECENT);
+    this.maskTriggerChars =
+      options.maskTriggerChars ??
+      (options.maskKeepRecent !== undefined ? 8_000 : DEFAULT_MASK_TRIGGER_CHARS);
+  }
+
+  private countToolMessages(): number {
+    let count = 0;
+    for (const message of this.messages) {
+      if (message.role === "tool") {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private checkReadCache(
+    resolvedPath: string,
+    start: number,
+    end: number,
+    fullFile: boolean,
+  ): { start: number; end: number; linesCount: number } | null {
+    const key = normalizeReadCacheKey(resolvedPath);
+    const bucket = this.readCache.get(key);
+    const currentEpoch = this.editEpochs.get(key) ?? 0;
+    if (!bucket || bucket.editEpoch !== currentEpoch) {
+      return null;
+    }
+    const currentToolSeq = this.countToolMessages();
+    for (let index = bucket.entries.length - 1; index >= 0; index -= 1) {
+      const entry = bucket.entries[index]!;
+      // Only dedup while the earlier tool message is still inside the unmasked active window.
+      if (currentToolSeq - entry.toolSeq >= this.maskKeepRecent) {
+        continue;
+      }
+      if (fullFile ? entry.fullFile : entry.start <= start && entry.end >= end) {
+        return { start: entry.start, end: entry.end, linesCount: entry.linesCount };
+      }
+    }
+    return null;
+  }
+
+  private recordReadCache(
+    resolvedPath: string,
+    start: number,
+    end: number,
+    linesCount: number,
+    fullFile: boolean,
+  ): void {
+    const key = normalizeReadCacheKey(resolvedPath);
+    const currentEpoch = this.editEpochs.get(key) ?? 0;
+    let bucket = this.readCache.get(key);
+    if (!bucket || bucket.editEpoch !== currentEpoch) {
+      bucket = { editEpoch: currentEpoch, entries: [] };
+      this.readCache.set(key, bucket);
+    }
+    bucket.entries.push({
+      start,
+      end,
+      linesCount,
+      fullFile,
+      toolSeq: this.countToolMessages(),
+    });
+    if (bucket.entries.length > 8) {
+      bucket.entries.splice(0, bucket.entries.length - 8);
+    }
+  }
+
+  private bumpEditEpoch(resolvedPath: string): void {
+    const key = normalizeReadCacheKey(resolvedPath);
+    this.editEpochs.set(key, (this.editEpochs.get(key) ?? 0) + 1);
+    this.readCache.delete(key);
   }
 
   private async resolveMcpToolCatalog(
@@ -164,6 +269,16 @@ export class NativeLlmInstance implements RuntimeInstance {
       setWidgetGuideReadAtStep: (step) => {
         this.widgetGuideReadAtStep = step;
       },
+      checkReadCache: (path, start, end, fullFile) =>
+        this.checkReadCache(path, start, end, fullFile),
+      recordReadCache: (path, start, end, linesCount, fullFile) =>
+        this.recordReadCache(path, start, end, linesCount, fullFile),
+      bumpEditEpoch: (path) => this.bumpEditEpoch(path),
+      clearReadCache: () => {
+        this.readCache.clear();
+      },
+      enableSpawnReader: this.options.enableSpawnReader !== false,
+      driverOptionsSnapshot: { ...this.options },
       scrubOutputText: (text) => this.scrubOutputText(text),
       requestUserApproval: (reqInput, toolName, cmd, paths, reason, rule, emit, reqSignal) =>
         requestUserApproval(
@@ -223,6 +338,8 @@ export class NativeLlmInstance implements RuntimeInstance {
     };
     let lastStepSignature = "";
     let consecutiveSameSteps = 0;
+    let lastErrorSignature = "";
+    let consecutiveSameErrors = 0;
 
     try {
       for (let step = 0; step < this.maxToolSteps; step += 1) {
@@ -243,7 +360,9 @@ export class NativeLlmInstance implements RuntimeInstance {
           profile: this.profile,
           model: chosenModel,
           systemPrompt: immutableSystemPrompt,
-          messages: maskOldToolObservations(this.messages, this.maskKeepRecent),
+          messages: maskOldToolObservations(this.messages, this.maskKeepRecent, {
+            triggerChars: this.maskTriggerChars,
+          }),
           tools: sortedTools,
           effort: input.reasoningEffort,
           cacheBoundaries: this.cacheBoundaries,
@@ -297,6 +416,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           return;
         }
 
+        const messagesBeforeBatch = this.messages.length;
         await executeToolCallsBatch({
           toolCalls: result.toolCalls,
           messages: this.messages,
@@ -310,6 +430,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           scrubOutputText: (text) => this.scrubOutputText(text),
         });
 
+        let nudgedThisStep = false;
         const stepSignature = buildToolStepSignature(result.toolCalls);
         if (stepSignature.length > 0 && stepSignature === lastStepSignature) {
           consecutiveSameSteps += 1;
@@ -318,6 +439,7 @@ export class NativeLlmInstance implements RuntimeInstance {
           consecutiveSameSteps = 1;
         }
         if (consecutiveSameSteps === DOOM_LOOP_NUDGE_THRESHOLD) {
+          nudgedThisStep = true;
           this.messages.push({
             role: "user",
             content:
@@ -332,6 +454,35 @@ export class NativeLlmInstance implements RuntimeInstance {
             status: "failed",
             usage: totalUsage,
             errorMessage: "Stopped stuck tool loop after repeating the exact same tool call 6 times in a row.",
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
+
+        const errorSignature = extractStepErrorSignature(this.messages, messagesBeforeBatch);
+        if (errorSignature.length > 0 && errorSignature === lastErrorSignature) {
+          consecutiveSameErrors += 1;
+        } else if (errorSignature.length > 0) {
+          lastErrorSignature = errorSignature;
+          consecutiveSameErrors = 1;
+        } else {
+          lastErrorSignature = "";
+          consecutiveSameErrors = 0;
+        }
+        if (consecutiveSameErrors === DOOM_LOOP_NUDGE_THRESHOLD && !nudgedThisStep) {
+          this.messages.push({
+            role: "user",
+            content: `[System note: The same tool error has recurred 3 steps in a row (${errorSignature}). Step back, diagnose the root cause instead of retrying variations, or consult the advisor if available.]`,
+          });
+        } else if (consecutiveSameErrors >= DOOM_LOOP_STOP_THRESHOLD) {
+          onEvent({
+            type: "turn_completed",
+            threadId: input.threadId,
+            branchId: input.branchId,
+            turnId,
+            status: "failed",
+            usage: totalUsage,
+            errorMessage: `Stopped oscillating loop after hitting the same error 6 steps in a row (${errorSignature}).`,
             timestamp: new Date().toISOString(),
           });
           return;
