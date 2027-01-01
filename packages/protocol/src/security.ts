@@ -234,3 +234,58 @@ export function isValidMcpUiResourceUri(uri: string): boolean {
 export function isValidMcpServerName(name: string): boolean {
   return MCP_SERVER_NAME_PATTERN.test(name) && !name.includes("..");
 }
+
+export const SafeRelativeAuditDirSchema = z
+  .string()
+  .max(1024)
+  .refine(
+    (value) => value === "" || isSafeRelativeAuditPath(value),
+    "Audit directory must be empty or a relative path without control characters, drive prefixes, or '..' traversal segments",
+  );
+
+function isValidHttpSourceUrl(value: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === "http:" || parsed.protocol === "https:";
+}
+
+export const SafeSourceUrlSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine(isValidHttpSourceUrl, "Source URL must use http:// or https://");
+
+const GIT_REF_FORBIDDEN_CHARS_PATTERN = /[~^:?*[\]\\]/;
+const GIT_REF_WS_OR_CTRL_PATTERN = /[\s\u0000-\u001f\u007f]/;
+
+export function isValidGitBranchName(value: string): boolean {
+  if (value.length === 0 || value.length > 255 || value === "@") {
+    return false;
+  }
+  if (GIT_REF_WS_OR_CTRL_PATTERN.test(value) || GIT_REF_FORBIDDEN_CHARS_PATTERN.test(value)) {
+    return false;
+  }
+  if (
+    value.startsWith("-") ||
+    value.startsWith("/") ||
+    value.endsWith("/") ||
+    value.endsWith(".") ||
+    value.endsWith(".lock")
+  ) {
+    return false;
+  }
+  if (value.includes("..") || value.includes("@{") || value.includes("//")) {
+    return false;
+  }
+  return true;
+}
+
+export const SafeGitBranchNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(isValidGitBranchName, "Invalid git branch or ref name");

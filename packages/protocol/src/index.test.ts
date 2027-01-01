@@ -194,7 +194,7 @@ describe("@batten/protocol schemas", () => {
         arguments: { command: "bun test" },
       },
       { ...common, type: "tool_output", turnId: "turn-1", callId: "call-1", chunk: "ok\n" },
-      { ...common, type: "tool_finished", turnId: "turn-1", callId: "call-1", status: "ok", exitCode: 0 },
+      { ...common, type: "tool_finished", turnId: "turn-1", callId: "call-1", status: "ok", exitCode: 0, sources: [{ title: "Docs", url: "https://example.com/docs" }] },
       {
         ...common,
         type: "approval_requested",
@@ -396,5 +396,80 @@ describe("@batten/protocol schemas", () => {
   test("uses browser-safe default keybindings for newThread", () => {
     expect(DEFAULT_KEYBINDINGS.newThread).toBe("Alt+N");
     expect(DEFAULT_KEYBINDINGS.commandPalette).toBe("Mod+K");
+  });
+
+  test("validates tool_finished source URLs and swarm ownedPaths/branch refs", () => {
+    const {
+      SwarmRunRecordSchema,
+      SwarmWorkerRecordSchema,
+      ThreadEventSchema,
+    } = require("./index") as typeof import("./index");
+    const now = new Date().toISOString();
+
+    for (const badUrl of ["javascript:alert(1)", "data:text/html,<svg>", "file:///etc/passwd", "not-a-url"]) {
+      expect(
+        ThreadEventSchema.safeParse({
+          threadId: "t1",
+          branchId: "main",
+          timestamp: now,
+          type: "tool_finished",
+          turnId: "turn-1",
+          callId: "call-1",
+          status: "ok",
+          sources: [{ title: "Bad", url: badUrl }],
+        }).success,
+      ).toBe(false);
+    }
+
+    const baseWorker = {
+      id: "w1",
+      role: "builder",
+      title: "Fix",
+      prompt: "Fix bug",
+      ownedPaths: ["packages/core/src/a.ts"],
+      providerId: "agy-main",
+      model: "gemini-helium",
+      worktreeThreadId: "wt-1",
+      branchName: "batten/swarm-w1",
+      status: "queued" as const,
+    };
+    expect(SwarmWorkerRecordSchema.safeParse(baseWorker).success).toBe(true);
+    expect(
+      SwarmWorkerRecordSchema.safeParse({ ...baseWorker, ownedPaths: ["../evil.ts"] }).success,
+    ).toBe(false);
+
+    const baseRun = {
+      id: "sw-1",
+      threadId: "t1",
+      branchId: "main",
+      goal: "Ship fix",
+      preset: "builder_balanced" as const,
+      status: "running" as const,
+      plannerProviderId: "agy-main",
+      plannerModel: "gemini-helium",
+      workerProviderId: "agy-main",
+      workerModel: "gemini-helium",
+      verifierProviderId: "agy-main",
+      verifierModel: "gemini-helium",
+      maxParallelWorkers: 2,
+      workers: [baseWorker],
+      mergedBranches: ["batten/swarm-w1"],
+      blockedBranches: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    expect(SwarmRunRecordSchema.safeParse(baseRun).success).toBe(true);
+
+    for (const badRef of ["-rf", "feat..main", "bad branch", "refs/heads/x.lock", "feat@{1}", "@", "a//b", "a/"]) {
+      expect(SwarmWorkerRecordSchema.safeParse({ ...baseWorker, branchName: badRef }).success).toBe(
+        false,
+      );
+      expect(SwarmRunRecordSchema.safeParse({ ...baseRun, mergedBranches: [badRef] }).success).toBe(
+        false,
+      );
+      expect(SwarmRunRecordSchema.safeParse({ ...baseRun, blockedBranches: [badRef] }).success).toBe(
+        false,
+      );
+    }
   });
 });

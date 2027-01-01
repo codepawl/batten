@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SafeRelativeAuditPathSchema } from "./security";
+import { SafeRelativeAuditDirSchema, SafeRelativeAuditPathSchema } from "./security";
 
 export const AuditLensSchema = z.enum([
   "bugs",
@@ -83,7 +83,7 @@ export const AuditInventorySummarySchema = z.object({
 export type AuditInventorySummary = z.infer<typeof AuditInventorySummarySchema>;
 
 export const AuditInventoryTreeEntrySchema = z.object({
-  dir: z.string(),
+  dir: SafeRelativeAuditDirSchema,
   fileCount: z.number().int().nonnegative(),
   totalLoc: z.number().int().nonnegative(),
   hotspotCount: z.number().int().nonnegative(),
@@ -98,8 +98,8 @@ export const AuditSymbolOutlineSchema = z.object({
 export type AuditSymbolOutline = z.infer<typeof AuditSymbolOutlineSchema>;
 
 export const AuditInventoryFileSchema = z.object({
-  path: z.string(),
-  dir: z.string(),
+  path: SafeRelativeAuditPathSchema,
+  dir: SafeRelativeAuditDirSchema,
   loc: z.number().int().nonnegative(),
   bytes: z.number().int().nonnegative(),
   language: z.string(),
@@ -109,7 +109,7 @@ export const AuditInventoryFileSchema = z.object({
 export type AuditInventoryFile = z.infer<typeof AuditInventoryFileSchema>;
 
 export const AuditHotspotEntrySchema = z.object({
-  path: z.string(),
+  path: SafeRelativeAuditPathSchema,
   loc: z.number().int().nonnegative(),
   bytes: z.number().int().nonnegative(),
   language: z.string(),
@@ -120,7 +120,7 @@ export const AuditTodoKindSchema = z.enum(["TODO", "FIXME", "HACK", "XXX"]);
 export type AuditTodoKind = z.infer<typeof AuditTodoKindSchema>;
 
 export const AuditTodoEntrySchema = z.object({
-  file: z.string(),
+  file: SafeRelativeAuditPathSchema,
   line: z.number().int().positive(),
   kind: AuditTodoKindSchema,
   text: z.string(),
@@ -144,7 +144,7 @@ export type StaticCheckSeverity = z.infer<typeof StaticCheckSeveritySchema>;
 export const StaticCheckFindingSchema = z.object({
   id: z.string().min(1),
   tool: z.string().min(1),
-  file: z.string().nullable(),
+  file: SafeRelativeAuditPathSchema.nullable(),
   line: z.number().int().positive().nullable(),
   column: z.number().int().positive().nullable(),
   severity: StaticCheckSeveritySchema,
@@ -185,7 +185,7 @@ export const AuditShardSchema = z.object({
   id: z.string().min(1),
   index: z.number().int().nonnegative(),
   moduleName: z.string(),
-  dirPrefix: z.string(),
+  dirPrefix: SafeRelativeAuditDirSchema,
   files: z.array(SafeRelativeAuditPathSchema),
   totalLoc: z.number().int().nonnegative(),
   lens: AuditLensSchema,

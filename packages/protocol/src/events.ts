@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SafeSourceUrlSchema } from "./security";
 import { ChatWidgetPayloadSchema } from "./widgets";
 
 export const ApprovalRiskSchema = z.enum(["reversible", "guarded", "one_way"]);
@@ -125,7 +126,7 @@ export const ThreadEventSchema = z.discriminatedUnion("type", [
     summary: z.string().default(""),
     output: z.string().optional(),
     outputTruncated: z.boolean().optional(),
-    sources: z.array(z.object({ title: z.string(), url: z.string() })).optional(),
+    sources: z.array(z.object({ title: z.string(), url: SafeSourceUrlSchema })).optional(),
     suggestedCapabilities: z.array(z.string().min(1)).optional(),
     widget: ChatWidgetPayloadSchema.optional(),
   }),

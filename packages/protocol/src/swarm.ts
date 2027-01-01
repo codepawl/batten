@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SafeGitBranchNameSchema, SafeRelativeAuditPathSchema } from "./security";
 
 export const SwarmPresetSchema = z.enum(["guided_auto", "builder_balanced", "pro_custom"]);
 export type SwarmPreset = z.infer<typeof SwarmPresetSchema>;
@@ -31,12 +32,12 @@ export const SwarmWorkerRecordSchema = z.object({
   role: z.string().min(1),
   title: z.string().min(1),
   prompt: z.string().min(1),
-  ownedPaths: z.array(z.string()).default([]),
+  ownedPaths: z.array(SafeRelativeAuditPathSchema).default([]),
   providerId: z.string().min(1),
   model: z.string().min(1),
   worktreeThreadId: z.string().min(1),
   worktreePath: z.string().nullable().default(null),
-  branchName: z.string().nullable().default(null),
+  branchName: SafeGitBranchNameSchema.nullable().default(null),
   status: SwarmWorkerStatusSchema,
   summary: z.string().default(""),
   verifyPassed: z.boolean().nullable().default(null),
@@ -67,8 +68,8 @@ export const SwarmRunRecordSchema = z.object({
   workers: z.array(SwarmWorkerRecordSchema).default([]),
   verifierVerdict: z.enum(["pass", "warn", "fail"]).optional(),
   verifierSummary: z.string().optional(),
-  mergedBranches: z.array(z.string()).default([]),
-  blockedBranches: z.array(z.string()).default([]),
+  mergedBranches: z.array(SafeGitBranchNameSchema).default([]),
+  blockedBranches: z.array(SafeGitBranchNameSchema).default([]),
   totalCostUsd: z.number().nonnegative().default(0),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),

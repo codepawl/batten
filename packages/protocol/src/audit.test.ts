@@ -261,6 +261,52 @@ describe("@batten/protocol audit schemas", () => {
       expect(
         AuditShardSchema.safeParse({ ...shard, files: [unsafePath] }).success,
       ).toBe(false);
+      expect(
+        AuditInventorySchema.safeParse({
+          ...inventory,
+          files: [{ ...inventory.files[0]!, path: unsafePath }],
+        }).success,
+      ).toBe(false);
+      expect(
+        AuditInventorySchema.safeParse({
+          ...inventory,
+          hotspots: [{ ...inventory.hotspots[0]!, path: unsafePath }],
+        }).success,
+      ).toBe(false);
+      expect(
+        AuditInventorySchema.safeParse({
+          ...inventory,
+          todos: [{ ...inventory.todos[0]!, file: unsafePath }],
+        }).success,
+      ).toBe(false);
+      expect(
+        StaticCheckFindingSchema.safeParse({ ...staticFinding, file: unsafePath }).success,
+      ).toBe(false);
+      expect(
+        AuditInventorySchema.safeParse({
+          ...inventory,
+          tree: [{ ...inventory.tree[0]!, dir: unsafePath }],
+        }).success,
+      ).toBe(false);
+      expect(
+        AuditShardSchema.safeParse({ ...shard, dirPrefix: unsafePath }).success,
+      ).toBe(false);
     }
+
+    expect(StaticCheckFindingSchema.safeParse({ ...staticFinding, file: null }).success).toBe(true);
+    expect(AuditShardSchema.safeParse({ ...shard, dirPrefix: "." }).success).toBe(true);
+    expect(AuditShardSchema.safeParse({ ...shard, dirPrefix: "" }).success).toBe(true);
+    expect(
+      AuditInventorySchema.safeParse({
+        ...inventory,
+        tree: [{ ...inventory.tree[0]!, dir: "." }],
+      }).success,
+    ).toBe(true);
+    expect(
+      AuditInventorySchema.safeParse({
+        ...inventory,
+        tree: [{ ...inventory.tree[0]!, dir: "" }],
+      }).success,
+    ).toBe(true);
   });
 });
