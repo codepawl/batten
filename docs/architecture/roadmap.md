@@ -98,20 +98,16 @@ Verified directly from `NousResearch/hermes-agent` (`tools/memory_tool.py`, `too
 
 ## Next Waves
 
-### Wave 7: Kill Mid-Turn Amnesia, Re-Reads, Bloat & Missed Siblings (7A/7B/7C + hygiene shipped)
+### Wave 7: Kill Mid-Turn Amnesia, Re-Reads, Bloat & Missed Siblings (shipped)
 - **Measured local baselines (2027-01-01 audit over 1,176 AGY transcripts, 101 Codex sessions / 2.46 GB, and `~/.batten`):** 20.20% true blind `read_file` re-reads (9,646 / 47,755), 1,118 3x `read_file` streaks, Codex 972.81 MB max session (60.5% `custom_tool_call_output`, 1,061.06 MB containing `data:image/` base64), 1,694 empty orphaned dirs in `~/.batten/tmp/snapshots/`, and `mcp_sync` emitting 1,900 / 2,772 trace events (1,305 `drift`).
-- **Shipped hygiene fixes:** `captureTurnSnapshot` now checks for a Git repo before `mkdirSync` and removes empty snapshot dirs in `finally` (daemon passes `dataDirectory/tmp/snapshots`), and `GET /api/mcp/drift` emits `mcp_sync` traces only when drift state changes.
+- **Shipped hygiene fixes:** `captureTurnSnapshot` checks for a Git repo before `mkdirSync` and removes empty snapshot dirs in `finally` (daemon passes `dataDirectory/tmp/snapshots`), and `GET /api/mcp/drift` emits `mcp_sync` traces only when drift state changes.
 - **Shipped Wave 7A (retention, dedup, oscillation breaker):** `maskOldToolObservations` preserves compact distilled outlines (symbols, paths, error tails) with a 32 KB default trigger in `NativeLlmInstance`; active-window read dedup prevents blind re-reads (invalidated on `edit`/`write`/`bash` or `force: true`); failure-signature oscillation breaker nudges at 3 and stops at 6 distinct failing calls hitting the same error signature.
 - **Shipped Wave 7B (blob spill & output caps):** `persistTurnEvent` spills embedded `data:image/` base64 blobs (`>= 4 KB`) to disk under `dataDirectory/tmp/blobs` and enforces `maxToolOutputChars` on direct `tool_finished` outputs.
 - **Shipped Wave 7C (normal-turn research tools):** exposed `repo_inventory` and `spawn_reader` (`runIsolatedNativeSubagent` with recursion blocked via `enableSpawnReader: false`) as parallel-safe read-only tools in `CORE_TOOLS` and `READ_ONLY_TOOLS` (`focus` stays minimal at `["glob", "grep", "read"]`).
-- **Remaining in Wave 7:** `LspHub` workspace diagnostics and post-edit sibling reference reminders; compact `inventory` dossier injection for external CLIs (`acp`, `codex-rpc`, `stream-cli`).
+- **Shipped Wave 7D (LSP workspace diagnostics, sibling hints, CLI dossier):** `LspHub.getWorkspaceDiagnostics` aggregates deduplicated diagnostics across active workspace sessions when `lsp_diagnostics` omits `path`; `handleEdit` appends sibling reference reminders when exported symbol signatures change; external CLIs (`acp`, `codex-rpc`, `stream-cli`) receive a compact zero-token `inventory` dossier on cold first turns for repos with >= 15 files.
 
-### Wave 8: Model-Multiplier Benchmark (`batten bench` v2)
-- Run same-model head-to-head evals (frontier + smaller/local models) comparing a raw loop vs `batten` across 4 real multi-file suites:
-  1. Whole-repo bug hunt (recall and fabricated-finding rate).
-  2. Cross-file sibling refactor (missed call-site rate).
-  3. Long-horizon 20+ step debug/fix (constraint retention and pass rate).
-  4. Token and cost efficiency (total tokens, KV cache hit, USD per passing fix).
+### Wave 8: Model-Multiplier Benchmark (`batten bench --suite multiplier`, shipped)
+- Added `runMultiplierBench` (`packages/core/src/bench-multiplier.ts`) and wired `--suite multiplier` into `batten bench`, exercising real production code paths across 4 deterministic paired suites (`auditCoverage`, `readDedup`, `blobSpill`, `siblingCheck`) with exact binomial McNemar testing.
 
 ### Wave 9: Local Persistent Coordinator & Live Digest
 - Connect `/swarm`, `/audit`, `SchedulerEngine`, and `cross-session` into long-lived file/SQLite-backed coordinators that survive across days and sessions.

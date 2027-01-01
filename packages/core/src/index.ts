@@ -531,6 +531,11 @@ export {
   type SkillScope,
 } from "./skill-manager";
 export {
+  MULTIPLIER_DEFAULT_LAYERS,
+  runMultiplierBench,
+  type MultiplierBenchHooks,
+} from "./bench-multiplier";
+export {
   runLiveHarnessBench,
   type LiveHarnessBenchOptions,
   type LiveHarnessBenchSummary,

@@ -83,15 +83,16 @@ bun run desktop:dev
 
 ## Benchmark (`batten bench`)
 
-Measured directly with the deterministic local ablation suite (`bun run apps/cli/src/main.ts bench --layers learning,compaction,focusProfile`, `2026-12-30`):
+Measured directly with the deterministic local multiplier suite (`bun run apps/cli/src/main.ts bench --suite multiplier`, `2027-01-01`):
 
-| Layer | Baseline Pass | Treatment Pass | Delta | b / c | p-value (method) | Verdict | Input Tokens |
+| Layer | Baseline Pass | Treatment Pass | Delta | b / c | p-value (method) | Verdict | Input Tokens (total) |
 | --- | ---: | ---: | ---: | :---: | --- | --- | ---: |
-| `learning` | 0.0% | 100.0% | +100.0pp | 12/0 | 0.0005 (`exact_binomial`) | `significant_gain` | 0 -> 399 |
-| `compaction` | 100.0% | 100.0% | +0.0pp | 0/0 | 1.0000 (`none`) | `no_significant_difference` | 9,440 -> 1,920 (-79.7%) |
-| `focusProfile` | 0.0% | 100.0% | +100.0pp | 1/0 | 1.0000 (`exact_binomial`) | `no_significant_difference` | 5,306 -> 357 (-93.3%) |
+| `auditCoverage` | 0.0% | 100.0% | +100.0pp | 10/0 | 0.0020 (`exact_binomial`) | `significant_gain` | 7,180 -> 580 (-91.9%) |
+| `readDedup` | 0.0% | 100.0% | +100.0pp | 10/0 | 0.0020 (`exact_binomial`) | `significant_gain` | 30,560 -> 970 (-96.8%) |
+| `blobSpill` | 0.0% | 100.0% | +100.0pp | 8/0 | 0.0078 (`exact_binomial`) | `significant_gain` | 208,075 -> 272 (-99.9%) |
+| `siblingCheck` | 0.0% | 100.0% | +100.0pp | 8/0 | 0.0078 (`exact_binomial`) | `significant_gain` | 4,000 -> 240 (-94.0%) |
 
-> **Scope note**: `batten bench` above tests deterministic local harness mechanisms (FTS5 recall of verified lessons, context compaction retention ratio, and read-only focus tool schema reduction). Run `bun run apps/cli/src/main.ts bench --help` for options. End-to-end multi-model benchmarks (`benchmarks/critic-eval/v2`) are documented separately under `benchmarks/`.
+> **Scope note**: `batten bench --suite multiplier` runs deterministic local mechanism checks over production `@batten/core`, `@batten/adapters`, and `@batten/daemon` helpers (full-output static parsing + disk evidence rejection, distilled outline masking + active-window read dedup, embedded base64 image spilling, and changed exported symbol detection). Run `bun run apps/cli/src/main.ts bench --suite harness` for the earlier `learning`/`compaction`/`focusProfile` checks. End-to-end multi-model benchmarks (`benchmarks/critic-eval/v2`) live under `benchmarks/`.
 
 ## Under the Hood
 

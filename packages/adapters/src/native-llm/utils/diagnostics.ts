@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { extname, join, relative } from "node:path";
+import { extname, join, relative, resolve } from "node:path";
 import type { LspHub } from "@batten/core";
 
 const POST_EDIT_DIAGNOSTIC_TIMEOUT_MS = 4_000;
@@ -155,4 +155,104 @@ export async function collectPostEditDiagnostics(options: {
     options.env,
   );
   return fallbackDiag ? `\n[Post-edit diagnostics]\n${fallbackDiag}` : "";
+}
+
+const EXPORT_DECL_RE =
+  /^(\s*)(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|type|interface|enum)|pub(?:\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait)|(?:async\s+)?(?:def|class))\s+([A-Za-z_][A-Za-z0-9_]*)/;
+
+export interface ChangedExportedSymbol {
+  name: string;
+  line: number;
+  character: number;
+}
+
+export function extractChangedExportedSymbols(
+  before: string,
+  after: string,
+  maxSymbols = 3,
+): ChangedExportedSymbol[] {
+  const beforeDecls = new Map<string, string>();
+  for (const line of before.split(/\r?\n/)) {
+    const match = EXPORT_DECL_RE.exec(line);
+    if (match?.[2]) {
+      beforeDecls.set(match[2], line.trim());
+    }
+  }
+  const changed: ChangedExportedSymbol[] = [];
+  const seen = new Set<string>();
+  const afterLines = after.split(/\r?\n/);
+  for (let index = 0; index < afterLines.length; index += 1) {
+    const lineText = afterLines[index]!;
+    const match = EXPORT_DECL_RE.exec(lineText);
+    const name = match?.[2];
+    if (!name || seen.has(name)) {
+      continue;
+    }
+    const previousLine = beforeDecls.get(name);
+    if (previousLine !== undefined && previousLine !== lineText.trim()) {
+      seen.add(name);
+      const nameCol = lineText.indexOf(name);
+      changed.push({
+        name,
+        line: index + 1,
+        character: Math.max(1, nameCol + 1),
+      });
+      if (changed.length >= maxSymbols) {
+        break;
+      }
+    }
+  }
+  return changed;
+}
+
+export async function collectPostEditSiblingHints(options: {
+  enabled: boolean;
+  lspHub: LspHub | null;
+  workingDirectory: string;
+  resolvedPath: string;
+  beforeContent: string;
+  afterContent: string;
+}): Promise<string> {
+  if (!options.enabled || !options.lspHub) {
+    return "";
+  }
+  const symbols = extractChangedExportedSymbols(options.beforeContent, options.afterContent, 3);
+  if (symbols.length === 0) {
+    return "";
+  }
+  const selfRel = relative(options.workingDirectory, options.resolvedPath).replace(/\\/g, "/");
+  const selfAbs = resolve(options.resolvedPath).toLowerCase();
+  const hints: string[] = [];
+  for (const sym of symbols) {
+    try {
+      const refs = await Promise.race([
+        options.lspHub.getReferences(
+          options.workingDirectory,
+          options.resolvedPath,
+          sym.line,
+          sym.character,
+          false,
+          12,
+        ),
+        new Promise<null>((done) => setTimeout(() => done(null), 800)),
+      ]);
+      if (!refs || !refs.available || refs.locations.length === 0) {
+        continue;
+      }
+      const external = refs.locations.filter((loc) => {
+        const normalized = loc.filePath.replace(/\\/g, "/");
+        if (normalized === selfRel) {
+          return false;
+        }
+        return resolve(options.workingDirectory, normalized).toLowerCase() !== selfAbs;
+      });
+      if (external.length > 0) {
+        const preview = external.slice(0, 6).map((loc) => `${loc.filePath}:${loc.line}`).join(", ");
+        hints.push(`[Sibling references for ${sym.name}: ${preview}. Verify callers still match.]`);
+      }
+    } catch {
+      // Non-fatal sibling hint failure.
+    }
+  }
+  return hints.length > 0 ? `\n${hints.join("\n")}` : "";
 }

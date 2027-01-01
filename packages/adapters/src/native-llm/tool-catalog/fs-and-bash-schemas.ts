@@ -138,13 +138,12 @@ export const FS_AND_BASH_TOOL_SCHEMAS: NativeToolDefinition[] = [
   {
     name: "lsp_diagnostics",
     description:
-      "Fetch type and compiler diagnostics for a file using the workspace language server (falls back to fast CLI checks when no LSP is installed).",
+      "Fetch type and compiler diagnostics for a file using the workspace language server (omit path to fetch cached workspace-wide diagnostics across active LSP sessions).",
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "File path relative to workspace or absolute." },
+        path: { type: "string", description: "Optional file path relative to workspace or absolute. Omit for workspace-wide diagnostics." },
       },
-      required: ["path"],
     },
   },
   {

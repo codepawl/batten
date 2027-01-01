@@ -17,7 +17,10 @@ import {
   MAX_READ_LINES,
   resolveTurnModel,
 } from "../utils/context";
-import { collectPostEditDiagnostics } from "../utils/diagnostics";
+import {
+  collectPostEditDiagnostics,
+  collectPostEditSiblingHints,
+} from "../utils/diagnostics";
 
 const SKIP_SCAN_DIRS = new Set([".git", "node_modules", ".next", "dist", "target"]);
 const decoder = new TextDecoder();
@@ -414,6 +417,14 @@ export async function handleEdit(ctx: ToolExecutionContext): Promise<ToolExecuti
     syncContent: after,
     env: ctx.getEnv ? ctx.getEnv() : undefined,
   });
+  const siblingSuffix = await collectPostEditSiblingHints({
+    enabled: ctx.enablePostEditDiagnostics,
+    lspHub: ctx.lspHub,
+    workingDirectory: input.workingDirectory,
+    resolvedPath,
+    beforeContent: before,
+    afterContent: after,
+  });
   const hookResult = ctx.onPostEditHook
     ? await ctx.onPostEditHook(input.workingDirectory, resolvedPath)
     : null;
@@ -423,7 +434,7 @@ export async function handleEdit(ctx: ToolExecutionContext): Promise<ToolExecuti
       : "";
   return {
     status: "ok",
-    content: `Edited ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}${hookSuffix}`,
+    content: `Edited ${rawPath} (+${diff.additions}/-${diff.deletions})${diagnosticSuffix}${siblingSuffix}${hookSuffix}`,
     summary: `edited ${rawPath}`,
   };
 }

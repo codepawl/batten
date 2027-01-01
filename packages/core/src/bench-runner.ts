@@ -1,4 +1,9 @@
 import {
+  MULTIPLIER_DEFAULT_LAYERS,
+  runMultiplierBench,
+  type MultiplierBenchHooks,
+} from "./bench-multiplier";
+import {
   computePairedMcNemar,
   summarizeBenchArm,
   type BenchSampleMetrics,
@@ -11,12 +16,13 @@ import { LearningEngine } from "./learning-store";
 import { SqliteSessionStore } from "./sqlite-session-store";
 
 export interface LiveHarnessBenchOptions {
-  suite: "harness" | "critic";
+  suite: "harness" | "critic" | "multiplier";
   layers: string[];
   focusToolCount?: number;
   fullToolCount?: number;
   focusSchemaChars?: number;
   fullSchemaChars?: number;
+  multiplierHooks?: MultiplierBenchHooks;
 }
 
 export interface LiveHarnessBenchSummary extends HarnessBenchReport {
@@ -264,6 +270,19 @@ function runGenericLayerProbe(layer: string, options: LiveHarnessBenchOptions): 
 }
 
 export function runLiveHarnessBench(options: LiveHarnessBenchOptions): LiveHarnessBenchSummary {
+  if (options.suite === "multiplier") {
+    const requested = options.layers.length > 0 ? options.layers : [...MULTIPLIER_DEFAULT_LAYERS];
+    const comparisons = runMultiplierBench(requested, options.multiplierHooks);
+    const aaCvPercent = measureAaStabilityCvPercent();
+    return {
+      suite: "harness",
+      generatedAt: new Date().toISOString(),
+      dryRun: false,
+      comparisons,
+      aaCvPercent,
+      aaStable: aaCvPercent < 5,
+    };
+  }
   const layers = options.layers.length > 0 ? options.layers : ["learning", "compaction", "focusProfile"];
   const comparisons: HarnessBenchComparison[] = layers.map((layer) => {
     if (layer === "learning") {

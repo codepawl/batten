@@ -1,6 +1,7 @@
 import { extname, resolve } from "node:path";
 import type { TraceBus } from "../trace-bus";
 import {
+  dedupeDiagnosticItems,
   filePathToCanonicalUri,
   flattenDocumentSymbols,
   formatDiagnosticItems,
@@ -343,6 +344,49 @@ export class LspHub {
         };
       },
     );
+  }
+
+  async getWorkspaceDiagnostics(
+    workingDirectory: string,
+    options?: { filePaths?: string[]; maxItems?: number },
+  ): Promise<LspDiagnosticsResult> {
+    const startedAt = performance.now();
+    const elapsedMs = () => Number((performance.now() - startedAt).toFixed(2));
+    const maxItems = Math.max(1, Math.min(200, Math.trunc(options?.maxItems ?? 40)));
+    const normalizedRoot = resolve(workingDirectory).toLowerCase();
+    const matchingSessions = [...this.sessions.values()].filter(
+      (session) =>
+        !session.disposed &&
+        session.subprocess.exitCode === null &&
+        resolve(session.workspaceRoot).toLowerCase() === normalizedRoot,
+    );
+    const collected: LspDiagnosticItem[] = [];
+    const serverIds = new Set<string>();
+    for (const session of matchingSessions) {
+      serverIds.add(session.spec.id);
+      for (const items of session.diagnosticsByUri.values()) {
+        collected.push(...items);
+      }
+    }
+    const targetFiles = (options?.filePaths ?? []).slice(0, 12);
+    for (const filePath of targetFiles) {
+      const fileResult = await this.getDiagnostics(workingDirectory, filePath, { waitMs: 800 });
+      if (fileResult.available) {
+        if (fileResult.serverId) {
+          serverIds.add(fileResult.serverId);
+        }
+        collected.push(...fileResult.diagnostics);
+      }
+    }
+    const deduped = dedupeDiagnosticItems(collected, maxItems);
+    const hasAvailable = serverIds.size > 0;
+    return {
+      available: hasAvailable,
+      serverId: hasAvailable ? Array.from(serverIds).join(",") : null,
+      diagnostics: deduped,
+      formatted: formatDiagnosticItems(deduped, maxItems),
+      durationMs: elapsedMs(),
+    };
   }
 
   async getDefinition(

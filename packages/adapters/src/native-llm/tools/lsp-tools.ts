@@ -5,7 +5,28 @@ import { runFastPostEditDiagnostics } from "../utils/diagnostics";
 
 export async function handleLspDiagnostics(ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
   const { input, rawPath, resolvedPath } = ctx;
-  if (!rawPath || !resolvedPath || !existsSync(resolvedPath)) {
+  if (!rawPath) {
+    if (!ctx.lspHub) {
+      return { status: "error", content: "LSP hub is not available.", summary: "lsp_unavailable" };
+    }
+    const workspaceResult = await ctx.lspHub.getWorkspaceDiagnostics(input.workingDirectory);
+    if (!workspaceResult.available) {
+      return {
+        status: "ok",
+        content: "No active workspace LSP diagnostics (open or edit a file, or specify path).",
+        summary: "lsp_diagnostics workspace (0)",
+      };
+    }
+    return {
+      status: "ok",
+      content:
+        workspaceResult.diagnostics.length > 0
+          ? capLinesAndBytes(workspaceResult.formatted)
+          : `No workspace diagnostics from ${workspaceResult.serverId}.`,
+      summary: `lsp_diagnostics workspace (${workspaceResult.diagnostics.length})`,
+    };
+  }
+  if (!resolvedPath || !existsSync(resolvedPath)) {
     return {
       status: "error",
       content: `File not found: ${rawPath}`,

@@ -1,9 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { getSortedCoreTools } from "@batten/adapters";
+import {
+  extractChangedExportedSymbols,
+  getSortedCoreTools,
+  maskOldToolObservations,
+} from "@batten/adapters";
+import { spillEmbeddedImageBlobs } from "@batten/daemon";
 import {
   buildDryRunBenchReport,
   DEFAULT_CRITIC_OPTIONS,
+  MULTIPLIER_DEFAULT_LAYERS,
   renderHarnessBenchMarkdown,
   runCrossVendorCritic,
   runLiveHarnessBench,
@@ -248,8 +254,8 @@ export async function runBenchCommand(args: string[]): Promise<void> {
   const asJson = args.includes("--json");
   const dryRun = args.includes("--dry-run");
   const suiteFlag = readFlagValue(args, "--suite") ?? "harness";
-  if (suiteFlag !== "harness" && suiteFlag !== "critic") {
-    console.error(`Invalid --suite '${suiteFlag}'. Use harness or critic.`);
+  if (suiteFlag !== "harness" && suiteFlag !== "critic" && suiteFlag !== "multiplier") {
+    console.error(`Invalid --suite '${suiteFlag}'. Use harness, critic, or multiplier.`);
     process.exitCode = 1;
     return;
   }
@@ -258,10 +264,12 @@ export async function runBenchCommand(args: string[]): Promise<void> {
     ? rawLayers.split(",").map((entry) => entry.trim()).filter(Boolean)
     : dryRun
       ? ["hashline", "lsp", "verifyGate", "compaction"]
-      : ["learning", "compaction", "focusProfile"];
+      : suiteFlag === "multiplier"
+        ? [...MULTIPLIER_DEFAULT_LAYERS]
+        : ["learning", "compaction", "focusProfile"];
   const outPath = readFlagValue(args, "--out");
   const report = dryRun
-    ? buildDryRunBenchReport(suiteFlag, layers)
+    ? buildDryRunBenchReport(suiteFlag === "multiplier" ? "harness" : suiteFlag, layers)
     : (() => {
         const fullTools = getSortedCoreTools();
         const focusTools = getSortedCoreTools({ focus: true });
@@ -272,6 +280,17 @@ export async function runBenchCommand(args: string[]): Promise<void> {
           fullToolCount: fullTools.length,
           focusSchemaChars: JSON.stringify(focusTools).length,
           fullSchemaChars: JSON.stringify(fullTools).length,
+          multiplierHooks: {
+            maskOldToolObservations: (messages, keepRecent, opts) =>
+              maskOldToolObservations(messages, keepRecent, opts) as Array<{
+                role: "tool";
+                toolCallId: string;
+                toolName: string;
+                content: string;
+              }>,
+            spillEmbeddedImageBlobs,
+            extractChangedExportedSymbols,
+          },
         });
       })();
   const outputText = asJson

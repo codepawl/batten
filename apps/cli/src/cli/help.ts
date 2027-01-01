@@ -68,7 +68,7 @@ Preview or apply canonical <data-dir>/mcp.json entries to target MCP configs.`,
   trace: `Usage: batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
 
 Read structured trace events from <data-dir>/logs/trace.jsonl.`,
-  bench: `Usage: batten bench [--suite harness|critic] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
+  bench: `Usage: batten bench [--suite harness|critic|multiplier] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
 
 Run paired A/B harness evaluations with exact/chi-square McNemar statistics and export Markdown or JSON.`,
   session: `Usage: batten session <list|read|message|operate> [...]
@@ -102,7 +102,7 @@ Usage:
   batten export <thread-id> [--format jsonl|md] [--data-dir <dir>] [--db <path>] [--branch <branch-id>]
   batten fork <thread-id> --to-profile <id> [--from-node <id>] [--label <name>] [--goal <text>] [--data-dir <dir>] [--db <path>] [--json]
   batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
-  batten bench [--suite harness|critic] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
+  batten bench [--suite harness|critic|multiplier] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
   batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
   batten audit <run|list|show|select|skip|fix> [...] [--data-dir <dir>] [--db <path>] [--json]
   batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]

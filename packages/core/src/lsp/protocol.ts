@@ -70,6 +70,26 @@ export function formatDiagnosticItems(items: LspDiagnosticItem[], limit = 25): s
   return lines.join("\n");
 }
 
+export function dedupeDiagnosticItems(
+  items: LspDiagnosticItem[],
+  maxItems = 40,
+): LspDiagnosticItem[] {
+  const seen = new Set<string>();
+  const unique: LspDiagnosticItem[] = [];
+  for (const item of items) {
+    const key = `${item.filePath}\0${item.line}\0${item.character}\0${item.message}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(item);
+    if (unique.length >= maxItems) {
+      break;
+    }
+  }
+  return unique;
+}
+
 export function formatLocationItems(items: LspLocationItem[], limit = 40): string {
   if (items.length === 0) {
     return "(no locations found)";

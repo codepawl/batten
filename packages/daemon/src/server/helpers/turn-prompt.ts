@@ -7,11 +7,46 @@ import {
 } from "@batten/core";
 import {
   isFrontierWidgetCapable,
+  type AuditInventory,
   type DriverKind,
   type ExperienceProfile,
   type ModelWidgetProfileInput,
   type TurnHistoryMessage,
 } from "@batten/protocol";
+
+export function formatCompactRepoDossier(inventory: AuditInventory): string {
+  if (inventory.summary.totalFiles < 15) {
+    return "";
+  }
+  const langs = Object.entries(inventory.summary.languages)
+    .sort((left, right) => right[1].loc - left[1].loc)
+    .slice(0, 5)
+    .map(([lang, stats]) => `${lang}(${stats.files}f/${stats.loc}L)`)
+    .join(", ");
+  const dirs = [...inventory.tree]
+    .sort((left, right) => right.totalLoc - left.totalLoc)
+    .slice(0, 5)
+    .map((entry) => `${entry.dir || "."}(${entry.fileCount}f)`)
+    .join(", ");
+  const hotspots = [...inventory.hotspots]
+    .sort((left, right) => right.loc - left.loc)
+    .slice(0, 5)
+    .map((item) => `${item.path}(${item.loc}L)`)
+    .join(", ");
+  const lines = [
+    `Repo snapshot: ${inventory.summary.totalFiles} files, ${inventory.summary.totalLoc} LOC, ${inventory.summary.hotspotCount} hotspots (>=${inventory.hotspotThresholdLoc} LOC), ${inventory.summary.todoCount} TODO/FIXME`,
+  ];
+  if (langs) {
+    lines.push(`Languages: ${langs}`);
+  }
+  if (dirs) {
+    lines.push(`Top dirs: ${dirs}`);
+  }
+  if (hotspots) {
+    lines.push(`Hotspots: ${hotspots}`);
+  }
+  return lines.join("\n");
+}
 
 export const MAX_SKILL_DIRECTIVES_PER_TURN = 3;
 export const MAX_SKILL_CONTENT_CHARS = 12_000;
@@ -273,6 +308,7 @@ export function buildTurnSystemPromptAppend(input: {
   userSystemPromptAppend?: string;
   frozenMemoryBlock?: string;
   learnedContext?: string;
+  repoDossier?: string;
   globalSkillsDir?: string;
   mode?: "auto" | "plan" | "ask" | "accept-edits";
   readRepoAgentsMd?: boolean;
@@ -315,6 +351,9 @@ export function buildTurnSystemPromptAppend(input: {
         `Suggested playbooks: ${suggested.map((entry) => `/${entry.name} (${entry.description})`).join(", ")}`,
       );
     }
+  }
+  if (input.driver !== "native-llm" && input.repoDossier && input.repoDossier.trim().length > 0) {
+    dynamicNotes.push(input.repoDossier.trim());
   }
   if (input.userSystemPromptAppend && input.userSystemPromptAppend.trim().length > 0) {
     dynamicNotes.push(input.userSystemPromptAppend.trim());

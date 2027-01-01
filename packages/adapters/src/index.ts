@@ -26,6 +26,7 @@ export {
   type McpToolDescriptor,
 } from "./mcp-runtime";
 export {
+  extractChangedExportedSymbols,
   getSortedCoreTools,
   HttpSseNativeLlmTransport,
   maskOldToolObservations,

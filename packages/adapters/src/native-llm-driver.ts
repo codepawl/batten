@@ -7,7 +7,10 @@ export {
   maskOldToolObservations,
   spillOversizedBashOutput,
 } from "./native-llm/utils/context";
-export { runFastPostEditDiagnostics } from "./native-llm/utils/diagnostics";
+export {
+  extractChangedExportedSymbols,
+  runFastPostEditDiagnostics,
+} from "./native-llm/utils/diagnostics";
 export type {
   AskUserQuestionItem,
   AskUserRequest,

@@ -22,3 +22,4 @@ export {
   type DaemonOptions,
   type RunningDaemon,
 } from "./server";
+export { spillEmbeddedImageBlobs } from "./server/services/blob-spill";

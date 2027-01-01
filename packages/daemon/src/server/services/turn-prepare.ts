@@ -3,11 +3,13 @@ import {
   buildContextBridgePacket,
   buildReferencedSessionsPromptBlock,
   captureTurnSnapshot,
+  collectRepoInventoryFallback,
   extractSessionMentions,
   type LearningEntry,
 } from "@batten/core";
 import {
   ContextBridgePacketSchema,
+  type AuditInventory,
   type ContextBridgePacket,
   type ExecutionMode,
   type RuntimeInstance,
@@ -15,6 +17,7 @@ import {
 import {
   buildInitialHistoryFromBranchNodes,
   buildTurnSystemPromptAppend,
+  formatCompactRepoDossier,
 } from "../helpers/turn-prompt";
 import type { DaemonContext, RouteReply } from "../types";
 import { resolveTurnMultiModelPlan, type TurnMultiModelPlan } from "./multi-model-service";
@@ -314,6 +317,37 @@ export async function prepareTurnExecution(
       frozenMemoryActive = true;
     }
   }
+  let repoDossier: string | undefined;
+  if (instance.profile.driver !== "native-llm" && existingBranchNodes.length === 0) {
+    let inventory: AuditInventory | null = null;
+    try {
+      const nativeInv = await services.guardClient.inventory({
+        root: workingDirectory,
+        hotspotLoc: 400,
+      });
+      if (nativeInv.available && nativeInv.inventory) {
+        inventory = nativeInv.inventory;
+      }
+    } catch {
+      // Fall back to bounded TS inventory scan.
+    }
+    if (!inventory) {
+      try {
+        inventory = collectRepoInventoryFallback(workingDirectory, {
+          hotspotLoc: 400,
+          maxFiles: 2000,
+        });
+      } catch {
+        inventory = null;
+      }
+    }
+    if (inventory) {
+      const formatted = formatCompactRepoDossier(inventory);
+      if (formatted) {
+        repoDossier = formatted;
+      }
+    }
+  }
   const builtSystemPromptAppend = buildTurnSystemPromptAppend({
     profileId: body.profileId,
     driver: instance.profile.driver,
@@ -324,6 +358,7 @@ export async function prepareTurnExecution(
     userSystemPromptAppend: combinedUserSystemPrompt || undefined,
     frozenMemoryBlock,
     learnedContext: recalledLearning.promptBlock || undefined,
+    repoDossier,
     mode: body.mode,
     readRepoAgentsMd: Boolean(
       projectConfig?.readRepoAgentsMd || state.currentSettings.readRepoAgentsMd,
