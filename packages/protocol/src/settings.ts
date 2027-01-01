@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ExecutionModeSchema, ExecutionStrategySchema, ReasoningEffortSchema } from "./runtime";
-import { HttpUrlSchema } from "./security";
+import { AudioDataUrlSchema, EnvVarNameSchema, HttpUrlSchema } from "./security";
 
 export const WorkspaceModeSchema = z.enum(["direct", "auto-worktree", "undo-snapshot"]);
 export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
@@ -199,7 +199,7 @@ export const AppSettingsSchema = z.object({
   uiZoom: z.number().min(0.75).max(1.5).default(1),
   agentSound: z.boolean().default(false),
   agentSoundPreset: AgentSoundPresetSchema.default("chime"),
-  agentSoundCustomDataUrl: z.string().max(400_000).nullable().default(null),
+  agentSoundCustomDataUrl: AudioDataUrlSchema.nullable().default(null),
   autoJudgeEnabled: z.boolean().default(true),
   autoJudgeModelId: z.string().min(1).nullable().default(null),
   autoJudgeBackend: AutoJudgeBackendSchema.default("auto"),
@@ -210,7 +210,7 @@ export const AppSettingsSchema = z.object({
   useNativeGuard: z.boolean().default(true),
   guardBinaryPath: z.string().min(1).nullable().default(null),
   toolPathOverrides: z.record(z.string().min(1), z.string().min(1)).default({}),
-  customEnvVars: z.record(z.string().min(1), z.string()).default({}),
+  customEnvVars: z.record(EnvVarNameSchema, z.string()).default({}),
   disabledMcpServers: z.array(z.string().min(1)).default([]),
   keybindings: z.record(z.string().min(1), z.string().min(1)).default({}),
   disabledGuardRules: z.array(z.string().min(1)).default([]),

@@ -255,6 +255,9 @@ describe("@batten/protocol widgets and model gating", () => {
       "ui://",
       "ui://app/../../etc/passwd",
       "ui://app/%2e%2e/secret",
+      "ui://app/%252e%252e/secret",
+      "ui://app/view%0aEvil",
+      "ui://app/view%00",
       "ui://user:pass@app/view",
       "ui://app/view\nheader",
     ]) {
@@ -544,6 +547,28 @@ describe("@batten/protocol widgets and model gating", () => {
           label: "Mapped Local",
           driver: "native-llm",
           baseUrl: "http://[::ffff:127.0.0.1]:11434/v1",
+        },
+        "gpt-6.3-astra",
+      ),
+    ).toBe("small_or_local");
+    expect(
+      classifyModelTier(
+        {
+          id: "ipv6-unspecified",
+          label: "Unspecified Local",
+          driver: "native-llm",
+          baseUrl: "http://[::]:11434/v1",
+        },
+        "gpt-6.3-astra",
+      ),
+    ).toBe("small_or_local");
+    expect(
+      classifyModelTier(
+        {
+          id: "sub-localhost-dot",
+          label: "Subdomain Local",
+          driver: "native-llm",
+          baseUrl: "http://sub.localhost.:11434/v1",
         },
         "gpt-6.3-astra",
       ),

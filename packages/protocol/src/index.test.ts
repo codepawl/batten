@@ -78,6 +78,7 @@ describe("@batten/protocol schemas", () => {
       "https://user:pass@api.openai.com/v1",
       "http://169.254.169.254/latest/meta-data/",
       "http://metadata.google.internal/computeMetadata/v1/",
+      "http://metadata.google.internal./computeMetadata/v1/",
       "http://[::ffff:169.254.169.254]/latest/meta-data/",
     ]) {
       expect(
@@ -120,12 +121,41 @@ describe("@batten/protocol schemas", () => {
       "file:///etc/passwd",
       "https://user:pass@searx.example",
       "http://169.254.169.254/",
+      "http://metadata.google.internal./computeMetadata/v1/",
     ]) {
       expect(AppSettingsSchema.safeParse({ searxngUrl: badSearx }).success).toBe(false);
     }
 
+    expect(AppSettingsSchema.safeParse({ agentSoundCustomDataUrl: null }).success).toBe(true);
+    expect(
+      AppSettingsSchema.safeParse({ agentSoundCustomDataUrl: "data:audio/mpeg;base64,SUQz" })
+        .success,
+    ).toBe(true);
+    for (const badAudio of [
+      "https://evil.example/sound.mp3",
+      "data:text/html;base64,PHNjcmlwdD4=",
+      "javascript:alert(1)",
+    ]) {
+      expect(AppSettingsSchema.safeParse({ agentSoundCustomDataUrl: badAudio }).success).toBe(
+        false,
+      );
+    }
+
+    expect(AppSettingsSchema.safeParse({ customEnvVars: { BATTEN_TEST_ENV: "yes" } }).success).toBe(
+      true,
+    );
+    for (const badEnvMap of [
+      { LD_PRELOAD: "/tmp/x.so" },
+      { PATH: "/evil" },
+      { "BAD KEY": "1" },
+    ]) {
+      expect(AppSettingsSchema.safeParse({ customEnvVars: badEnvMap }).success).toBe(false);
+    }
+
     for (const loopbackUrl of [
       "http://[::1]:11434/v1",
+      "http://[::]:11434/v1",
+      "http://sub.localhost.:11434/v1",
       "http://0.0.0.0:11434/v1",
       "http://[::ffff:127.0.0.1]:11434/v1",
     ]) {

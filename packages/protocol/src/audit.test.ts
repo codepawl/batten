@@ -245,6 +245,9 @@ describe("@batten/protocol audit schemas", () => {
       "C:\\Windows\\win.ini",
       "src/a.ts\0",
       "src/a\n.ts",
+      " ../secret.ts",
+      " /etc/passwd",
+      "src/a.ts ",
     ]) {
       expect(
         AuditFindingRecordSchema.safeParse({ ...finding, file: unsafePath }).success,

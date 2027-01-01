@@ -11,6 +11,8 @@ const IPV4_MAPPED_LOOPBACK_HEX_PATTERN =
   /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const AUDIO_DATA_URL_PATTERN =
+  /^data:audio\/[a-z0-9.+-]+(?:;[a-z0-9=.-]+)*;base64,[A-Za-z0-9+/=\s]+$/i;
 
 const CLOUD_METADATA_HOSTS = new Set([
   "169.254.169.254",
@@ -62,7 +64,7 @@ function stripIpv6Brackets(host: string): string {
 }
 
 export function isSafeRelativeAuditPath(value: string): boolean {
-  if (value.length === 0 || value.length > 1024) {
+  if (value.length === 0 || value.length > 1024 || value !== value.trim()) {
     return false;
   }
   if (CONTROL_CHAR_PATTERN.test(value) || ABSOLUTE_PATH_PATTERN.test(value)) {
@@ -95,23 +97,23 @@ export function extractUrlHostname(rawUrl?: string | null): string {
 }
 
 export function isLoopbackHostname(host: string): boolean {
-  const bare = stripIpv6Brackets(host.trim().toLowerCase());
-  if (bare.length === 0) {
+  const normalized = stripIpv6Brackets(host.trim().toLowerCase()).replace(/\.+$/, "");
+  if (normalized.length === 0) {
     return false;
   }
   if (
-    bare === "localhost" ||
-    bare === "localhost." ||
-    bare.endsWith(".localhost") ||
-    bare === "0.0.0.0" ||
-    bare === "::1"
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "0.0.0.0" ||
+    normalized === "::1" ||
+    normalized === "::"
   ) {
     return true;
   }
   return (
-    STRICT_LOOPBACK_IPV4_PATTERN.test(bare) ||
-    IPV4_MAPPED_LOOPBACK_DOTTED_PATTERN.test(bare) ||
-    IPV4_MAPPED_LOOPBACK_HEX_PATTERN.test(bare)
+    STRICT_LOOPBACK_IPV4_PATTERN.test(normalized) ||
+    IPV4_MAPPED_LOOPBACK_DOTTED_PATTERN.test(normalized) ||
+    IPV4_MAPPED_LOOPBACK_HEX_PATTERN.test(normalized)
   );
 }
 
@@ -133,11 +135,11 @@ function isValidHttpUrl(value: string): boolean {
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     return false;
   }
-  const bareHost = stripIpv6Brackets(parsed.hostname.toLowerCase());
-  if (bareHost.length === 0) {
+  const normalizedHost = stripIpv6Brackets(parsed.hostname.toLowerCase()).replace(/\.+$/, "");
+  if (normalizedHost.length === 0) {
     return false;
   }
-  return !CLOUD_METADATA_HOSTS.has(bareHost);
+  return !CLOUD_METADATA_HOSTS.has(normalizedHost);
 }
 
 export const HttpUrlSchema = z
@@ -163,6 +165,43 @@ function hasTraversalSegment(pathname: string): boolean {
   return pathname.replaceAll("\\", "/").split("/").includes("..");
 }
 
+export const AudioDataUrlSchema = z
+  .string()
+  .min(1)
+  .max(400_000)
+  .refine(
+    (value) => AUDIO_DATA_URL_PATTERN.test(value),
+    "Custom audio must be a valid base64 data:audio/* URI",
+  );
+
+function decodeIterative(input: string, maxPasses = 3): string | null {
+  let current = input;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+    if (decoded === current) {
+      break;
+    }
+    current = decoded;
+  }
+  return current;
+}
+
+function hasUnsafeUriPart(value: string): boolean {
+  if (/[\s\u0000-\u001f\u007f\\]/.test(value) || hasTraversalSegment(value)) {
+    return true;
+  }
+  const decoded = decodeIterative(value);
+  if (decoded === null) {
+    return true;
+  }
+  return /[\s\u0000-\u001f\u007f\\]/.test(decoded) || hasTraversalSegment(decoded);
+}
+
 export function isValidMcpUiResourceUri(uri: string): boolean {
   if (uri.length === 0 || /[\s\u0000-\u001f\u007f\\]/.test(uri)) {
     return false;
@@ -171,14 +210,7 @@ export function isValidMcpUiResourceUri(uri: string): boolean {
     return false;
   }
   const rawAfterScheme = uri.slice("ui://".length).split(/[?#]/, 1)[0] ?? "";
-  if (hasTraversalSegment(rawAfterScheme)) {
-    return false;
-  }
-  try {
-    if (hasTraversalSegment(decodeURIComponent(rawAfterScheme))) {
-      return false;
-    }
-  } catch {
+  if (hasUnsafeUriPart(rawAfterScheme)) {
     return false;
   }
   let parsed: URL;
@@ -196,17 +228,7 @@ export function isValidMcpUiResourceUri(uri: string): boolean {
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     return false;
   }
-  if (hasTraversalSegment(parsed.pathname)) {
-    return false;
-  }
-  try {
-    if (hasTraversalSegment(decodeURIComponent(parsed.pathname))) {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  return true;
+  return !hasUnsafeUriPart(parsed.pathname);
 }
 
 export function isValidMcpServerName(name: string): boolean {
