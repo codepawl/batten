@@ -168,7 +168,7 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
   return (
     <>
       <div
-        class={`flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-subtle pt-0.5 transition-opacity ${
+        class={`flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-muted pt-0.5 transition-opacity ${
           props.isMessageMenuOpen ||
           props.isForkMenuOpen ||
           isReceiptExpanded() ||
@@ -342,7 +342,7 @@ export function AssistantFooterBar(props: AssistantFooterBarProps) {
             aria-expanded={isReceiptExpanded()}
             onClick={props.onToggleReceipt}
             class={`inline-flex items-center gap-1 rounded-control px-1 py-0.5 text-[11px] hover:bg-surface-2 hover:text-fg transition-colors tabular-nums whitespace-nowrap shrink-0 ${
-              receiptSummary().hasFailure ? "text-bad font-medium" : "text-subtle"
+              receiptSummary().hasFailure ? "text-bad font-medium" : "text-muted"
             }`}
           >
             <span>

@@ -42,7 +42,7 @@ interface DiffViewerProps {
 
 const VIEW_MODE_STORAGE_KEY = "batten-diff-view-mode";
 const WRAP_STORAGE_KEY = "batten-diff-wrap";
-const SPLIT_DIFF_MIN_WIDTH_PX = 560;
+const SPLIT_DIFF_MIN_WIDTH_PX = 520;
 const EMPTY_COMMENTS: DiffCommentItem[] = [];
 
 function readInitialViewMode(): DiffViewMode {
@@ -92,15 +92,27 @@ export function DiffViewer(props: DiffViewerProps) {
     if (!rootRef || typeof ResizeObserver === "undefined") {
       return;
     }
-    const updateWidth = () => {
+    let rafId = 0;
+    const measureWidth = () => {
       if (rootRef) {
-        setContainerWidth(Math.round(rootRef.getBoundingClientRect().width));
+        const nextWidth = Math.round(rootRef.getBoundingClientRect().width);
+        setContainerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
       }
     };
-    updateWidth();
-    const observer = new ResizeObserver(updateWidth);
+    const scheduleUpdate = () => {
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        measureWidth();
+      });
+    };
+    measureWidth();
+    const observer = new ResizeObserver(scheduleUpdate);
     observer.observe(rootRef);
-    onCleanup(() => observer.disconnect());
+    onCleanup(() => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    });
   });
 
   onCleanup(() => {
@@ -322,6 +334,7 @@ export function DiffViewer(props: DiffViewerProps) {
     <div ref={rootRef} class="shrink-0 flex flex-col gap-2.5 batten-fade-in">
       <DiffToolbar
         viewMode={viewMode()}
+        splitTooNarrow={isSplitTooNarrow()}
         splitAutoUnified={viewMode() === "split" && isSplitTooNarrow()}
         hasFormattingNoise={hasFormattingNoise()}
         hideFormatting={hideFormatting()}
@@ -340,6 +353,7 @@ export function DiffViewer(props: DiffViewerProps) {
           const displayPath = () => formatRelativeDiffPath(file.filePath, props.workingDirectory);
           return (
             <div
+              data-loupe-ignore="cramped-spacing"
               class="shrink-0 rounded-card border border-line bg-surface overflow-hidden"
               style={{ "content-visibility": "auto", "contain-intrinsic-size": "auto 180px" }}
             >
@@ -351,12 +365,6 @@ export function DiffViewer(props: DiffViewerProps) {
                   onClick={() => props.onToggleFileCollapse(file.filePath)}
                   class="flex-1 min-w-0 min-h-6 py-0.5 flex items-center gap-2 text-left"
                 >
-                  <Show
-                    when={!isCollapsed() && hasHunks()}
-                    fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
-                  >
-                    <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
-                  </Show>
                   <FileTypeIcon path={file.filePath} class="w-3.5 h-3.5 shrink-0" />
                   <span
                     class="font-mono text-[11.5px] font-medium text-fg truncate"
@@ -364,6 +372,12 @@ export function DiffViewer(props: DiffViewerProps) {
                   >
                     {displayPath()}
                   </span>
+                  <Show
+                    when={!isCollapsed() && hasHunks()}
+                    fallback={<ChevronRightIcon class="w-3.5 h-3.5 text-muted shrink-0" />}
+                  >
+                    <ChevronDownIcon class="w-3.5 h-3.5 text-muted shrink-0" />
+                  </Show>
                 </button>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <Show when={oneSidedKind()}>
@@ -376,7 +390,7 @@ export function DiffViewer(props: DiffViewerProps) {
                               ? "Added file"
                               : "Deleted file"
                         }
-                        class="font-sans text-[10.5px] text-muted pr-0.5 select-none"
+                        class="font-sans text-[11px] text-muted pr-0.5 select-none"
                       >
                         {kind() === "new" ? "New file" : "Deleted"}
                       </span>

@@ -124,7 +124,7 @@ export function InspectorChecksSection(props: { isChecksLoading: boolean }) {
                     ? "Show or hide check results"
                     : "Verification checks run automatically after edits"
               }
-              class="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0 text-left disabled:cursor-default"
+              class="min-h-6 py-0.5 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0 text-left disabled:cursor-default"
             >
               <Show
                 when={hasFailedChecks()}

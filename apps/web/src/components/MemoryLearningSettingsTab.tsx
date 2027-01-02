@@ -198,7 +198,7 @@ export function MemoryLearningSettingsTab(props: MemoryLearningSettingsTabProps)
   );
 
   return (
-    <div class="flex flex-col gap-5 min-w-0">
+    <div class="flex flex-col gap-5 pb-6 min-w-0">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div class="flex flex-col gap-1 min-w-0 flex-1">
           <h1 class="text-[22px] font-medium tracking-tight text-fg">Memory & Learning</h1>

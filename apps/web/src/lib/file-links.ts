@@ -387,5 +387,5 @@ export function renderFileLinkHtml(
       : "";
   const dataFileKindAttr = target.isDirectory ? ' data-file-kind="directory"' : "";
 
-  return `<a class="batten-file-link" href="#file" data-file-path="${escapeHtmlAttr(target.filePath)}"${dataLineAttr}${dataLineEndAttr}${dataFileKindAttr} title="${escapeHtmlAttr(titleText)}"><svg class="batten-file-link-icon ${meta.toneClass}" data-file-icon="${meta.kind}" ${svgAttrs} aria-hidden="true">${spec.inner}</svg><span class="batten-file-link-label">${labelHtml}</span></a>`;
+  return `<button type="button" class="batten-file-link" data-file-path="${escapeHtmlAttr(target.filePath)}"${dataLineAttr}${dataLineEndAttr}${dataFileKindAttr} title="${escapeHtmlAttr(titleText)}"><svg class="batten-file-link-icon ${meta.toneClass}" data-file-icon="${meta.kind}" ${svgAttrs} aria-hidden="true">${spec.inner}</svg><span class="batten-file-link-label">${labelHtml}</span></button>`;
 }

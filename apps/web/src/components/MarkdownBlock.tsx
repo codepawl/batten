@@ -143,7 +143,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
               return;
             }
           }
-          const fileAnchor = target?.closest<HTMLElement>("a.batten-file-link[data-file-path]");
+          const fileAnchor = target?.closest<HTMLElement>(".batten-file-link[data-file-path]");
           if (fileAnchor) {
             event.preventDefault();
             event.stopPropagation();
@@ -181,7 +181,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
         }}
         onContextMenu={(event) => {
           const target = event.target as HTMLElement | null;
-          const fileAnchor = target?.closest<HTMLElement>("a.batten-file-link[data-file-path]");
+          const fileAnchor = target?.closest<HTMLElement>(".batten-file-link[data-file-path]");
           if (!fileAnchor) {
             return;
           }

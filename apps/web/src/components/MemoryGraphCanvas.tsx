@@ -279,7 +279,7 @@ export function MemoryGraphCanvas(props: MemoryGraphCanvasProps) {
         onContextMenu={canvas.handleContextMenu}
         onDblClick={canvas.handleDoubleClick}
         style={computeDotGridStyle(canvas.camera())}
-        class={`relative w-full h-[460px] sm:h-[490px] overflow-hidden select-none touch-none ${
+        class={`relative w-full h-[380px] sm:h-[420px] xl:h-[460px] overflow-hidden select-none touch-none ${
           canvas.dragMode() === "none" ? "cursor-grab" : "cursor-grabbing"
         }`}
       >

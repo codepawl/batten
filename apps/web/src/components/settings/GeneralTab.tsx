@@ -329,7 +329,7 @@ export function GeneralTab() {
                   });
                 }
               }}
-              class="w-20 h-8 rounded-control border border-line bg-surface px-2.5 text-[12.5px] font-mono tabular-nums text-fg text-right focus:outline-none focus:border-accent"
+              class="w-20 h-8 rounded-control border border-line bg-surface px-2.5 text-[16px] sm:text-[12.5px] font-mono tabular-nums text-fg text-right focus:outline-none focus:border-accent"
             />
           </SettingsRow>
           <SettingsRow

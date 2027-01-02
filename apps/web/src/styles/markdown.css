@@ -239,12 +239,17 @@
   text-underline-offset: 2px;
 }
 
-.batten-prose a.batten-file-link {
+.batten-prose .batten-file-link {
   display: inline;
+  background: transparent;
+  border: 0;
   color: var(--info);
   text-decoration: none;
   font-family: var(--font-mono);
   font-size: 0.91em;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: inherit;
   border-radius: var(--radius-chip);
   padding: 0.04em 0.22em;
   margin: 0 -0.06em;
@@ -253,19 +258,19 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .batten-prose a.batten-file-link:hover {
+  .batten-prose .batten-file-link:hover {
     background: color-mix(in srgb, var(--info) 11%, transparent);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
 }
 
-.batten-prose a.batten-file-link:focus-visible {
+.batten-prose .batten-file-link:focus-visible {
   outline: 1.5px solid color-mix(in srgb, var(--info) 55%, transparent);
   outline-offset: 0;
 }
 
-.batten-prose a.batten-file-link code {
+.batten-prose .batten-file-link code {
   background: transparent;
   padding: 0;
   color: inherit;
@@ -338,15 +343,23 @@
   vertical-align: top;
 }
 
+.batten-prose th {
+  white-space: nowrap;
+}
+
+.batten-prose td .batten-file-link {
+  white-space: nowrap;
+}
+
 .batten-prose th:first-child:not(:only-child),
 .batten-prose td:first-child:not(:only-child) {
-  min-width: 10.5rem;
+  min-width: 7.5rem;
 }
 
 @media (max-width: 639px) {
   .batten-prose th:first-child:not(:only-child),
   .batten-prose td:first-child:not(:only-child) {
-    min-width: 7.5rem;
+    min-width: 6rem;
   }
 }
 

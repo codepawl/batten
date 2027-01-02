@@ -450,6 +450,23 @@ export function EffortDitherSlider(props: {
           class="absolute inset-0 w-full h-full opacity-0 pointer-events-none m-0"
         />
       </div>
+      <div class="mt-1.5 flex items-center justify-between px-1 text-[10.5px] select-none">
+        <For each={props.effortOptions}>
+          {(option, idx) => (
+            <button
+              type="button"
+              onClick={() => applyEffortIndex(idx())}
+              class={`rounded-control px-1 py-0.5 capitalize transition-colors ${
+                idx() === props.activeEffortIndex
+                  ? "text-fg font-medium"
+                  : "text-muted hover:text-fg"
+              }`}
+            >
+              {option === "medium" ? "Med" : option}
+            </button>
+          )}
+        </For>
+      </div>
     </div>
   );
 }

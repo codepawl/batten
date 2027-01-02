@@ -405,7 +405,7 @@ export function InspectorTabBar(props: {
                       event.stopPropagation();
                       battenStore.closeInspectorTab(tabId, props.visibleTabIds);
                     }}
-                    class={`w-4 h-4 ml-0.5 rounded-[4px] flex items-center justify-center shrink-0 transition-opacity duration-150 hover:bg-surface-hover text-muted hover:text-fg cursor-pointer ${
+                    class={`w-6 h-6 -mr-1 rounded-[4px] flex items-center justify-center shrink-0 transition-opacity duration-150 hover:bg-surface-hover text-muted hover:text-fg cursor-pointer ${
                       isActive()
                         ? "opacity-75 hover:opacity-100"
                         : "opacity-0 group-hover:opacity-75 group-focus-within:opacity-75 hover:!opacity-100"

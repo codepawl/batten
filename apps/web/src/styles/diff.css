@@ -1,7 +1,14 @@
 .batten-diff-grid {
   display: grid;
-  grid-template-columns: 1.25rem 2.2rem 2.2rem 1.05rem minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
+}
+
+.batten-diff-gutter {
+  display: grid;
+  grid-template-columns: 1.25rem 2.2rem 2.2rem 1.05rem;
+  align-items: start;
+  padding-left: 6px;
 }
 
 .batten-diff-grid-scroll {

@@ -104,7 +104,7 @@ export function AssistantStepsList(props: AssistantStepsListProps) {
           aria-expanded={isClusterExpanded()}
           data-revealed={isClusterExpanded() ? "true" : "false"}
           onClick={() => props.onToggleCluster(step.id, isClusterExpanded())}
-          class="batten-reveal-host self-start flex items-center gap-1 text-[12.5px] text-muted hover:text-fg transition-colors"
+          class="batten-reveal-host self-start min-h-6 py-0.5 flex items-center gap-1 text-[12.5px] text-muted hover:text-fg transition-colors"
         >
           <span>{step.summary}</span>
           <Show

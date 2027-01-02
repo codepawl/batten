@@ -298,17 +298,21 @@ export function DiffHunkView(props: DiffHunkViewProps) {
                 : ""
           } ${textColor}`}
         >
-          {renderGutterPlusButton(filePath, line)}
-          <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
-            {line.oldLineNumber ?? ""}
+          <span
+            class={`batten-diff-gutter ${props.effectiveWrapLines ? "" : "sticky left-0 z-[1] bg-surface"}`}
+          >
+            {renderGutterPlusButton(filePath, line)}
+            <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
+              {line.oldLineNumber ?? ""}
+            </span>
+            <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
+              {line.newLineNumber ?? ""}
+            </span>
+            <span class={`select-none text-center font-medium leading-[1.65] ${signColor}`}>
+              {sign}
+            </span>
           </span>
-          <span class="select-none text-right pr-1.5 text-[11px] text-subtle/80 tabular-nums leading-[1.65]">
-            {line.newLineNumber ?? ""}
-          </span>
-          <span class={`select-none text-center font-medium leading-[1.65] ${signColor}`}>
-            {sign}
-          </span>
-          <div class="min-w-0 leading-[1.65]">
+          <div class="min-w-0 pr-2 leading-[1.65]">
             {renderCodeContent(filePath, line, false, lineComments)}
           </div>
         </div>
@@ -470,7 +474,7 @@ export function DiffHunkView(props: DiffHunkViewProps) {
             type="button"
             title="Restore this diff hunk to its pre-edit state (asks for confirmation)"
             onClick={() => props.onRevertHunk(props.file.filePath, props.hunk.rawPatch)}
-            class="min-h-6 px-1.5 inline-flex items-center rounded-control text-[10.5px] font-sans font-medium text-muted hover:text-bad hover:bg-surface-2 shrink-0 transition-colors"
+            class="min-h-6 px-1.5 inline-flex items-center rounded-control text-[11px] font-sans font-medium text-muted hover:text-bad hover:bg-surface-2 shrink-0 transition-colors"
           >
             Revert hunk
           </button>

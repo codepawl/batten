@@ -123,8 +123,8 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
       const parsedFile = parseCodeSpanFileTarget(run.text);
       if (parsedFile) {
         return (
-          <a
-            href="#file"
+          <button
+            type="button"
             class="batten-file-link"
             data-file-path={parsedFile.filePath}
             data-file-line={parsedFile.line !== null ? String(parsedFile.line) : undefined}
@@ -158,7 +158,7 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
           >
             <FileTypeIcon path={parsedFile.filePath} class="batten-file-link-icon" />
             <span class="batten-file-link-label">{run.text}</span>
-          </a>
+          </button>
         );
       }
       return <code>{run.text}</code>;
@@ -170,8 +170,8 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
       const parsedFile = parseFileLinkHref(run.href);
       if (parsedFile) {
         return (
-          <a
-            href="#file"
+          <button
+            type="button"
             class="batten-file-link"
             data-file-path={parsedFile.filePath}
             data-file-line={parsedFile.line !== null ? String(parsedFile.line) : undefined}
@@ -205,7 +205,7 @@ function StreamingInlineRuns(props: { text: string; animateTip: boolean }) {
           >
             <FileTypeIcon path={parsedFile.filePath} class="batten-file-link-icon" />
             <span class="batten-file-link-label">{run.label}</span>
-          </a>
+          </button>
         );
       }
       return (

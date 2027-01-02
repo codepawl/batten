@@ -5,6 +5,7 @@ export type DiffViewMode = "unified" | "split";
 
 interface DiffToolbarProps {
   viewMode: DiffViewMode;
+  splitTooNarrow?: boolean;
   splitAutoUnified?: boolean;
   hasFormattingNoise: boolean;
   hideFormatting: boolean;
@@ -20,11 +21,11 @@ export function DiffToolbar(props: DiffToolbarProps) {
       <div class="flex items-center gap-0.5 p-0.5 rounded-pill bg-surface-2/80">
         <button
           type="button"
-          aria-pressed={props.viewMode === "unified"}
+          aria-pressed={props.viewMode === "unified" || Boolean(props.splitTooNarrow)}
           title="Show unified single-column diff"
           onClick={() => props.onChangeViewMode("unified")}
           class={`px-2 py-0.5 rounded-pill font-medium inline-flex items-center gap-1 transition-colors ${
-            props.viewMode === "unified"
+            props.viewMode === "unified" || props.splitTooNarrow
               ? "bg-surface text-fg shadow-viewport"
               : "text-muted hover:text-fg"
           }`}
@@ -34,21 +35,22 @@ export function DiffToolbar(props: DiffToolbarProps) {
         </button>
         <button
           type="button"
-          aria-pressed={props.viewMode === "split"}
+          disabled={Boolean(props.splitTooNarrow)}
+          aria-pressed={props.viewMode === "split" && !props.splitTooNarrow}
           title={
-            props.splitAutoUnified
-              ? "Showing unified while panel is under 560px. Drag panel wider for side-by-side split."
+            props.splitTooNarrow
+              ? "Widen panel past 520px to enable side-by-side split diff"
               : "Show side-by-side split diff"
           }
           onClick={() => props.onChangeViewMode("split")}
-          class={`px-2 py-0.5 rounded-pill font-medium inline-flex items-center gap-1 transition-colors ${
-            props.viewMode === "split"
+          class={`px-2 py-0.5 rounded-pill font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+            props.viewMode === "split" && !props.splitTooNarrow
               ? "bg-surface text-fg shadow-viewport"
               : "text-muted hover:text-fg"
           }`}
         >
           <SplitColumnsIcon class="w-3 h-3 shrink-0" />
-          <span class={props.splitAutoUnified ? "opacity-75" : ""}>Split</span>
+          <span>Split</span>
         </button>
       </div>
       <div class="flex items-center gap-1.5">

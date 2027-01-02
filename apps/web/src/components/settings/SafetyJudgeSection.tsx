@@ -123,7 +123,7 @@ export function SafetyJudgeSection(props: {
             <SelectControl
               ariaLabel="Judge model"
               align="end"
-              class="max-w-[240px]"
+              class="max-w-[300px]"
               value={battenStore.state.settings.autoJudgeApiModel ?? ""}
               options={props.judgeApiModelOptions}
               onChange={(value) =>
@@ -276,7 +276,7 @@ export function SafetyJudgeSection(props: {
                   props.onTestJudge();
                 }
               }}
-              class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-3 text-[12.5px] font-mono text-fg placeholder:text-subtle focus:outline-none focus:border-accent"
+              class="flex-1 min-w-0 h-8 rounded-control border border-line bg-surface px-3 text-[16px] sm:text-[12.5px] font-mono text-fg placeholder:text-subtle focus:outline-none focus:border-accent"
             />
             <button
               type="button"
@@ -308,7 +308,7 @@ export function SafetyJudgeSection(props: {
           <button
             type="button"
             onClick={() => props.onToggleShowLocalJudgeModels()}
-            class="min-h-8 px-2 -mx-2 rounded-control inline-flex items-center text-[12px] font-medium text-muted hover:text-fg hover:bg-surface-hover transition-colors"
+            class="min-h-8 px-3 rounded-pill border border-line bg-surface-2/60 hover:bg-surface-hover inline-flex items-center text-[12px] font-medium text-fg transition-colors"
           >
             {props.showLocalJudgeModels
               ? "Hide local offline GGUF models"

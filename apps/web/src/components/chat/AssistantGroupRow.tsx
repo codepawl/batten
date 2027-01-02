@@ -172,7 +172,7 @@ export function AssistantGroupRow(props: AssistantGroupRowProps) {
           aria-expanded={isWorkedExpanded()}
           data-revealed={isWorkedExpanded() ? "true" : "false"}
           onClick={() => props.onToggleWorked(props.item.id, isWorkedExpanded())}
-          class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-subtle hover:text-fg transition-colors"
+          class="batten-reveal-host self-start min-h-6 py-0.5 flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
         >
           <span>{workedLabel()}</span>
           <Show
@@ -190,7 +190,7 @@ export function AssistantGroupRow(props: AssistantGroupRowProps) {
             type="button"
             data-revealed={isReasonExpanded() ? "true" : "false"}
             onClick={() => props.onToggleReasoning(props.item.id)}
-            class="batten-reveal-host self-start flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
+            class="batten-reveal-host self-start min-h-6 py-0.5 flex items-center gap-1 text-[12px] text-muted hover:text-fg transition-colors"
           >
             <span>Thought process</span>
             <Show
