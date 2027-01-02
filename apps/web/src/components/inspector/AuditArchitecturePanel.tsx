@@ -106,13 +106,13 @@ export function AuditArchitecturePanel(props: {
                     <span>Inspect static graph signals</span>
                   </summary>
 
-                  <div class="mt-2 flex flex-col gap-2 text-[11.5px]">
+                  <div class="mt-2 flex flex-col gap-2 text-[11.5px] min-w-0">
                     <Show when={g().orphanFiles.length > 0}>
-                      <div class="rounded-control bg-surface-2/55 px-2.5 py-2 flex flex-col gap-1">
+                      <div class="rounded-control bg-surface-2/55 px-2.5 py-2 flex flex-col gap-1 min-w-0">
                         <span class="font-medium text-fg">
                           Orphan files ({g().orphanFiles.length})
                         </span>
-                        <div class="flex flex-col gap-0.5">
+                        <div class="flex flex-col gap-0.5 min-w-0">
                           <For each={g().orphanFiles.slice(0, 10)}>
                             {(item) => (
                               <button
@@ -130,27 +130,25 @@ export function AuditArchitecturePanel(props: {
                     </Show>
 
                     <Show when={g().wiringGaps.length > 0}>
-                      <div class="rounded-control bg-surface-2/55 px-2.5 py-2 flex flex-col gap-1">
+                      <div class="rounded-control bg-surface-2/55 px-2.5 py-2 flex flex-col gap-1 min-w-0">
                         <span class="font-medium text-fg">
                           Static wiring gaps ({g().wiringGaps.length})
                         </span>
-                        <div class="flex flex-col gap-1">
+                        <div class="flex flex-col gap-1.5 min-w-0">
                           <For each={g().wiringGaps.slice(0, 12)}>
                             {(gap) => (
-                              <div class="flex flex-col gap-0.5">
-                                <div class="flex items-center gap-2 flex-wrap">
-                                  <span class="font-mono text-[11px] font-medium text-warn">
-                                    {gap.target}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => props.onOpenFile(gap.definedIn, 1)}
-                                    class="font-mono text-[10.5px] text-muted hover:text-fg hover:underline underline-offset-2 truncate"
-                                  >
-                                    {gap.definedIn}
-                                  </button>
-                                </div>
-                                <span class="text-[11px] text-muted leading-snug">
+                              <div class="flex flex-col gap-0.5 min-w-0">
+                                <span class="font-mono text-[11px] font-medium text-warn break-all">
+                                  {gap.target}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => props.onOpenFile(gap.definedIn, 1)}
+                                  class="w-fit max-w-full text-left font-mono text-[10.5px] text-muted hover:text-fg hover:underline underline-offset-2 break-all"
+                                >
+                                  {gap.definedIn}
+                                </button>
+                                <span class="text-[11px] text-muted leading-snug break-words">
                                   {gap.detail}
                                 </span>
                               </div>

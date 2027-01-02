@@ -163,6 +163,7 @@ export function InspectorAuditTab() {
             <Switch
               checked={includeArchitect()}
               onChange={setIncludeArchitect}
+              title="Include whole-repo cross-shard Architect review on the next audit run"
               class="inline-flex items-center gap-1.5"
             >
               <SwitchControl class="h-4 w-7">
@@ -182,7 +183,11 @@ export function InspectorAuditTab() {
                 onClick={() => void battenStore.startAudit({ architect: includeArchitect() })}
                 class="rounded-full bg-surface-2 hover:bg-surface-hover disabled:opacity-45 disabled:cursor-not-allowed px-3 py-1 text-[11.5px] font-medium text-fg transition-colors whitespace-nowrap"
               >
-                {battenStore.state.auditLoading ? "Starting..." : "Run Audit"}
+                {battenStore.state.auditLoading
+                  ? "Starting..."
+                  : includeArchitect()
+                    ? "Run Audit + Architect"
+                    : "Run Audit"}
               </button>
             }
           >
@@ -200,7 +205,8 @@ export function InspectorAuditTab() {
         </div>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-3 pb-3 flex flex-col gap-2.5 batten-scroll-contain min-h-0">
+      <div class="flex-1 overflow-y-auto px-3 pb-3 batten-scroll-contain min-h-0">
+        <div class="flex flex-col gap-2.5">
         <Show
           when={!battenStore.state.auditLoading || Boolean(activeRun())}
           fallback={
@@ -393,16 +399,6 @@ export function InspectorAuditTab() {
                   </Show>
                 </div>
 
-                <AuditArchitecturePanel
-                  snapshot={run().snapshot}
-                  onOpenFile={(file, line) =>
-                    void battenStore.openFileLink(file, {
-                      line,
-                      threadId: battenStore.state.activeThreadId,
-                    })
-                  }
-                />
-
                 <Show
                   when={filteredFindings().length > 0}
                   fallback={
@@ -417,17 +413,16 @@ export function InspectorAuditTab() {
                 >
                   <div class="rounded-card border border-line bg-surface overflow-hidden">
                     <div class="overflow-x-auto">
-                      <table class="w-full border-collapse text-left text-[12px]">
+                      <table class="w-full table-fixed border-collapse text-left text-[12px]">
                         <thead>
-                          <tr class="bg-surface-2/70 text-[10.5px] sm:text-[11px] font-medium text-muted">
-                            <th class="py-3 pl-2.5 pr-1 w-7">
+                          <tr class="bg-surface-2/70 text-[10.5px] font-medium text-muted">
+                            <th class="py-2.5 pl-2.5 pr-1 w-8">
                               <span class="sr-only">Select</span>
                             </th>
-                            <th class="py-3 px-1 whitespace-nowrap">Priority</th>
-                            <th class="py-3 px-1 whitespace-nowrap">Lens</th>
-                            <th class="py-3 px-1 whitespace-nowrap">Status</th>
-                            <th class="py-3 px-1.5 min-w-[120px]">Finding</th>
-                            <th class="py-3 pl-1 pr-2.5 leading-tight sm:whitespace-nowrap">Owned Paths</th>
+                            <th class="py-2.5 px-1 w-11 whitespace-nowrap">Pri</th>
+                            <th class="py-2.5 px-1 w-16 whitespace-nowrap">Lens</th>
+                            <th class="py-2.5 px-1 w-14 whitespace-nowrap">Status</th>
+                            <th class="py-2.5 pl-1 pr-2.5">Finding</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -438,7 +433,7 @@ export function InspectorAuditTab() {
                                 <tr class="even:bg-surface-2/25 hover:bg-surface-2/50 align-top transition-colors">
                                   <td class="py-2.5 pl-2.5 pr-1">
                                     <label
-                                      class={`inline-flex items-center justify-center pt-0.5 ${
+                                      class={`relative inline-flex items-center justify-center w-6 h-6 -m-1 ${
                                         selectable() ? "cursor-pointer" : "cursor-not-allowed opacity-45"
                                       }`}
                                     >
@@ -454,7 +449,7 @@ export function InspectorAuditTab() {
                                             event.currentTarget.checked,
                                           )
                                         }
-                                        class="sr-only peer"
+                                        class="peer absolute inset-0 m-0 opacity-0 cursor-pointer disabled:cursor-not-allowed"
                                       />
                                       <span
                                         aria-hidden="true"
@@ -471,19 +466,19 @@ export function InspectorAuditTab() {
                                     </label>
                                   </td>
                                   <td
-                                    class={`py-2.5 px-1 font-mono text-[11px] sm:text-[11.5px] font-semibold tabular-nums whitespace-nowrap ${priorityTextClass(finding.priority)}`}
+                                    class={`py-2.5 px-1 font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap ${priorityTextClass(finding.priority)}`}
                                   >
                                     {finding.priority}
                                   </td>
-                                  <td class="py-2.5 px-1 text-[11px] sm:text-[11.5px] text-muted whitespace-nowrap">
+                                  <td class="py-2.5 px-1 text-[11px] text-muted truncate" title={formatAuditLensLabel(finding.lens)}>
                                     {formatAuditLensLabel(finding.lens)}
                                   </td>
                                   <td
-                                    class={`py-2.5 px-1 text-[11px] sm:text-[11.5px] font-medium whitespace-nowrap ${findingStatusTextClass(finding.status)}`}
+                                    class={`py-2.5 px-1 text-[11px] font-medium whitespace-nowrap ${findingStatusTextClass(finding.status)}`}
                                   >
                                     {formatAuditStatusLabel(finding.status)}
                                   </td>
-                                  <td class="py-2.5 px-1.5 min-w-[120px]">
+                                  <td class="py-2.5 pl-1 pr-2.5 min-w-0">
                                     <div class="flex flex-col gap-0.5 min-w-0">
                                       <span class="text-[11.5px] sm:text-[12px] font-medium text-fg leading-snug break-words">
                                         {finding.title}
@@ -505,14 +500,6 @@ export function InspectorAuditTab() {
                                       </Show>
                                     </div>
                                   </td>
-                                  <td class="py-2.5 pl-1 pr-2.5">
-                                    <span
-                                      class="block font-mono text-[10.5px] sm:text-[11px] text-muted max-w-[68px] sm:max-w-[110px] truncate"
-                                      title={finding.ownedPaths.join(", ")}
-                                    >
-                                      {finding.ownedPaths.join(", ")}
-                                    </span>
-                                  </td>
                                 </tr>
                               );
                             }}
@@ -523,11 +510,22 @@ export function InspectorAuditTab() {
                   </div>
                 </Show>
 
+                <AuditArchitecturePanel
+                  snapshot={run().snapshot}
+                  onOpenFile={(file, line) =>
+                    void battenStore.openFileLink(file, {
+                      line,
+                      threadId: battenStore.state.activeThreadId,
+                    })
+                  }
+                />
+
                 <AuditWavesPanel run={run()} />
               </>
             )}
           </Show>
         </Show>
+        </div>
       </div>
     </div>
   );
