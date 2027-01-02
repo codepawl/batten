@@ -366,8 +366,13 @@ async function runStandaloneAudit(opts: {
     let totalCostUsd = 0;
 
     if (shards.length > 0 && driverCtx && profile) {
-      const externalCli = profile.driver === "acp" || profile.driver === "codex-rpc" || profile.driver === "stream-cli";
-      const concurrency = externalCli ? 1 : Math.min(3, shards.length);
+      const maxForDriver =
+        profile.driver === "stream-cli"
+          ? 1
+          : profile.driver === "acp" || profile.driver === "codex-rpc"
+            ? 2
+            : 3;
+      const concurrency = Math.min(maxForDriver, shards.length);
       let nextIdx = 0;
 
       const executeShard = async (shardIdx: number): Promise<void> => {

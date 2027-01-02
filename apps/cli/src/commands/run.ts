@@ -473,6 +473,11 @@ export async function runPromptCommand(args: string[]): Promise<void> {
           console.error(`[done] ${summaryParts.join(" ")}`);
           if (event.status === "failed") {
             process.exitCode = 1;
+          } else if (event.status === "cancelled") {
+            const isTimeout = Boolean(
+              event.errorMessage?.toLowerCase().includes("timed out"),
+            );
+            process.exitCode = isTimeout ? 124 : 1;
           }
         }
       },

@@ -1,3 +1,4 @@
+// house-lint-disable-file code/large-file -- cohesive audit runner orchestration
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -351,16 +352,22 @@ export function startAuditRun(ctx: DaemonContext, input: StartAuditRunInput): Au
 
       if (currentShards.length > 0) {
         const workerTimeoutMs = Math.max(1_000, input.workerTimeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS);
-        const externalCli = isExternalCliDriver(input.profile.driver);
-        // Serialize external CLI drivers so post-turn workspace checks attribute mutations deterministically.
-        const concurrency = externalCli ? 1 : Math.max(1, Math.min(input.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY, currentShards.length));
+        const isStreamCli = input.profile.driver === "stream-cli";
+        const isGuardedExternalCli = isExternalCliDriver(input.profile.driver) && !isStreamCli;
+        // Stream-CLI has no interactive approval hook, so serialize it for per-shard mutation attribution.
+        // ACP/Codex enforce readOnly via AutoApprovalEngine, so run up to 2 shards in parallel with a run-level revert guard.
+        const maxForDriver = isStreamCli ? 1 : isGuardedExternalCli ? 2 : DEFAULT_MAX_CONCURRENCY;
+        const concurrency = Math.max(1, Math.min(input.maxConcurrency ?? maxForDriver, currentShards.length));
+        const runBaseline = isGuardedExternalCli
+          ? captureWorkspaceBaseline(resolvedDir, snapshot.inventory)
+          : null;
 
         let nextIndex = 0;
         const executeOneShard = async (shardIndex: number): Promise<void> => {
           const shard = currentShards[shardIndex]!;
           if (abortController.signal.aborted) return;
 
-          const baseline = externalCli ? captureWorkspaceBaseline(resolvedDir, snapshot.inventory) : null;
+          const baseline = isStreamCli ? captureWorkspaceBaseline(resolvedDir, snapshot.inventory) : null;
           shard.status = "running";
           broadcastRun(services.store.updateAuditRun(runId, { shards: currentShards }));
 
@@ -541,6 +548,22 @@ export function startAuditRun(ctx: DaemonContext, input: StartAuditRunInput): Au
           }
         });
         await Promise.all(workers);
+
+        if (runBaseline && checkAndRevertWorkspaceMutations(resolvedDir, runBaseline)) {
+          workerFindings.length = 0;
+          for (const shard of currentShards) {
+            if (shard.status === "completed") {
+              shard.status = "failed";
+              shard.findingCount = 0;
+              shard.error = "read_only_violation: worker mutated workspace files";
+            }
+          }
+          if (!abortController.signal.aborted) {
+            broadcastRun(
+              services.store.updateAuditRun(runId, { shards: currentShards, rejectedFindingsCount, totalCostUsd }),
+            );
+          }
+        }
       }
 
       if (abortController.signal.aborted) {

@@ -749,4 +749,98 @@ describe("@batten/daemon audit routes and lifecycle", () => {
       await removeTempDir(tempDir);
     }
   }, 30_000);
+
+  test("runs ACP shards concurrently (up to 2) and reverts workspace mutations at run level", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-audit-par-acp-"));
+    const providersDir = join(tempDir, "providers");
+    const repoDir = join(tempDir, "repo");
+    mkdirSync(providersDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(join(repoDir, "index.ts"), "export const clean = 1;\n", "utf8");
+    writeFileSync(join(repoDir, "other.ts"), "export const second = 2;\n", "utf8");
+    initGitRepo(repoDir);
+    writeFileSync(
+      join(providersDir, "par-acp.toml"),
+      `id = "par-acp"\nlabel = "Parallel ACP"\ndriver = "acp"\ncommand = ["mock"]\ndefaultModel = "m"\nenabled = true\n`,
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDir,
+      databasePath: ":memory:",
+      providerDirectories: [providersDir],
+      quotaCollector: async () => [],
+    });
+    try {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let mutateOnRun = false;
+      const mockDriver: RuntimeDriver = {
+        kind: "acp",
+        async createInstance(profile) {
+          return {
+            profile,
+            vendorSessionId: null,
+            async startTurn(input, onEvent) {
+              inFlight += 1;
+              maxInFlight = Math.max(maxInFlight, inFlight);
+              const ts = new Date().toISOString();
+              try {
+                await Bun.sleep(120);
+                const lens = input.prompt.includes('lens "security"') ? "security" : "bugs";
+                if (mutateOnRun && lens === "security") {
+                  writeFileSync(join(repoDir, "index.ts"), "export const dirty = true;\n", "utf8");
+                }
+                onEvent({
+                  type: "text_delta",
+                  threadId: input.threadId,
+                  branchId: input.branchId,
+                  turnId: "t-par",
+                  timestamp: ts,
+                  delta: JSON.stringify({
+                    findings: [{ title: `Finding ${lens}`, description: "ok", file: lens === "security" ? "other.ts" : "index.ts", line: 1, priority: "P2" }],
+                  }),
+                });
+                onEvent({ type: "turn_completed", threadId: input.threadId, branchId: input.branchId, turnId: "t-par", timestamp: ts, status: "completed" });
+              } finally {
+                inFlight -= 1;
+              }
+            },
+            async cancel() {},
+            async resolveApproval() {},
+            async dispose() {},
+          };
+        },
+      };
+      daemon.driverRegistry.register(mockDriver);
+      const cookie = await getAuthCookie(daemon);
+
+      const cleanStart = await apiJson<{ run: AuditRunRecord }>(daemon, cookie, "/api/audit", {
+        method: "POST",
+        body: JSON.stringify({ workingDirectory: repoDir, profileId: "par-acp", lenses: ["bugs", "security"] }),
+      });
+      expect(cleanStart.status).toBe(202);
+      const cleanDone = await waitForAudit(daemon, cookie, cleanStart.data.run.id, (r) => r.status === "ready" || r.status === "failed");
+      expect(cleanDone.run.status).toBe("ready");
+      expect(maxInFlight).toBe(2);
+      expect(cleanDone.findings).toHaveLength(2);
+      expect(cleanDone.run.shards.every((s) => s.status === "completed")).toBe(true);
+
+      mutateOnRun = true;
+      const dirtyStart = await apiJson<{ run: AuditRunRecord }>(daemon, cookie, "/api/audit", {
+        method: "POST",
+        body: JSON.stringify({ workingDirectory: repoDir, profileId: "par-acp", lenses: ["bugs", "security"] }),
+      });
+      expect(dirtyStart.status).toBe(202);
+      const dirtyDone = await waitForAudit(daemon, cookie, dirtyStart.data.run.id, (r) => r.status === "ready" || r.status === "failed");
+      expect(dirtyDone.run.status).toBe("failed");
+      expect(dirtyDone.findings).toHaveLength(0);
+      expect(dirtyDone.run.shards.every((s) => s.status === "failed" && s.error?.includes("read_only_violation"))).toBe(true);
+      expect(readFileSync(join(repoDir, "index.ts"), "utf8")).toBe("export const clean = 1;\n");
+    } finally {
+      await daemon.close();
+      await removeTempDir(tempDir);
+    }
+  }, 30_000);
 });
