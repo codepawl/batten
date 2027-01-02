@@ -29,18 +29,22 @@ Run repository verification checks configured in .batten/verify.toml.`,
   critic: `Usage: batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
 
 Run a cross-vendor AI review over uncommitted workspace changes.`,
-  audit: `Usage: batten audit <run|list|show|select|skip|fix> [...]
+  audit: `Usage: batten audit <run|graph|list|show|select|skip|fix> [...]
 
 Whole-repo audit ledger and batch remediation:
-  batten audit run [--cwd <dir>] [--profile <id>] [--model <id>] [--lenses <bugs,missing_features,security,perf_bloat>] [--hotspot-loc <n>] [--min-shard-files <n>] [--max-shard-files <n>] [--max-shard-loc <n>] [--static-only] [--wait] [--fail-on <P0|P1|P2|P3>] [--standalone] [--data-dir <dir>] [--db <path>] [--json]
+  batten audit run [--cwd <dir>] [--profile <id>] [--model <id>] [--lenses <bugs,missing_features,security,perf_bloat>] [--hotspot-loc <n>] [--min-shard-files <n>] [--max-shard-files <n>] [--max-shard-loc <n>] [--static-only] [--architect] [--wait] [--fail-on <P0|P1|P2|P3>] [--standalone] [--data-dir <dir>] [--db <path>] [--json]
+  batten audit graph [--cwd <dir>] [--hotspot-loc <n>] [--data-dir <dir>] [--json]
   batten audit list [--cwd <dir>] [--limit <n>] [--data-dir <dir>] [--db <path>] [--json]
   batten audit show <runId> [--status <s>] [--priority <p>] [--lens <l>] [--data-dir <dir>] [--db <path>] [--json]
   batten audit select <runId> <findingId...> [--data-dir <dir>] [--db <path>] [--json]
   batten audit skip <runId> <findingId...> [--data-dir <dir>] [--db <path>] [--json]
   batten audit fix <runId> [--findings <id1,id2>] [--thread <threadId>] [--preset guided|balanced|pro] [--waves] [--wait] [--data-dir <dir>] [--json]`,
-  "audit run": `Usage: batten audit run [--cwd <dir>] [--profile <id>] [--model <id>] [--lenses <bugs,missing_features,security,perf_bloat>] [--hotspot-loc <n>] [--min-shard-files <n>] [--max-shard-files <n>] [--max-shard-loc <n>] [--static-only] [--wait] [--fail-on <P0|P1|P2|P3>] [--standalone] [--data-dir <dir>] [--db <path>] [--json]
+  "audit run": `Usage: batten audit run [--cwd <dir>] [--profile <id>] [--model <id>] [--lenses <bugs,missing_features,security,perf_bloat>] [--hotspot-loc <n>] [--min-shard-files <n>] [--max-shard-files <n>] [--max-shard-loc <n>] [--static-only] [--architect] [--wait] [--fail-on <P0|P1|P2|P3>] [--standalone] [--data-dir <dir>] [--db <path>] [--json]
 
-Run a whole-repo audit via the running daemon or --standalone in-process.`,
+Run a whole-repo audit via the running daemon or --standalone in-process (add --architect for a cross-shard strategy pass).`,
+  "audit graph": `Usage: batten audit graph [--cwd <dir>] [--hotspot-loc <n>] [--data-dir <dir>] [--json]
+
+Build the deterministic static repo graph (orphan files, unused exports, unused deps, and route/setting wiring gaps).`,
   "audit list": `Usage: batten audit list [--cwd <dir>] [--limit <n>] [--data-dir <dir>] [--db <path>] [--json]
 
 List persisted audit runs from the daemon or local SQLite database.`,
@@ -104,7 +108,7 @@ Usage:
   batten verify [--cwd <dir>] [--data-dir <dir>] [--json]
   batten bench [--suite harness|critic|multiplier] [--layers <a,b>] [--out <path>] [--json] [--dry-run]
   batten critic [--cwd <dir>] [--profile <id>] [--model <id>] [--effort <level>] [--goal <text>] [--data-dir <dir>] [--json]
-  batten audit <run|list|show|select|skip|fix> [...] [--data-dir <dir>] [--db <path>] [--json]
+  batten audit <run|graph|list|show|select|skip|fix> [...] [--data-dir <dir>] [--db <path>] [--json]
   batten mcp <drift|sync> [--data-dir <dir>] [--canonical <path>] [--target <id>=<path>] [--apply] [--prune] [--json]
   batten trace [--kind <kind>] [--thread <id>] [--limit <n>] [--data-dir <dir>] [--file <path>] [--json]
 `);

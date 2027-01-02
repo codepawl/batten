@@ -482,4 +482,19 @@ describe("@batten/cli batten audit", () => {
       await daemon.close();
     }
   }, 30_000);
+
+  test("audit graph returns deterministic repoGraph metrics with exit 0", async () => {
+    const repoDir = makeTempDir("batten-audit-graph-cli-");
+    writeFileSync(join(repoDir, "package.json"), JSON.stringify({ name: "g-demo", main: "src/index.ts" }), "utf8");
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    writeFileSync(join(repoDir, "src/index.ts"), `export const live = 1;\n`, "utf8");
+    writeFileSync(join(repoDir, "src/lonely.ts"), `export const dead = 2;\n`, "utf8");
+
+    const res = await captureCli(["audit", "graph", "--cwd", repoDir, "--json"]);
+    expect(res.exitCode).toBe(0);
+    const payload = JSON.parse(res.stdout) as { ok: boolean; repoGraph: { orphanFiles: Array<{ path: string }>; scannedFiles: number } };
+    expect(payload.ok).toBe(true);
+    expect(payload.repoGraph.scannedFiles).toBeGreaterThanOrEqual(3);
+    expect(payload.repoGraph.orphanFiles.map((o) => o.path)).toContain("src/lonely.ts");
+  });
 });

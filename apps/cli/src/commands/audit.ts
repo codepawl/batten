@@ -3,10 +3,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  analyzeRepoGraph,
+  buildArchitectPrompt,
   buildAuditShards,
   collectRepoInventoryFallback,
   estimateTokenCostUsd,
   loadProviderProfiles,
+  parseArchitectJson,
   parseWorkerAuditJson,
   runStaticAuditChecks,
   SqliteSessionStore,
@@ -283,10 +286,12 @@ async function runStandaloneAudit(opts: {
   maxShardFiles?: number;
   maxShardLoc?: number;
   staticOnly: boolean;
+  architect?: boolean;
 }): Promise<{ ok: true; run: AuditRunRecord; findings: AuditFindingRecord[] } | { ok: false; error: string }> {
   let driverCtx: Extract<ReturnType<typeof createCliDriverContext>, { ok: true }> | null = null;
   let profile: RuntimeProfile | null = null;
-  if (!opts.staticOnly) {
+  const needsDriver = !opts.staticOnly || Boolean(opts.architect);
+  if (needsDriver) {
     const loaded = loadProviderProfiles([
       join(import.meta.dir, "../../../../templates/providers"),
       join(opts.dataDirectory, "providers"),
@@ -332,6 +337,7 @@ async function runStandaloneAudit(opts: {
       }
     }
     inventory ??= collectRepoInventoryFallback(opts.workingDirectory, { hotspotLoc: opts.hotspotLoc });
+    const repoGraph = analyzeRepoGraph(opts.workingDirectory, inventory);
     const staticChecks = await runStaticAuditChecks(opts.workingDirectory, { inventory, traceBus });
     const snapshot: AuditSnapshot = {
       capturedAt: new Date().toISOString(),
@@ -344,6 +350,7 @@ async function runStandaloneAudit(opts: {
         results: staticChecks.results,
         findings: staticChecks.findings,
       },
+      repoGraph,
     };
     const shards: AuditShard[] = opts.staticOnly
       ? []
@@ -515,8 +522,84 @@ async function runStandaloneAudit(opts: {
       workerFindings,
     });
     const findings = synthesized.length > 0 ? store.upsertAuditFindings(synthesized) : [];
+    if (opts.architect && driverCtx && profile) {
+      const baseArchPrompt = buildArchitectPrompt({
+        workingDirectory: opts.workingDirectory,
+        inventory,
+        repoGraph,
+        findings,
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        let archText = "";
+        let archStatus: "completed" | "cancelled" | "failed" | null = null;
+        let archError: string | null = null;
+        let archUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
+        const archRetryNote =
+          attempt === 0
+            ? ""
+            : '\n\nIMPORTANT: Your previous response was empty or invalid JSON. Do NOT call any shell/command tools. Return ONLY the single valid JSON object matching the schema.';
+        try {
+          const instance = await driverCtx.registry.createInstance(profile, { workingDirectory: opts.workingDirectory });
+          try {
+            await instance.startTurn(
+              {
+                threadId: attempt === 0 ? `${runId}-architect` : `${runId}-architect-retry${attempt}`,
+                branchId: "main",
+                prompt: `${baseArchPrompt}${archRetryNote}`,
+                workingDirectory: opts.workingDirectory,
+                model: chosenModel,
+                mode: "plan",
+                readOnly: true,
+                focus: true,
+                timeoutMs: 240_000,
+              },
+              (event) => {
+                if (event.type === "text_delta") archText += event.delta;
+                else if (event.type === "turn_completed") {
+                  archStatus = event.status;
+                  if (event.usage) archUsage = event.usage;
+                  if (event.errorMessage) archError = event.errorMessage;
+                } else if (event.type === "approval_requested") {
+                  void instance
+                    .resolveApproval({
+                      approvalId: event.request.approvalId,
+                      action: "deny_and_continue",
+                      decidedBy: "guard",
+                      decidedAt: new Date().toISOString(),
+                    })
+                    .catch(() => {});
+                }
+              },
+            );
+          } finally {
+            await instance.dispose().catch(() => {});
+          }
+          const est = estimateTokenCostUsd({
+            model: chosenModel,
+            driver: profile.driver,
+            profileId: profile.id,
+            inputTokens: archUsage.inputTokens,
+            outputTokens: archUsage.outputTokens,
+            cachedTokens: archUsage.cachedTokens,
+          });
+          totalCostUsd = Number((totalCostUsd + (est.costUsd ?? 0)).toFixed(6));
+          if (archStatus === "failed" || archStatus === "cancelled") {
+            if (attempt === 1 || archError) break;
+            continue;
+          }
+          const parsedArch = parseArchitectJson(archText, chosenModel);
+          if (parsedArch.ok) {
+            snapshot.architectureReport = parsedArch.report;
+            break;
+          }
+        } catch {
+          break;
+        }
+      }
+    }
     const finalRun = store.updateAuditRun(runId, {
       status: "ready",
+      snapshot,
       shards,
       rejectedFindingsCount,
       totalCostUsd,
@@ -577,7 +660,7 @@ async function handleAuditRun(args: string[]): Promise<void> {
       "--max-shard-loc",
       "--fail-on",
     ],
-    ["--static-only", "--wait", "--standalone"],
+    ["--static-only", "--architect", "--wait", "--standalone"],
     { min: 0, max: 0, usage: SUBCOMMAND_HELP["audit run"] ?? "Usage: batten audit run" },
   );
   if (base.kind !== "ok") {
@@ -635,6 +718,7 @@ async function handleAuditRun(args: string[]): Promise<void> {
   const profileId = readFlagValue(args, "--profile");
   const model = readFlagValue(args, "--model");
   const staticOnly = args.includes("--static-only");
+  const architect = args.includes("--architect");
   const wait = args.includes("--wait");
 
   if (args.includes("--standalone")) {
@@ -650,6 +734,7 @@ async function handleAuditRun(args: string[]): Promise<void> {
       maxShardFiles: maxShardFlag.value,
       maxShardLoc: maxLocFlag.value,
       staticOnly,
+      architect,
     });
     if (!outcome.ok) {
       emitError(base.asJson, outcome.error, 1);
@@ -659,6 +744,13 @@ async function handleAuditRun(args: string[]): Promise<void> {
       console.log(JSON.stringify({ run: outcome.run, findings: outcome.findings }, null, 2));
     } else {
       printRunSummary(outcome.run, outcome.findings);
+      const report = outcome.run.snapshot?.architectureReport;
+      if (report) {
+        console.log(`\nArchitecture Report (${report.model}): ${report.summary}`);
+        console.log(
+          `  wiringGaps=${report.wiringGaps.length} pruneAndOffload=${report.pruneAndOffload.length} systemOptimizations=${report.systemOptimizations.length} featureProposals=${report.featureProposals.length}`,
+        );
+      }
     }
     if (
       outcome.run.status === "failed" ||
@@ -1160,6 +1252,71 @@ async function handleAuditFix(args: string[]): Promise<void> {
   }
 }
 
+async function handleAuditGraph(args: string[]): Promise<void> {
+  const base = parseSubcommandArgs(
+    "graph",
+    args,
+    ["--cwd", "--hotspot-loc"],
+    [],
+    { min: 0, max: 0, usage: SUBCOMMAND_HELP["audit graph"] ?? "Usage: batten audit graph" },
+  );
+  if (base.kind !== "ok") {
+    return;
+  }
+  const workingDirectory = resolve(readFlagValue(args, "--cwd") ?? process.cwd());
+  if (!directoryExists(workingDirectory)) {
+    emitError(base.asJson, `Directory not found: ${workingDirectory}`, 1);
+    return;
+  }
+  const hotspotFlag = parsePositiveIntFlag(args, "--hotspot-loc");
+  if (!hotspotFlag.ok) {
+    emitError(base.asJson, hotspotFlag.error, 2);
+    return;
+  }
+  const traceBus = new TraceBus({ filePath: join(base.dataDirectory, "logs", "trace.jsonl") });
+  const guardClient = new GuardClient(defaultGuardBinaryPath(), { traceBus });
+  let source: "native" | "fallback" = "fallback";
+  let inventory: AuditInventory | null = null;
+  try {
+    if (guardClient.isAvailable()) {
+      const guardRes = await guardClient
+        .inventory({ root: workingDirectory, hotspotLoc: hotspotFlag.value })
+        .catch(() => null);
+      if (guardRes?.available && guardRes.inventory) {
+        inventory = guardRes.inventory;
+        source = "native";
+      }
+    }
+  } finally {
+    await guardClient.dispose().catch(() => {});
+  }
+  inventory ??= collectRepoInventoryFallback(workingDirectory, { hotspotLoc: hotspotFlag.value });
+  const repoGraph = analyzeRepoGraph(workingDirectory, inventory);
+  if (base.asJson) {
+    console.log(JSON.stringify({ ok: true, source, workingDirectory, repoGraph }, null, 2));
+    return;
+  }
+  console.log(
+    `Repo graph (${source}, ${repoGraph.scannedFiles} files, ${repoGraph.durationMs}ms): orphans=${repoGraph.orphanFiles.length} unusedExports=${repoGraph.unusedExports.length} unusedDeps=${repoGraph.unusedDependencies.length} wiringGaps=${repoGraph.wiringGaps.length}`,
+  );
+  if (repoGraph.orphanFiles.length > 0) {
+    console.log("Orphan files:");
+    for (const o of repoGraph.orphanFiles.slice(0, 15)) console.log(`  ${o.path} (${o.loc} LOC)`);
+  }
+  if (repoGraph.unusedExports.length > 0) {
+    console.log("Unused exports:");
+    for (const e of repoGraph.unusedExports.slice(0, 15)) console.log(`  ${e.file}:${e.line} ${e.kind} ${e.symbol}`);
+  }
+  if (repoGraph.unusedDependencies.length > 0) {
+    console.log("Unused dependencies:");
+    for (const d of repoGraph.unusedDependencies.slice(0, 15)) console.log(`  ${d.manifest}: ${d.name}`);
+  }
+  if (repoGraph.wiringGaps.length > 0) {
+    console.log("Wiring gaps:");
+    for (const g of repoGraph.wiringGaps.slice(0, 15)) console.log(`  [${g.kind}] ${g.target} (${g.definedIn})`);
+  }
+}
+
 export async function runAuditCommand(args: string[]): Promise<void> {
   const subcommand = args[0];
   if (subcommand === "--help" || subcommand === "-h") {
@@ -1177,6 +1334,7 @@ export async function runAuditCommand(args: string[]): Promise<void> {
   }
   const subArgs = args.slice(1);
   if (subcommand === "run") return handleAuditRun(subArgs);
+  if (subcommand === "graph") return handleAuditGraph(subArgs);
   if (subcommand === "list") return handleAuditList(subArgs);
   if (subcommand === "show") return handleAuditShow(subArgs);
   if (subcommand === "select") return handleAuditSelectOrSkip("select", subArgs);

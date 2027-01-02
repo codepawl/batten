@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
+  analyzeRepoGraph,
   buildAuditShards,
   collectRepoInventoryFallback,
   detectGitRepoRoot,
@@ -260,6 +261,8 @@ export async function captureAuditSnapshot(
     threadId: options.threadId,
   });
 
+  const repoGraph = analyzeRepoGraph(resolvedDir, inventory);
+
   return {
     capturedAt: new Date().toISOString(),
     workingDirectory: resolvedDir.replaceAll("\\", "/"),
@@ -271,6 +274,7 @@ export async function captureAuditSnapshot(
       results: staticChecks.results,
       findings: staticChecks.findings,
     },
+    repoGraph,
   };
 }
 

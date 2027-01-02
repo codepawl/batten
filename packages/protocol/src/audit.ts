@@ -164,6 +164,90 @@ export type AuditStaticCheckResultSummary = z.infer<
   typeof AuditStaticCheckResultSummarySchema
 >;
 
+export const AuditRepoGraphOrphanFileSchema = z.object({
+  path: SafeRelativeAuditPathSchema,
+  loc: z.number().int().nonnegative(),
+  reason: z.string(),
+});
+export type AuditRepoGraphOrphanFile = z.infer<typeof AuditRepoGraphOrphanFileSchema>;
+
+export const AuditRepoGraphUnusedExportSchema = z.object({
+  file: SafeRelativeAuditPathSchema,
+  symbol: z.string().min(1),
+  line: z.number().int().positive(),
+  kind: z.string(),
+});
+export type AuditRepoGraphUnusedExport = z.infer<typeof AuditRepoGraphUnusedExportSchema>;
+
+export const AuditRepoGraphUnusedDepSchema = z.object({
+  manifest: SafeRelativeAuditPathSchema,
+  name: z.string().min(1),
+  section: z.enum(["dependencies", "devDependencies"]),
+});
+export type AuditRepoGraphUnusedDep = z.infer<typeof AuditRepoGraphUnusedDepSchema>;
+
+export const AuditRepoGraphWiringGapSchema = z.object({
+  kind: z.enum(["uncalled_route", "unread_setting", "unwired_module"]),
+  target: z.string().min(1),
+  definedIn: SafeRelativeAuditPathSchema,
+  detail: z.string(),
+});
+export type AuditRepoGraphWiringGap = z.infer<typeof AuditRepoGraphWiringGapSchema>;
+
+export const AuditRepoGraphSchema = z.object({
+  scannedFiles: z.number().int().nonnegative(),
+  entrypoints: z.array(SafeRelativeAuditPathSchema),
+  orphanFiles: z.array(AuditRepoGraphOrphanFileSchema),
+  unusedExports: z.array(AuditRepoGraphUnusedExportSchema),
+  unusedDependencies: z.array(AuditRepoGraphUnusedDepSchema),
+  wiringGaps: z.array(AuditRepoGraphWiringGapSchema),
+  durationMs: z.number().nonnegative(),
+});
+export type AuditRepoGraph = z.infer<typeof AuditRepoGraphSchema>;
+
+export const AuditArchitectureReportSchema = z.object({
+  generatedAt: z.string().min(1),
+  model: z.string(),
+  summary: z.string(),
+  wiringGaps: z.array(
+    z.object({
+      title: z.string(),
+      severity: z.enum(["high", "medium", "low"]),
+      modules: z.array(z.string()),
+      evidence: z.string(),
+      recommendation: z.string(),
+    }),
+  ),
+  pruneAndOffload: z.array(
+    z.object({
+      title: z.string(),
+      impact: z.enum(["high", "medium", "low"]),
+      targets: z.array(z.string()),
+      evidence: z.string(),
+      action: z.enum(["delete", "merge", "offload", "lazy_load"]),
+    }),
+  ),
+  systemOptimizations: z.array(
+    z.object({
+      title: z.string(),
+      impact: z.enum(["high", "medium", "low"]),
+      modules: z.array(z.string()),
+      evidence: z.string(),
+      recommendation: z.string(),
+    }),
+  ),
+  featureProposals: z.array(
+    z.object({
+      title: z.string(),
+      leverage: z.enum(["high", "medium", "low"]),
+      connectsModules: z.array(z.string()),
+      userPain: z.string(),
+      minimalScope: z.string(),
+    }),
+  ),
+});
+export type AuditArchitectureReport = z.infer<typeof AuditArchitectureReportSchema>;
+
 export const AuditSnapshotSchema = z.object({
   capturedAt: z.string().min(1),
   workingDirectory: z.string().min(1),
@@ -175,6 +259,8 @@ export const AuditSnapshotSchema = z.object({
     results: z.array(AuditStaticCheckResultSummarySchema),
     findings: z.array(StaticCheckFindingSchema),
   }),
+  repoGraph: AuditRepoGraphSchema.optional(),
+  architectureReport: AuditArchitectureReportSchema.nullable().optional(),
 });
 export type AuditSnapshot = z.infer<typeof AuditSnapshotSchema>;
 

@@ -45,3 +45,9 @@ export {
   type RunAuditRemediationWavesInput,
   type RunAuditRemediationWavesResult,
 } from "./remediation";
+export { analyzeRepoGraph } from "./repo-graph";
+export {
+  buildArchitectPrompt,
+  parseArchitectJson,
+  type BuildArchitectPromptInput,
+} from "./architect";
