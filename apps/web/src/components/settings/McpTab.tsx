@@ -11,7 +11,9 @@ import {
   resolveMcpClientBrand,
   resolveMcpServerCategory,
 } from "../../lib/mcp-format";
+import type { McpConnectorPreset } from "../../lib/mcp-presets";
 import type { McpUnifiedServerEntry } from "../../lib/types";
+import { McpQuickConnectSection } from "./McpQuickConnectSection";
 import { battenStore } from "../../state/store";
 import {
   AlertTriangleIcon,
@@ -70,6 +72,7 @@ function renderMcpClientLogo(sourceLabel: string, sizeClass = "w-3.5 h-3.5") {
 
 export function McpTab(props: {
   onAddServer: () => void;
+  onOpenPreset: (preset: McpConnectorPreset) => void;
   onEditServer: (entry: McpUnifiedServerEntry) => void;
   pendingWebSearchTarget: PendingWebSearchKeyTarget;
   onClearPendingWebSearchTarget: () => void;
@@ -261,6 +264,11 @@ export function McpTab(props: {
                 <CopyIcon class="w-3.5 h-3.5 shrink-0 text-muted" />
               </button>
             </SettingsRow>
+
+            <McpQuickConnectSection
+              unifiedServers={report().unifiedServers ?? []}
+              onOpenPreset={props.onOpenPreset}
+            />
 
             <SettingsSection
               title="Unified servers"

@@ -1,4 +1,4 @@
-import { McpStdioClient } from "@batten/adapters";
+import { McpHttpClient, McpStdioClient } from "@batten/adapters";
 import {
   checkMcpDrift,
   deleteCanonicalMcpServer,
@@ -14,6 +14,79 @@ import { GenericRecordBodySchema, McpSyncBodySchema } from "../schemas";
 import type { DaemonContext, RouteRequestContext } from "../types";
 
 const lastDriftTraceByCtx = new WeakMap<DaemonContext, Map<string, string>>();
+
+async function probeCanonicalMcpServer(
+  canonicalPath: string,
+  serverName: string,
+): Promise<{
+  serverName: string;
+  ok: boolean;
+  toolCount: number;
+  tools: string[];
+  error?: string;
+}> {
+  const loaded = loadMcpConfigFile(canonicalPath);
+  const serverConfig = loaded.servers[serverName];
+  if (!serverConfig) {
+    return {
+      serverName,
+      ok: false,
+      toolCount: 0,
+      tools: [],
+      error: "Server is not in canonical config yet",
+    };
+  }
+  if (!serverConfig.command && !serverConfig.url) {
+    return {
+      serverName,
+      ok: false,
+      toolCount: 0,
+      tools: [],
+      error: "No command or HTTP URL configured",
+    };
+  }
+  const client = serverConfig.command
+    ? new McpStdioClient(
+        {
+          name: serverName,
+          transport: "stdio",
+          command: [serverConfig.command, ...(serverConfig.args ?? [])],
+          env: serverConfig.env,
+          source: "mcp_json",
+        },
+        8_000,
+      )
+    : new McpHttpClient(
+        {
+          name: serverName,
+          transport: "http",
+          url: serverConfig.url,
+          headers: serverConfig.headers,
+          source: "mcp_json",
+        },
+        8_000,
+      );
+  try {
+    await client.connect(8_000);
+    const tools = await client.listTools(8_000);
+    return {
+      serverName,
+      ok: true,
+      toolCount: tools.length,
+      tools: tools.map((tool) => tool.name).slice(0, 20),
+    };
+  } catch (probeError) {
+    return {
+      serverName,
+      ok: false,
+      toolCount: 0,
+      tools: [],
+      error: probeError instanceof Error ? probeError.message : String(probeError),
+    };
+  } finally {
+    await client.dispose().catch(() => {});
+  }
+}
 
 export async function handleMcpRoutes(
   ctx: DaemonContext,
@@ -116,6 +189,14 @@ export async function handleMcpRoutes(
             ),
           )
         : undefined;
+    const rawHeaders =
+      body["headers"] && typeof body["headers"] === "object" && !Array.isArray(body["headers"])
+        ? Object.fromEntries(
+            Object.entries(body["headers"] as Record<string, unknown>).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string",
+            ),
+          )
+        : undefined;
     const enabled = typeof body["enabled"] === "boolean" ? body["enabled"] : true;
     if (!rawCommand && !rawUrl) {
       return reply({ error: "Provide either a command or an HTTP URL" }, 400);
@@ -125,6 +206,7 @@ export async function handleMcpRoutes(
         ...(rawCommand ? { command: rawCommand } : {}),
         ...(rawArgs.length > 0 ? { args: rawArgs } : {}),
         ...(rawUrl ? { url: rawUrl } : {}),
+        ...(rawHeaders && Object.keys(rawHeaders).length > 0 ? { headers: rawHeaders } : {}),
         ...(rawEnv && Object.keys(rawEnv).length > 0 ? { env: rawEnv } : {}),
         enabled,
       });
@@ -158,7 +240,7 @@ export async function handleMcpRoutes(
       const loaded = loadMcpConfigFile(config.mcpCanonicalPath);
       const existing = loaded.servers[serverName];
       const hasConfigFields =
-        "command" in body || "args" in body || "url" in body || "env" in body;
+        "command" in body || "args" in body || "url" in body || "headers" in body || "env" in body;
       if (!hasConfigFields && typeof body["enabled"] === "boolean") {
         if (existing) {
           setCanonicalMcpServerEnabled(config.mcpCanonicalPath, serverName, body["enabled"]);
@@ -192,12 +274,21 @@ export async function handleMcpRoutes(
                 ),
               )
             : existing?.env;
+        const nextHeaders =
+          body["headers"] && typeof body["headers"] === "object" && !Array.isArray(body["headers"])
+            ? Object.fromEntries(
+                Object.entries(body["headers"] as Record<string, unknown>).filter(
+                  (entry): entry is [string, string] => typeof entry[1] === "string",
+                ),
+              )
+            : existing?.headers;
         const nextEnabled =
           typeof body["enabled"] === "boolean" ? body["enabled"] : (existing?.enabled ?? true);
         upsertCanonicalMcpServer(config.mcpCanonicalPath, serverName, {
           ...(nextCommand ? { command: nextCommand } : {}),
           ...(nextArgs.length > 0 ? { args: nextArgs } : {}),
           ...(nextUrl ? { url: nextUrl } : {}),
+          ...(nextHeaders && Object.keys(nextHeaders).length > 0 ? { headers: nextHeaders } : {}),
           ...(nextEnv && Object.keys(nextEnv).length > 0 ? { env: nextEnv } : {}),
           enabled: nextEnabled,
         });
@@ -258,66 +349,10 @@ export async function handleMcpRoutes(
       } else {
         await services.mcpRuntime.resetAll();
       }
-      let probe:
-        | {
-            serverName: string;
-            ok: boolean;
-            toolCount: number;
-            tools: string[];
-            error?: string;
-          }
-        | null = null;
-      if (shouldProbe && targetServer) {
-        const loaded = loadMcpConfigFile(config.mcpCanonicalPath);
-        const serverConfig = loaded.servers[targetServer];
-        if (!serverConfig) {
-          probe = {
-            serverName: targetServer,
-            ok: false,
-            toolCount: 0,
-            tools: [],
-            error: "Server is not in canonical config yet",
-          };
-        } else if (!serverConfig.command) {
-          probe = {
-            serverName: targetServer,
-            ok: true,
-            toolCount: 0,
-            tools: [],
-            error: serverConfig.url ? "HTTP endpoint reloaded" : "No command configured",
-          };
-        } else {
-          const client = new McpStdioClient(
-            {
-              name: targetServer,
-              command: [serverConfig.command, ...(serverConfig.args ?? [])],
-              env: serverConfig.env,
-              source: "mcp_json",
-            },
-            8_000,
-          );
-          try {
-            await client.connect(8_000);
-            const tools = await client.listTools(8_000);
-            probe = {
-              serverName: targetServer,
-              ok: true,
-              toolCount: tools.length,
-              tools: tools.map((tool) => tool.name).slice(0, 20),
-            };
-          } catch (probeError) {
-            probe = {
-              serverName: targetServer,
-              ok: false,
-              toolCount: 0,
-              tools: [],
-              error: probeError instanceof Error ? probeError.message : String(probeError),
-            };
-          } finally {
-            await client.dispose().catch(() => {});
-          }
-        }
-      }
+      const probe =
+        shouldProbe && targetServer
+          ? await probeCanonicalMcpServer(config.mcpCanonicalPath, targetServer)
+          : null;
       const report = checkMcpDrift({
         canonicalPath: config.mcpCanonicalPath,
         targets: config.mcpTargets,

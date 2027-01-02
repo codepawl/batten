@@ -206,6 +206,7 @@ export function checkMcpDrift(input: {
         args: displayConfig.args ?? [],
         url: displayConfig.url ?? null,
         envKeys: Object.keys(displayConfig.env ?? {}).sort(),
+        headerKeys: Object.keys(displayConfig.headers ?? {}).sort(),
       };
     });
 

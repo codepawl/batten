@@ -18,6 +18,7 @@ export {
   type JsonRpcServerRequest,
 } from "./json-rpc-stdio";
 export {
+  McpHttpClient,
   McpRuntimeManager,
   McpStdioClient,
   type McpServerLaunchSpec,

@@ -51,7 +51,14 @@ export function createMcpService(ctx: DaemonContext) {
     const disabledSet = new Set(state.currentSettings.disabledMcpServers);
     let loadedServers: Record<
       string,
-      { command?: string; args?: string[]; env?: Record<string, string>; enabled?: boolean }
+      {
+        command?: string;
+        args?: string[];
+        url?: string;
+        headers?: Record<string, string>;
+        env?: Record<string, string>;
+        enabled?: boolean;
+      }
     > = {};
     try {
       loadedServers = loadMcpConfigFile(config.mcpCanonicalPath).servers;
@@ -60,15 +67,26 @@ export function createMcpService(ctx: DaemonContext) {
     }
     const specs: McpServerLaunchSpec[] = [];
     for (const [serverName, entry] of Object.entries(loadedServers)) {
-      if (entry.enabled === false || disabledSet.has(serverName) || !entry.command) {
+      if (entry.enabled === false || disabledSet.has(serverName)) {
         continue;
       }
-      specs.push({
-        name: serverName,
-        command: [entry.command, ...(entry.args ?? [])],
-        env: entry.env,
-        source: "mcp_json",
-      });
+      if (entry.command) {
+        specs.push({
+          name: serverName,
+          transport: "stdio",
+          command: [entry.command, ...(entry.args ?? [])],
+          env: entry.env,
+          source: "mcp_json",
+        });
+      } else if (entry.url) {
+        specs.push({
+          name: serverName,
+          transport: "http",
+          url: entry.url,
+          headers: entry.headers,
+          source: "mcp_json",
+        });
+      }
     }
     return specs;
   };

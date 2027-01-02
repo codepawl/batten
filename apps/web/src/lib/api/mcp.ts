@@ -29,6 +29,7 @@ export function upsertMcpServer(input: {
   command?: string;
   args?: string[];
   url?: string;
+  headers?: Record<string, string>;
   env?: Record<string, string>;
   enabled?: boolean;
 }): Promise<{ report: McpDriftResponse["report"] }> {
@@ -44,6 +45,7 @@ export function patchMcpServer(
     command?: string;
     args?: string[];
     url?: string;
+    headers?: Record<string, string>;
     env?: Record<string, string>;
     enabled?: boolean;
   },

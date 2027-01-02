@@ -5,6 +5,7 @@ export const McpServerConfigSchema = z
     command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
     url: z.string().url().optional(),
+    headers: z.record(z.string()).optional(),
     env: z.record(z.string()).optional(),
     enabled: z.boolean().optional(),
   })
@@ -33,6 +34,7 @@ export interface McpUnifiedServerEntry {
   args: string[];
   url: string | null;
   envKeys: string[];
+  headerKeys?: string[];
 }
 
 export type McpServerDriftStatus =

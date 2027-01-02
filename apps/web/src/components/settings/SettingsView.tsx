@@ -138,6 +138,7 @@ export function SettingsView() {
           <Show when={battenStore.state.settingsTab === "mcp"}>
             <McpTab
               onAddServer={mcpModal.openAddMcpModal}
+              onOpenPreset={mcpModal.openPresetMcpModal}
               onEditServer={mcpModal.openEditMcpModal}
               pendingWebSearchTarget={pendingWebSearchKeyTarget()}
               onClearPendingWebSearchTarget={() => setPendingWebSearchKeyTarget(null)}

@@ -1,4 +1,7 @@
 import { JsonRpcStdioClient } from "./json-rpc-stdio";
+import { McpHttpClient } from "./mcp-http-client";
+
+export { McpHttpClient };
 
 export interface McpToolDescriptor {
   name: string;
@@ -8,9 +11,12 @@ export interface McpToolDescriptor {
 
 export interface McpServerLaunchSpec {
   name: string;
-  command: string[];
+  transport?: "stdio" | "http";
+  command?: string[];
   cwd?: string;
   env?: Record<string, string | undefined>;
+  url?: string;
+  headers?: Record<string, string>;
   source: "mcp_json" | "env_override" | "auto_detected";
 }
 
@@ -153,6 +159,9 @@ export class McpStdioClient {
   private disposed = false;
 
   constructor(spec: McpServerLaunchSpec, defaultTimeoutMs = 30_000) {
+    if (!spec.command || spec.command.length === 0) {
+      throw new Error(`MCP stdio server '${spec.name}' is missing command.`);
+    }
     this.rpcClient = new JsonRpcStdioClient({
       command: spec.command,
       cwd: spec.cwd,
@@ -275,9 +284,47 @@ export class McpStdioClient {
   }
 }
 
+interface McpClientLike {
+  connect(timeoutMs?: number): Promise<void>;
+  listTools(timeoutMs?: number): Promise<McpToolDescriptor[]>;
+  callTool<T = Record<string, unknown>>(
+    toolName: string,
+    argumentsPayload: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<McpToolCallResult<T>>;
+  readResource(uri: string, timeoutMs?: number): Promise<McpUiResourceResult>;
+  dispose(): Promise<void>;
+}
+
+function isHttpLaunchSpec(spec: McpServerLaunchSpec): boolean {
+  return spec.transport === "http" || (Boolean(spec.url) && (!spec.command || spec.command.length === 0));
+}
+
+function isSameLaunchSpec(left: McpServerLaunchSpec, right: McpServerLaunchSpec): boolean {
+  const leftHttp = isHttpLaunchSpec(left);
+  const rightHttp = isHttpLaunchSpec(right);
+  if (leftHttp !== rightHttp) {
+    return false;
+  }
+  if (leftHttp) {
+    if ((left.url ?? "") !== (right.url ?? "")) {
+      return false;
+    }
+    const leftHeaders = Object.entries(left.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    const rightHeaders = Object.entries(right.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify(leftHeaders) === JSON.stringify(rightHeaders);
+  }
+  const leftCmd = left.command ?? [];
+  const rightCmd = right.command ?? [];
+  return (
+    leftCmd.length === rightCmd.length &&
+    leftCmd.every((part, position) => part === rightCmd[position])
+  );
+}
+
 interface ManagedMcpEntry {
   spec: McpServerLaunchSpec;
-  client: McpStdioClient;
+  client: McpClientLike;
   tools: McpToolDescriptor[];
   lastUsedAt: number;
 }
@@ -312,10 +359,7 @@ export class McpRuntimeManager {
   private async ensureClient(spec: McpServerLaunchSpec): Promise<ManagedMcpEntry> {
     const existing = this.entries.get(spec.name);
     if (existing) {
-      const sameCommand =
-        existing.spec.command.length === spec.command.length &&
-        existing.spec.command.every((part, position) => part === spec.command[position]);
-      if (sameCommand) {
+      if (isSameLaunchSpec(existing.spec, spec)) {
         existing.lastUsedAt = Date.now();
         return existing;
       }
@@ -329,7 +373,9 @@ export class McpRuntimeManager {
     }
 
     const launchPromise = (async () => {
-      const client = new McpStdioClient(spec);
+      const client: McpClientLike = isHttpLaunchSpec(spec)
+        ? new McpHttpClient(spec)
+        : new McpStdioClient(spec);
       try {
         await client.connect();
         const tools = await client.listTools();

@@ -2726,6 +2726,37 @@ for (const entry of events) {
     mkdirSync(dataDirectory, { recursive: true });
     mkdirSync(providersDirectory, { recursive: true });
 
+    let seenAuth: string | null = null;
+    const mockMcpHttp = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        if (req.method === "DELETE") {
+          return new Response(null, { status: 204 });
+        }
+        seenAuth = req.headers.get("authorization");
+        const body = (await req.json()) as { id?: number; method: string };
+        if (body.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2024-11-05", serverInfo: { name: "mock-docs" } },
+          });
+        }
+        if (body.method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        if (body.method === "tools/list") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { tools: [{ name: "ping_docs", description: "Ping docs" }] },
+          });
+        }
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      },
+    });
+
     const daemon = startBattenDaemon({
       port: 0,
       dataDirectory,
@@ -2746,18 +2777,28 @@ for (const entry of events) {
         headers,
         body: JSON.stringify({
           name: "docs-http",
-          url: "https://mcp.example.com/sse",
+          url: `http://127.0.0.1:${mockMcpHttp.port}/mcp`,
+          headers: { Authorization: "Bearer demo-mcp-secret" },
           enabled: true,
         }),
       });
       expect(addResponse.status).toBe(200);
       const addJson = (await addResponse.json()) as {
-        report: { canonicalCount: number; unifiedServers: Array<{ serverName: string; enabled: boolean; transport: string }> };
+        report: {
+          canonicalCount: number;
+          unifiedServers: Array<{
+            serverName: string;
+            enabled: boolean;
+            transport: string;
+            headerKeys?: string[];
+          }>;
+        };
       };
       expect(addJson.report.canonicalCount).toBe(1);
       expect(addJson.report.unifiedServers[0]?.serverName).toBe("docs-http");
       expect(addJson.report.unifiedServers[0]?.enabled).toBe(true);
       expect(addJson.report.unifiedServers[0]?.transport).toBe("http");
+      expect(addJson.report.unifiedServers[0]?.headerKeys).toEqual(["Authorization"]);
 
       const patchResponse = await fetch(`${daemon.url}/api/mcp/servers/docs-http`, {
         method: "PATCH",
@@ -2778,10 +2819,13 @@ for (const entry of events) {
       expect(reloadResponse.status).toBe(200);
       const reloadJson = (await reloadResponse.json()) as {
         ok: boolean;
-        probe: { ok: boolean } | null;
+        probe: { ok: boolean; toolCount: number; tools: string[] } | null;
       };
       expect(reloadJson.ok).toBe(true);
       expect(reloadJson.probe?.ok).toBe(true);
+      expect(reloadJson.probe?.toolCount).toBe(1);
+      expect(reloadJson.probe?.tools).toEqual(["ping_docs"]);
+      expect(seenAuth as string | null).toBe("Bearer demo-mcp-secret");
 
       const deleteResponse = await fetch(`${daemon.url}/api/mcp/servers/docs-http`, {
         method: "DELETE",
@@ -2795,6 +2839,7 @@ for (const entry of events) {
       expect(deleteJson.removed).toBe(true);
       expect(deleteJson.report.canonicalCount).toBe(0);
     } finally {
+      mockMcpHttp.stop(true);
       await daemon.close();
       rmSync(tempDirectory, { recursive: true, force: true });
     }

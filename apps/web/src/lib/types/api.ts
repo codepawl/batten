@@ -188,6 +188,7 @@ export interface McpUnifiedServerEntry {
   args?: string[];
   url?: string | null;
   envKeys?: string[];
+  headerKeys?: string[];
 }
 
 export interface McpProbeResult {
