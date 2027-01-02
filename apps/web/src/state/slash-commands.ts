@@ -59,6 +59,7 @@ export interface SlashCommandsDeps {
     lenses?: AuditLens[];
     hotspotLoc?: number;
     staticOnly?: boolean;
+    architect?: boolean;
   }) => Promise<AuditRunRecord | null>;
   handleQuickFork: (input: {
     threadId: string;
@@ -225,6 +226,7 @@ export function createSlashCommandHandler(deps: SlashCommandsDeps) {
         openInspectorTab("audit");
         await startAudit({
           staticOnly: parsedAudit.staticOnly,
+          architect: parsedAudit.architect,
           lenses: parsedAudit.lenses,
           hotspotLoc: parsedAudit.hotspotLoc,
         });

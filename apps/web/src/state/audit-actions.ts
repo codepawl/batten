@@ -281,13 +281,21 @@ export function createAuditActionsSlice(deps: AuditActionsDeps) {
         lenses: options?.lenses,
         hotspotLoc: options?.hotspotLoc,
         staticOnly: options?.staticOnly,
+        architect: options?.architect,
       });
       upsertAuditRunInState(response.run, { selectAsActive: true });
       if (!state.auditFindingsByRunId[response.run.id]) {
         mergeAuditFindingsInState(response.run.id, [], { replace: true });
       }
       openInspectorTab("audit");
-      showToast(options?.staticOnly ? "Started static repo audit" : "Started whole-repo audit");
+      const label = options?.staticOnly
+        ? options?.architect
+          ? "Started static repo audit + architect"
+          : "Started static repo audit"
+        : options?.architect
+          ? "Started whole-repo audit + architect"
+          : "Started whole-repo audit";
+      showToast(label);
       return response.run;
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Failed to start audit");

@@ -37,6 +37,7 @@ export interface RemediationGitReadiness {
 export interface ParsedAuditSlashCommand {
   ok: true;
   staticOnly: boolean;
+  architect?: boolean;
   lenses?: AuditLens[];
   hotspotLoc?: number;
 }
@@ -370,6 +371,7 @@ export function parseAuditSlashCommand(
   }
   const tokens = body.split(/\s+/);
   let staticOnly = false;
+  let architect = false;
   let lenses: AuditLens[] | undefined;
   let hotspotLoc: number | undefined;
 
@@ -379,10 +381,14 @@ export function parseAuditSlashCommand(
       staticOnly = true;
       continue;
     }
+    if (token === "--architect") {
+      architect = true;
+      continue;
+    }
     if (token === "--lenses") {
       const next = tokens[index + 1];
       if (!next) {
-        return { ok: false, error: "Usage: /audit [--static-only] [--lenses bugs,security,...]" };
+        return { ok: false, error: "Usage: /audit [--static-only] [--architect] [--lenses bugs,security,...]" };
       }
       const parsedLenses: AuditLens[] = [];
       for (const part of next.split(",")) {
@@ -410,13 +416,14 @@ export function parseAuditSlashCommand(
     }
     return {
       ok: false,
-      error: `Unknown /audit flag '${token}'. Use --static-only, --lenses, or --hotspot-loc.`,
+      error: `Unknown /audit flag '${token}'. Use --static-only, --architect, --lenses, or --hotspot-loc.`,
     };
   }
 
   return {
     ok: true,
     staticOnly,
+    ...(architect ? { architect: true } : {}),
     ...(lenses && lenses.length > 0 ? { lenses } : {}),
     ...(hotspotLoc !== undefined ? { hotspotLoc } : {}),
   };

@@ -323,4 +323,18 @@ describe("audit-ui pure helpers", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  test("parses /audit --architect flag alongside --static-only and --lenses", () => {
+    expect(parseAuditSlashCommand("/audit --architect")).toEqual({
+      ok: true,
+      staticOnly: false,
+      architect: true,
+    });
+    expect(parseAuditSlashCommand("/audit --static-only --architect --lenses bugs")).toEqual({
+      ok: true,
+      staticOnly: true,
+      architect: true,
+      lenses: ["bugs"],
+    });
+  });
 });

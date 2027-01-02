@@ -64,7 +64,7 @@ export function AuthGate() {
   const activeError = () => validationError() || pairError() || battenStore.state.authError;
 
   return (
-    <div class="h-[calc(100dvh/var(--batten-ui-zoom,1))] w-full bg-shell flex items-center justify-center p-4 sm:p-6">
+    <div class="h-[calc(100dvh/var(--batten-ui-zoom,1))] w-full bg-shell flex items-start justify-center overflow-y-auto px-4 pt-12 pb-6 sm:items-center sm:p-6">
       <form
         onSubmit={(event) => void handleSubmit(event)}
         class="w-full max-w-[420px] rounded-plate bg-surface border border-line shadow-viewport p-5 sm:p-6 flex flex-col gap-4"
@@ -75,7 +75,7 @@ export function AuthGate() {
         </div>
         <div class="flex flex-col gap-1">
           <h1 class="text-[18px] font-medium tracking-tight text-fg">Unlock workspace</h1>
-          <p class="text-[13px] text-muted leading-relaxed">
+          <p class="min-h-[60px] text-[13px] text-muted leading-relaxed">
             Run <span class="font-mono text-fg">batten up</span> in your terminal to copy the daemon token, or use an 8-character pairing code from{" "}
             <span class="text-fg">Settings &gt; General &gt; Remote access</span>.
           </p>
@@ -92,10 +92,10 @@ export function AuthGate() {
               setTokenInput(event.currentTarget.value);
               setValidationError(null);
             }}
-            placeholder="Paste token printed by batten up"
+            placeholder="Paste daemon token"
             autocomplete="off"
             autofocus
-            class="h-10 rounded-control border border-line bg-surface px-3 font-mono text-[13px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+            class="h-10 rounded-control border border-line bg-surface px-3 font-mono text-[16px] sm:text-[13px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
           />
         </div>
         <div class="flex flex-col gap-1.5">
@@ -110,9 +110,9 @@ export function AuthGate() {
               setPairCodeInput(event.currentTarget.value);
               setValidationError(null);
             }}
-            placeholder="8-character code (e.g. ABCD2345)"
+            placeholder="e.g. ABCD2345"
             autocomplete="off"
-            class="h-10 rounded-control border border-line bg-surface px-3 font-mono text-[13px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
+            class="h-10 rounded-control border border-line bg-surface px-3 font-mono text-[16px] sm:text-[13px] text-fg placeholder:text-subtle focus:outline-none focus:border-fg focus-visible:ring-2 focus-visible:ring-fg"
           />
         </div>
         <Show when={activeError()}>

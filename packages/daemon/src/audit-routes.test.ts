@@ -843,4 +843,86 @@ describe("@batten/daemon audit routes and lifecycle", () => {
       await removeTempDir(tempDir);
     }
   }, 30_000);
+
+  test("runs cross-shard architect pass through daemon POST /api/audit with staticOnly + architect", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "batten-audit-arch-"));
+    const providersDir = join(tempDir, "providers");
+    const repoDir = join(tempDir, "repo");
+    mkdirSync(providersDir, { recursive: true });
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    writeFileSync(join(repoDir, "README.md"), "# Demo Repo\n", "utf8");
+    writeFileSync(join(repoDir, "src/index.ts"), "export const main = 1;\n", "utf8");
+    writeFileSync(join(repoDir, "src/orphan.ts"), "export const dead = 2;\n", "utf8");
+
+    const mockReport = {
+      generatedAt: "2027-01-02T00:00:00.000Z",
+      model: "arch-model",
+      summary: "One orphan module detected with no inbound imports.",
+      wiringGaps: [
+        {
+          title: "Unwired module src/orphan.ts",
+          severity: "medium",
+          modules: ["src/orphan.ts"],
+          evidence: "0 inbound imports in repoGraph",
+          recommendation: "Remove dead file or wire into src/index.ts.",
+        },
+      ],
+      pruneAndOffload: [
+        {
+          title: "Delete unused orphan.ts",
+          impact: "low",
+          targets: ["src/orphan.ts"],
+          evidence: "Export dead has 0 callers.",
+          action: "delete",
+        },
+      ],
+      systemOptimizations: [],
+      featureProposals: [],
+    };
+
+    const mockLlm = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch() {
+        return buildSseText(JSON.stringify(mockReport));
+      },
+    });
+
+    writeFileSync(
+      join(providersDir, "mock-arch.toml"),
+      `id = "mock-arch"\nlabel = "Mock Arch"\ndriver = "native-llm"\napiFormat = "openai"\nbaseUrl = "http://127.0.0.1:${mockLlm.port}/v1"\ndefaultModel = "arch-model"\nmodels = ["arch-model"]\nenabled = true\n`,
+      "utf8",
+    );
+
+    const daemon = startBattenDaemon({
+      port: 0,
+      dataDirectory: tempDir,
+      databasePath: ":memory:",
+      providerDirectories: [providersDir],
+      quotaCollector: async () => [],
+    });
+    try {
+      const cookie = await getAuthCookie(daemon);
+      const startRes = await apiJson<{ ok: boolean; run: AuditRunRecord }>(daemon, cookie, "/api/audit", {
+        method: "POST",
+        body: JSON.stringify({
+          workingDirectory: repoDir,
+          profileId: "mock-arch",
+          staticOnly: true,
+          architect: true,
+        }),
+      });
+      expect(startRes.status).toBe(202);
+      const done = await waitForAudit(daemon, cookie, startRes.data.run.id, (r) => r.status === "ready" || r.status === "failed");
+      expect(done.run.status).toBe("ready");
+      expect(done.run.snapshot?.repoGraph).toBeDefined();
+      expect(done.run.snapshot?.architectureReport?.summary).toContain("orphan module");
+      expect(done.run.snapshot?.architectureReport?.wiringGaps).toHaveLength(1);
+      expect(done.run.snapshot?.architectureReport?.pruneAndOffload[0]?.action).toBe("delete");
+    } finally {
+      mockLlm.stop(true);
+      await daemon.close();
+      await removeTempDir(tempDir);
+    }
+  }, 20_000);
 });

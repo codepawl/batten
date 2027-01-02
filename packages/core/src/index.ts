@@ -541,9 +541,3 @@ export {
   type LiveHarnessBenchSummary,
 } from "./bench-runner";
 export { sanitizeControlTags, suggestMatchingPlaybooks } from "./batten-context";
-export {
-  analyzeRepoGraph,
-  buildArchitectPrompt,
-  parseArchitectJson,
-  type BuildArchitectPromptInput,
-} from "./audit";

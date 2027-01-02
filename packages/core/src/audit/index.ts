@@ -51,3 +51,14 @@ export {
   parseArchitectJson,
   type BuildArchitectPromptInput,
 } from "./architect";
+export {
+  AUDIT_LENS_GUIDANCE,
+  buildShardAuditPrompt,
+  buildShardRetrySuffix,
+  DEFAULT_AUDIT_MAX_CONCURRENCY,
+  DEFAULT_AUDIT_WORKER_TIMEOUT_MS,
+  resolveAuditShardConcurrency,
+  runArchitectPass,
+  type RunArchitectPassInput,
+  type RunArchitectPassResult,
+} from "./worker-helpers";

@@ -20,6 +20,7 @@ export interface StartAuditRunRequest {
   maxShardFiles?: number;
   maxShardLoc?: number;
   staticOnly?: boolean;
+  architect?: boolean;
   workerTimeoutMs?: number;
   maxConcurrency?: number;
 }

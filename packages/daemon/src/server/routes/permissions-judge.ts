@@ -20,6 +20,77 @@ import {
 } from "../schemas";
 import type { DaemonContext, RouteRequestContext } from "../types";
 
+interface SandboxStatusPayload {
+  backend: string;
+  kernelEnforced: boolean;
+  supportsNetworkOff: boolean;
+}
+
+const SANDBOX_STATUS_CACHE_TTL_MS = 30_000;
+const SANDBOX_PROBE_TIMEOUT_MS = 3_000;
+let cachedSandboxStatus: {
+  guardPath: string;
+  expiresAt: number;
+  value: SandboxStatusPayload;
+} | null = null;
+
+async function probeSandboxStatusAsync(guardPath: string): Promise<SandboxStatusPayload | null> {
+  const now = Date.now();
+  if (
+    cachedSandboxStatus &&
+    cachedSandboxStatus.guardPath === guardPath &&
+    cachedSandboxStatus.expiresAt > now
+  ) {
+    return cachedSandboxStatus.value;
+  }
+  try {
+    const proc = Bun.spawn([guardPath, "sandbox-status"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<number>((resolveTimeout) => {
+      timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {
+          // Best-effort kill on probe timeout.
+        }
+        resolveTimeout(-1);
+      }, SANDBOX_PROBE_TIMEOUT_MS);
+    });
+    const [exitCode, stdoutText] = await Promise.all([
+      Promise.race([proc.exited, timeoutPromise]),
+      new Response(proc.stdout).text().catch(() => ""),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (exitCode !== 0 || !stdoutText.trim()) {
+      return null;
+    }
+    const parsedProbe = JSON.parse(stdoutText) as {
+      backend?: string;
+      kernelEnforced?: boolean;
+      supportsNetworkOff?: boolean;
+    };
+    if (!parsedProbe.backend) {
+      return null;
+    }
+    const value: SandboxStatusPayload = {
+      backend: parsedProbe.backend,
+      kernelEnforced: Boolean(parsedProbe.kernelEnforced),
+      supportsNetworkOff: Boolean(parsedProbe.supportsNetworkOff),
+    };
+    cachedSandboxStatus = {
+      guardPath,
+      expiresAt: Date.now() + SANDBOX_STATUS_CACHE_TTL_MS,
+      value,
+    };
+    return value;
+  } catch {
+    return null;
+  }
+}
+
 export async function handlePermissionsJudgeRoutes(
   ctx: DaemonContext,
   req: RouteRequestContext,
@@ -39,24 +110,9 @@ export async function handlePermissionsJudgeRoutes(
       supportsNetworkOff: false,
     };
     if (effectiveGuardPath && existsSync(effectiveGuardPath)) {
-      try {
-        const probe = Bun.spawnSync([effectiveGuardPath, "sandbox-status"]);
-        if (probe.exitCode === 0) {
-          const parsedProbe = JSON.parse(new TextDecoder().decode(probe.stdout)) as {
-            backend?: string;
-            kernelEnforced?: boolean;
-            supportsNetworkOff?: boolean;
-          };
-          if (parsedProbe.backend) {
-            sandboxStatus = {
-              backend: parsedProbe.backend,
-              kernelEnforced: Boolean(parsedProbe.kernelEnforced),
-              supportsNetworkOff: Boolean(parsedProbe.supportsNetworkOff),
-            };
-          }
-        }
-      } catch {
-        // Fall back to default reported backend.
+      const probed = await probeSandboxStatusAsync(effectiveGuardPath);
+      if (probed) {
+        sandboxStatus = probed;
       }
     }
     return reply({

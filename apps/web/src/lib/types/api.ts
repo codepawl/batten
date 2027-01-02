@@ -462,6 +462,7 @@ export interface GitShipStatusResponse {
 }
 
 export type {
+  AuditArchitectureReport,
   AuditFindingRecord,
   AuditFindingSource,
   AuditFindingStatus,
@@ -469,6 +470,7 @@ export type {
   AuditLens,
   AuditPriority,
   AuditPriorityCounts,
+  AuditRepoGraph,
   AuditRunCounts,
   AuditRunRecord,
   AuditRunStatus,

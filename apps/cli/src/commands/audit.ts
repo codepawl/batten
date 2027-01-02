@@ -4,13 +4,16 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   analyzeRepoGraph,
-  buildArchitectPrompt,
   buildAuditShards,
+  buildShardAuditPrompt,
+  buildShardRetrySuffix,
   collectRepoInventoryFallback,
+  DEFAULT_AUDIT_WORKER_TIMEOUT_MS,
   estimateTokenCostUsd,
   loadProviderProfiles,
-  parseArchitectJson,
   parseWorkerAuditJson,
+  resolveAuditShardConcurrency,
+  runArchitectPass,
   runStaticAuditChecks,
   SqliteSessionStore,
   synthesizeAuditFindings,
@@ -53,13 +56,16 @@ import { createCliDriverContext } from "../cli/runtime";
 
 const PRIORITY_RANK: Record<AuditPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60 * 1000;
-const POLL_INTERVAL_MS = 40;
-const LENS_GUIDANCE: Record<AuditLens, string> = {
-  bugs: "Focus on logic bugs, edge cases, race conditions, null dereferences, resource leaks, and error handling.",
-  missing_features: "Focus on incomplete implementations, stubbed paths, missing validation/recovery, and partial wiring.",
-  security: "Focus on security weaknesses: injection, path traversal, auth gaps, secret exposure, SSRF, and escalation.",
-  perf_bloat: "Focus on performance bottlenecks, sync I/O on hot paths, unbounded caches, redundant work, and dead code.",
-};
+
+function getPollIntervalMs(attempt: number): number {
+  const override = Number(process.env["BATTEN_AUDIT_POLL_MS"] ?? "");
+  if (Number.isFinite(override) && override > 0) {
+    return Math.min(5000, Math.trunc(override));
+  }
+  if (attempt < 5) return 100;
+  if (attempt < 15) return 250;
+  return 500;
+}
 
 type ParsedBaseArgs =
   | { kind: "help" }
@@ -251,27 +257,16 @@ function printRunSummary(run: AuditRunRecord, findings?: AuditFindingRecord[]): 
   if (run.error) {
     console.log(`  error=${run.error}`);
   }
+  const report = run.snapshot?.architectureReport;
+  if (report) {
+    console.log(`  architecture_report (${report.model}): ${report.summary}`);
+    console.log(
+      `  architecture_counts: wiringGaps=${report.wiringGaps.length} pruneAndOffload=${report.pruneAndOffload.length} systemOptimizations=${report.systemOptimizations.length} featureProposals=${report.featureProposals.length}`,
+    );
+  }
   for (const f of findings ?? []) {
     console.log(`  ${f.selected ? "[x]" : "[ ]"} ${f.id}  ${f.priority}  ${f.lens}  ${f.status}  ${f.file}:${f.line}  ${f.title}`);
   }
-}
-
-function buildStandaloneShardPrompt(shard: AuditShard, inventory: AuditInventory): string {
-  const byPath = new Map(inventory.files.map((f) => [f.path, f]));
-  const lines = shard.files.slice(0, 25).map((p) => {
-    const info = byPath.get(p);
-    if (!info) {
-      return `- ${p}`;
-    }
-    const sym = info.symbols.slice(0, 10).map((s) => `${s.kind}:${s.name}@L${s.line}`).join(", ");
-    return `- ${p} (${info.loc} LOC${info.isHotspot ? " [HOTSPOT]" : ""})${sym ? ` symbols: ${sym}` : ""}`;
-  });
-  return [
-    `You are performing a READ-ONLY code audit on "${shard.moduleName}" (${shard.files.length} file(s), ${shard.totalLoc} LOC) through lens "${shard.lens}".`,
-    LENS_GUIDANCE[shard.lens],
-    "RULES:\n1. Do NOT modify files and do NOT run any shell/terminal commands (not even read-only commands like rg, grep, git, or ls; shell execution is denied in audit mode and terminates the turn). Use only built-in file reading tools on the listed shard files.\n2. Only report verified files and 1-based lines on disk.\n3. Return ONLY JSON: {\"findings\":[{\"title\":\"...\",\"description\":\"...\",\"file\":\"path.ts\",\"line\":1,\"priority\":\"P0|P1|P2|P3\",\"ownedPaths\":[\"path.ts\"]}]}\n4. If there are no genuine issues for this lens in these files, return {\"findings\":[]}.",
-    `Shard files:\n${lines.join("\n")}`,
-  ].join("\n\n");
 }
 
 async function runStandaloneAudit(opts: {
@@ -373,19 +368,13 @@ async function runStandaloneAudit(opts: {
     let totalCostUsd = 0;
 
     if (shards.length > 0 && driverCtx && profile) {
-      const maxForDriver =
-        profile.driver === "stream-cli"
-          ? 1
-          : profile.driver === "acp" || profile.driver === "codex-rpc"
-            ? 2
-            : 3;
-      const concurrency = Math.min(maxForDriver, shards.length);
+      const concurrency = resolveAuditShardConcurrency(profile.driver, shards.length);
       let nextIdx = 0;
 
       const executeShard = async (shardIdx: number): Promise<void> => {
         const shard = shards[shardIdx]!;
         shard.status = "running";
-        const basePrompt = buildStandaloneShardPrompt(shard, inventory);
+        const basePrompt = buildShardAuditPrompt(shard, inventory);
         const maxAttempts = 2;
         let lastDeniedApprovalCount = 0;
 
@@ -395,10 +384,7 @@ async function runStandaloneAudit(opts: {
           let turnStatus: "completed" | "cancelled" | "failed" | null = null;
           let turnError: string | null = null;
           let deniedApprovalCount = 0;
-          const retrySuffix =
-            lastDeniedApprovalCount > 0
-              ? '\n\nIMPORTANT: Your previous attempt called a blocked tool or shell command which terminated the turn early. Do NOT call any shell/command tools (no rg, grep, git, or bash). Use ONLY file-reading tools on the listed shard files and return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.'
-              : '\n\nIMPORTANT: Your previous attempt returned an empty or invalid JSON response. Do NOT call shell/command tools. Return ONLY a single valid JSON object matching {"findings":[...]} with no extra prose.';
+          const retrySuffix = buildShardRetrySuffix(lastDeniedApprovalCount);
           try {
             const instance = await driverCtx.registry.createInstance(profile, { workingDirectory: opts.workingDirectory });
             try {
@@ -523,78 +509,20 @@ async function runStandaloneAudit(opts: {
     });
     const findings = synthesized.length > 0 ? store.upsertAuditFindings(synthesized) : [];
     if (opts.architect && driverCtx && profile) {
-      const baseArchPrompt = buildArchitectPrompt({
+      const archResult = await runArchitectPass({
+        runId,
         workingDirectory: opts.workingDirectory,
+        profile,
+        model: chosenModel,
         inventory,
         repoGraph,
         findings,
+        createInstance: (prof, options) => driverCtx.registry.createInstance(prof, options),
+        timeoutMs: DEFAULT_AUDIT_WORKER_TIMEOUT_MS,
       });
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        let archText = "";
-        let archStatus: "completed" | "cancelled" | "failed" | null = null;
-        let archError: string | null = null;
-        let archUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheHitPercent: 0 };
-        const archRetryNote =
-          attempt === 0
-            ? ""
-            : '\n\nIMPORTANT: Your previous response was empty or invalid JSON. Do NOT call any shell/command tools. Return ONLY the single valid JSON object matching the schema.';
-        try {
-          const instance = await driverCtx.registry.createInstance(profile, { workingDirectory: opts.workingDirectory });
-          try {
-            await instance.startTurn(
-              {
-                threadId: attempt === 0 ? `${runId}-architect` : `${runId}-architect-retry${attempt}`,
-                branchId: "main",
-                prompt: `${baseArchPrompt}${archRetryNote}`,
-                workingDirectory: opts.workingDirectory,
-                model: chosenModel,
-                mode: "plan",
-                readOnly: true,
-                focus: true,
-                timeoutMs: 240_000,
-              },
-              (event) => {
-                if (event.type === "text_delta") archText += event.delta;
-                else if (event.type === "turn_completed") {
-                  archStatus = event.status;
-                  if (event.usage) archUsage = event.usage;
-                  if (event.errorMessage) archError = event.errorMessage;
-                } else if (event.type === "approval_requested") {
-                  void instance
-                    .resolveApproval({
-                      approvalId: event.request.approvalId,
-                      action: "deny_and_continue",
-                      decidedBy: "guard",
-                      decidedAt: new Date().toISOString(),
-                    })
-                    .catch(() => {});
-                }
-              },
-            );
-          } finally {
-            await instance.dispose().catch(() => {});
-          }
-          const est = estimateTokenCostUsd({
-            model: chosenModel,
-            driver: profile.driver,
-            profileId: profile.id,
-            inputTokens: archUsage.inputTokens,
-            outputTokens: archUsage.outputTokens,
-            cachedTokens: archUsage.cachedTokens,
-          });
-          totalCostUsd = Number((totalCostUsd + (est.costUsd ?? 0)).toFixed(6));
-          if (archStatus === "failed" || archStatus === "cancelled") {
-            if (attempt === 1 || archError) break;
-            continue;
-          }
-          const parsedArch = parseArchitectJson(archText, chosenModel);
-          if (parsedArch.ok) {
-            snapshot.architectureReport = parsedArch.report;
-            break;
-          }
-        } catch {
-          break;
-        }
+      totalCostUsd = Number((totalCostUsd + archResult.costUsd).toFixed(6));
+      if (archResult.report) {
+        snapshot.architectureReport = archResult.report;
       }
     }
     const finalRun = store.updateAuditRun(runId, {
@@ -623,6 +551,7 @@ async function waitForDaemonAuditRun(
   isDone: (run: AuditRunRecord, findings: AuditFindingRecord[]) => boolean,
 ): Promise<DaemonHttpResult<{ run: AuditRunRecord; findings: AuditFindingRecord[] }>> {
   const deadline = Date.now() + getWaitTimeoutMs();
+  let pollAttempt = 0;
   while (true) {
     const res = await callDaemonJson<{ run: AuditRunRecord; findings: AuditFindingRecord[] }>(
       dataDirectory,
@@ -641,7 +570,8 @@ async function waitForDaemonAuditRun(
         error: `Timed out waiting for audit run '${runId}' (status=${res.data.run.status}).`,
       };
     }
-    await Bun.sleep(POLL_INTERVAL_MS);
+    await Bun.sleep(getPollIntervalMs(pollAttempt));
+    pollAttempt += 1;
   }
 }
 
@@ -744,13 +674,6 @@ async function handleAuditRun(args: string[]): Promise<void> {
       console.log(JSON.stringify({ run: outcome.run, findings: outcome.findings }, null, 2));
     } else {
       printRunSummary(outcome.run, outcome.findings);
-      const report = outcome.run.snapshot?.architectureReport;
-      if (report) {
-        console.log(`\nArchitecture Report (${report.model}): ${report.summary}`);
-        console.log(
-          `  wiringGaps=${report.wiringGaps.length} pruneAndOffload=${report.pruneAndOffload.length} systemOptimizations=${report.systemOptimizations.length} featureProposals=${report.featureProposals.length}`,
-        );
-      }
     }
     if (
       outcome.run.status === "failed" ||
@@ -774,6 +697,7 @@ async function handleAuditRun(args: string[]): Promise<void> {
       ...(maxShardFlag.value ? { maxShardFiles: maxShardFlag.value } : {}),
       ...(maxLocFlag.value ? { maxShardLoc: maxLocFlag.value } : {}),
       ...(staticOnly ? { staticOnly: true } : {}),
+      ...(architect ? { architect: true } : {}),
     }),
   });
   if (startRes.kind === "unreachable") {
@@ -1186,6 +1110,7 @@ async function handleAuditFix(args: string[]): Promise<void> {
 
   if (wait) {
     const deadline = Date.now() + getWaitTimeoutMs();
+    let pollAttempt = 0;
     while (true) {
       const [auditRes, swarmRes] = await Promise.all([
         callDaemonJson<{ run: AuditRunRecord; findings: AuditFindingRecord[] }>(
@@ -1222,7 +1147,8 @@ async function handleAuditFix(args: string[]): Promise<void> {
         emitError(base.asJson, `Timed out waiting for swarm '${finalSwarm.id}' on audit '${runId}'.`, 1);
         return;
       }
-      await Bun.sleep(POLL_INTERVAL_MS);
+      await Bun.sleep(getPollIntervalMs(pollAttempt));
+      pollAttempt += 1;
     }
   }
 

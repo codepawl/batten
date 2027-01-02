@@ -88,11 +88,12 @@ export async function handleAuditRoutes(
     }
 
     const catalog = ops.loadProviderSnapshot();
+    const needsDriver = body.staticOnly !== true || body.architect === true;
     const requestedProfileId = body.profileId ?? body.driverProfileId;
     const requestedProfile = requestedProfileId
       ? catalog.profiles.find((entry) => entry.id === requestedProfileId)
       : undefined;
-    if (requestedProfileId && !requestedProfile && body.staticOnly !== true) {
+    if (requestedProfileId && !requestedProfile && needsDriver) {
       return reply({ error: "provider_not_found" }, 404);
     }
     const enabledProfiles = catalog.profiles.filter((entry) => entry.enabled);
@@ -106,7 +107,7 @@ export async function handleAuditRoutes(
         : undefined) ??
       enabledProfiles[0];
     let chosenProfile: RuntimeProfile | undefined = resolvedProfile;
-    if (!chosenProfile && body.staticOnly === true) {
+    if (!chosenProfile && !needsDriver) {
       chosenProfile = {
         id: requestedProfileId ?? "static-only",
         label: "Static Only",
@@ -166,6 +167,7 @@ export async function handleAuditRoutes(
       maxShardFiles: body.maxShardFiles,
       maxShardLoc: body.maxShardLoc,
       staticOnly: body.staticOnly,
+      architect: body.architect,
       workerTimeoutMs: body.workerTimeoutMs,
       maxConcurrency: body.maxConcurrency,
     });

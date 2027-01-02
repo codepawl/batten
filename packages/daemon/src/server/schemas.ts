@@ -466,6 +466,7 @@ export const StartAuditBodySchema = z.object({
   maxShardFiles: z.number().int().positive().max(200).optional(),
   maxShardLoc: z.number().int().positive().max(200_000).optional(),
   staticOnly: z.boolean().optional(),
+  architect: z.boolean().optional(),
   workerTimeoutMs: z.number().int().positive().max(600_000).optional(),
   maxConcurrency: z.number().int().min(1).max(8).optional(),
 });
